@@ -1,84 +1,78 @@
-export type AppTab = 'chat' | 'image' | 'video' | 'models' | 'settings';
+export type AppTab = 'home' | 'chat' | 'models' | 'settings';
 
-export type ModelFormat = 'safetensors' | 'gguf' | 'litert' | 'qnn';
-export type ModelCategory = 'llm' | 'image' | 'video' | 'lora' | 'adapter';
-export type ModelEngine = 'llama.cpp' | 'sd.cpp' | 'litert' | 'qnn' | 'forge' | 'comfyui';
+export type ModelFormat =
+  | 'GGUF'
+  | 'LITERT'
+  | 'SAFETENSORS'
+  | 'QNN'
+  | 'CKPT'
+  | 'BIN'
+  | 'gguf'
+  | 'litert'
+  | 'safetensors'
+  | 'qnn';
+
 export type QuantType =
-  | 'FP16'
-  | 'BF16'
-  | 'Q8_0'
-  | 'Q5_K_M'
   | 'Q4_K_M'
   | 'Q4_0'
+  | 'Q5_K_M'
+  | 'Q8_0'
   | 'IQ4_XS'
+  | 'W4A16'
   | 'INT4'
-  | 'W4A16';
+  | 'FP16'
+  | 'BF16';
 
 export type ImageBaseArch =
-  | 'SD1.5'
-  | 'SDXL'
-  | 'MOSS'
-  | 'Qwen Image 2.1'
+  | 'LLM'
   | 'Flux 2 Klein 4B'
   | 'Flux 2 Klein 9B'
+  | 'Flux 1 Dev/Schnell'
   | 'Krea 2'
+  | 'MOSS'
+  | 'Qwen Image'
+  | 'Qwen Image 2.1'
   | 'Z-Image Turbo'
+  | 'SDXL / Illustrious'
+  | 'SDXL'
+  | 'SD 1.5'
+  | 'SD1.5'
   | 'Wan 2.2 Turbo'
   | 'Wan 2.2 14B'
-  | 'MiniMax H3'
   | 'LTX-2'
   | 'Neodragon'
-  | 'LLM';
+  | 'MiniMax H3';
 
-export interface ModelAdapters {
-  vae?: string;
-  clipL?: string;
-  clipG?: string;
-  t5xxl?: string;
-  llmTextEncoder?: string;
-  controlNet?: string;
-  ipAdapter?: string;
-  photoMaker?: string;
-  pulidWeights?: string;
-  motionModule?: string;
-  audioModule?: string;
-}
-
-export interface DitComponentsConfig {
-  vae: string;
-  clipL: string;
-  clipG: string;
-  t5xxl: string;
-  clipOnCpu: boolean;
-  useSharedPool: boolean;
-}
+export type LocalLlmEngine = 'llama.cpp' | 'litert';
 
 export interface LocalModel {
   id: string;
   name: string;
   fileName: string;
+  /** Real Android filesystem path (e.g. /storage/emulated/0/Download/gemma-4-E2B-it-gpu.litertlm) */
   filePath?: string;
-  category: ModelCategory;
+  category: 'llm' | 'image' | 'video' | 'lora';
   format: ModelFormat;
+  engine: 'llama.cpp' | 'litert' | 'sd.cpp' | 'qnn' | 'forge' | 'comfyui';
   baseArch: ImageBaseArch;
-  engine: ModelEngine;
   quantization: QuantType;
   sizeMB: number;
   originalSizeMB?: number;
-  reusesSharedBase: boolean;
   sharedBaseGroup?: string;
+  addedAt: string;
+  source: 'local' | 'huggingface' | 'civitai' | 'converted';
+  thumbnail?: string;
+  notes?: string;
+  metadata?: {
+    tensorCount?: number;
+    architecture?: string;
+    contextLength?: number;
+  };
   turboLora?: {
     name: string;
     steps: 4 | 8;
     strength: number;
   };
-  adapters?: ModelAdapters;
-  tensorCount?: number;
-  ggufVersion?: number;
-  sourceHub?: 'local' | 'huggingface' | 'civitai' | 'forge' | 'comfyui';
-  downloadUrl?: string;
-  thumbnail?: string;
-  addedAt: string;
 }
 
 export interface LorebookEntry {
@@ -88,20 +82,20 @@ export interface LorebookEntry {
   content: string;
   enabled: boolean;
   insertionOrder: number;
+  caseSensitive?: boolean;
+  selective?: boolean;
+  secondaryKeys?: string[];
+  constant?: boolean;
   alwaysActive?: boolean;
 }
 
 export interface UserPersona {
   id: string;
   name: string;
+  /** Memo shown in UI picker to distinguish same-name personas; NEVER sent to LLM */
   memo: string;
   description: string;
   updatedAt: string;
-}
-
-export interface CustomTagEntry {
-  ko: string;
-  en: string;
 }
 
 export interface RegexScript {
@@ -118,37 +112,10 @@ export interface CharxAsset {
   name: string;
   alias?: string;
   uri?: string;
+  /** MIME type such as 'image/png', 'image/webp', 'audio/mpeg', 'video/webm' */
   type: string;
+  ext?: string;
   dataUrl: string;
-}
-
-export interface CharacterCard {
-  id: string;
-  spec: 'chara_card_v2' | 'chara_card_v3' | 'charx';
-  name: string;
-  subtitle: string;
-  creator: string;
-  version: string;
-  avatar: string;
-  description: string;
-  personality: string;
-  scenario: string;
-  firstMessage: string;
-  alternateGreetings: string[];
-  mesExample: string;
-  systemPrompt: string;
-  postHistoryInstructions: string;
-  tags: string[];
-  lorebook: LorebookEntry[];
-  regexScripts: RegexScript[];
-  assets: CharxAsset[];
-  backgroundHTML?: string;
-  risuVars?: Record<string, string>;
-  customModuleToggle?: string;
-  moduleToggles?: PresetToggle[];
-  moduleToggleValues?: Record<string, string>;
-  responseLang?: '한국어' | 'English' | '日本語' | '简体中文';
-  auxStatusMode?: 'main' | 'aux';
 }
 
 export type PresetToggleKind =
@@ -172,6 +139,36 @@ export interface PresetToggle {
   value?: string;
   multiSelect?: boolean;
   hasPlusOption?: boolean;
+}
+
+export interface CharacterCard {
+  id: string;
+  spec: 'charx' | 'chara_card_v3' | 'chara_card_v2' | 'risum';
+  name: string;
+  subtitle: string;
+  creator: string;
+  version: string;
+  avatar: string;
+  description: string;
+  personality: string;
+  scenario: string;
+  firstMessage: string;
+  alternateGreetings: string[];
+  mesExample: string;
+  systemPrompt: string;
+  postHistoryInstructions: string;
+  tags: string[];
+  lorebook: LorebookEntry[];
+  regexScripts: RegexScript[];
+  assets: CharxAsset[];
+  backgroundHTML?: string;
+  risuVars?: Record<string, string>;
+  customModuleToggle?: string;
+  customModuleToggleSpec?: string;
+  moduleToggles?: PresetToggle[];
+  moduleToggleValues?: Record<string, string>;
+  responseLang: '한국어' | 'English' | '日本語' | '简体中文';
+  auxStatusMode: 'aux' | 'main' | 'off';
 }
 
 export interface RisuPromptBlock {
@@ -219,301 +216,39 @@ export interface ChatMessage {
   };
 }
 
-export interface LoraStackItem {
-  id: string;
-  name: string;
-  fileName: string;
-  weight: number;
-  enabled: boolean;
-  isTurbo?: boolean;
-  targetSteps?: 4 | 8;
-}
-
-export interface ImageGenConfig {
-  modelId: string;
-  promptPrefix: string;
-  negativePrefix: string;
-  prompt: string;
-  negativePrompt: string;
-  comfyWorkflowPresetId: string;
-  customComfyWorkflowJson: string | null;
-  selectedServerModel: string;
-  tagStyle: 'danbooru' | 'natural' | 'cinematic';
-  width: number;
-  height: number;
-  steps: number;
-  cfgScale: number;
-  seed: number;
-  seedLocked: boolean;
-  img2imgDataUrl: string | null;
-  denoisingStrength: number;
-  livePreview: boolean;
-  autoUpscale: boolean;
-  upscaler: string;
-  loras: LoraStackItem[];
-  sampler: string;
-  scheduler: string;
-  hiresFix: {
-    enabled: boolean;
-    scale: number;
-    steps: number;
-    denoise: number;
-  };
-  advancedSampling: {
-    imageCfgScale: string;
-    distilledGuidance: string;
-    eta: string;
-    flowShift: string;
-    timestepShift: string;
-    customSigmas: string;
-    extraArgs: string;
-  };
-  skipLayerGuidance: {
-    enabled: boolean;
-    scale: number;
-    layers: string;
-    start: number;
-    end: number;
-  };
-  controlNet: {
-    enabled: boolean;
-    preprocessor: string;
-    weight: number;
-    imageDataUrl: string | null;
-  };
-  pulid: {
-    idEmbedding: string;
-    weight: string;
-  };
-  ditComponents: DitComponentsConfig;
-  vaeTiling: {
-    enabled: 'default' | 'on' | 'off';
-    temporalTiling: 'default' | 'on' | 'off';
-    overlap: string;
-    relativeTileWidth: string;
-    relativeTileHeight: string;
-    extraArgs: string;
-  };
-}
-
-export interface VideoGenConfig {
-  modelId: string;
-  mode: 't2v' | 'i2v';
-  promptPrefix: string;
-  prompt: string;
-  negativePrompt: string;
-  comfyWorkflowPresetId: string;
-  selectedServerModel: string;
-  sourceImageDataUrl: string | null;
-  width: number;
-  height: number;
-  lengthFrames: number;
-  fps: number;
-  steps: number;
-  cfgScale: number;
-  seed: number;
-  seedLocked: boolean;
-  withAudio: boolean;
-  sampler: string;
-  scheduler: string;
-  loras: LoraStackItem[];
-  ditComponents: DitComponentsConfig;
-}
-
-export interface MediaQueueJob {
-  id: string;
-  type: 'image' | 'video';
-  prompt: string;
-  modelName: string;
-  backend: 'forge' | 'comfyui' | 'sd.cpp' | 'local_preview';
-  status: 'running' | 'waiting' | 'completed' | 'error';
-  currentStep: number;
-  totalSteps: number;
-  errorMessage?: string;
-  resultUrl?: string;
-  width: number;
-  height: number;
-  seed: number;
-  createdAt: string;
-}
-
-export interface GalleryItem {
-  id: string;
-  type: 'image' | 'video';
-  mediaUrl: string;
-  prompt: string;
-  negativePrompt?: string;
-  modelName: string;
-  backend: 'forge' | 'comfyui' | 'sd.cpp' | 'local_preview' | 'imported';
-  width: number;
-  height: number;
-  steps?: number;
-  cfgScale?: number;
-  seed: number;
-  sampler?: string;
-  loras?: Array<{ name: string; fileName: string; weight: number }>;
-  favorite?: boolean;
-  createdAt: string;
-  timestamp: number;
-}
-
-export interface WorkflowNode {
-  id: string;
-  type: 'prompt' | 'loader' | 'lora' | 'sampler' | 'vae_tiling' | 'output';
-  title: string;
-  subtitle: string;
-  x: number;
-  y: number;
-  accent: string;
-  inputs: string[];
-  outputs: string[];
-  params: Record<string, string | number | boolean>;
-}
-
-export interface WorkflowEdge {
-  id: string;
-  fromNode: string;
-  fromPort: string;
-  toNode: string;
-  toPort: string;
-}
-
-export type KvQuantType =
-  | 'f32'
-  | 'f16'
-  | 'bf16'
-  | 'q8_0'
-  | 'q5_0'
-  | 'q5_1'
-  | 'q4_0'
-  | 'q4_1'
-  | 'iq4_nl';
-
-export type HardwareBackend = 'none' | 'opencl' | 'vulkan' | 'qnn' | 'litert';
-
-export interface BigMoeSettings {
-  enabled: boolean;
-  mode: 'auto' | 'manual';
-  ramBudgetGB: number;
-  ioMode: 'mmap' | 'direct_io';
-  prefetchThreads: number;
-  expertCacheLayers: number;
-  tensorOverridePattern: string;
-}
+export type ActiveLlmRuntime = 'api' | 'llama_native' | 'litert_native';
 
 export interface EngineSettings {
   theme: 'dark' | 'light';
-  // Unified Endpoint Connections (Local & Remote OpenAI-compatible such as OpenRouter)
-  llmProvider: 'llama_cpp' | 'ollama' | 'openai_local' | 'gemini_free';
-  useBuiltInFreeChat: boolean;
+  /** Which LLM runtime is currently selected for chat */
+  activeLlmRuntime: ActiveLlmRuntime;
+  /** Currently active local model id (when using llama_native or litert_native) */
+  activeLocalModelId: string;
+  /** Preferred LiteRT-LM accelerator backend */
+  liteRtBackend: 'gpu' | 'cpu';
+
+  // OpenRouter / Custom OpenAI-compatible API
   llmBaseUrl: string;
-  llmAccessToken: string;
   llmModelName: string;
+  llmAccessToken: string;
   llmFetchedModels: string[];
-  auxModelName: string;
-  auxStatusEnabled: boolean;
-  mediaBackend: 'forge' | 'comfyui' | 'sdcpp_lan';
-  forgeUrl: string;
-  forgeAccessToken: string;
-  forgeFetchedModels: string[];
-  forgeFetchedLoras: string[];
-  comfyUrl: string;
-  comfyAccessToken: string;
-  comfyFetchedModels: string[];
-  comfyFetchedLoras: string[];
-  comfyFetchedVaes: string[];
-  comfyFetchedClips: string[];
-  comfyInstalledNodes: string[];
-  comfyManagerAvailable: boolean;
-  sdcppLanUrl: string;
-  // RisuAI Card Persona & Custom UI Display
+  rememberTokens: boolean;
+  useBuiltInFreeChat: boolean;
+
+  // RisuAI Chat Display & Persona
   userPersonaName: string;
   renderRisuCustomUi: boolean;
-  // Model Hub & API Token Persistence (on-device encrypted IndexedDB vault, excluded from JSON backup exports)
-  rememberTokens: boolean;
-  hfToken: string;
-  civitaiToken: string;
-  // BigMoeOnEdge & LTM / Omni detailed engine controls
-  bigMoe: BigMoeSettings;
-  ltmRagEnabled: boolean;
-  omniAudioEnabled: boolean;
-  // LLM Sampling
+
+  // Sampling & Context Parameters
+  contextSize: number;
+  maxTokens: number;
+  nThreads: number;
   temperature: number;
   topP: number;
   topK: number;
   minP: number;
-  typicalP: number;
-  tfsZ: number;
-  xtcProbability: number;
-  xtcThreshold: number;
-  // Repetition Control (DRY + Repeat Penalty)
   repeatPenalty: number;
-  dryMultiplier: number;
-  dryBase: number;
-  dryAllowedLength: number;
   repeatPenaltyRange: number;
-  dryPenaltyRange: number;
-  // CPU & Memory
-  contextSize: number;
-  maxTokens: number;
-  nThreads: number;
-  nBatch: number;
-  nUBatch: number;
-  noMmap: boolean;
-  cpuRepack: boolean;
-  flashAttention: boolean;
-  kvCacheQuant: KvQuantType;
-  // Hardware Acceleration
-  hardwareBackend: HardwareBackend;
-  gpuOffloadLayers: number;
-  visionBackend: 'none' | 'gpu' | 'npu';
-  // Mobile 8-10GB Budget Optimization
-  mobileStorageBudgetGB: number;
-  sharedBaseReuse: boolean;
-  aggressiveModelUnload: boolean;
-  lowVramMode: boolean;
-  // Prompt Formatting
   keepThinking: boolean;
-  systemPromptStart: string;
-  systemPromptEnd: string;
   stopStrings: string;
-  inputPrefix: string;
-  inputSuffix: string;
-  contextPrefix: string;
-  // Storage & Hub
-  storageLocation: 'private' | 'shared_download';
-  downloadSource: 'huggingface' | 'hf-mirror' | 'custom';
-  customMirrorUrl: string;
-  tagAutocomplete: boolean;
-  showMatureHub: boolean;
-  // Local Network Server (Nightmare style)
-  lanApiEnabled: boolean;
-  lanApiPort: number;
-  lanApiToken: string;
-  lanAllowBrowserCors: boolean;
-}
-
-export interface HubModelResult {
-  id: string;
-  source: 'huggingface' | 'civitai';
-  name: string;
-  author: string;
-  downloads: number;
-  likes: number;
-  pipelineTag?: string;
-  modelType?: string;
-  baseModel?: string;
-  versionName?: string;
-  trainedWords?: string[];
-  detectedFormat?: ModelFormat;
-  tags: string[];
-  previewUrl?: string | null;
-  repoUrl: string;
-  files: Array<{
-    filename: string;
-    sizeBytes: number | null;
-    downloadUrl: string;
-    format?: string;
-    fp?: string;
-  }>;
 }

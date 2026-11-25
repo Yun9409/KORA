@@ -1,16 +1,19 @@
-import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 
 export interface OnDeviceEngineStatus {
-  hasSdBinary: boolean;
   hasLlamaBinary: boolean;
-  sdBinaryPath: string;
+  hasLiteRtEngine: boolean;
   llamaBinaryPath: string;
   nativeLibDir: string;
   hasAllFilesAccess: boolean;
   llamaRunning: boolean;
   llamaLoadedModel: string;
+  llamaLoadedPath: string;
   llamaBaseUrl: string;
-  sdRunning: boolean;
+  liteRtLoaded: boolean;
+  liteRtLoadedModel: string;
+  liteRtLoadedPath: string;
+  liteRtBackend: string;
   freeStorageGB: number;
   totalStorageGB: number;
   freeRamGB: number;
@@ -32,52 +35,6 @@ export interface PickedLocalFile {
   copied?: boolean;
 }
 
-export interface SdGenerateParams {
-  modelPath: string;
-  useDiffusionModel?: boolean;
-  vaePath?: string;
-  clipLPath?: string;
-  clipGPath?: string;
-  t5xxlPath?: string;
-  loraDir?: string;
-  prompt: string;
-  negativePrompt?: string;
-  width: number;
-  height: number;
-  steps: number;
-  cfgScale: number;
-  seed: number;
-  sampler?: string;
-  vaeTiling?: boolean;
-  clipOnCpu?: boolean;
-  offloadToCpu?: boolean;
-  initImageDataUrl?: string;
-  strength?: number;
-  threads?: number;
-}
-
-export interface SdGenerateResult {
-  ok: boolean;
-  imageDataUrl: string;
-  outputPath: string;
-  logTail?: string;
-}
-
-export interface SdConvertParams {
-  inputPath: string;
-  quantType: string;
-  outputName?: string;
-}
-
-export interface SdConvertResult {
-  ok: boolean;
-  outputPath: string;
-  outputName: string;
-  sizeBytes: number;
-  originalSizeBytes: number;
-  quantType: string;
-}
-
 export interface StartLlamaParams {
   modelPath: string;
   port?: number;
@@ -93,6 +50,36 @@ export interface StartLlamaResult {
   port: number;
 }
 
+export interface LoadLiteRtParams {
+  modelPath: string;
+  backend?: 'gpu' | 'cpu';
+  maxTokens?: number;
+  threads?: number;
+}
+
+export interface LoadLiteRtResult {
+  ok: boolean;
+  modelName: string;
+  modelPath: string;
+  backend: string;
+  fallbackNote?: string;
+}
+
+export interface ChatLiteRtParams {
+  systemInstruction?: string;
+  messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
+  temperature?: number;
+  topP?: number;
+  topK?: number;
+}
+
+export interface ChatLiteRtResult {
+  ok: boolean;
+  text: string;
+  model: string;
+  backend: string;
+}
+
 export interface KoraOnDevicePlugin {
   getEngineStatus(): Promise<OnDeviceEngineStatus>;
   requestStoragePermission(): Promise<{ granted: boolean; openedSettings?: boolean }>;
@@ -104,17 +91,9 @@ export interface KoraOnDevicePlugin {
   pickModelFile(): Promise<PickedLocalFile>;
   startLlamaServer(options: StartLlamaParams): Promise<StartLlamaResult>;
   stopLlamaServer(): Promise<{ ok: boolean }>;
-  runSdGenerate(options: SdGenerateParams): Promise<SdGenerateResult>;
-  runSdConvert(options: SdConvertParams): Promise<SdConvertResult>;
-  cancelSdGenerate(): Promise<{ ok: boolean }>;
-  addListener(
-    eventName: 'sdProgress',
-    listenerFunc: (data: { step?: number; totalSteps?: number; line: string }) => void
-  ): Promise<PluginListenerHandle>;
-  addListener(
-    eventName: 'sdConvertProgress',
-    listenerFunc: (data: { line: string }) => void
-  ): Promise<PluginListenerHandle>;
+  loadLiteRtModel(options: LoadLiteRtParams): Promise<LoadLiteRtResult>;
+  unloadLiteRtModel(): Promise<{ ok: boolean }>;
+  chatLiteRt(options: ChatLiteRtParams): Promise<ChatLiteRtResult>;
 }
 
 export const KoraOnDevice = registerPlugin<KoraOnDevicePlugin>('KoraOnDevice');
@@ -125,19 +104,4 @@ export function isNativeAndroidApp(): boolean {
   } catch {
     return false;
   }
-}
-
-export function detectRuntimeEnvironment(): {
-  isAndroidApk: boolean;
-  hasNativeJni: boolean;
-  label: string;
-} {
-  const isCapNative = isNativeAndroidApp();
-  return {
-    isAndroidApk: isCapNative,
-    hasNativeJni: isCapNative,
-    label: isCapNative
-      ? 'Android 온디바이스 앱 (내장 llama.cpp · sd.cpp)'
-      : '웹 미리보기 모드',
-  };
 }

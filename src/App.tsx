@@ -1,40 +1,23 @@
-import React, { useEffect, useState } from 'react';
-import {
-  Box,
-  Film,
-  Image as ImageIcon,
-  MessageSquare,
-  Moon,
-  Settings,
-  Sun,
-} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowLeft, Moon, Sun } from 'lucide-react';
 import type {
   AppTab,
   CharacterCard,
   ChatMessage,
   EngineSettings,
-  GalleryItem,
-  ImageGenConfig,
   LocalModel,
-  MediaQueueJob,
   RisuPreset,
   UserPersona,
-  VideoGenConfig,
-  WorkflowNode,
 } from './types/studio';
 import {
+  DEFAULT_ENGINE_SETTINGS,
   INITIAL_CHARACTERS,
-  INITIAL_ENGINE_SETTINGS,
-  INITIAL_IMAGE_CONFIG,
   INITIAL_MODELS,
   INITIAL_PRESETS,
-  INITIAL_VIDEO_CONFIG,
-  INITIAL_WORKFLOW_EDGES,
-  INITIAL_WORKFLOW_NODES,
 } from './data/defaults';
+import { HomeLauncher } from './components/HomeLauncher';
 import { ChatWorkspace } from './components/ChatWorkspace';
-import { MediaStudio } from './components/MediaStudio';
-import { ModelHubAndQuantizer } from './components/ModelHubAndQuantizer';
+import { LocalModelsView } from './components/LocalModelsView';
 import { EngineSettingsView } from './components/EngineSettingsView';
 import {
   clearTokensFromDevice,
@@ -47,12 +30,6 @@ import {
   loadAllCharAssetsFromIdb,
   saveCharAssetsToIdb,
 } from './utils/assetStore';
-import {
-  clearGalleryFromIdb,
-  deleteGalleryItemFromIdb,
-  loadGalleryItemsFromIdb,
-  saveGalleryItemToIdb,
-} from './utils/galleryStore';
 
 const STORAGE_KEY = 'kora_studio_state_v1';
 
@@ -65,6 +42,24 @@ function loadSavedState<T>(key: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+/**
+ * Purges legacy fake/catalog placeholder models (entries with no real filePath or non-LLM types)
+ * when upgrading over older APK versions.
+ */
+function sanitizeLoadedModels(raw: unknown): LocalModel[] {
+  if (!Array.isArray(raw)) return INITIAL_MODELS;
+  return (raw as LocalModel[]).filter(
+    (m) =>
+      Boolean(m) &&
+      typeof m.filePath === 'string' &&
+      m.filePath.trim().length > 0 &&
+      m.category === 'llm' &&
+      (m.format === 'GGUF' ||
+        m.format === 'LITERT' ||
+        /\.(gguf|litertlm|task)$/i.test(m.fileName || ''))
+  );
 }
 
 function buildInitialMessages(chars: CharacterCard[]): Record<string, ChatMessage[]> {
@@ -83,8 +78,15 @@ function buildInitialMessages(chars: CharacterCard[]): Record<string, ChatMessag
   return map;
 }
 
+const APP_TITLES: Record<AppTab, string> = {
+  home: '코라 스튜디오',
+  chat: 'RisuAI 채팅',
+  models: '로컬 모델',
+  settings: 'API · 설정',
+};
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState<AppTab>('chat');
+  const [activeTab, setActiveTab] = useState<AppTab>('home');
 
   const [characters, setCharacters] = useState<CharacterCard[]>(() =>
     loadSavedState('characters', INITIAL_CHARACTERS)
@@ -116,51 +118,34 @@ export default function App() {
     loadSavedState('activePersonaId', 'persona-default')
   );
   const [models, setModels] = useState<LocalModel[]>(() =>
-    loadSavedState('models', INITIAL_MODELS)
+    sanitizeLoadedModels(loadSavedState<unknown>('models', INITIAL_MODELS))
   );
-  const [imageConfig, setImageConfig] = useState<ImageGenConfig>(() => {
-    const saved = loadSavedState<Partial<ImageGenConfig>>('imageConfig', {});
-    return {
-      ...INITIAL_IMAGE_CONFIG,
-      ...saved,
-      ditComponents: {
-        ...INITIAL_IMAGE_CONFIG.ditComponents,
-        ...(saved.ditComponents || {}),
-      },
-    };
-  });
-  const [videoConfig, setVideoConfig] = useState<VideoGenConfig>(() => {
-    const saved = loadSavedState<Partial<VideoGenConfig>>('videoConfig', {});
-    return {
-      ...INITIAL_VIDEO_CONFIG,
-      ...saved,
-      ditComponents: {
-        ...INITIAL_VIDEO_CONFIG.ditComponents,
-        ...(saved.ditComponents || {}),
-      },
-    };
-  });
-  const [workflowNodes, setWorkflowNodes] = useState<WorkflowNode[]>(() =>
-    loadSavedState('workflowNodes', INITIAL_WORKFLOW_NODES)
-  );
-  const [queue, setQueue] = useState<MediaQueueJob[]>([]);
-  const [galleryItems, setGalleryItems] = useState<GalleryItem[]>([]);
+
   const [settings, setSettings] = useState<EngineSettings>(() => {
     const saved = loadSavedState<Partial<EngineSettings>>('settings', {});
-    const remember = saved.rememberTokens ?? INITIAL_ENGINE_SETTINGS.rememberTokens;
+    const remember = saved.rememberTokens ?? DEFAULT_ENGINE_SETTINGS.rememberTokens;
     const syncTokens = remember ? loadTokensSyncFallback() : null;
+
+    // Clean out legacy fake placeholder default model string if upgrading from old build
+    let llmModelName = saved.llmModelName ?? DEFAULT_ENGINE_SETTINGS.llmModelName;
+    let llmBaseUrl = saved.llmBaseUrl ?? DEFAULT_ENGINE_SETTINGS.llmBaseUrl;
+    if (
+      llmModelName === 'qwen3-4b-instruct-q4_k_m.gguf' &&
+      (!llmBaseUrl || llmBaseUrl.includes('127.0.0.1:8080'))
+    ) {
+      llmModelName = '';
+      if (llmBaseUrl.includes('127.0.0.1:8080')) {
+        llmBaseUrl = '';
+      }
+    }
+
     return {
-      ...INITIAL_ENGINE_SETTINGS,
+      ...DEFAULT_ENGINE_SETTINGS,
       ...saved,
-      bigMoe: {
-        ...INITIAL_ENGINE_SETTINGS.bigMoe,
-        ...(saved.bigMoe || {}),
-      },
+      llmBaseUrl,
+      llmModelName,
+      rememberTokens: remember,
       llmAccessToken: syncTokens?.llmAccessToken || '',
-      forgeAccessToken: syncTokens?.forgeAccessToken || '',
-      comfyAccessToken: syncTokens?.comfyAccessToken || '',
-      hfToken: syncTokens?.hfToken || '',
-      civitaiToken: syncTokens?.civitaiToken || '',
     };
   });
   const [vaultReady, setVaultReady] = useState(false);
@@ -188,34 +173,16 @@ export default function App() {
     };
   }, []);
 
-  // Hydrate Unified Gallery items (generated images & videos) from IndexedDB on startup
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      const saved = await loadGalleryItemsFromIdb();
-      if (active && saved.length > 0) {
-        setGalleryItems(saved);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  // Load saved tokens from encrypted on-device IndexedDB vault on startup
+  // Load saved tokens from on-device vault on startup
   useEffect(() => {
     let active = true;
     (async () => {
       if (settings.rememberTokens) {
         const stored = await loadTokensFromDevice();
-        if (active && stored) {
+        if (active && stored?.llmAccessToken) {
           setSettings((prev) => ({
             ...prev,
             llmAccessToken: prev.llmAccessToken || stored.llmAccessToken || '',
-            forgeAccessToken: prev.forgeAccessToken || stored.forgeAccessToken || '',
-            comfyAccessToken: prev.comfyAccessToken || stored.comfyAccessToken || '',
-            hfToken: prev.hfToken || stored.hfToken || '',
-            civitaiToken: prev.civitaiToken || stored.civitaiToken || '',
           }));
         }
       }
@@ -224,33 +191,24 @@ export default function App() {
     return () => {
       active = false;
     };
-    // Run once on initial mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Persist or wipe tokens in encrypted IndexedDB vault whenever they change
+  // Persist or wipe tokens whenever they change
   useEffect(() => {
     if (!vaultReady) return;
     if (settings.rememberTokens) {
       void saveTokensToDevice({
         llmAccessToken: settings.llmAccessToken,
-        forgeAccessToken: settings.forgeAccessToken,
-        comfyAccessToken: settings.comfyAccessToken,
-        hfToken: settings.hfToken,
-        civitaiToken: settings.civitaiToken,
+        forgeAccessToken: '',
+        comfyAccessToken: '',
+        hfToken: '',
+        civitaiToken: '',
       });
     } else {
       void clearTokensFromDevice();
     }
-  }, [
-    vaultReady,
-    settings.rememberTokens,
-    settings.llmAccessToken,
-    settings.forgeAccessToken,
-    settings.comfyAccessToken,
-    settings.hfToken,
-    settings.civitaiToken,
-  ]);
+  }, [vaultReady, settings.rememberTokens, settings.llmAccessToken]);
 
   // Sync theme class on <html>
   useEffect(() => {
@@ -262,19 +220,13 @@ export default function App() {
     }
   }, [settings.theme]);
 
-  // Auto-save to localStorage (strip volatile third-party tokens for safety)
+  // Auto-save to localStorage (strip volatile API tokens for safety)
   useEffect(() => {
     try {
       const sanitizedSettings: EngineSettings = {
         ...settings,
         llmAccessToken: '',
-        forgeAccessToken: '',
-        comfyAccessToken: '',
-        hfToken: '',
-        civitaiToken: '',
       };
-      // Trim huge embedded CharX asset binaries (>50KB) when persisting to 5MB localStorage
-      // while keeping all full-res assets alive in React session memory.
       const compactCharacters = characters.map((c) => ({
         ...c,
         avatar: c.avatar.length > 220_000 ? '' : c.avatar,
@@ -291,9 +243,6 @@ export default function App() {
         activePersonaId,
         messagesByChar,
         models,
-        imageConfig,
-        videoConfig,
-        workflowNodes,
         settings: sanitizedSettings,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
@@ -309,9 +258,6 @@ export default function App() {
     activePersonaId,
     messagesByChar,
     models,
-    imageConfig,
-    videoConfig,
-    workflowNodes,
     settings,
   ]);
 
@@ -341,10 +287,6 @@ export default function App() {
     const safeSettings: EngineSettings = {
       ...settings,
       llmAccessToken: '',
-      forgeAccessToken: '',
-      comfyAccessToken: '',
-      hfToken: '',
-      civitaiToken: '',
     };
     const blob = new Blob(
       [
@@ -397,8 +339,14 @@ export default function App() {
         setActivePersonaId(data.activePersonaId || data.personas[0].id);
       }
       if (data.messagesByChar) setMessagesByChar(data.messagesByChar);
-      if (Array.isArray(data.models)) setModels(data.models);
-      if (data.settings) setSettings((prev) => ({ ...prev, ...data.settings }));
+      if (Array.isArray(data.models)) setModels(sanitizeLoadedModels(data.models));
+      if (data.settings) {
+        setSettings((prev) => ({
+          ...prev,
+          ...data.settings,
+          llmAccessToken: prev.llmAccessToken,
+        }));
+      }
     } catch {
       // Ignore malformed JSON silently
     }
@@ -409,30 +357,39 @@ export default function App() {
     0
   );
 
-  const navItems: Array<{
-    id: AppTab;
-    label: string;
-    icon: React.ComponentType<{ className?: string }>;
-  }> = [
-    { id: 'chat', label: '채팅', icon: MessageSquare },
-    { id: 'image', label: '이미지', icon: ImageIcon },
-    { id: 'video', label: '비디오', icon: Film },
-    { id: 'models', label: '모델 · 허브', icon: Box },
-    { id: 'settings', label: '설정', icon: Settings },
+  const navItems: Array<{ id: AppTab; label: string }> = [
+    { id: 'home', label: '홈' },
+    { id: 'chat', label: 'RisuAI 채팅' },
+    { id: 'models', label: '로컬 모델' },
+    { id: 'settings', label: 'API · 설정' },
   ];
 
   return (
     <div className="flex flex-col h-[100dvh] w-full overflow-hidden bg-[#F6F7F9] dark:bg-[#0B0C0F] text-[#111318] dark:text-[#ECEFF4]">
-      {/* Clean 3-Zone Top Bar */}
-      <header className="h-[52px] shrink-0 flex items-center justify-between gap-8 px-4 lg:px-6 border-b border-slate-200 dark:border-[#1E222B] bg-white/95 dark:bg-[#101217]/95 backdrop-blur-md z-30">
-        {/* Zone 1: Single-line Brand Wordmark */}
-        <button
-          type="button"
-          onClick={() => setActiveTab('chat')}
-          className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
-        >
-          코라 스튜디오
-        </button>
+      {/* Clean 3-Zone Top Bar (<=52px height, no bottom tab bar clutter) */}
+      <header className="h-[52px] shrink-0 flex items-center justify-between gap-4 lg:gap-8 px-3 sm:px-4 lg:px-6 border-b border-slate-200 dark:border-[#1E222B] bg-white/95 dark:bg-[#101217]/95 backdrop-blur-md z-30">
+        {/* Zone 1: Brand Wordmark (on Home) or Back-to-Home + Mini-App Title (inside Mini-App) */}
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
+          {activeTab !== 'home' ? (
+            <button
+              type="button"
+              onClick={() => setActiveTab('home')}
+              className="min-h-[40px] px-2 -ml-1 rounded-lg flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-[#1B1E25] transition-colors whitespace-nowrap shrink-0"
+              aria-label="홈 앱 런처로 돌아가기"
+            >
+              <ArrowLeft className="w-4 h-4 text-[#3B9EFF]" />
+              <span>{APP_TITLES[activeTab]}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setActiveTab('home')}
+              className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+            >
+              코라 스튜디오
+            </button>
+          )}
+        </div>
 
         {/* Zone 2: Desktop Single-Line Navigation Links */}
         <nav className="hidden md:flex items-center gap-6">
@@ -455,7 +412,7 @@ export default function App() {
           })}
         </nav>
 
-        {/* Zone 3: Single Primary Action */}
+        {/* Zone 3: Single Primary Action (Theme Switch) */}
         <div className="flex items-center shrink-0">
           <button
             type="button"
@@ -480,8 +437,19 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content Viewport */}
-      <main className="flex-1 flex min-h-0 overflow-hidden pb-[68px] md:pb-0">
+      {/* Main Content Viewport (100% height — no bottom tab bar eating chat space) */}
+      <main className="flex-1 flex min-h-0 overflow-hidden">
+        {activeTab === 'home' && (
+          <HomeLauncher
+            characters={characters}
+            activeCharId={activeCharId}
+            models={models}
+            settings={settings}
+            onUpdateSettings={updateSettings}
+            onOpenApp={setActiveTab}
+          />
+        )}
+
         {activeTab === 'chat' && (
           <ChatWorkspace
             characters={characters}
@@ -553,88 +521,21 @@ export default function App() {
             models={models}
             settings={settings}
             onUpdateSettings={updateSettings}
-            onSendPromptToImageStudio={(prompt) => {
-              setImageConfig((prev) => ({ ...prev, prompt }));
-              setActiveTab('image');
-            }}
-          />
-        )}
-
-        {(activeTab === 'image' || activeTab === 'video') && (
-          <MediaStudio
-            mode={activeTab}
-            models={models}
-            imageConfig={imageConfig}
-            videoConfig={videoConfig}
-            onUpdateImageConfig={(patch) =>
-              setImageConfig((prev) => ({ ...prev, ...patch }))
-            }
-            onUpdateVideoConfig={(patch) =>
-              setVideoConfig((prev) => ({ ...prev, ...patch }))
-            }
-            nodes={workflowNodes}
-            edges={INITIAL_WORKFLOW_EDGES}
-            onUpdateNodes={setWorkflowNodes}
-            queue={queue}
-            onAddQueueJob={(job) => setQueue((prev) => [job, ...prev])}
-            onUpdateQueueJob={(id, patch) =>
-              setQueue((prev) =>
-                prev.map((j) => (j.id === id ? { ...j, ...patch } : j))
-              )
-            }
-            onClearQueue={() => setQueue([])}
-            galleryItems={galleryItems}
-            onAddGalleryItem={(item) => {
-              setGalleryItems((prev) => [item, ...prev.filter((x) => x.id !== item.id)]);
-              void saveGalleryItemToIdb(item);
-            }}
-            onToggleGalleryFavorite={(id) => {
-              setGalleryItems((prev) =>
-                prev.map((item) => {
-                  if (item.id !== id) return item;
-                  const updated = { ...item, favorite: !item.favorite };
-                  void saveGalleryItemToIdb(updated);
-                  return updated;
-                })
-              );
-            }}
-            onDeleteGalleryItem={(id) => {
-              setGalleryItems((prev) => prev.filter((item) => item.id !== id));
-              void deleteGalleryItemFromIdb(id);
-            }}
-            onClearGallery={() => {
-              setGalleryItems([]);
-              void clearGalleryFromIdb();
-            }}
-            settings={settings}
-            onUpdateSettings={updateSettings}
-            onSwitchToVideoWithImage={(dataUrl) => {
-              setVideoConfig((prev) => ({
-                ...prev,
-                mode: 'i2v',
-                sourceImageDataUrl: dataUrl,
-              }));
-              setActiveTab('video');
-            }}
-            onUpdateModel={(m) =>
-              setModels((prev) => prev.map((x) => (x.id === m.id ? m : x)))
-            }
-            onOpenModelsTab={() => setActiveTab('models')}
+            onOpenModelsApp={() => setActiveTab('models')}
+            onOpenSettingsApp={() => setActiveTab('settings')}
           />
         )}
 
         {activeTab === 'models' && (
-          <ModelHubAndQuantizer
+          <LocalModelsView
             models={models}
             onAddModel={(m) => setModels((prev) => [m, ...prev])}
-            onUpdateModel={(m) =>
-              setModels((prev) => prev.map((x) => (x.id === m.id ? m : x)))
-            }
             onDeleteModel={(id) =>
               setModels((prev) => prev.filter((x) => x.id !== id))
             }
             settings={settings}
             onUpdateSettings={updateSettings}
+            onOpenChat={() => setActiveTab('chat')}
           />
         )}
 
@@ -645,37 +546,15 @@ export default function App() {
             onExportBackup={handleExportBackup}
             onImportBackup={handleImportBackup}
             onClearHistory={() => setMessagesByChar(buildInitialMessages(characters))}
-            onClearCache={() => setQueue([])}
+            onClearSavedTokens={() => {
+              void clearTokensFromDevice();
+              updateSettings({ llmAccessToken: '' });
+            }}
             messageCount={totalMessages}
             modelCount={models.length}
           />
         )}
       </main>
-
-      {/* Mobile Bottom Thumb Navigation Bar (Android APK / Touch ergonomics, <=15% cap) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[64px] bg-white/95 dark:bg-[#101217]/95 backdrop-blur-md border-t border-slate-200 dark:border-[#1E222B] grid grid-cols-5 items-center pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const active = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setActiveTab(item.id)}
-              className={`min-h-[48px] px-1 flex flex-col items-center justify-center gap-1 transition-colors ${
-                active
-                  ? 'text-[#3B9EFF]'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              <Icon className="w-5 h-5 shrink-0" />
-              <span className="text-[11px] font-medium leading-tight whitespace-nowrap">
-                {item.label}
-              </span>
-            </button>
-          );
-        })}
-      </nav>
     </div>
   );
 }

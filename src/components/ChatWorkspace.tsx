@@ -1,14 +1,19 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  FastForward,
   Image as ImageIcon,
   Layers,
   Plus,
   Send,
   Settings2,
   Sliders,
+  Square,
   Trash2,
   Upload,
   User,
@@ -22,9 +27,11 @@ import {
 } from 'lucide-react';
 import type {
   CharacterCard,
+  CharxAsset,
   ChatMessage,
   EngineSettings,
   LocalModel,
+  LorebookEntry,
   PresetToggle,
   RisuPreset,
   UserPersona,
@@ -43,6 +50,7 @@ import {
 } from '../utils/risupCodec';
 import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
 import { RisuMessageView } from './RisuMessageView';
+import { CollapsibleBlock } from './CollapsibleBlock';
 
 interface ChatWorkspaceProps {
   characters: CharacterCard[];
@@ -68,7 +76,22 @@ interface ChatWorkspaceProps {
   models: LocalModel[];
   settings: EngineSettings;
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
-  onSendPromptToImageStudio: (prompt: string) => void;
+  onOpenModelsApp: () => void;
+  onOpenSettingsApp: () => void;
+}
+
+function isImageAsset(asset: CharxAsset): boolean {
+  return (
+    asset.type.toLowerCase().startsWith('image') ||
+    asset.dataUrl.startsWith('data:image/')
+  );
+}
+
+function isAudioAsset(asset: CharxAsset): boolean {
+  return (
+    asset.type.toLowerCase().startsWith('audio') ||
+    asset.dataUrl.startsWith('data:audio/')
+  );
 }
 
 export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
@@ -95,7 +118,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   models,
   settings,
   onUpdateSettings,
-  onSendPromptToImageStudio,
+  onOpenModelsApp,
+  onOpenSettingsApp,
 }) => {
   const activeChar =
     characters.find((c) => c.id === activeCharId) || characters[0];
@@ -107,15 +131,22 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     activePersona?.name?.trim() || settings.userPersonaName || '사용자';
   const isNative = isNativeAndroidApp();
 
-  const localGgufLlms = useMemo(
+  const localLlms = useMemo(
     () =>
       models.filter(
         (m) =>
           m.category === 'llm' &&
           Boolean(m.filePath) &&
-          m.fileName.toLowerCase().endsWith('.gguf')
+          (m.format === 'GGUF' ||
+            m.format === 'LITERT' ||
+            /\.(gguf|litertlm|task)$/i.test(m.fileName))
       ),
     [models]
+  );
+
+  const activeLocalModel = useMemo(
+    () => localLlms.find((m) => m.id === settings.activeLocalModelId) || null,
+    [localLlms, settings.activeLocalModelId]
   );
 
   const messages = useMemo(
@@ -137,12 +168,24 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [presetTab, setPresetTab] = useState<'toggles' | 'module' | 'regex' | 'compiled'>('toggles');
   const [presetFilter, setPresetFilter] = useState('');
   const [charConfigOpen, setCharConfigOpen] = useState(false);
+  const [charConfigBlocks, setCharConfigBlocks] = useState({
+    session: true,
+    profile: false,
+    prompts: false,
+    lorebook: true,
+  });
+  const [loreSearch, setLoreSearch] = useState('');
+  const [expandedLoreIds, setExpandedLoreIds] = useState<Record<string, boolean>>({});
   const [assetsModalOpen, setAssetsModalOpen] = useState(false);
+  const [assetSearch, setAssetSearch] = useState('');
+  const [previewAsset, setPreviewAsset] = useState<CharxAsset | null>(null);
   const [charxEnabled, setCharxEnabled] = useState(true);
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const [refreshingModels, setRefreshingModels] = useState(false);
 
   const sendingLockRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const generationRunIdRef = useRef(0);
   const charFileInputRef = useRef<HTMLInputElement>(null);
   const presetFileInputRef = useRef<HTMLInputElement>(null);
   const charxFileInputRef = useRef<HTMLInputElement>(null);
@@ -357,9 +400,27 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     onUpdateMessages(activeChar.id, updated);
   };
 
-  const runCompletionForHistory = async (historyToSend: ChatMessage[]) => {
+  const handleStopGeneration = () => {
+    generationRunIdRef.current += 1;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    sendingLockRef.current = false;
+    setIsSending(false);
+    setImportNotice('생성을 중단했습니다.');
+    setTimeout(() => setImportNotice(null), 2500);
+  };
+
+  const runCompletionForHistory = async (
+    historyToSend: ChatMessage[],
+    options?: { appendToLastAssistant?: boolean }
+  ) => {
     if (!activeChar || sendingLockRef.current) return;
     sendingLockRef.current = true;
+    const runId = ++generationRunIdRef.current;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setChatError(null);
     setIsSending(true);
 
@@ -369,38 +430,50 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         content: m.content,
       }));
 
-      let replyText = '';
-      let modelLabel = settings.llmModelName;
-
-      if (settings.useBuiltInFreeChat) {
-        if (isNative) {
-          throw new Error(
-            'Android 앱에서는 [모델 · 허브]에서 GGUF LLM을 내장 llama.cpp로 실행하거나, [설정 → 로컬 API]에서 OpenRouter/로컬 엔드포인트를 연결해 주세요.'
-          );
-        }
-        const res = await fetch('/api/chat/gemini', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            systemInstruction: compiledSystemPrompt,
-            messages: apiMessages,
-          }),
+      if (options?.appendToLastAssistant) {
+        apiMessages.push({
+          role: 'user',
+          content:
+            '[이어서 작성] 직전 응답이 끝난 지점부터 문맥과 문체를 자연스럽게 이어서 계속 작성하세요. 이미 작성한 문장을 반복하지 마세요.',
         });
-        const data = (await res.json()) as { text?: string; model?: string; error?: string };
-        if (!res.ok) throw new Error(data.error || '채팅 요청 실패');
-        replyText = data.text || '';
-        modelLabel = data.model || 'gemini-4-hydrogen';
-      } else {
-        const localRes = await sendLocalLlmChat(
-          settings,
-          compiledSystemPrompt,
-          apiMessages
-        );
-        replyText = localRes.text;
-        modelLabel = localRes.model;
       }
 
-      const postProcessed = applyRegexScripts(replyText, allRegexScripts, 'editoutput');
+      const localRes = await sendLocalLlmChat(
+        settings,
+        compiledSystemPrompt,
+        apiMessages,
+        controller.signal
+      );
+
+      // Discard late result if user pressed Stop Generation
+      if (runId !== generationRunIdRef.current || controller.signal.aborted) {
+        return;
+      }
+
+      const postProcessed = applyRegexScripts(
+        localRes.text,
+        allRegexScripts,
+        'editoutput'
+      );
+
+      if (options?.appendToLastAssistant && historyToSend.length > 0) {
+        const lastIdx = historyToSend.length - 1;
+        const lastMsg = historyToSend[lastIdx];
+        if (lastMsg.role === 'assistant') {
+          const glue =
+            lastMsg.content.endsWith('\n') || postProcessed.startsWith('\n')
+              ? ''
+              : '\n';
+          const updated = [...historyToSend];
+          updated[lastIdx] = {
+            ...lastMsg,
+            content: `${lastMsg.content}${glue}${postProcessed}`,
+            modelUsed: localRes.model,
+          };
+          onUpdateMessages(activeChar.id, updated);
+          return;
+        }
+      }
 
       const assistantMsg: ChatMessage = {
         id: `msg-${Date.now()}-a`,
@@ -410,16 +483,26 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           hour: '2-digit',
           minute: '2-digit',
         }),
-        modelUsed: modelLabel,
+        modelUsed: localRes.model,
       };
 
       onUpdateMessages(activeChar.id, [...historyToSend, assistantMsg]);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '응답 생성 중 오류가 발생했습니다.';
+      if (
+        runId !== generationRunIdRef.current ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        return;
+      }
+      const msg =
+        err instanceof Error ? err.message : '응답 생성 중 오류가 발생했습니다.';
       setChatError(msg);
     } finally {
-      sendingLockRef.current = false;
-      setIsSending(false);
+      if (runId === generationRunIdRef.current) {
+        abortControllerRef.current = null;
+        sendingLockRef.current = false;
+        setIsSending(false);
+      }
     }
   };
 
@@ -459,31 +542,105 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     await runCompletionForHistory(trimmed);
   };
 
-  const handleStartEmbeddedLlm = async (model: LocalModel) => {
+  const handleContinueLast = async () => {
+    if (!activeChar || isSending || sendingLockRef.current || messages.length === 0) return;
+    const last = messages[messages.length - 1];
+    if (last.role !== 'assistant') {
+      await runCompletionForHistory(messages);
+      return;
+    }
+    await runCompletionForHistory(messages, { appendToLastAssistant: true });
+  };
+
+  const handleLoadLocalModel = async (model: LocalModel) => {
     if (!model.filePath || startingLocalLlm) return;
+    if (!isNative) {
+      setChatError('온디바이스 로컬 모델(.gguf / .litertlm)은 Android APK에서 실행됩니다.');
+      return;
+    }
     setStartingLocalLlm(true);
     setChatError(null);
     try {
-      const res = await KoraOnDevice.startLlamaServer({
-        modelPath: model.filePath,
-        contextSize: settings.contextSize,
-        threads: settings.nThreads,
-      });
-      onUpdateSettings({
-        llmBaseUrl: `${res.baseUrl}/chat/completions`,
-        llmModelName: res.modelName,
-        useBuiltInFreeChat: false,
-        llmFetchedModels: Array.from(
-          new Set([res.modelName, ...settings.llmFetchedModels])
-        ),
-      });
-      setImportNotice(`내장 llama.cpp 실행 완료: ${res.modelName} (127.0.0.1:${res.port})`);
+      const isLiteRt =
+        model.format === 'LITERT' || /\.(litertlm|task)$/i.test(model.fileName);
+      if (isLiteRt) {
+        const res = await KoraOnDevice.loadLiteRtModel({
+          modelPath: model.filePath,
+          backend: settings.liteRtBackend,
+          maxTokens: settings.contextSize,
+          threads: settings.nThreads,
+        });
+        onUpdateSettings({
+          activeLlmRuntime: 'litert_native',
+          activeLocalModelId: model.id,
+          llmModelName: res.modelName,
+          useBuiltInFreeChat: false,
+        });
+        setImportNotice(
+          `LiteRT-LM 로드 완료: ${res.modelName} (${res.backend})${
+            res.fallbackNote ? ` · ${res.fallbackNote}` : ''
+          }`
+        );
+      } else {
+        const res = await KoraOnDevice.startLlamaServer({
+          modelPath: model.filePath,
+          contextSize: settings.contextSize,
+          threads: settings.nThreads,
+        });
+        onUpdateSettings({
+          activeLlmRuntime: 'llama_native',
+          activeLocalModelId: model.id,
+          llmModelName: res.modelName,
+          useBuiltInFreeChat: false,
+        });
+        setImportNotice(`내장 llama.cpp 실행 완료: ${res.modelName} (127.0.0.1:${res.port})`);
+      }
       setTimeout(() => setImportNotice(null), 4000);
     } catch (err) {
-      setChatError(err instanceof Error ? err.message : '내장 llama.cpp 실행 실패');
+      setChatError(err instanceof Error ? err.message : '로컬 모델 로드 실패');
     } finally {
       setStartingLocalLlm(false);
     }
+  };
+
+  const handleAddLorebookEntry = () => {
+    if (!activeChar) return;
+    const newEntry: LorebookEntry = {
+      id: `lore-${Date.now()}`,
+      name: '새 로어북 항목',
+      keys: [],
+      content: '',
+      enabled: true,
+      insertionOrder: 100,
+      constant: false,
+      alwaysActive: false,
+    };
+    onUpdateCharacter({
+      ...activeChar,
+      lorebook: [newEntry, ...activeChar.lorebook],
+    });
+    setExpandedLoreIds((prev) => ({ ...prev, [newEntry.id]: true }));
+  };
+
+  const handleUpdateLorebookEntry = (
+    entryId: string,
+    patch: Partial<LorebookEntry>
+  ) => {
+    if (!activeChar) return;
+    onUpdateCharacter({
+      ...activeChar,
+      lorebook: activeChar.lorebook.map((l) =>
+        l.id === entryId ? { ...l, ...patch } : l
+      ),
+    });
+  };
+
+  const handleDeleteLorebookEntry = (entryId: string) => {
+    if (!activeChar) return;
+    onUpdateCharacter({
+      ...activeChar,
+      lorebook: activeChar.lorebook.filter((l) => l.id !== entryId),
+    });
   };
 
   const openNewPersonaForm = () => {
@@ -1026,9 +1183,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     {activeChar.name}
                   </h1>
                   <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                    {settings.useBuiltInFreeChat
-                      ? '내장 무료 테스트 채팅'
-                      : `${settings.llmModelName || '모델 미선택'} · ${settings.llmBaseUrl.replace(/^https?:\/\//, '').split('/')[0]}`}
+                    {settings.activeLlmRuntime === 'litert_native'
+                      ? `[LiteRT ${settings.liteRtBackend.toUpperCase()}] ${activeLocalModel?.fileName || settings.llmModelName || '모델 선택 필요'}`
+                      : settings.activeLlmRuntime === 'llama_native'
+                        ? `[llama.cpp] ${activeLocalModel?.fileName || settings.llmModelName || '모델 선택 필요'}`
+                        : settings.llmBaseUrl.trim()
+                          ? `${settings.llmModelName || '모델 선택 필요'} · ${settings.llmBaseUrl.replace(/^https?:\/\//, '').split('/')[0]}`
+                          : '모델 미연결'}
                   </p>
                 </div>
               </div>
@@ -1036,85 +1197,145 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 w-full sm:w-auto shrink-0">
-            {/* Active Model Selector Dropdown (visible on both mobile & desktop + supports 1-tap embedded llama.cpp GGUF) */}
+            {/* Unified Active Model Selector: ALL real local (.gguf / .litertlm) + connected API models */}
             <div className="flex items-center gap-1 min-w-0 flex-1 sm:flex-none">
               <select
-                value={settings.useBuiltInFreeChat ? '__builtin_free__' : settings.llmModelName}
+                value={
+                  (settings.activeLlmRuntime === 'llama_native' ||
+                    settings.activeLlmRuntime === 'litert_native') &&
+                  settings.activeLocalModelId &&
+                  localLlms.some((m) => m.id === settings.activeLocalModelId)
+                    ? `local::${settings.activeLocalModelId}`
+                    : settings.llmBaseUrl.trim() && settings.llmModelName.trim()
+                      ? `api::${settings.llmModelName}`
+                      : ''
+                }
                 onChange={(e) => {
                   const val = e.target.value;
-                  if (val === '__builtin_free__') {
-                    onUpdateSettings({ useBuiltInFreeChat: true });
-                  } else if (val.startsWith('__local_gguf__:')) {
-                    const modelId = val.slice('__local_gguf__:'.length);
-                    const found = localGgufLlms.find((m) => m.id === modelId);
-                    if (found) void handleStartEmbeddedLlm(found);
-                  } else {
+                  if (!val) return;
+                  if (val === '__open_models__') {
+                    onOpenModelsApp();
+                    return;
+                  }
+                  if (val === '__open_settings__') {
+                    onOpenSettingsApp();
+                    return;
+                  }
+                  if (val.startsWith('local::')) {
+                    const modelId = val.slice('local::'.length);
+                    const found = localLlms.find((m) => m.id === modelId);
+                    if (found) void handleLoadLocalModel(found);
+                  } else if (val.startsWith('api::')) {
+                    const modelName = val.slice('api::'.length);
                     onUpdateSettings({
+                      activeLlmRuntime: 'api',
                       useBuiltInFreeChat: false,
-                      llmModelName: val,
+                      llmModelName: modelName,
                     });
                   }
                 }}
                 disabled={startingLocalLlm}
                 aria-label="활성 채팅 모델 선택"
-                className="h-9 flex-1 sm:flex-none min-w-0 max-w-full sm:max-w-[200px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#161920] font-mono text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+                className="h-9 flex-1 sm:flex-none min-w-0 max-w-full sm:max-w-[220px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#161920] font-mono text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
               >
-                {settings.llmModelName &&
-                  !settings.llmFetchedModels.includes(settings.llmModelName) && (
-                    <option value={settings.llmModelName}>{settings.llmModelName}</option>
+                {localLlms.length === 0 &&
+                  (!settings.llmBaseUrl.trim() ||
+                    (settings.llmFetchedModels.length === 0 &&
+                      !settings.llmModelName.trim())) && (
+                    <option value="">모델 없음 — 연결 필요</option>
                   )}
-                {settings.llmFetchedModels.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-                {isNative && localGgufLlms.length > 0 && (
-                  <optgroup label="기기 내장 GGUF (llama.cpp 즉시 실행)">
-                    {localGgufLlms.map((lm) => (
-                      <option key={lm.id} value={`__local_gguf__:${lm.id}`}>
-                        [내장 실행] {lm.name}
-                      </option>
-                    ))}
+                {(localLlms.length > 0 ||
+                  (settings.llmBaseUrl.trim() &&
+                    (settings.llmFetchedModels.length > 0 ||
+                      settings.llmModelName.trim()))) &&
+                  !(
+                    (settings.activeLlmRuntime === 'llama_native' ||
+                      settings.activeLlmRuntime === 'litert_native') &&
+                    settings.activeLocalModelId &&
+                    localLlms.some((m) => m.id === settings.activeLocalModelId)
+                  ) &&
+                  !(settings.llmBaseUrl.trim() && settings.llmModelName.trim()) && (
+                    <option value="">채팅 모델 선택...</option>
+                  )}
+                {localLlms.length > 0 && (
+                  <optgroup label="내 기기 로컬 LLM (.gguf / .litertlm)">
+                    {localLlms.map((lm) => {
+                      const isLite =
+                        lm.format === 'LITERT' ||
+                        /\.(litertlm|task)$/i.test(lm.fileName);
+                      return (
+                        <option key={lm.id} value={`local::${lm.id}`}>
+                          [{isLite ? 'LiteRT' : 'GGUF'}] {lm.fileName}
+                        </option>
+                      );
+                    })}
                   </optgroup>
                 )}
-                {!isNative && (
-                  <option value="__builtin_free__">내장 무료 테스트 채팅</option>
-                )}
+                {Boolean(settings.llmBaseUrl.trim()) &&
+                  (settings.llmFetchedModels.length > 0 ||
+                    Boolean(settings.llmModelName.trim())) && (
+                    <optgroup label="연결된 API 모델">
+                      {settings.llmModelName &&
+                        !settings.llmFetchedModels.includes(settings.llmModelName) && (
+                          <option value={`api::${settings.llmModelName}`}>
+                            [API] {settings.llmModelName}
+                          </option>
+                        )}
+                      {settings.llmFetchedModels.map((m) => (
+                        <option key={m} value={`api::${m}`}>
+                          [API] {m}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                <optgroup label="모델 추가 / 설정">
+                  <option value="__open_models__">+ 로컬 모델 스캔·로드 열기</option>
+                  <option value="__open_settings__">+ API 연결 설정 열기</option>
+                </optgroup>
               </select>
-              <button
-                type="button"
-                disabled={refreshingModels || startingLocalLlm}
-                onClick={async () => {
-                  setRefreshingModels(true);
-                  setChatError(null);
-                  try {
-                    const res = await testLocalLlmConnection(
-                      settings.llmBaseUrl,
-                      settings.llmAccessToken
-                    );
-                    if (res.ok && res.models) {
-                      onUpdateSettings({
-                        llmFetchedModels: res.models,
-                        useBuiltInFreeChat: false,
-                        ...(res.models[0] && !res.models.includes(settings.llmModelName)
-                          ? { llmModelName: res.models[0] }
-                          : {}),
-                      });
-                      setImportNotice(`모델 ${res.models.length}개를 엔드포인트에서 불러왔습니다.`);
-                      setTimeout(() => setImportNotice(null), 3500);
-                    } else {
-                      setChatError(res.message);
+              {settings.llmBaseUrl.trim() && (
+                <button
+                  type="button"
+                  disabled={refreshingModels || startingLocalLlm}
+                  onClick={async () => {
+                    setRefreshingModels(true);
+                    setChatError(null);
+                    try {
+                      const res = await testLocalLlmConnection(
+                        settings.llmBaseUrl,
+                        settings.llmAccessToken
+                      );
+                      if (res.ok && res.models) {
+                        onUpdateSettings({
+                          llmFetchedModels: res.models,
+                          activeLlmRuntime: 'api',
+                          useBuiltInFreeChat: false,
+                          ...(res.models[0] && !res.models.includes(settings.llmModelName)
+                            ? { llmModelName: res.models[0] }
+                            : {}),
+                        });
+                        setImportNotice(
+                          `API 모델 ${res.models.length}개를 불러왔습니다.`
+                        );
+                        setTimeout(() => setImportNotice(null), 3500);
+                      } else {
+                        setChatError(res.message);
+                      }
+                    } finally {
+                      setRefreshingModels(false);
                     }
-                  } finally {
-                    setRefreshingModels(false);
-                  }
-                }}
-                className="h-9 w-9 shrink-0 flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#161920] text-slate-500 hover:text-[#3B9EFF]"
-                title="엔드포인트에서 모델 목록 새로고침"
-                aria-label="모델 목록 새로고침"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${refreshingModels || startingLocalLlm ? 'animate-spin' : ''}`} />
-              </button>
+                  }}
+                  className="h-9 w-9 shrink-0 flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#161920] text-slate-500 hover:text-[#3B9EFF]"
+                  title="API 엔드포인트에서 모델 목록 새로고침"
+                  aria-label="모델 목록 새로고침"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${
+                      refreshingModels || startingLocalLlm ? 'animate-spin' : ''
+                    }`}
+                  />
+                </button>
+              )}
             </div>
 
             {/* Multi-Persona Switcher Button */}
@@ -1283,7 +1504,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       )}
                     </div>
 
-                    {/* Message actions: greeting swipe, scene-to-image, regenerate, delete */}
+                    {/* Message actions: greeting swipe, regenerate, continue, delete */}
                     <div
                       className={`flex flex-wrap items-center gap-3 px-1 ${
                         isUser ? 'justify-end' : 'justify-start'
@@ -1312,35 +1533,45 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           </button>
                         </div>
                       )}
-                      {!isUser && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onSendPromptToImageStudio(
-                              `${activeChar?.name || 'character'}, ${processed.plainText.slice(0, 180)}`
-                            )
-                          }
-                          className="text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center gap-1"
-                        >
-                          <ImageIcon className="w-3.5 h-3.5" />이 장면 이미지 생성
-                        </button>
-                      )}
                       {!isUser && idx === messages.length - 1 && idx > 0 && (
                         <button
                           type="button"
                           disabled={isSending}
                           onClick={() => void handleRegenerateLast()}
-                          className="text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center gap-1 disabled:opacity-40"
+                          className="min-h-[32px] text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center gap-1 disabled:opacity-40"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                           재생성
                         </button>
                       )}
+                      {!isUser && idx === messages.length - 1 && (
+                        <button
+                          type="button"
+                          disabled={isSending}
+                          onClick={() => void handleContinueLast()}
+                          className="min-h-[32px] text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center gap-1 disabled:opacity-40"
+                        >
+                          <FastForward className="w-3.5 h-3.5" />
+                          이어서 작성
+                        </button>
+                      )}
+                      {isUser && idx === messages.length - 1 && (
+                        <button
+                          type="button"
+                          disabled={isSending}
+                          onClick={() => void runCompletionForHistory(messages)}
+                          className="min-h-[32px] text-xs text-[#3B9EFF] hover:underline transition-colors flex items-center gap-1 disabled:opacity-40"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          답변 생성
+                        </button>
+                      )}
                       {idx > 0 && (
                         <button
                           type="button"
+                          disabled={isSending}
                           onClick={() => handleDeleteMessage(msg.id)}
-                          className="text-xs text-slate-400 hover:text-rose-500 transition-colors flex items-center gap-1"
+                          className="min-h-[32px] text-xs text-slate-400 hover:text-rose-500 transition-colors flex items-center gap-1 disabled:opacity-40"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           삭제
@@ -1353,9 +1584,25 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             })}
 
             {isSending && (
-              <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 pl-12">
-                <span className="inline-block w-2 h-2 rounded-full bg-[#3B9EFF] animate-bounce" />
-                <span>로컬 추론 엔진 응답 생성 중...</span>
+              <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#14161C] text-xs text-slate-600 dark:text-slate-300">
+                <div className="flex items-center gap-2.5">
+                  <RefreshCw className="w-3.5 h-3.5 text-[#3B9EFF] animate-spin shrink-0" />
+                  <span>
+                    {settings.activeLlmRuntime === 'litert_native'
+                      ? 'LiteRT-LM 온디바이스 응답 생성 중...'
+                      : settings.activeLlmRuntime === 'llama_native'
+                        ? 'llama.cpp 로컬 응답 생성 중...'
+                        : '응답 생성 중...'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleStopGeneration}
+                  className="min-h-[32px] px-2.5 rounded-lg bg-rose-500/12 text-rose-600 dark:text-rose-400 font-semibold hover:bg-rose-500/20 flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  생성 중단
+                </button>
               </div>
             )}
           </div>
@@ -1370,23 +1617,35 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
-                  handleSend();
+                  void handleSend();
                 }
               }}
               rows={1}
               placeholder={`${activeChar?.name || '캐릭터'}에게 메시지 입력... (Shift+Enter 줄바꿈)`}
               className="flex-1 min-h-[44px] max-h-32 resize-none rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#3B9EFF]"
             />
-            <button
-              type="button"
-              onClick={handleSend}
-              disabled={isSending || !inputText.trim()}
-              className="min-h-[44px] min-w-[48px] px-4 rounded-xl bg-[#3B9EFF] text-white font-medium text-sm flex items-center justify-center gap-1.5 hover:bg-[#2B8EF0] disabled:opacity-45 transition-colors shrink-0"
-              aria-label="전송"
-            >
-              <Send className="w-4 h-4" />
-              <span className="hidden sm:inline">전송</span>
-            </button>
+            {isSending ? (
+              <button
+                type="button"
+                onClick={handleStopGeneration}
+                className="min-h-[44px] min-w-[48px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-medium text-sm flex items-center justify-center gap-1.5 transition-colors shrink-0"
+                aria-label="생성 중단"
+              >
+                <Square className="w-4 h-4 fill-current" />
+                <span className="hidden sm:inline">중단</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleSend()}
+                disabled={!inputText.trim()}
+                className="min-h-[44px] min-w-[48px] px-4 rounded-xl bg-[#3B9EFF] text-white font-medium text-sm flex items-center justify-center gap-1.5 hover:bg-[#2B8EF0] disabled:opacity-45 transition-colors shrink-0"
+                aria-label="전송"
+              >
+                <Send className="w-4 h-4" />
+                <span className="hidden sm:inline">전송</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -1605,182 +1864,434 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Character Card & RisuAI-style Session Options Modal */}
+      {/* Character Card & RisuAI-style Collapsible Settings + Full Lorebook Editor Modal */}
       {charConfigOpen && activeChar && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-xs p-0 sm:p-4">
-          <div className="w-full sm:max-w-lg max-h-[85dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#12141A] border border-slate-200 dark:border-[#262B36] overflow-hidden shadow-2xl">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-[#222630]">
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                {activeChar.name} · 세션 및 카드 설정
-              </h2>
-              <button
-                type="button"
-                onClick={() => setCharConfigOpen(false)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#1C2029]"
-              >
-                <X className="w-5 h-5" />
-              </button>
+          <div className="w-full sm:max-w-2xl max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-[#F6F7F9] dark:bg-[#0E1015] border border-slate-200 dark:border-[#262B36] overflow-hidden shadow-2xl">
+            <div className="flex items-center justify-between gap-2 px-5 py-4 border-b border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A]">
+              <div className="min-w-0">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {activeChar.name} · 캐릭터 설정
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  로어북 {activeChar.lorebook.length}개 · 정규식 {activeChar.regexScripts.length}개 · 에셋 {activeChar.assets.length}개
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const allOpen = Object.values(charConfigBlocks).every(Boolean);
+                    const next = !allOpen;
+                    setCharConfigBlocks({
+                      session: next,
+                      profile: next,
+                      prompts: next,
+                      lorebook: next,
+                    });
+                  }}
+                  className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap"
+                >
+                  {Object.values(charConfigBlocks).every(Boolean) ? (
+                    <>
+                      <ChevronsDownUp className="w-3.5 h-3.5" />
+                      모두 접기
+                    </>
+                  ) : (
+                    <>
+                      <ChevronsUpDown className="w-3.5 h-3.5" />
+                      모두 펼치기
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCharConfigOpen(false)}
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#1C2029]"
+                  aria-label="닫기"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
-            <div className="flex-1 overflow-y-auto p-5 space-y-5">
-              {/* Persona {{user}} name & RisuAI Custom UI toggle */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-[#161920] border border-slate-200 dark:border-[#232732]">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                    내 페르소나 이름 ({'{{user}}'})
-                  </label>
-                  <input
-                    type="text"
-                    value={settings.userPersonaName}
-                    onChange={(e) =>
-                      onUpdateSettings({ userPersonaName: e.target.value })
-                    }
-                    placeholder="예: 유진"
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#12141A] text-xs text-slate-900 dark:text-slate-100"
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <div>
-                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                      리수 커스텀 UI · 에셋
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      에셋 {activeChar.assets.length}개 · {activeChar.backgroundHTML ? '전용 CSS 포함' : '기본 스타일'}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.renderRisuCustomUi}
-                    onClick={() =>
-                      onUpdateSettings({
-                        renderRisuCustomUi: !settings.renderRisuCustomUi,
-                      })
-                    }
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                      settings.renderRisuCustomUi
-                        ? 'bg-[#3B9EFF]'
-                        : 'bg-slate-300 dark:bg-[#2C313E]'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                        settings.renderRisuCustomUi ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-              </div>
 
-              <div>
-                <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-2">
-                  응답 언어
-                </p>
-                <div className="grid grid-cols-4 gap-2">
-                  {(['한국어', 'English', '日本語', '简体中文'] as const).map((lang) => (
-                    <button
-                      key={lang}
-                      type="button"
-                      onClick={() =>
-                        onUpdateCharacter({ ...activeChar, responseLang: lang })
-                      }
-                      className={`h-10 rounded-lg text-xs font-medium border transition-colors ${
-                        activeChar.responseLang === lang
-                          ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
-                          : 'border-slate-200 dark:border-[#262B36] text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      {lang}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                  상태 및 장면 기록 방식
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mb-2.5">
-                  보조모델(Aux.)을 사용하면 경량 LiteRT/Q4 모델로 상태창과 요약을 분리 처리해 메인 KV 캐시를 절약합니다.
-                </p>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateCharacter({ ...activeChar, auxStatusMode: 'main' })
-                    }
-                    className={`h-10 rounded-lg text-xs font-medium border transition-colors ${
-                      activeChar.auxStatusMode === 'main'
-                        ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
-                        : 'border-slate-200 dark:border-[#262B36] text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    주모델 (Main)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateCharacter({ ...activeChar, auxStatusMode: 'aux' })
-                    }
-                    className={`h-10 rounded-lg text-xs font-medium border transition-colors ${
-                      activeChar.auxStatusMode !== 'main'
-                        ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
-                        : 'border-slate-200 dark:border-[#262B36] text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    보조모델 (Aux.) — 권장
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-2">
-                  캐릭터 설명 (System Description)
-                </p>
-                <textarea
-                  value={activeChar.description}
-                  onChange={(e) =>
-                    onUpdateCharacter({ ...activeChar, description: e.target.value })
-                  }
-                  rows={4}
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs text-slate-900 dark:text-slate-100"
-                />
-              </div>
-
-              <div>
-                <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-2">
-                  활성 로어북 항목 ({activeChar.lorebook.length})
-                </p>
-                <div className="space-y-2">
-                  {activeChar.lorebook.map((entry) => (
-                    <div
-                      key={entry.id}
-                      className="p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#161920] flex items-start justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                          {entry.name}
-                        </p>
-                        <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
-                          키워드: {entry.keys.join(', ') || '상시 활성'}
-                        </p>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={entry.enabled}
-                        onChange={() =>
-                          onUpdateCharacter({
-                            ...activeChar,
-                            lorebook: activeChar.lorebook.map((l) =>
-                              l.id === entry.id ? { ...l, enabled: !l.enabled } : l
-                            ),
-                          })
-                        }
-                        className="mt-1 accent-[#3B9EFF]"
-                      />
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3.5">
+              {/* Block 1: Session & Risu UI */}
+              <CollapsibleBlock
+                title="세션 · 리수 UI · 응답 언어"
+                subtitle={`${activeChar.responseLang} · 리수 UI ${settings.renderRisuCustomUi ? 'ON' : 'OFF'}`}
+                open={charConfigBlocks.session}
+                onOpenChange={(v) =>
+                  setCharConfigBlocks((p) => ({ ...p, session: v }))
+                }
+              >
+                <div className="space-y-4 pt-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        리수 커스텀 UI · 에셋 렌더링
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        에셋 {activeChar.assets.length}개 ·{' '}
+                        {activeChar.backgroundHTML ? '전용 CSS 포함' : '기본 스타일'}
+                      </p>
                     </div>
-                  ))}
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.renderRisuCustomUi}
+                      onClick={() =>
+                        onUpdateSettings({
+                          renderRisuCustomUi: !settings.renderRisuCustomUi,
+                        })
+                      }
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                        settings.renderRisuCustomUi
+                          ? 'bg-[#3B9EFF]'
+                          : 'bg-slate-300 dark:bg-[#2C313E]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                          settings.renderRisuCustomUi ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div>
+                    <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-2">
+                      응답 언어
+                    </p>
+                    <div className="grid grid-cols-4 gap-2">
+                      {(['한국어', 'English', '日本語', '简体中文'] as const).map((lang) => (
+                        <button
+                          key={lang}
+                          type="button"
+                          onClick={() =>
+                            onUpdateCharacter({ ...activeChar, responseLang: lang })
+                          }
+                          className={`h-10 rounded-lg text-xs font-medium border transition-colors ${
+                            activeChar.responseLang === lang
+                              ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                              : 'border-slate-200 dark:border-[#262B36] text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {lang}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
-              </div>
+              </CollapsibleBlock>
+
+              {/* Block 2: Character Description / Personality / Scenario */}
+              <CollapsibleBlock
+                title="캐릭터 설명 · 성격 · 시나리오"
+                subtitle={activeChar.name}
+                open={charConfigBlocks.profile}
+                onOpenChange={(v) =>
+                  setCharConfigBlocks((p) => ({ ...p, profile: v }))
+                }
+              >
+                <div className="space-y-3 pt-2">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      캐릭터 설명 (Description)
+                    </label>
+                    <textarea
+                      value={activeChar.description}
+                      onChange={(e) =>
+                        onUpdateCharacter({ ...activeChar, description: e.target.value })
+                      }
+                      rows={5}
+                      className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs text-slate-900 dark:text-slate-100 leading-relaxed"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      성격 (Personality)
+                    </label>
+                    <textarea
+                      value={activeChar.personality}
+                      onChange={(e) =>
+                        onUpdateCharacter({ ...activeChar, personality: e.target.value })
+                      }
+                      rows={2}
+                      className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      시나리오 (Scenario)
+                    </label>
+                    <textarea
+                      value={activeChar.scenario}
+                      onChange={(e) =>
+                        onUpdateCharacter({ ...activeChar, scenario: e.target.value })
+                      }
+                      rows={3}
+                      className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+              </CollapsibleBlock>
+
+              {/* Block 3: System Prompt & Post-History */}
+              <CollapsibleBlock
+                title="시스템 프롬프트 · 후처리 지시문"
+                subtitle={
+                  activeChar.systemPrompt
+                    ? `${activeChar.systemPrompt.length}자`
+                    : '비어 있음'
+                }
+                open={charConfigBlocks.prompts}
+                onOpenChange={(v) =>
+                  setCharConfigBlocks((p) => ({ ...p, prompts: v }))
+                }
+              >
+                <div className="space-y-3 pt-2">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      시스템 프롬프트 (System Prompt)
+                    </label>
+                    <textarea
+                      value={activeChar.systemPrompt}
+                      onChange={(e) =>
+                        onUpdateCharacter({ ...activeChar, systemPrompt: e.target.value })
+                      }
+                      rows={4}
+                      className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      대화 후 지시문 (Post-History Instructions)
+                    </label>
+                    <textarea
+                      value={activeChar.postHistoryInstructions}
+                      onChange={(e) =>
+                        onUpdateCharacter({
+                          ...activeChar,
+                          postHistoryInstructions: e.target.value,
+                        })
+                      }
+                      rows={3}
+                      className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+              </CollapsibleBlock>
+
+              {/* Block 4: Full RisuAI-style Lorebook Viewer & Editor */}
+              <CollapsibleBlock
+                title={`로어북 관리 (${activeChar.lorebook.filter((l) => l.enabled).length}/${activeChar.lorebook.length})`}
+                subtitle="항목을 눌러 본문·키워드를 펼쳐보고 바로 수정할 수 있습니다"
+                open={charConfigBlocks.lorebook}
+                onOpenChange={(v) =>
+                  setCharConfigBlocks((p) => ({ ...p, lorebook: v }))
+                }
+                headerRight={
+                  <button
+                    type="button"
+                    onClick={handleAddLorebookEntry}
+                    className="min-h-[34px] px-2.5 rounded-lg bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    추가
+                  </button>
+                }
+              >
+                <div className="space-y-2.5 pt-2">
+                  {activeChar.lorebook.length > 0 && (
+                    <input
+                      type="text"
+                      value={loreSearch}
+                      onChange={(e) => setLoreSearch(e.target.value)}
+                      placeholder="로어북 이름, 키워드, 본문으로 검색..."
+                      className="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                    />
+                  )}
+
+                  {activeChar.lorebook.length === 0 ? (
+                    <div className="p-5 text-center rounded-xl border border-dashed border-slate-200 dark:border-[#262B36] text-xs text-slate-500 dark:text-slate-400">
+                      등록된 로어북 항목이 없습니다. 우측 상단 [+ 추가] 또는 .charx 카드 불러오기로 추가하세요.
+                    </div>
+                  ) : (
+                    activeChar.lorebook
+                      .filter((entry) => {
+                        const q = loreSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return `${entry.name} ${entry.keys.join(' ')} ${entry.content}`
+                          .toLowerCase()
+                          .includes(q);
+                      })
+                      .map((entry) => {
+                        const expanded = Boolean(expandedLoreIds[entry.id]);
+                        return (
+                          <div
+                            key={entry.id}
+                            className="rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] overflow-hidden"
+                          >
+                            <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedLoreIds((prev) => ({
+                                    ...prev,
+                                    [entry.id]: !prev[entry.id],
+                                  }))
+                                }
+                                className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                              >
+                                <ChevronDown
+                                  className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                                    expanded ? 'rotate-180' : ''
+                                  }`}
+                                />
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                    {entry.name || '(제목 없음)'}
+                                  </p>
+                                  <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                    {entry.alwaysActive || entry.constant || entry.keys.length === 0
+                                      ? '상시 활성'
+                                      : `키워드: ${entry.keys.join(', ')}`}{' '}
+                                    · 순서 {entry.insertionOrder}
+                                  </p>
+                                </div>
+                              </button>
+
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={entry.enabled}
+                                aria-label={`${entry.name} 활성화 전환`}
+                                onClick={() =>
+                                  handleUpdateLorebookEntry(entry.id, {
+                                    enabled: !entry.enabled,
+                                  })
+                                }
+                                className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
+                                  entry.enabled
+                                    ? 'bg-[#3B9EFF]'
+                                    : 'bg-slate-300 dark:bg-[#2C313E]'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                                    entry.enabled ? 'translate-x-5' : 'translate-x-1'
+                                  }`}
+                                />
+                              </button>
+                            </div>
+
+                            {expanded && (
+                              <div className="px-3 pb-3 pt-2 border-t border-slate-200/80 dark:border-[#232732] space-y-2.5 bg-white dark:bg-[#111318]">
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                  <div className="sm:col-span-2">
+                                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                      항목 이름
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={entry.name}
+                                      onChange={(e) =>
+                                        handleUpdateLorebookEntry(entry.id, {
+                                          name: e.target.value,
+                                        })
+                                      }
+                                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                      삽입 순서
+                                    </label>
+                                    <input
+                                      type="number"
+                                      value={entry.insertionOrder}
+                                      onChange={(e) =>
+                                        handleUpdateLorebookEntry(entry.id, {
+                                          insertionOrder: Number(e.target.value) || 0,
+                                        })
+                                      }
+                                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                      트리거 키워드 (쉼표로 구분)
+                                    </label>
+                                    <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(entry.alwaysActive || entry.constant)}
+                                        onChange={(e) =>
+                                          handleUpdateLorebookEntry(entry.id, {
+                                            constant: e.target.checked,
+                                            alwaysActive: e.target.checked,
+                                          })
+                                        }
+                                        className="accent-[#3B9EFF]"
+                                      />
+                                      상시 활성
+                                    </label>
+                                  </div>
+                                  <input
+                                    type="text"
+                                    value={entry.keys.join(', ')}
+                                    onChange={(e) =>
+                                      handleUpdateLorebookEntry(entry.id, {
+                                        keys: e.target.value
+                                          .split(',')
+                                          .map((k) => k.trim())
+                                          .filter(Boolean),
+                                      })
+                                    }
+                                    placeholder="예: 호그와트, 맥고나걸, 대연회장"
+                                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
+                                  />
+                                </div>
+
+                                <div>
+                                  <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                    로어북 본문 내용
+                                  </label>
+                                  <textarea
+                                    rows={6}
+                                    value={entry.content}
+                                    onChange={(e) =>
+                                      handleUpdateLorebookEntry(entry.id, {
+                                        content: e.target.value,
+                                      })
+                                    }
+                                    placeholder="키워드가 대화에 등장할 때 프롬프트에 주입할 세계관·설정 내용을 입력하세요..."
+                                    className="w-full rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-2.5 text-xs text-slate-900 dark:text-slate-100 leading-relaxed"
+                                  />
+                                </div>
+
+                                <div className="flex justify-end">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteLorebookEntry(entry.id)}
+                                    className="min-h-[32px] px-2.5 rounded-lg text-xs text-rose-500 hover:bg-rose-500/10 flex items-center gap-1"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    이 로어북 삭제
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                  )}
+                </div>
+              </CollapsibleBlock>
             </div>
           </div>
         </div>
@@ -1981,63 +2492,134 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Embedded CharX / PNG / risum Asset Gallery Modal */}
+      {/* Embedded CharX / PNG / risum Asset Preview Gallery Modal + Lightbox */}
       {assetsModalOpen && activeChar && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-xs p-0 sm:p-4">
-          <div className="w-full sm:max-w-2xl max-h-[85dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#12141A] border border-slate-200 dark:border-[#262B36] overflow-hidden shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-xs p-0 sm:p-4">
+          <div className="w-full sm:max-w-3xl max-h-[88dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#12141A] border border-slate-200 dark:border-[#262B36] overflow-hidden shadow-2xl">
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-[#222630]">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                  {activeChar.name} · 내장 에셋 ({activeChar.assets.length}개)
+              <div className="min-w-0">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {activeChar.name} · 에셋 미리보기 ({activeChar.assets.length}개)
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  CharX / PNG / .risum 모듈에서 추출된 이미지·오디오·배경 에셋 목록입니다.
+                  이미지를 누르면 원본 비율로 크게 미리볼 수 있습니다.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setAssetsModalOpen(false)}
+                onClick={() => {
+                  setPreviewAsset(null);
+                  setAssetsModalOpen(false);
+                }}
                 className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#1C2029]"
                 aria-label="닫기"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-4 grid grid-cols-2 sm:grid-cols-3 gap-3">
-              {activeChar.assets.map((asset, i) => (
-                <div
-                  key={`${asset.name}-${asset.alias || i}`}
-                  className="rounded-xl overflow-hidden border border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#161920] flex flex-col"
-                >
-                  {asset.type.startsWith('image/') ? (
-                    <img
-                      src={asset.dataUrl}
-                      alt={asset.alias || asset.name}
-                      className="w-full h-32 object-cover bg-slate-200 dark:bg-[#1D212B]"
-                    />
-                  ) : asset.type.startsWith('audio/') ? (
-                    <div className="h-32 flex items-center justify-center p-2">
-                      <audio src={asset.dataUrl} controls className="w-full" />
+
+            {activeChar.assets.length > 6 && (
+              <div className="px-4 pt-3">
+                <input
+                  type="text"
+                  value={assetSearch}
+                  onChange={(e) => setAssetSearch(e.target.value)}
+                  placeholder="에셋 이름 또는 별칭 검색..."
+                  className="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                />
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto p-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+              {activeChar.assets
+                .filter((a) => {
+                  const q = assetSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return `${a.alias || ''} ${a.name}`.toLowerCase().includes(q);
+                })
+                .map((asset, i) => {
+                  const img = isImageAsset(asset);
+                  const audio = !img && isAudioAsset(asset);
+                  return (
+                    <div
+                      key={`${asset.name}-${asset.alias || i}`}
+                      className="rounded-xl overflow-hidden border border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#161920] flex flex-col"
+                    >
+                      {img ? (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewAsset(asset)}
+                          className="w-full h-36 bg-slate-200 dark:bg-[#1D212B] overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
+                        >
+                          <img
+                            src={asset.dataUrl}
+                            alt={asset.alias || asset.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-contain hover:scale-105 transition-transform"
+                          />
+                        </button>
+                      ) : audio ? (
+                        <div className="h-36 flex items-center justify-center p-2">
+                          <audio src={asset.dataUrl} controls className="w-full" />
+                        </div>
+                      ) : (
+                        <video
+                          src={asset.dataUrl}
+                          controls
+                          muted
+                          className="w-full h-36 object-contain bg-black"
+                        />
+                      )}
+                      <div className="p-2">
+                        <p className="text-xs font-mono font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {asset.alias || asset.name}
+                        </p>
+                        <p className="text-[10px] font-mono text-slate-400 truncate">
+                          {asset.name}
+                        </p>
+                      </div>
                     </div>
-                  ) : (
-                    <video
-                      src={asset.dataUrl}
-                      controls
-                      muted
-                      className="w-full h-32 object-cover"
-                    />
-                  )}
-                  <div className="p-2">
-                    <p className="text-xs font-mono font-semibold text-slate-900 dark:text-slate-100 truncate">
-                      {asset.alias || asset.name}
-                    </p>
-                    <p className="text-[10px] font-mono text-slate-400 truncate">
-                      {asset.name}
-                    </p>
-                  </div>
-                </div>
-              ))}
+                  );
+                })}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full-Size Asset Lightbox */}
+      {previewAsset && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 backdrop-blur-xs p-4"
+          onClick={() => setPreviewAsset(null)}
+        >
+          <div
+            className="max-w-3xl w-full max-h-[90dvh] flex flex-col items-center gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-full flex items-center justify-between gap-2 text-white">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold truncate">
+                  {previewAsset.alias || previewAsset.name}
+                </p>
+                <p className="text-xs font-mono text-slate-300 truncate">
+                  {`{{img::${previewAsset.alias || previewAsset.name}}}`} · {previewAsset.name}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewAsset(null)}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-white shrink-0"
+                aria-label="미리보기 닫기"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <img
+              src={previewAsset.dataUrl}
+              alt={previewAsset.alias || previewAsset.name}
+              referrerPolicy="no-referrer"
+              className="max-h-[76dvh] max-w-full rounded-xl object-contain bg-black/40"
+            />
           </div>
         </div>
       )}
