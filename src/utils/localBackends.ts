@@ -241,7 +241,10 @@ export async function sendLocalLlmChat(
     }
     const res = await new Promise<{ text: string; model: string; backend: string }>(
       (resolve, reject) => {
-        const onAbort = () => reject(createAbortError());
+        const onAbort = () => {
+          void KoraOnDevice.cancelLiteRtChat().catch(() => undefined);
+          reject(createAbortError());
+        };
         if (signal) {
           signal.addEventListener('abort', onAbort, { once: true });
         }

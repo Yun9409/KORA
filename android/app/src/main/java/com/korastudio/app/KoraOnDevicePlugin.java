@@ -63,6 +63,7 @@ public class KoraOnDevicePlugin extends Plugin {
     // Embedded Google AI Edge LiteRT-LM state (.litertlm / .task)
     private final Object liteRtLock = new Object();
     private volatile Engine liteRtEngine = null;
+    private volatile Conversation activeLiteRtConversation = null;
     private volatile String liteRtLoadedModel = "";
     private volatile String liteRtLoadedPath = "";
     private volatile String liteRtActiveBackend = "";
@@ -804,8 +805,13 @@ public class KoraOnDevicePlugin extends Plugin {
 
                     String replyText;
                     try (Conversation conv = eng.createConversation(convConfig)) {
-                        Message reply = conv.sendMessage(lastUserText);
-                        replyText = reply != null ? reply.toString().trim() : "";
+                        activeLiteRtConversation = conv;
+                        try {
+                            Message reply = conv.sendMessage(lastUserText);
+                            replyText = reply != null ? reply.toString().trim() : "";
+                        } finally {
+                            activeLiteRtConversation = null;
+                        }
                     }
 
                     JSObject ret = new JSObject();
@@ -819,6 +825,21 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             }
         });
+    }
+
+    @PluginMethod
+    public void cancelLiteRtChat(PluginCall call) {
+        Conversation conv = activeLiteRtConversation;
+        if (conv != null) {
+            try {
+                conv.cancelProcess();
+            } catch (Throwable ignored) {
+                // ignore if already finished
+            }
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
     }
 
     @Override

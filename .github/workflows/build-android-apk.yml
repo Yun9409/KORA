@@ -93,13 +93,39 @@ jobs:
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
-      - name: Build Debug APK (with latest LiteRT-LM)
+      - name: Build Debug APK (with latest compatible LiteRT-LM)
         working-directory: android
         run: |
           chmod +x gradlew
-          LATEST_LITERT=$(curl -fsSL https://dl.google.com/dl/android/maven2/com/google/ai/edge/litertlm/litertlm-android/maven-metadata.xml | sed -n 's/.*<release>\([^<]*\)<\/release>.*/\1/p' | head -n 1 || true)
-          if [ -z "$LATEST_LITERT" ]; then LATEST_LITERT="0.20.0"; fi
-          echo "Resolved latest litertlm-android release: $LATEST_LITERT"
+          LATEST_LITERT=$(python3 - << 'PYEOF'
+          import urllib.request, xml.etree.ElementTree as ET, zipfile, io, struct
+          base = "https://dl.google.com/dl/android/maven2/com/google/ai/edge/litertlm/litertlm-android"
+          try:
+              xml_data = urllib.request.urlopen(f"{base}/maven-metadata.xml", timeout=15).read()
+              root = ET.fromstring(xml_data)
+              versions = [v.text.strip() for v in root.findall(".//versions/version") if v.text and "alpha" not in v.text and "beta" not in v.text and "rc" not in v.text]
+              for ver in reversed(versions):
+                  try:
+                      aar_bytes = urllib.request.urlopen(f"{base}/{ver}/litertlm-android-{ver}.aar", timeout=20).read()
+                      with zipfile.ZipFile(io.BytesIO(aar_bytes)) as aar:
+                          with zipfile.ZipFile(io.BytesIO(aar.read("classes.jar"))) as jar:
+                              cls = jar.read("com/google/ai/edge/litertlm/Engine.class")
+                              _, major = struct.unpack(">HH", cls[4:8])
+                              if major <= 65:
+                                  print(ver)
+                                  raise SystemExit(0)
+                  except SystemExit:
+                      raise
+                  except Exception:
+                      continue
+          except SystemExit:
+              raise
+          except Exception:
+              pass
+          print("0.19.1")
+          PYEOF
+          )
+          echo "Resolved latest Java-21-compatible litertlm-android release: $LATEST_LITERT"
           ./gradlew assembleDebug -PliteRtLmVersion="$LATEST_LITERT"
 
       - name: Verify embedded ARM64 native LLM engines inside APK

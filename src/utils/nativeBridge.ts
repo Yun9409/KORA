@@ -94,6 +94,7 @@ export interface KoraOnDevicePlugin {
   loadLiteRtModel(options: LoadLiteRtParams): Promise<LoadLiteRtResult>;
   unloadLiteRtModel(): Promise<{ ok: boolean }>;
   chatLiteRt(options: ChatLiteRtParams): Promise<ChatLiteRtResult>;
+  cancelLiteRtChat(): Promise<{ ok: boolean }>;
 }
 
 export const KoraOnDevice = registerPlugin<KoraOnDevicePlugin>('KoraOnDevice');

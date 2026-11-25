@@ -41,7 +41,7 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
-    def liteRtLmVersion = project.findProperty('liteRtLmVersion') ?: '0.20.0'
+    def liteRtLmVersion = project.findProperty('liteRtLmVersion') ?: '0.19.1'
     implementation "com.google.ai.edge.litertlm:litertlm-android:${liteRtLmVersion}"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
