@@ -17,13 +17,17 @@ import {
   Check,
   AlertCircle,
   RefreshCw,
+  RotateCcw,
+  Edit3,
 } from 'lucide-react';
 import type {
   CharacterCard,
   ChatMessage,
   EngineSettings,
+  LocalModel,
   PresetToggle,
   RisuPreset,
+  UserPersona,
 } from '../types/studio';
 import {
   applyRegexScripts,
@@ -37,6 +41,7 @@ import {
   parseMultiSelectIndices,
   toggleMultiSelectIndex,
 } from '../utils/risupCodec';
+import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
 import { RisuMessageView } from './RisuMessageView';
 
 interface ChatWorkspaceProps {
@@ -54,6 +59,13 @@ interface ChatWorkspaceProps {
   onDeletePreset: (id: string) => void;
   messagesByChar: Record<string, ChatMessage[]>;
   onUpdateMessages: (charId: string, messages: ChatMessage[]) => void;
+  personas: UserPersona[];
+  activePersonaId: string;
+  onSelectPersona: (id: string) => void;
+  onAddPersona: (persona: UserPersona) => void;
+  onUpdatePersona: (persona: UserPersona) => void;
+  onDeletePersona: (id: string) => void;
+  models: LocalModel[];
   settings: EngineSettings;
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onSendPromptToImageStudio: (prompt: string) => void;
@@ -74,6 +86,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onDeletePreset,
   messagesByChar,
   onUpdateMessages,
+  personas,
+  activePersonaId,
+  onSelectPersona,
+  onAddPersona,
+  onUpdatePersona,
+  onDeletePersona,
+  models,
   settings,
   onUpdateSettings,
   onSendPromptToImageStudio,
@@ -82,6 +101,22 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     characters.find((c) => c.id === activeCharId) || characters[0];
   const activePreset =
     presets.find((p) => p.id === activePresetId) || presets[0];
+  const activePersona =
+    personas.find((p) => p.id === activePersonaId) || personas[0];
+  const effectiveUserName =
+    activePersona?.name?.trim() || settings.userPersonaName || '사용자';
+  const isNative = isNativeAndroidApp();
+
+  const localGgufLlms = useMemo(
+    () =>
+      models.filter(
+        (m) =>
+          m.category === 'llm' &&
+          Boolean(m.filePath) &&
+          m.fileName.toLowerCase().endsWith('.gguf')
+      ),
+    [models]
+  );
 
   const messages = useMemo(
     () => messagesByChar[activeChar?.id || ''] || [],
@@ -93,6 +128,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [chatError, setChatError] = useState<string | null>(null);
   const [charDrawerOpen, setCharDrawerOpen] = useState(false);
   const [presetModalOpen, setPresetModalOpen] = useState(false);
+  const [personaModalOpen, setPersonaModalOpen] = useState(false);
+  const [editingPersonaId, setEditingPersonaId] = useState<string | null>(null);
+  const [personaFormName, setPersonaFormName] = useState('');
+  const [personaFormMemo, setPersonaFormMemo] = useState('');
+  const [personaFormDesc, setPersonaFormDesc] = useState('');
+  const [startingLocalLlm, setStartingLocalLlm] = useState(false);
   const [presetTab, setPresetTab] = useState<'toggles' | 'module' | 'regex' | 'compiled'>('toggles');
   const [presetFilter, setPresetFilter] = useState('');
   const [charConfigOpen, setCharConfigOpen] = useState(false);
@@ -101,6 +142,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const [refreshingModels, setRefreshingModels] = useState(false);
 
+  const sendingLockRef = useRef(false);
   const charFileInputRef = useRef<HTMLInputElement>(null);
   const presetFileInputRef = useRef<HTMLInputElement>(null);
   const charxFileInputRef = useRef<HTMLInputElement>(null);
@@ -162,7 +204,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const evalPromptCbs = (raw: string) =>
       evaluateRisuCbs(raw, {
         charName: activeChar.name,
-        userName: settings.userPersonaName || '사용자',
+        userName: effectiveUserName,
         assets: activeChar.assets,
         vars: { ...cbsVars },
         messageIndex: Math.max(0, messages.length - 1),
@@ -201,11 +243,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       .map((h) => `[${h.source === 'lorebook' ? '로어북' : '장기기억'}: ${h.title}]\n${evalPromptCbs(h.content)}`)
       .join('\n\n');
 
+    // Persona block: ONLY name + description are sent to LLM; memo is NEVER included!
+    const personaDesc = activePersona?.description?.trim()
+      ? evalPromptCbs(activePersona.description)
+      : '';
+    const personaBlock = `[사용자 페르소나]\n이름: ${effectiveUserName}${
+      personaDesc ? `\n${personaDesc}` : ''
+    }`;
+
     const blocks = [
       evaluatedBlocks.length > 0
         ? evaluatedBlocks.join('\n\n')
         : evalPromptCbs(activePreset?.systemTemplate || ''),
       evalPromptCbs(activeChar.systemPrompt),
+      personaBlock,
       `[캐릭터 이름] ${activeChar.name}`,
       activeChar.description ? `[캐릭터 설명]\n${evalPromptCbs(activeChar.description)}` : '',
       activeChar.personality ? `[성격] ${evalPromptCbs(activeChar.personality)}` : '',
@@ -218,7 +269,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     ].filter(Boolean);
 
     return blocks.join('\n\n');
-  }, [activeChar, activePreset, ragHits, mergedToggleValues, settings.userPersonaName, messages.length]);
+  }, [activeChar, activePreset, activePersona, effectiveUserName, ragHits, mergedToggleValues, messages.length]);
 
   const handleImportCharacter = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -306,28 +357,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     onUpdateMessages(activeChar.id, updated);
   };
 
-  const handleSend = async () => {
-    if (!inputText.trim() || !activeChar || isSending) return;
+  const runCompletionForHistory = async (historyToSend: ChatMessage[]) => {
+    if (!activeChar || sendingLockRef.current) return;
+    sendingLockRef.current = true;
     setChatError(null);
-
-    const processedInput = applyRegexScripts(inputText.trim(), allRegexScripts, 'editinput');
-    const userMsg: ChatMessage = {
-      id: `msg-${Date.now()}-u`,
-      role: 'user',
-      content: processedInput,
-      createdAt: new Date().toLocaleTimeString('ko-KR', {
-        hour: '2-digit',
-        minute: '2-digit',
-      }),
-    };
-
-    const nextHistory = [...messages, userMsg];
-    onUpdateMessages(activeChar.id, nextHistory);
-    setInputText('');
     setIsSending(true);
 
     try {
-      const apiMessages = nextHistory.slice(-14).map((m) => ({
+      const apiMessages = historyToSend.slice(-14).map((m) => ({
         role: m.role,
         content: m.content,
       }));
@@ -336,11 +373,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       let modelLabel = settings.llmModelName;
 
       if (settings.useBuiltInFreeChat) {
-        const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } })
-          .Capacitor;
-        if (cap?.isNativePlatform?.()) {
+        if (isNative) {
           throw new Error(
-            'Android APK 단독 실행 환경에서는 내장 미리보기 채팅을 사용할 수 없습니다. [설정 → 로컬 API]에서 OpenRouter 또는 로컬 llama.cpp 엔드포인트를 연결해 주세요.'
+            'Android 앱에서는 [모델 · 허브]에서 GGUF LLM을 내장 llama.cpp로 실행하거나, [설정 → 로컬 API]에서 OpenRouter/로컬 엔드포인트를 연결해 주세요.'
           );
         }
         const res = await fetch('/api/chat/gemini', {
@@ -378,13 +413,121 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         modelUsed: modelLabel,
       };
 
-      onUpdateMessages(activeChar.id, [...nextHistory, assistantMsg]);
+      onUpdateMessages(activeChar.id, [...historyToSend, assistantMsg]);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '응답 생성 중 오류가 발생했습니다.';
       setChatError(msg);
     } finally {
+      sendingLockRef.current = false;
       setIsSending(false);
     }
+  };
+
+  const handleSend = async () => {
+    if (!inputText.trim() || !activeChar || isSending || sendingLockRef.current) return;
+    const processedInput = applyRegexScripts(inputText.trim(), allRegexScripts, 'editinput');
+    const userMsg: ChatMessage = {
+      id: `msg-${Date.now()}-u`,
+      role: 'user',
+      content: processedInput,
+      createdAt: new Date().toLocaleTimeString('ko-KR', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    };
+
+    const nextHistory = [...messages, userMsg];
+    onUpdateMessages(activeChar.id, nextHistory);
+    setInputText('');
+    await runCompletionForHistory(nextHistory);
+  };
+
+  const handleDeleteMessage = (msgId: string) => {
+    if (!activeChar) return;
+    onUpdateMessages(
+      activeChar.id,
+      messages.filter((m) => m.id !== msgId)
+    );
+  };
+
+  const handleRegenerateLast = async () => {
+    if (!activeChar || isSending || sendingLockRef.current || messages.length < 2) return;
+    const last = messages[messages.length - 1];
+    if (last.role !== 'assistant') return;
+    const trimmed = messages.slice(0, -1);
+    onUpdateMessages(activeChar.id, trimmed);
+    await runCompletionForHistory(trimmed);
+  };
+
+  const handleStartEmbeddedLlm = async (model: LocalModel) => {
+    if (!model.filePath || startingLocalLlm) return;
+    setStartingLocalLlm(true);
+    setChatError(null);
+    try {
+      const res = await KoraOnDevice.startLlamaServer({
+        modelPath: model.filePath,
+        contextSize: settings.contextSize,
+        threads: settings.nThreads,
+      });
+      onUpdateSettings({
+        llmBaseUrl: `${res.baseUrl}/chat/completions`,
+        llmModelName: res.modelName,
+        useBuiltInFreeChat: false,
+        llmFetchedModels: Array.from(
+          new Set([res.modelName, ...settings.llmFetchedModels])
+        ),
+      });
+      setImportNotice(`내장 llama.cpp 실행 완료: ${res.modelName} (127.0.0.1:${res.port})`);
+      setTimeout(() => setImportNotice(null), 4000);
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : '내장 llama.cpp 실행 실패');
+    } finally {
+      setStartingLocalLlm(false);
+    }
+  };
+
+  const openNewPersonaForm = () => {
+    setEditingPersonaId('__new__');
+    setPersonaFormName('');
+    setPersonaFormMemo('');
+    setPersonaFormDesc('');
+  };
+
+  const openEditPersonaForm = (p: UserPersona) => {
+    setEditingPersonaId(p.id);
+    setPersonaFormName(p.name);
+    setPersonaFormMemo(p.memo);
+    setPersonaFormDesc(p.description);
+  };
+
+  const handleSavePersonaForm = () => {
+    const trimmedName = personaFormName.trim();
+    if (!trimmedName) return;
+    const nowLabel = new Date().toISOString().slice(0, 10);
+    if (editingPersonaId === '__new__') {
+      const created: UserPersona = {
+        id: `persona-${Date.now()}`,
+        name: trimmedName,
+        memo: personaFormMemo.trim(),
+        description: personaFormDesc.trim(),
+        updatedAt: nowLabel,
+      };
+      onAddPersona(created);
+      onUpdateSettings({ userPersonaName: created.name });
+    } else if (editingPersonaId) {
+      const updated: UserPersona = {
+        id: editingPersonaId,
+        name: trimmedName,
+        memo: personaFormMemo.trim(),
+        description: personaFormDesc.trim(),
+        updatedAt: nowLabel,
+      };
+      onUpdatePersona(updated);
+      if (activePersona?.id === updated.id) {
+        onUpdateSettings({ userPersonaName: updated.name });
+      }
+    }
+    setEditingPersonaId(null);
   };
 
   const updatePresetToggleField = (
@@ -690,25 +833,22 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden">
-      {/* Hidden file inputs */}
+      {/* Hidden file inputs — omit accept so Android picker never grays out .charx / .risup / .risum */}
       <input
         ref={charFileInputRef}
         type="file"
-        accept=".png,.jpg,.jpeg,.webp,.json,.charx,.zip,.risum"
         className="hidden"
         onChange={handleImportCharacter}
       />
       <input
         ref={presetFileInputRef}
         type="file"
-        accept=".risup,.risupreset,.json,.zip"
         className="hidden"
         onChange={handleImportPreset}
       />
       <input
         ref={charxFileInputRef}
         type="file"
-        accept=".charx,.risum,.json,.zip"
         className="hidden"
         onChange={handleImportCharxModule}
       />
@@ -896,22 +1036,28 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 w-full sm:w-auto shrink-0">
-            {/* Active Model Selector Dropdown (populated from endpoint /models) */}
-            <div className="hidden sm:flex items-center gap-1">
+            {/* Active Model Selector Dropdown (visible on both mobile & desktop + supports 1-tap embedded llama.cpp GGUF) */}
+            <div className="flex items-center gap-1 min-w-0 flex-1 sm:flex-none">
               <select
                 value={settings.useBuiltInFreeChat ? '__builtin_free__' : settings.llmModelName}
                 onChange={(e) => {
-                  if (e.target.value === '__builtin_free__') {
+                  const val = e.target.value;
+                  if (val === '__builtin_free__') {
                     onUpdateSettings({ useBuiltInFreeChat: true });
+                  } else if (val.startsWith('__local_gguf__:')) {
+                    const modelId = val.slice('__local_gguf__:'.length);
+                    const found = localGgufLlms.find((m) => m.id === modelId);
+                    if (found) void handleStartEmbeddedLlm(found);
                   } else {
                     onUpdateSettings({
                       useBuiltInFreeChat: false,
-                      llmModelName: e.target.value,
+                      llmModelName: val,
                     });
                   }
                 }}
+                disabled={startingLocalLlm}
                 aria-label="활성 채팅 모델 선택"
-                className="h-9 max-w-[210px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#161920] font-mono text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+                className="h-9 flex-1 sm:flex-none min-w-0 max-w-full sm:max-w-[200px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#161920] font-mono text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
               >
                 {settings.llmModelName &&
                   !settings.llmFetchedModels.includes(settings.llmModelName) && (
@@ -922,11 +1068,22 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     {m}
                   </option>
                 ))}
-                <option value="__builtin_free__">내장 무료 테스트 채팅</option>
+                {isNative && localGgufLlms.length > 0 && (
+                  <optgroup label="기기 내장 GGUF (llama.cpp 즉시 실행)">
+                    {localGgufLlms.map((lm) => (
+                      <option key={lm.id} value={`__local_gguf__:${lm.id}`}>
+                        [내장 실행] {lm.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {!isNative && (
+                  <option value="__builtin_free__">내장 무료 테스트 채팅</option>
+                )}
               </select>
               <button
                 type="button"
-                disabled={refreshingModels}
+                disabled={refreshingModels || startingLocalLlm}
                 onClick={async () => {
                   setRefreshingModels(true);
                   setChatError(null);
@@ -952,19 +1109,33 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     setRefreshingModels(false);
                   }
                 }}
-                className="h-9 w-9 flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#161920] text-slate-500 hover:text-[#3B9EFF]"
+                className="h-9 w-9 shrink-0 flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#161920] text-slate-500 hover:text-[#3B9EFF]"
                 title="엔드포인트에서 모델 목록 새로고침"
                 aria-label="모델 목록 새로고침"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${refreshingModels ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingModels || startingLocalLlm ? 'animate-spin' : ''}`} />
               </button>
             </div>
+
+            {/* Multi-Persona Switcher Button */}
+            <button
+              type="button"
+              onClick={() => {
+                setEditingPersonaId(null);
+                setPersonaModalOpen(true);
+              }}
+              className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF]/60 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              title="내 페르소나 선택 및 관리"
+            >
+              <User className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+              <span className="max-w-[84px] truncate">{effectiveUserName}</span>
+            </button>
 
             {activeChar && activeChar.assets.length > 0 && (
               <button
                 type="button"
                 onClick={() => setAssetsModalOpen(true)}
-                className="min-h-[40px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF]/60 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
+                className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF]/60 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
               >
                 <ImageIcon className="w-3.5 h-3.5 text-[#3B9EFF]" />
                 에셋 {activeChar.assets.length}
@@ -976,7 +1147,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               onClick={() =>
                 onUpdateSettings({ renderRisuCustomUi: !settings.renderRisuCustomUi })
               }
-              className={`hidden md:flex min-h-[40px] px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors items-center whitespace-nowrap shrink-0 ${
+              className={`hidden md:flex min-h-[38px] px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors items-center whitespace-nowrap shrink-0 ${
                 settings.renderRisuCustomUi
                   ? 'border-[#3B9EFF]/50 bg-[#3B9EFF]/10 text-[#3B9EFF]'
                   : 'border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-slate-500 dark:text-slate-400'
@@ -989,7 +1160,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setPresetModalOpen(true)}
-              className="min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF]/60 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF]/60 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Layers className="w-3.5 h-3.5 text-[#3B9EFF]" />
               RisuP · CharX
@@ -1038,7 +1209,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 msg.content,
                 activeChar,
                 allRegexScripts,
-                settings.userPersonaName || '사용자',
+                effectiveUserName,
                 {
                   messageIndex: idx,
                   lastMessageId: Math.max(0, messages.length - 1),
@@ -1112,32 +1283,36 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       )}
                     </div>
 
-                    {/* First message alternate greeting swiper + Scene-to-Image action */}
-                    {!isUser && (
-                      <div className="flex items-center gap-3 px-1">
-                        {idx === 0 && altCount > 1 && (
-                          <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                            <button
-                              type="button"
-                              onClick={() => handleSwipeGreeting(-1)}
-                              className="p-1 rounded hover:bg-slate-200 dark:hover:bg-[#1E222B]"
-                              aria-label="이전 인사말"
-                            >
-                              <ChevronLeft className="w-3.5 h-3.5" />
-                            </button>
-                            <span>
-                              {(msg.greetingIndex ?? 0) + 1} / {altCount}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleSwipeGreeting(1)}
-                              className="p-1 rounded hover:bg-slate-200 dark:hover:bg-[#1E222B]"
-                              aria-label="다음 인사말"
-                            >
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        )}
+                    {/* Message actions: greeting swipe, scene-to-image, regenerate, delete */}
+                    <div
+                      className={`flex flex-wrap items-center gap-3 px-1 ${
+                        isUser ? 'justify-end' : 'justify-start'
+                      }`}
+                    >
+                      {!isUser && idx === 0 && altCount > 1 && (
+                        <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                          <button
+                            type="button"
+                            onClick={() => handleSwipeGreeting(-1)}
+                            className="p-1 rounded hover:bg-slate-200 dark:hover:bg-[#1E222B]"
+                            aria-label="이전 인사말"
+                          >
+                            <ChevronLeft className="w-3.5 h-3.5" />
+                          </button>
+                          <span>
+                            {(msg.greetingIndex ?? 0) + 1} / {altCount}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleSwipeGreeting(1)}
+                            className="p-1 rounded hover:bg-slate-200 dark:hover:bg-[#1E222B]"
+                            aria-label="다음 인사말"
+                          >
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                      {!isUser && (
                         <button
                           type="button"
                           onClick={() =>
@@ -1149,8 +1324,29 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         >
                           <ImageIcon className="w-3.5 h-3.5" />이 장면 이미지 생성
                         </button>
-                      </div>
-                    )}
+                      )}
+                      {!isUser && idx === messages.length - 1 && idx > 0 && (
+                        <button
+                          type="button"
+                          disabled={isSending}
+                          onClick={() => void handleRegenerateLast()}
+                          className="text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center gap-1 disabled:opacity-40"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          재생성
+                        </button>
+                      )}
+                      {idx > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteMessage(msg.id)}
+                          className="text-xs text-slate-400 hover:text-rose-500 transition-colors flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          삭제
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               );
@@ -1585,6 +1781,201 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   ))}
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Multi-Persona Picker & Editor Modal (Name + Memo shown in list; Memo NEVER sent to LLM) */}
+      {personaModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-xs p-0 sm:p-4">
+          <div className="w-full sm:max-w-xl max-h-[88dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#12141A] border border-slate-200 dark:border-[#262B36] overflow-hidden shadow-2xl">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-[#222630]">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  내 페르소나 선택 · 관리
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  같은 이름의 페르소나도 메모로 구분할 수 있습니다. 메모는 LLM에 전달되지 않습니다.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPersonaModalOpen(false)}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#1C2029]"
+                aria-label="닫기"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {editingPersonaId ? (
+                <div className="space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {editingPersonaId === '__new__' ? '새 페르소나 추가' : '페르소나 수정'}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setEditingPersonaId(null)}
+                      className="text-xs text-slate-500 hover:underline"
+                    >
+                      목록으로
+                    </button>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      이름 (LLM에 {'{{user}}'}로 전달)
+                    </label>
+                    <input
+                      type="text"
+                      value={personaFormName}
+                      onChange={(e) => setPersonaFormName(e.target.value)}
+                      placeholder="예: 민준"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-sm text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      메모 (목록 구분용 · LLM에 전달되지 않음)
+                    </label>
+                    <input
+                      type="text"
+                      value={personaFormMemo}
+                      onChange={(e) => setPersonaFormMemo(e.target.value)}
+                      placeholder="예: 호그와트 슬리데린 편입생 버전"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-sm text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      내용 (LLM에 전달되는 페르소나 설정)
+                    </label>
+                    <textarea
+                      rows={5}
+                      value={personaFormDesc}
+                      onChange={(e) => setPersonaFormDesc(e.target.value)}
+                      placeholder="외모, 성격, 배경, 말투 등 캐릭터가 알아야 할 나의 정보를 입력하세요..."
+                      className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-sm text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setEditingPersonaId(null)}
+                      className="flex-1 h-10 rounded-xl border border-slate-200 dark:border-[#262B36] text-xs font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      취소
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!personaFormName.trim()}
+                      onClick={handleSavePersonaForm}
+                      className="flex-1 h-10 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold disabled:opacity-40"
+                    >
+                      저장
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                      저장된 페르소나 ({personas.length}개)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={openNewPersonaForm}
+                      className="h-9 px-3 rounded-lg bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      새 페르소나 추가
+                    </button>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {personas.map((p) => {
+                      const selected = p.id === activePersona?.id;
+                      return (
+                        <div
+                          key={p.id}
+                          onClick={() => {
+                            onSelectPersona(p.id);
+                            onUpdateSettings({ userPersonaName: p.name });
+                          }}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              onSelectPersona(p.id);
+                              onUpdateSettings({ userPersonaName: p.name });
+                            }
+                          }}
+                          className={`p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                            selected
+                              ? 'bg-[#3B9EFF]/10 border-[#3B9EFF]'
+                              : 'bg-slate-50/70 dark:bg-[#161920] border-slate-200 dark:border-[#232732] hover:border-[#3B9EFF]/50'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                  {p.name}
+                                </p>
+                                {p.memo && (
+                                  <span className="text-xs text-[#3B9EFF] bg-[#3B9EFF]/10 px-2 py-0.5 rounded-md">
+                                    {p.memo}
+                                  </span>
+                                )}
+                                {selected && (
+                                  <span className="text-[10px] font-semibold text-emerald-500 flex items-center gap-0.5">
+                                    <Check className="w-3 h-3" /> 사용 중
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 line-clamp-2">
+                                {p.description || '(LLM 전달 내용 없음 — 이름만 전달됨)'}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openEditPersonaForm(p);
+                                }}
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-[#3B9EFF] hover:bg-slate-200/60 dark:hover:bg-[#222733]"
+                                aria-label="페르소나 수정"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              {personas.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onDeletePersona(p.id);
+                                  }}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10"
+                                  aria-label="페르소나 삭제"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>

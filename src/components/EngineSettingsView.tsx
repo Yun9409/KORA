@@ -4,12 +4,16 @@ import {
   Copy,
   Cpu,
   Download,
+  Eye,
+  EyeOff,
   HardDrive,
   Link2,
   RefreshCw,
   Server,
+  ShieldCheck,
   Sliders,
   Smartphone,
+  Square,
   Terminal,
   Trash2,
   Upload,
@@ -24,8 +28,9 @@ import {
 } from '../utils/localBackends';
 import {
   detectRuntimeEnvironment,
-  generateAndroidManifestSnippet,
-  generateCapacitorConfig,
+  isNativeAndroidApp,
+  KoraOnDevice,
+  type OnDeviceEngineStatus,
 } from '../utils/nativeBridge';
 import { estimateKvCacheMB } from '../utils/fileParsers';
 
@@ -71,7 +76,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   modelCount,
 }) => {
   const [section, setSection] = useState<
-    'connections' | 'sampling' | 'hardware' | 'prompt' | 'storage_apk'
+    'connections' | 'sampling' | 'hardware' | 'prompt' | 'storage_engine'
   >('connections');
 
   const [llmTest, setLlmTest] = useState<BackendConnectionResult | null>(null);
@@ -80,39 +85,34 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [testingKey, setTestingKey] = useState<string | null>(null);
   const [llmModelFilter, setLlmModelFilter] = useState('');
   const [revealToken, setRevealToken] = useState(false);
+  const [revealLlmKey, setRevealLlmKey] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const backupInputRef = useRef<HTMLInputElement>(null);
   const runtimeEnv = detectRuntimeEnvironment();
+  const isNative = isNativeAndroidApp();
   const kvEstMB = estimateKvCacheMB(settings.contextSize, settings.kvCacheQuant);
-  const [apkInfo, setApkInfo] = useState<{
-    available: boolean;
-    sizeBytes: number;
-    updatedAt: string | null;
-  } | null>(null);
-  const [checkingApk, setCheckingApk] = useState(false);
+  const [deviceStatus, setDeviceStatus] = useState<OnDeviceEngineStatus | null>(null);
+  const [loadingDeviceStatus, setLoadingDeviceStatus] = useState(false);
 
-  const refreshApkStatus = async () => {
-    if (runtimeEnv.isAndroidApk) return;
-    setCheckingApk(true);
+  const refreshDeviceStatus = async () => {
+    if (!isNative) return;
+    setLoadingDeviceStatus(true);
     try {
-      const r = await fetch('/api/apk/status', { cache: 'no-store' });
-      if (r.ok) {
-        const data = await r.json();
-        setApkInfo(data);
-      }
+      const st = await KoraOnDevice.getEngineStatus();
+      setDeviceStatus(st);
     } catch {
-      // ignore network error in standalone mode
+      // ignore on web
     } finally {
-      setCheckingApk(false);
+      setLoadingDeviceStatus(false);
     }
   };
 
   useEffect(() => {
-    if (runtimeEnv.isAndroidApk) return;
-    void refreshApkStatus();
+    if (!isNative) return;
+    void refreshDeviceStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runtimeEnv.isAndroidApk]);
+  }, [isNative]);
 
   const copyText = (id: string, text: string) => {
     navigator.clipboard?.writeText(text);
@@ -132,6 +132,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         if (res.ok && res.models) {
           onUpdateSettings({
             llmFetchedModels: res.models,
+            useBuiltInFreeChat: false,
             ...(res.models[0] && !res.models.includes(settings.llmModelName)
               ? { llmModelName: res.models[0] }
               : {}),
@@ -206,7 +207,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       <input
         ref={backupInputRef}
         type="file"
-        accept=".json"
         className="hidden"
         onChange={async (e) => {
           const f = e.target.files?.[0];
@@ -217,14 +217,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         }}
       />
 
-      <div className="max-w-5xl mx-auto p-4 lg:p-6 space-y-5">
+      <div className="max-w-5xl mx-auto p-4 lg:p-6 pb-24 md:pb-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
               엔진 · 가속 · 로컬 API 상세 설정
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              런타임 환경: {runtimeEnv.label} · 8~10GB 모바일 여유공간 최적화 프로파일
+              런타임 환경: {runtimeEnv.label}
+              {deviceStatus
+                ? ` · 여유 저장소 ${deviceStatus.freeStorageGB.toFixed(1)}GB · 가용 RAM ${deviceStatus.freeRamGB.toFixed(1)}/${deviceStatus.totalRamGB.toFixed(1)}GB`
+                : ''}
             </p>
           </div>
           <div className="inline-flex items-center p-1 rounded-xl bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#222630]">
@@ -260,7 +263,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             { id: 'hardware' as const, label: 'CPU · 가속 · BigMoe · RAG', icon: Cpu },
             { id: 'sampling' as const, label: '샘플링 · DRY · XTC', icon: Sliders },
             { id: 'prompt' as const, label: '프롬프트 포맷', icon: Terminal },
-            { id: 'storage_apk' as const, label: '저장소 · LAN · APK 래핑', icon: Smartphone },
+            { id: 'storage_engine' as const, label: '저장소 · 내장 엔진', icon: Smartphone },
           ].map((tab) => {
             const Icon = tab.icon;
             return (
@@ -362,17 +365,51 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
-                    API 키 / Bearer 토큰 (선택 · OpenRouter 등 원격 인증용)
+                    API 키 / Bearer 토큰 (OpenRouter 등 원격 인증용 · 자동 저장됨)
                   </label>
-                  <input
-                    type="password"
-                    value={settings.llmAccessToken}
-                    onChange={(e) => onUpdateSettings({ llmAccessToken: e.target.value })}
-                    placeholder="로컬 서버는 비워두기 · OpenRouter는 sk-or-... 입력 후 모델 불러오기"
-                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] font-mono text-xs text-slate-900 dark:text-slate-100"
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type={revealLlmKey ? 'text' : 'password'}
+                      value={settings.llmAccessToken}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        onUpdateSettings({
+                          llmAccessToken: val,
+                          ...(val.trim() ? { useBuiltInFreeChat: false } : {}),
+                        });
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void runTest('llm');
+                        }
+                      }}
+                      placeholder="OpenRouter는 sk-or-... 입력 후 [연결 · 모델 불러오기] 클릭"
+                      className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] font-mono text-xs text-slate-900 dark:text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setRevealLlmKey((v) => !v)}
+                      className="h-10 w-10 shrink-0 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] flex items-center justify-center text-slate-500 hover:text-[#3B9EFF]"
+                      aria-label={revealLlmKey ? 'API 키 숨기기' : 'API 키 표시'}
+                    >
+                      {revealLlmKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
               </div>
+
+              {llmTest && (
+                <p
+                  className={`text-xs font-mono px-3 py-2 rounded-lg ${
+                    llmTest.ok
+                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  {llmTest.message} ({llmTest.latencyMs}ms)
+                </p>
+              )}
 
               {/* Dynamic Fetched Model Dropdown + Optional Search Filter */}
               <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200 dark:border-[#262B36] space-y-2.5">
@@ -474,17 +511,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 </div>
               </div>
 
-              {llmTest && (
-                <p
-                  className={`text-xs font-mono px-3 py-2 rounded-lg ${
-                    llmTest.ok
-                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                      : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
-                  }`}
-                >
-                  {llmTest.message} ({llmTest.latencyMs}ms)
-                </p>
-              )}
             </section>
 
             {/* Forge & ComfyUI Local Image/Video Bridge */}
@@ -1165,10 +1191,120 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           </section>
         )}
 
-        {/* TAB 5: STORAGE, LAN API, ANDROID APK WRAPPING & BACKUP */}
-        {section === 'storage_apk' && (
+        {/* TAB 5: STORAGE, EMBEDDED ON-DEVICE ENGINE & BACKUP */}
+        {section === 'storage_engine' && (
           <div className="space-y-4">
-            {/* Storage & Download Mirror (Nightmare parity) */}
+            {/* Embedded On-Device Native Engine Status (llama.cpp + sd.cpp) */}
+            <section className="rounded-2xl bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#222630] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <Smartphone className="w-4 h-4 text-[#3B9EFF]" />
+                    내장 온디바이스 추론 엔진 상태 (llama.cpp · sd.cpp)
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    외부 앱 없이 이 앱 자체에서 GGUF LLM 채팅과 Stable Diffusion/Flux 이미지 생성·양자화를 단독 실행합니다.
+                  </p>
+                </div>
+                {isNative && (
+                  <button
+                    type="button"
+                    onClick={() => void refreshDeviceStatus()}
+                    disabled={loadingDeviceStatus}
+                    className="h-9 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingDeviceStatus ? 'animate-spin' : ''}`} />
+                    기기 상태 갱신
+                  </button>
+                )}
+              </div>
+
+              {isNative && deviceStatus ? (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200 dark:border-[#262B36]">
+                      <p className="text-[11px] text-slate-500">내장 llama.cpp (LLM)</p>
+                      <p className={`text-xs font-mono font-semibold mt-1 ${deviceStatus.hasLlamaBinary ? 'text-emerald-500' : 'text-rose-500'}`}>
+                        {deviceStatus.hasLlamaBinary
+                          ? deviceStatus.llamaRunning
+                            ? '실행 중 (8080)'
+                            : '내장됨 (대기)'
+                          : '바이너리 없음'}
+                      </p>
+                      {deviceStatus.llamaRunning && deviceStatus.llamaLoadedModel && (
+                        <p className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
+                          {deviceStatus.llamaLoadedModel}
+                        </p>
+                      )}
+                    </div>
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200 dark:border-[#262B36]">
+                      <p className="text-[11px] text-slate-500">내장 sd.cpp (이미지·양자화)</p>
+                      <p className={`text-xs font-mono font-semibold mt-1 ${deviceStatus.hasSdBinary ? 'text-emerald-500' : 'text-rose-500'}`}>
+                        {deviceStatus.hasSdBinary
+                          ? deviceStatus.sdRunning
+                            ? '추론 실행 중'
+                            : '내장됨 (준비 완료)'
+                          : '바이너리 없음'}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200 dark:border-[#262B36]">
+                      <p className="text-[11px] text-slate-500">실제 기기 여유 저장공간</p>
+                      <p className="text-xs font-mono font-semibold text-slate-900 dark:text-slate-100 mt-1 tabular-nums">
+                        {deviceStatus.freeStorageGB.toFixed(2)} GB / {deviceStatus.totalStorageGB.toFixed(1)} GB
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200 dark:border-[#262B36]">
+                      <p className="text-[11px] text-slate-500">실제 기기 RAM · CPU</p>
+                      <p className="text-xs font-mono font-semibold text-slate-900 dark:text-slate-100 mt-1 tabular-nums">
+                        {deviceStatus.freeRamGB.toFixed(1)} / {deviceStatus.totalRamGB.toFixed(1)} GB · {deviceStatus.cpuCores}코어
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await KoraOnDevice.requestStoragePermission();
+                        setTimeout(() => void refreshDeviceStatus(), 800);
+                      }}
+                      className={`h-9 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border ${
+                        deviceStatus.hasAllFilesAccess
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                          : 'border-[#3B9EFF] bg-[#3B9EFF] text-white'
+                      }`}
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      {deviceStatus.hasAllFilesAccess
+                        ? '모든 파일 접근 권한 허용됨'
+                        : '모든 파일 접근 권한 허용 (Download 모델 스캔용)'}
+                    </button>
+
+                    {deviceStatus.llamaRunning && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await KoraOnDevice.stopLlamaServer();
+                          await refreshDeviceStatus();
+                        }}
+                        className="h-9 px-3.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-500 text-xs font-semibold flex items-center gap-1.5"
+                      >
+                        <Square className="w-3.5 h-3.5" />
+                        내장 llama.cpp 서버 중지
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200 dark:border-[#262B36] text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {isNative
+                    ? '기기 엔진 상태를 불러오는 중입니다...'
+                    : '현재 웹 미리보기 환경입니다. Android 기기에 설치된 앱에서는 내장 ARM64 llama.cpp 및 stable-diffusion.cpp 엔진 상태와 실제 기기 RAM·여유 저장공간이 여기에 실시간 표시됩니다.'}
+                </div>
+              )}
+            </section>
+
+            {/* Storage & Download Mirror */}
             <section className="rounded-2xl bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#222630] p-5 space-y-4">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <HardDrive className="w-4 h-4 text-[#3B9EFF]" />
@@ -1202,7 +1338,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   }`}
                 >
                   <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    공용 Download 폴더 (Local Dream · Nightmare 공유)
+                    공용 Download 폴더 (기기 모델 공유)
                   </p>
                   <p className="text-[11px] font-mono text-slate-500 mt-0.5">
                     Download/KoraStudio (중복 다운로드 방지)
@@ -1237,16 +1373,16 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </div>
             </section>
 
-            {/* Local Network LAN API (Nightmare Advanced parity) */}
+            {/* Local Network LAN API */}
             <section className="rounded-2xl bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#222630] p-5 space-y-3.5">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                     <Wifi className="w-4 h-4 text-[#3B9EFF] shrink-0" />
-                    로컬 네트워크 LAN API 서버 (포트 {settings.lanApiPort})
+                    원격 LAN API 인증 토큰 (선택)
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    같은 Wi-Fi 또는 Tailscale의 다른 기기에서 이 기기의 워크플로우를 호출할 수 있습니다.
+                    외부 PC나 다른 기기의 sd.cpp LAN 서버에 연결할 때 사용할 Bearer 토큰을 설정합니다.
                   </p>
                 </div>
                 <input
@@ -1260,8 +1396,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   type={revealToken ? 'text' : 'password'}
-                  readOnly
                   value={settings.lanApiToken}
+                  onChange={(e) => onUpdateSettings({ lanApiToken: e.target.value })}
+                  placeholder="외부 LAN 서버 인증 토큰 입력 (필요 시)"
                   className="flex-1 min-w-0 w-full sm:w-auto sm:min-w-[200px] h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] font-mono text-xs text-slate-900 dark:text-slate-100"
                 />
                 <button
@@ -1273,112 +1410,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    onUpdateSettings({
-                      lanApiToken: `kora-lan-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36).slice(-4)}`,
-                    })
-                  }
-                  className="h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] text-xs font-medium text-slate-700 dark:text-slate-200"
-                >
-                  새 토큰
-                </button>
-                <button
-                  type="button"
                   onClick={() => copyText('lan-token', settings.lanApiToken)}
                   className="h-10 px-3.5 rounded-xl bg-[#3B9EFF] text-white text-xs font-semibold"
                 >
                   {copiedId === 'lan-token' ? '복사됨' : '토큰 복사'}
                 </button>
               </div>
-            </section>
-
-            {/* Android APK Wrapping Config (Capacitor + JNI + QNN Manifest) */}
-            <section className="rounded-2xl bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#222630] p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                    <Smartphone className="w-4 h-4 text-[#3B9EFF]" />
-                    Android APK 래핑 패키지 설정 (Capacitor / JNI / QNN)
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    최종 APK 빌드 시 현재 가속기({settings.hardwareBackend.toUpperCase()}), 8~10GB 예산, 공용 폴더 권한을 그대로 반영합니다.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      copyText('cap-cfg', generateCapacitorConfig(settings))
-                    }
-                    className="h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] text-xs font-medium text-[#3B9EFF] flex items-center gap-1"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                    {copiedId === 'cap-cfg' ? '복사됨' : 'capacitor.config.ts'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      copyText('android-xml', generateAndroidManifestSnippet(settings))
-                    }
-                    className="h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] text-xs font-medium text-[#3B9EFF] flex items-center gap-1"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                    {copiedId === 'android-xml' ? '복사됨' : 'AndroidManifest.xml'}
-                  </button>
-                </div>
-              </div>
-              {!runtimeEnv.isAndroidApk && (
-                <div
-                  className={`p-4 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
-                    apkInfo?.available
-                      ? 'bg-emerald-500/10 border-emerald-500/30'
-                      : 'bg-slate-100/80 dark:bg-[#171A21] border-slate-200 dark:border-[#262B36]'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <p
-                      className={`text-xs font-bold ${
-                        apkInfo?.available
-                          ? 'text-emerald-700 dark:text-emerald-300'
-                          : 'text-slate-800 dark:text-slate-200'
-                      }`}
-                    >
-                      {apkInfo?.available
-                        ? `Android APK 빌드 완료 (KoraStudio.apk · ${(apkInfo.sizeBytes / (1024 * 1024)).toFixed(2)} MB)`
-                        : 'Android APK 프로젝트 & GitHub Actions 자동 빌드 준비 완료'}
-                    </p>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
-                      {apkInfo?.available
-                        ? '아래 버튼으로 APK를 바로 내려받아 안드로이드 폰에 설치할 수 있습니다.'
-                        : 'AI Studio 상단 GitHub 버튼으로 저장(Push)하면 Actions 탭에서 KoraStudio-Android-APK가 자동 생성됩니다.'}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => void refreshApkStatus()}
-                      disabled={checkingApk}
-                      className="h-10 px-3 rounded-xl border border-slate-300 dark:border-[#2E3442] text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${checkingApk ? 'animate-spin' : ''}`} />
-                      새로고침
-                    </button>
-                    {apkInfo?.available && (
-                      <a
-                        href="/api/apk/download"
-                        download="KoraStudio.apk"
-                        className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0"
-                      >
-                        <Download className="w-4 h-4" />
-                        KoraStudio.apk 다운로드
-                      </a>
-                    )}
-                  </div>
-                </div>
-              )}
-              <pre className="p-3.5 rounded-xl bg-slate-100 dark:bg-[#0B0C0F] border border-slate-200 dark:border-[#222630] text-[11px] font-mono text-slate-800 dark:text-slate-200 overflow-x-auto whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto">
-                {generateCapacitorConfig(settings)}
-              </pre>
             </section>
 
             {/* Backup / Restore / Danger Zone */}

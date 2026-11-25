@@ -22,11 +22,15 @@ import {
   Unlock,
   Upload,
   AlertCircle,
+  BookOpen,
   Check,
+  FolderOpen,
   ListOrdered,
+  Square,
   X,
 } from 'lucide-react';
 import type {
+  CustomTagEntry,
   EngineSettings,
   GalleryItem,
   ImageGenConfig,
@@ -51,13 +55,109 @@ import {
   generateWithComfyUI,
   generateWithForge,
   installComfyCustomNode,
+  sendLocalLlmChat,
   testComfyConnection,
   testForgeConnection,
 } from '../utils/localBackends';
+import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
+
+const CUSTOM_TAG_DICT_KEY = 'kora_custom_tag_dict_v1';
+
+function loadCustomTagDict(): CustomTagEntry[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_TAG_DICT_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is CustomTagEntry =>
+        Boolean(item) && typeof item.ko === 'string' && typeof item.en === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
+
+function parseTagDictionaryText(rawText: string): CustomTagEntry[] {
+  const trimmed = rawText.trim();
+  if (!trimmed) return [];
+  const results: CustomTagEntry[] = [];
+  const hasHangul = (s: string) => /[가-힣]/.test(s);
+
+  // Try JSON first
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const row of parsed) {
+          if (row && typeof row === 'object') {
+            const obj = row as Record<string, unknown>;
+            const ko = String(obj.ko ?? obj.kr ?? obj.korean ?? obj.kor ?? '').trim();
+            const en = String(obj.en ?? obj.tag ?? obj.english ?? obj.eng ?? '').trim();
+            if (ko && en) results.push({ ko, en });
+          }
+        }
+        if (results.length > 0) return results;
+      } else if (parsed && typeof parsed === 'object') {
+        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+          if (typeof v !== 'string') continue;
+          const a = k.trim();
+          const b = v.trim();
+          if (!a || !b) continue;
+          if (hasHangul(a) && !hasHangul(b)) results.push({ ko: a, en: b });
+          else if (hasHangul(b) && !hasHangul(a)) results.push({ ko: b, en: a });
+          else results.push({ ko: a, en: b });
+        }
+        if (results.length > 0) return results;
+      }
+    } catch {
+      // Fall through to line-based parser
+    }
+  }
+
+  // CSV / TSV / TXT ("한국어, english_tag" or "english_tag, 한국어" or "key=val")
+  const lines = trimmed.split(/\r?\n/);
+  for (const line of lines) {
+    const clean = line.trim();
+    if (!clean || clean.startsWith('#') || clean.startsWith('//')) continue;
+    let parts: string[] = [];
+    if (clean.includes('\t')) parts = clean.split('\t');
+    else if (clean.includes('|')) parts = clean.split('|');
+    else if (clean.includes('=')) parts = clean.split('=');
+    else if (clean.includes(':')) parts = clean.split(':');
+    else parts = clean.split(',');
+
+    if (parts.length < 2) continue;
+    const first = parts[0].trim().replace(/^["']|["']$/g, '');
+    const second = parts.slice(1).join(',').trim().replace(/^["']|["']$/g, '');
+    if (!first || !second) continue;
+    // Skip CSV header rows
+    if (
+      /^(ko|kr|korean|한국어|태그)$/i.test(first) &&
+      /^(en|eng|english|tag|영어|영문)$/i.test(second)
+    ) {
+      continue;
+    }
+    if (hasHangul(first) && !hasHangul(second)) {
+      results.push({ ko: first, en: second });
+    } else if (hasHangul(second) && !hasHangul(first)) {
+      results.push({ ko: second, en: first });
+    } else {
+      results.push({ ko: first, en: second });
+    }
+  }
+  return results;
+}
+
+function getParentDir(filePath: string): string {
+  const idx = filePath.lastIndexOf('/');
+  return idx > 0 ? filePath.slice(0, idx) : '';
+}
 
 interface MediaStudioProps {
   mode: 'image' | 'video';
   models: LocalModel[];
+  onUpdateModel?: (model: LocalModel) => void;
   imageConfig: ImageGenConfig;
   videoConfig: VideoGenConfig;
   onUpdateImageConfig: (patch: Partial<ImageGenConfig>) => void;
@@ -93,6 +193,7 @@ const SIZE_PRESETS = [
 export const MediaStudio: React.FC<MediaStudioProps> = ({
   mode,
   models,
+  onUpdateModel,
   imageConfig,
   videoConfig,
   onUpdateImageConfig,
@@ -114,6 +215,7 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
   onSwitchToVideoWithImage,
   onOpenModelsTab,
 }) => {
+  const isNative = isNativeAndroidApp();
   const [viewMode, setViewMode] = useState<'default' | 'node' | 'gallery'>('default');
   const [galleryFilter, setGalleryFilter] = useState<'all' | 'image' | 'video' | 'favorite'>('all');
   const [gallerySearch, setGallerySearch] = useState('');
@@ -136,6 +238,13 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
     offsetY: number;
   } | null>(null);
   const [isEnhancing, setIsEnhancing] = useState(false);
+  const [isNativeSdRunning, setIsNativeSdRunning] = useState(false);
+  const [sdLiveLog, setSdLiveLog] = useState('');
+  const [customTagDict, setCustomTagDict] = useState<CustomTagEntry[]>(() => loadCustomTagDict());
+  const [showTagDictModal, setShowTagDictModal] = useState(false);
+  const [newTagKo, setNewTagKo] = useState('');
+  const [newTagEn, setNewTagEn] = useState('');
+  const [tagDictSearch, setTagDictSearch] = useState('');
   const [statusBanner, setStatusBanner] = useState<{
     type: 'info' | 'error' | 'success';
     text: string;
@@ -157,6 +266,125 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
   const ditComponentFileRef = useRef<HTMLInputElement>(null);
   const loraFileInputRef = useRef<HTMLInputElement>(null);
   const galleryImportInputRef = useRef<HTMLInputElement>(null);
+  const tagDictFileRef = useRef<HTMLInputElement>(null);
+
+  const saveCustomTagDict = (next: CustomTagEntry[]) => {
+    setCustomTagDict(next);
+    try {
+      localStorage.setItem(CUSTOM_TAG_DICT_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore quota error
+    }
+  };
+
+  const handleUploadTagDictFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseTagDictionaryText(text);
+      if (parsed.length === 0) {
+        setStatusBanner({
+          type: 'error',
+          text: `"${file.name}"에서 유효한 태그 쌍을 찾지 못했습니다. CSV/TXT (한국어, english_tag) 또는 JSON 형식을 사용하세요.`,
+        });
+        return;
+      }
+      const map = new Map<string, CustomTagEntry>();
+      for (const item of customTagDict) {
+        map.set(`${item.ko.toLowerCase()}::${item.en.toLowerCase()}`, item);
+      }
+      for (const item of parsed) {
+        map.set(`${item.ko.toLowerCase()}::${item.en.toLowerCase()}`, item);
+      }
+      const merged = Array.from(map.values());
+      saveCustomTagDict(merged);
+      setStatusBanner({
+        type: 'success',
+        text: `커스텀 태그 사전 "${file.name}"에서 ${parsed.length}개 항목을 불러왔습니다 (총 ${merged.length}개).`,
+      });
+    } catch (err) {
+      setStatusBanner({
+        type: 'error',
+        text: `태그 사전 읽기 실패: ${err instanceof Error ? err.message : '알 수 없는 오류'}`,
+      });
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handlePickDitFile = async (slot: 'vae' | 'clipL' | 't5xxl' | 'clipG') => {
+    if (isNative) {
+      try {
+        const picked = await KoraOnDevice.pickModelFile();
+        if (picked?.path) {
+          if (mode === 'image') {
+            onUpdateImageConfig({
+              ditComponents: { ...imageConfig.ditComponents, [slot]: picked.path },
+            });
+          } else {
+            onUpdateVideoConfig({
+              ditComponents: { ...videoConfig.ditComponents, [slot]: picked.path },
+            });
+          }
+          setStatusBanner({
+            type: 'success',
+            text: `${slot.toUpperCase()} 파일 경로 연결됨: ${picked.path}`,
+          });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (!/cancel/i.test(msg)) {
+          setStatusBanner({ type: 'error', text: `파일 선택 오류: ${msg || '취소됨'}` });
+        }
+      }
+      return;
+    }
+    setPickingDitSlot(slot);
+    ditComponentFileRef.current?.click();
+  };
+
+  const handleBindCurrentModelFile = async () => {
+    const target = mode === 'image' ? selectedImageModel : selectedVideoModel;
+    if (!target || !onUpdateModel) return;
+    if (!isNative) {
+      onOpenModelsTab();
+      return;
+    }
+    try {
+      const picked = await KoraOnDevice.pickModelFile();
+      if (picked?.path) {
+        onUpdateModel({
+          ...target,
+          filePath: picked.path,
+          fileName: picked.name || target.fileName,
+          sizeMB: picked.sizeBytes
+            ? Math.max(1, Math.round(picked.sizeBytes / (1024 * 1024)))
+            : target.sizeMB,
+        });
+        setStatusBanner({
+          type: 'success',
+          text: `"${target.name}" 모델에 실제 기기 파일이 연결되었습니다: ${picked.path}`,
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!/cancel/i.test(msg)) {
+        setStatusBanner({ type: 'error', text: `모델 파일 연결 실패: ${msg || '알 수 없는 오류'}` });
+      }
+    }
+  };
+
+  const handleCancelNativeSd = async () => {
+    if (!isNative) return;
+    try {
+      await KoraOnDevice.cancelSdGenerate();
+      setIsNativeSdRunning(false);
+      setStatusBanner({ type: 'info', text: '온디바이스 sd.cpp 이미지 생성을 중단했습니다.' });
+    } catch {
+      // Ignore
+    }
+  };
 
   const imageModels = useMemo(
     () => models.filter((m) => m.category === 'image'),
@@ -274,17 +502,35 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
   const toggleSection = (key: string) =>
     setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
 
-  // Live Danbooru Korean/English tag autocomplete
+  // Live Danbooru + User Custom Tag Dictionary Korean/English autocomplete
   const tagSuggestions = useMemo(() => {
     if (!settings.tagAutocomplete || mode !== 'image') return [];
     const lastToken = imageConfig.prompt.split(',').pop()?.trim().toLowerCase() || '';
     if (lastToken.length < 1) return [];
-    return DANBOORU_KR_DICTIONARY.filter(
-      (item) =>
-        item.tag.toLowerCase().includes(lastToken) ||
-        item.kr.toLowerCase().includes(lastToken)
-    ).slice(0, 5);
-  }, [imageConfig.prompt, settings.tagAutocomplete, mode]);
+    const seen = new Set<string>();
+    const combined: Array<{ tag: string; kr: string; isCustom?: boolean }> = [];
+    for (const item of customTagDict) {
+      const k = item.en.toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        combined.push({ tag: item.en, kr: item.ko, isCustom: true });
+      }
+    }
+    for (const item of DANBOORU_KR_DICTIONARY) {
+      const k = item.tag.toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        combined.push({ tag: item.tag, kr: item.kr, isCustom: false });
+      }
+    }
+    return combined
+      .filter(
+        (item) =>
+          item.tag.toLowerCase().includes(lastToken) ||
+          item.kr.toLowerCase().includes(lastToken)
+      )
+      .slice(0, 6);
+  }, [imageConfig.prompt, settings.tagAutocomplete, mode, customTagDict]);
 
   const applyTagSuggestion = (tag: string) => {
     const parts = imageConfig.prompt.split(',');
@@ -319,43 +565,112 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
     e.target.value = '';
   };
 
+  const applyOfflineDictionary = (rawPrompt: string): { result: string; matchedCount: number } => {
+    let converted = rawPrompt;
+    let matchedCount = 0;
+    const allEntries: Array<{ ko: string; en: string }> = [
+      ...customTagDict,
+      ...DANBOORU_KR_DICTIONARY.map((d) => ({ ko: d.kr, en: d.tag })),
+    ].sort((a, b) => b.ko.length - a.ko.length);
+
+    for (const entry of allEntries) {
+      if (entry.ko && converted.includes(entry.ko)) {
+        converted = converted.split(entry.ko).join(entry.en);
+        matchedCount += 1;
+      }
+    }
+    const cleaned = converted
+      .split(/[,\n]+/)
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .join(', ');
+    return { result: cleaned, matchedCount };
+  };
+
+  const hasConnectedLlm = Boolean(!settings.useBuiltInFreeChat && settings.llmBaseUrl.trim());
+
   const handleEnhancePrompt = async () => {
     const prompt = mode === 'image' ? imageConfig.prompt : videoConfig.prompt;
     if (!prompt.trim() || isEnhancing) return;
     setIsEnhancing(true);
     setStatusBanner(null);
+    const style = mode === 'image' ? imageConfig.tagStyle : 'cinematic';
+
     try {
-      const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } })
-        .Capacitor;
-      if (cap?.isNativePlatform?.()) {
-        // Standalone APK offline/local Korean->Danbooru dictionary conversion
-        let converted = prompt;
-        for (const entry of DANBOORU_KR_DICTIONARY) {
-          if (entry.kr && converted.includes(entry.kr)) {
-            converted = converted.split(entry.kr).join(entry.tag);
+      // 1. If user has a connected LLM (embedded llama.cpp, OpenRouter, Ollama, LM Studio), use it!
+      if (hasConnectedLlm) {
+        const matchedCustom = customTagDict
+          .filter((entry) => entry.ko && prompt.includes(entry.ko))
+          .slice(0, 30);
+        const dictHint =
+          matchedCustom.length > 0
+            ? `\n사용자의 커스텀 태그 사전 매핑을 반드시 우선 반영하세요:\n${matchedCustom
+                .map((e) => `- "${e.ko}" -> "${e.en}"`)
+                .join('\n')}`
+            : '';
+
+        const styleRule =
+          style === 'danbooru'
+            ? 'Convert the user prompt into clean comma-separated English Danbooru image tags (lowercase, underscores or spaces as appropriate, e.g. 1girl, silver hair, glowing eyes, moonlight).'
+            : style === 'natural'
+              ? 'Convert the user prompt into vivid, natural English prose suitable for Flux/Krea/Qwen-Image diffusion models.'
+              : 'Convert the user prompt into a cinematic English visual description with lighting, camera angle, and motion cues.';
+
+        const systemInstruction = `You are a diffusion prompt translator and tag organizer. ${styleRule} Preserve any existing English tags and LoRA syntax (<lora:...>). Output ONLY the final English prompt with no explanations, markdown, or quotes.${dictHint}`;
+
+        try {
+          const llmRes = await sendLocalLlmChat(settings, systemInstruction, [
+            { role: 'user', content: prompt },
+          ]);
+          const cleaned = llmRes.text
+            .replace(/^```[a-z]*\s*/i, '')
+            .replace(/```$/i, '')
+            .replace(/^["']|["']$/g, '')
+            .trim();
+          if (cleaned) {
+            if (mode === 'image') onUpdateImageConfig({ prompt: cleaned });
+            else onUpdateVideoConfig({ prompt: cleaned });
+            setStatusBanner({
+              type: 'success',
+              text: `연결된 LLM (${llmRes.model || settings.llmModelName})으로 한→영 태그를 정리했습니다.${
+                matchedCustom.length > 0 ? ` (커스텀 사전 ${matchedCustom.length}개 반영)` : ''
+              }`,
+            });
+            return;
           }
+        } catch (llmErr) {
+          // Fall back to offline tag dictionary and explain honestly
+          const fallback = applyOfflineDictionary(prompt);
+          if (mode === 'image') onUpdateImageConfig({ prompt: fallback.result });
+          else onUpdateVideoConfig({ prompt: fallback.result });
+          setStatusBanner({
+            type: 'info',
+            text: `LLM 호출 실패(${llmErr instanceof Error ? llmErr.message : '응답 없음'}) → 커스텀/내장 태그 사전으로 ${fallback.matchedCount}개 항목을 치환했습니다.`,
+          });
+          return;
         }
-        const cleaned = converted
-          .split(/[,\n]+/)
-          .map((t) => t.trim())
-          .filter(Boolean)
-          .join(', ');
-        if (mode === 'image') onUpdateImageConfig({ prompt: cleaned });
-        else onUpdateVideoConfig({ prompt: cleaned });
+      }
+
+      // 2. If running on native Android without LLM connected, apply custom + built-in tag dictionary
+      if (isNative) {
+        const offline = applyOfflineDictionary(prompt);
+        if (mode === 'image') onUpdateImageConfig({ prompt: offline.result });
+        else onUpdateVideoConfig({ prompt: offline.result });
         setStatusBanner({
-          type: 'success',
-          text: '오프라인 내장 사전으로 태그를 정리했습니다.',
+          type: offline.matchedCount > 0 ? 'success' : 'info',
+          text:
+            offline.matchedCount > 0
+              ? `태그 사전(커스텀 ${customTagDict.length}개 + 내장)으로 ${offline.matchedCount}개 한국어 태그를 변환했습니다. 문장 단위 AI 번역은 설정/채팅에서 LLM을 연결하세요.`
+              : `사전에 일치하는 한국어 태그가 없습니다. [태그 사전]에 CSV/TXT/JSON 사전을 올리거나 설정에서 LLM(내장 llama.cpp · OpenRouter)을 연결하세요.`,
         });
         return;
       }
 
+      // 3. Web preview mode fallback to backend endpoint, or offline dictionary
       const res = await fetch('/api/prompt/enhance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt,
-          style: mode === 'image' ? imageConfig.tagStyle : 'cinematic',
-        }),
+        body: JSON.stringify({ prompt, style }),
       });
       const data = (await res.json()) as { enhanced?: string; error?: string };
       if (!res.ok) throw new Error(data.error || '프롬프트 변환 실패');
@@ -365,10 +680,20 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
         setStatusBanner({ type: 'success', text: '프롬프트를 영문 확산 태그로 정리했습니다.' });
       }
     } catch (err) {
-      setStatusBanner({
-        type: 'error',
-        text: err instanceof Error ? err.message : '프롬프트 보정 오류',
-      });
+      const offline = applyOfflineDictionary(prompt);
+      if (offline.matchedCount > 0) {
+        if (mode === 'image') onUpdateImageConfig({ prompt: offline.result });
+        else onUpdateVideoConfig({ prompt: offline.result });
+        setStatusBanner({
+          type: 'info',
+          text: `사전 치환 완료(${offline.matchedCount}개). (${err instanceof Error ? err.message : 'LLM 미연결'})`,
+        });
+      } else {
+        setStatusBanner({
+          type: 'error',
+          text: err instanceof Error ? err.message : '프롬프트 보정 오류',
+        });
+      }
     } finally {
       setIsEnhancing(false);
     }
@@ -500,39 +825,145 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
           type: 'success',
           text: `ComfyUI 워크플로우 완료 · 통합 갤러리에 저장됨 (Prompt ID: ${result.promptId.slice(0, 8)})`,
         });
+      } else if (isNative && settings.mediaBackend === 'sdcpp_lan') {
+        // Standalone embedded Android native sd.cpp binary execution
+        if (mode === 'video') {
+          throw new Error(
+            'Wan 2.2 · MiniMax H3 같은 대형 비디오 생성 모델은 모바일 온디바이스 RAM 한계로 인해 PC ComfyUI API 백엔드로 실행해야 합니다. 상단 백엔드를 "PC ComfyUI API"로 전환하세요.'
+          );
+        }
+        const modelPath = selectedImageModel?.filePath?.trim() || '';
+        if (!modelPath) {
+          throw new Error(
+            `"${modelName}" 모델에 실제 기기 파일(.safetensors / .gguf)이 연결되어 있지 않습니다. 왼쪽 모델 카드의 [모델 파일 연결] 버튼이나 모델 허브의 [기기 모델 자동 스캔]으로 실제 파일을 지정하세요.`
+          );
+        }
+
+        const dit = imageConfig.ditComponents;
+        const activeLoras = imageConfig.loras.filter((l) => l.enabled);
+        let promptWithLoras = fullPromptText;
+        let loraDir = '';
+        for (const lora of activeLoras) {
+          if (lora.fileName.includes('/') && !loraDir) {
+            loraDir = getParentDir(lora.fileName);
+          }
+          const baseName = lora.fileName.split(/[\\/]/).pop() || lora.fileName;
+          const stem = baseName.replace(/\.(safetensors|ckpt|pt|gguf)$/i, '');
+          const token = `<lora:${stem}:${lora.weight}>`;
+          if (!promptWithLoras.includes(`<lora:${stem}:`)) {
+            promptWithLoras = `${promptWithLoras}, ${token}`;
+          }
+        }
+        if (!loraDir && activeLoras.length > 0) {
+          loraDir = getParentDir(modelPath);
+        }
+
+        const useDiffusionModel = Boolean(
+          dit.vae.trim() ||
+            dit.t5xxl.trim() ||
+            dit.clipL.trim() ||
+            dit.clipG.trim() ||
+            /flux|qwen|sd3|dit|wan/i.test(selectedImageModel?.baseArch || '')
+        );
+
+        const negativeCombined = combinePromptWithPrefix(
+          imageConfig.negativePrefix,
+          imageConfig.negativePrompt
+        );
+
+        setIsNativeSdRunning(true);
+        setSdLiveLog('내장 sd.cpp 엔진을 초기화하는 중...');
+        const listener = await KoraOnDevice.addListener('sdProgress', (ev) => {
+          if (ev.line) setSdLiveLog(ev.line);
+          if (typeof ev.step === 'number' && ev.step > 0) {
+            onUpdateQueueJob(jobId, {
+              currentStep: ev.step,
+              totalSteps: ev.totalSteps || totalSteps,
+            });
+          }
+        });
+
+        try {
+          const sdRes = await KoraOnDevice.runSdGenerate({
+            modelPath,
+            useDiffusionModel,
+            vaePath: dit.vae.trim() || undefined,
+            clipLPath: dit.clipL.trim() || undefined,
+            clipGPath: dit.clipG.trim() || undefined,
+            t5xxlPath: dit.t5xxl.trim() || undefined,
+            loraDir: loraDir || undefined,
+            prompt: promptWithLoras,
+            negativePrompt: negativeCombined || undefined,
+            width: imageConfig.width,
+            height: imageConfig.height,
+            steps: imageConfig.steps,
+            cfgScale: imageConfig.cfgScale,
+            seed: activeSeed,
+            sampler: imageConfig.sampler,
+            vaeTiling:
+              imageConfig.vaeTiling.enabled === 'on' ||
+              (imageConfig.vaeTiling.enabled === 'default' &&
+                (imageConfig.width >= 1024 || imageConfig.height >= 1024)),
+            clipOnCpu: dit.clipOnCpu,
+            offloadToCpu: settings.lowVramMode || dit.clipOnCpu,
+            initImageDataUrl: imageConfig.img2imgDataUrl || undefined,
+            strength: imageConfig.denoisingStrength,
+            threads: Math.max(2, settings.nThreads || 4),
+          });
+          onUpdateQueueJob(jobId, {
+            status: 'completed',
+            currentStep: totalSteps,
+            resultUrl: sdRes.imageDataUrl,
+            seed: activeSeed,
+          });
+          recordToUnifiedGallery(sdRes.imageDataUrl, activeSeed, 'sd.cpp');
+          setStatusBanner({
+            type: 'success',
+            text: `내장 온디바이스 sd.cpp 생성 완료 · 통합 갤러리에 저장됨 (Seed: ${activeSeed})`,
+          });
+        } finally {
+          await listener.remove().catch(() => {});
+          setIsNativeSdRunning(false);
+        }
       } else {
-        // Direct sd.cpp / Nightmare LAN bridge POST
+        // Direct LAN sd.cpp bridge POST (for web preview or remote LAN bridge)
         const targetUrl = `${settings.sdcppLanUrl.replace(/\/+$/, '')}/generate`;
-        const res = await fetch(targetUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(settings.lanApiToken
-              ? { Authorization: `Bearer ${settings.lanApiToken}` }
-              : {}),
-          },
-          body: JSON.stringify({
-            mode,
-            model: modelName,
-            prompt: fullPromptText,
-            config: mode === 'image' ? imageConfig : videoConfig,
-          }),
-          signal: AbortSignal.timeout(8000),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = (await res.json()) as { url?: string; image?: string };
-        const resultUrl =
-          data.url || (data.image ? `data:image/png;base64,${data.image}` : undefined);
-        onUpdateQueueJob(jobId, {
-          status: 'completed',
-          currentStep: totalSteps,
-          resultUrl,
-        });
-        recordToUnifiedGallery(resultUrl, activeSeed, 'sd.cpp');
-        setStatusBanner({
-          type: 'success',
-          text: '로컬 sd.cpp 생성 완료 · 통합 갤러리에 저장됨',
-        });
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12000);
+        try {
+          const res = await fetch(targetUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(settings.lanApiToken
+                ? { Authorization: `Bearer ${settings.lanApiToken}` }
+                : {}),
+            },
+            body: JSON.stringify({
+              mode,
+              model: modelName,
+              prompt: fullPromptText,
+              config: mode === 'image' ? imageConfig : videoConfig,
+            }),
+            signal: controller.signal,
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = (await res.json()) as { url?: string; image?: string };
+          const resultUrl =
+            data.url || (data.image ? `data:image/png;base64,${data.image}` : undefined);
+          onUpdateQueueJob(jobId, {
+            status: 'completed',
+            currentStep: totalSteps,
+            resultUrl,
+          });
+          recordToUnifiedGallery(resultUrl, activeSeed, 'sd.cpp');
+          setStatusBanner({
+            type: 'success',
+            text: '로컬 sd.cpp 생성 완료 · 통합 갤러리에 저장됨',
+          });
+        } finally {
+          clearTimeout(timer);
+        }
       }
     } catch (err) {
       const msg =
@@ -543,7 +974,10 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
       });
       setStatusBanner({
         type: 'error',
-        text: `${settings.mediaBackend.toUpperCase()} 로컬 엔드포인트 연결 실패: ${msg}. 설정 탭에서 Forge(--api --cors-allow-origins=*) 또는 ComfyUI(--enable-cors-header) 실행 주소를 확인하거나 아래 ComfyUI JSON을 내보내세요.`,
+        text:
+          isNative && settings.mediaBackend === 'sdcpp_lan'
+            ? `내장 sd.cpp 생성 오류: ${msg}`
+            : `${settings.mediaBackend.toUpperCase()} 로컬 엔드포인트 연결 실패: ${msg}. 설정 탭에서 Forge(--api --cors-allow-origins=*) 또는 ComfyUI(--enable-cors-header) 실행 주소를 확인하거나 아래 ComfyUI JSON을 내보내세요.`,
       });
     }
   };
@@ -686,14 +1120,12 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
       <input
         ref={comfyJsonInputRef}
         type="file"
-        accept=".json"
         className="hidden"
         onChange={handleUploadComfyJson}
       />
       <input
         ref={ditComponentFileRef}
         type="file"
-        accept=".safetensors,.gguf,.pt,.pth,.ckpt,.bin"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -717,6 +1149,12 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
           setPickingDitSlot(null);
           e.target.value = '';
         }}
+      />
+      <input
+        ref={tagDictFileRef}
+        type="file"
+        className="hidden"
+        onChange={handleUploadTagDictFile}
       />
 
       <input
@@ -790,7 +1228,7 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
             aria-label="로컬 생성 백엔드 선택"
             className="flex-1 sm:flex-none min-w-[140px] h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-medium text-slate-800 dark:text-slate-200"
           >
-            <option value="sdcpp_lan">온디바이스 sd.cpp (8820)</option>
+            <option value="sdcpp_lan">내장 온디바이스 sd.cpp (단독 실행)</option>
             <option value="forge">PC Forge API (7860)</option>
             <option value="comfyui">PC ComfyUI API (8188)</option>
           </select>
@@ -843,7 +1281,7 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
       {/* VIEW MODE 1: DEFAULT PANEL (Local Dream + ComfyChair Parity) */}
       {viewMode === 'default' ? (
         <div className="flex-1 overflow-y-auto">
-          <div className="max-w-7xl mx-auto p-4 lg:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="max-w-7xl mx-auto p-4 lg:p-6 pb-24 md:pb-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* Left Controls Column (7 cols on lg) */}
             <div className="lg:col-span-7 space-y-5">
               {/* MODEL CARD */}
@@ -863,43 +1301,69 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
                 </div>
 
                 {mode === 'image' ? (
-                  <div className="flex items-center gap-3">
-                    <img
-                      src={selectedImageModel?.thumbnail || GENERATED_ASSETS.previewCabin}
-                      alt={selectedImageModel?.name || '모델 미리보기'}
-                      referrerPolicy="no-referrer"
-                      className="w-12 h-12 sm:w-16 sm:h-16 rounded-xl object-cover shrink-0 bg-slate-200 dark:bg-[#1D212B]"
-                    />
-                    <div className="flex-1 min-w-0 space-y-1.5">
-                      <select
-                        value={imageConfig.modelId}
-                        onChange={(e) => {
-                          const mdl = imageModels.find((m) => m.id === e.target.value);
-                          onUpdateImageConfig({
-                            modelId: e.target.value,
-                            ...(mdl?.turboLora
-                              ? { steps: mdl.turboLora.steps, cfgScale: 1 }
-                              : {}),
-                          });
-                        }}
-                        className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#181B22] text-sm font-semibold text-slate-900 dark:text-slate-100"
-                      >
-                        {imageModels.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.name} ({(m.sizeMB / 1024).toFixed(2)} GB)
-                          </option>
-                        ))}
-                      </select>
-                      {selectedImageModel && (
-                        <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
-                          {selectedImageModel.format} · {selectedImageModel.engine} ·{' '}
-                          {selectedImageModel.baseArch} · {selectedImageModel.quantization}
-                          {selectedImageModel.turboLora
-                            ? ` · ${selectedImageModel.turboLora.steps}스텝 터보`
-                            : ''}
-                        </p>
-                      )}
+                  <div className="space-y-2.5">
+                    <div className="flex items-center gap-3">
+                      <img
+                        src={selectedImageModel?.thumbnail || GENERATED_ASSETS.previewCabin}
+                        alt={selectedImageModel?.name || '모델 미리보기'}
+                        referrerPolicy="no-referrer"
+                        className="w-12 h-12 sm:w-16 sm:h-16 rounded-xl object-cover shrink-0 bg-slate-200 dark:bg-[#1D212B]"
+                      />
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <select
+                          value={imageConfig.modelId}
+                          onChange={(e) => {
+                            const mdl = imageModels.find((m) => m.id === e.target.value);
+                            onUpdateImageConfig({
+                              modelId: e.target.value,
+                              ...(mdl?.turboLora
+                                ? { steps: mdl.turboLora.steps, cfgScale: 1 }
+                                : {}),
+                            });
+                          }}
+                          className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#181B22] text-sm font-semibold text-slate-900 dark:text-slate-100"
+                        >
+                          {imageModels.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name} ({(m.sizeMB / 1024).toFixed(2)} GB){m.filePath ? ' · 파일연결됨' : ''}
+                            </option>
+                          ))}
+                        </select>
+                        {selectedImageModel && (
+                          <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
+                            {selectedImageModel.format} · {selectedImageModel.engine} ·{' '}
+                            {selectedImageModel.baseArch} · {selectedImageModel.quantization}
+                            {selectedImageModel.turboLora
+                              ? ` · ${selectedImageModel.turboLora.steps}스텝 터보`
+                              : ''}
+                          </p>
+                        )}
+                      </div>
                     </div>
+
+                    {isNative && settings.mediaBackend === 'sdcpp_lan' && selectedImageModel && (
+                      <div
+                        className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border text-[11px] ${
+                          selectedImageModel.filePath
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        <span className="font-mono truncate flex-1 min-w-0">
+                          {selectedImageModel.filePath
+                            ? `연결된 파일: ${selectedImageModel.filePath}`
+                            : '온디바이스 실행을 위해 기기의 .safetensors / .gguf 파일을 연결하세요.'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleBindCurrentModelFile}
+                          className="h-7 px-2.5 rounded-lg bg-[#3B9EFF] text-white font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                        >
+                          <FolderOpen className="w-3 h-3" />
+                          {selectedImageModel.filePath ? '파일 변경' : '모델 파일 연결'}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2.5">
@@ -1235,10 +1699,7 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
                             />
                             <button
                               type="button"
-                              onClick={() => {
-                                setPickingDitSlot('vae');
-                                ditComponentFileRef.current?.click();
-                              }}
+                              onClick={() => handlePickDitFile('vae')}
                               className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] shrink-0"
                             >
                               파일
@@ -1275,10 +1736,7 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
                             />
                             <button
                               type="button"
-                              onClick={() => {
-                                setPickingDitSlot('t5xxl');
-                                ditComponentFileRef.current?.click();
-                              }}
+                              onClick={() => handlePickDitFile('t5xxl')}
                               className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] shrink-0"
                             >
                               파일
@@ -1315,10 +1773,7 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
                             />
                             <button
                               type="button"
-                              onClick={() => {
-                                setPickingDitSlot('clipL');
-                                ditComponentFileRef.current?.click();
-                              }}
+                              onClick={() => handlePickDitFile('clipL')}
                               className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] shrink-0"
                             >
                               파일
@@ -1355,10 +1810,7 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
                             />
                             <button
                               type="button"
-                              onClick={() => {
-                                setPickingDitSlot('clipG');
-                                ditComponentFileRef.current?.click();
-                              }}
+                              onClick={() => handlePickDitFile('clipG')}
                               className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] shrink-0"
                             >
                               파일
@@ -1430,12 +1882,29 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
                     )}
                     <button
                       type="button"
+                      onClick={() => setShowTagDictModal(true)}
+                      className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#181B22] text-slate-700 dark:text-slate-200 text-xs font-medium hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap shrink-0"
+                    >
+                      <BookOpen className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                      태그 사전 ({customTagDict.length})
+                    </button>
+                    <button
+                      type="button"
                       onClick={handleEnhancePrompt}
                       disabled={isEnhancing}
+                      title={
+                        hasConnectedLlm
+                          ? `연결된 LLM(${settings.llmModelName}) + 태그 사전으로 정리`
+                          : '커스텀/내장 태그 사전으로 정리 (LLM 연결 시 AI 문장 번역)'
+                      }
                       className="h-8 px-2.5 rounded-lg border border-[#3B9EFF]/40 bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-medium hover:bg-[#3B9EFF]/20 flex items-center gap-1 whitespace-nowrap shrink-0"
                     >
                       <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                      {isEnhancing ? '변환 중...' : '한→영 태그 정리'}
+                      {isEnhancing
+                        ? '변환 중...'
+                        : hasConnectedLlm
+                          ? '한→영 정리 (LLM)'
+                          : '한→영 정리 (사전)'}
                     </button>
                   </div>
                 </div>
@@ -1994,7 +2463,6 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
                       <input
                         ref={loraFileInputRef}
                         type="file"
-                        accept=".safetensors,.pt,.ckpt,.gguf"
                         multiple
                         className="hidden"
                         onChange={(e) => {
@@ -2065,7 +2533,20 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
                                 </span>
                                 <button
                                   type="button"
-                                  onClick={() => loraFileInputRef.current?.click()}
+                                  onClick={async () => {
+                                    if (isNative) {
+                                      try {
+                                        const picked = await KoraOnDevice.pickModelFile();
+                                        if (picked?.path) {
+                                          addLoraByName(picked.path, picked.name.replace(/\.(safetensors|ckpt|pt|gguf)$/i, ''));
+                                        }
+                                      } catch {
+                                        // User cancelled
+                                      }
+                                    } else {
+                                      loraFileInputRef.current?.click();
+                                    }
+                                  }}
                                   className="h-8 px-2.5 rounded-lg bg-[#3B9EFF] text-white text-[11px] font-medium hover:bg-[#2B8EF0] flex items-center gap-1"
                                 >
                                   <Upload className="w-3 h-3" />
@@ -2248,7 +2729,20 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
                               ))}
                             <button
                               type="button"
-                              onClick={() => loraFileInputRef.current?.click()}
+                              onClick={async () => {
+                                if (isNative) {
+                                  try {
+                                    const picked = await KoraOnDevice.pickModelFile();
+                                    if (picked?.path) {
+                                      addLoraByName(picked.path, picked.name.replace(/\.(safetensors|ckpt|pt|gguf)$/i, ''));
+                                    }
+                                  } catch {
+                                    // User cancelled
+                                  }
+                                } else {
+                                  loraFileInputRef.current?.click();
+                                }
+                              }}
                               className="px-2.5 py-1.5 rounded-lg border border-dashed border-[#3B9EFF]/50 text-xs text-[#3B9EFF] hover:bg-[#3B9EFF]/10 flex items-center gap-1"
                             >
                               <Upload className="w-3 h-3" />
@@ -2644,21 +3138,49 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
               </div>
 
               {/* PRIMARY GENERATE CTA */}
+              {isNativeSdRunning && (
+                <div className="p-3 rounded-xl bg-[#3B9EFF]/10 border border-[#3B9EFF]/35 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[#3B9EFF]">
+                      내장 sd.cpp 생성 실행 중...
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCancelNativeSd}
+                      className="h-7 px-2.5 rounded-lg bg-rose-500 text-white text-[11px] font-semibold flex items-center gap-1"
+                    >
+                      <Square className="w-3 h-3 fill-current" />
+                      생성 중단
+                    </button>
+                  </div>
+                  {sdLiveLog && (
+                    <p className="text-[11px] font-mono text-slate-600 dark:text-slate-300 truncate">
+                      {sdLiveLog}
+                    </p>
+                  )}
+                </div>
+              )}
+
               <button
                 type="button"
+                disabled={isNativeSdRunning}
                 onClick={handleRunGeneration}
-                className="w-full h-12 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] active:scale-[0.99] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-[#3B9EFF]/15"
+                className="w-full h-12 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] disabled:opacity-50 active:scale-[0.99] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-[#3B9EFF]/15"
               >
                 {mode === 'image' ? (
                   <ImageIcon className="w-4 h-4" />
                 ) : (
                   <Film className="w-4 h-4" />
                 )}
-                {settings.mediaBackend === 'forge'
-                  ? 'Forge 로컬 API로 생성 실행'
-                  : settings.mediaBackend === 'comfyui'
-                    ? 'ComfyUI 로컬 워크플로우 실행'
-                    : 'sd.cpp 온디바이스 / LAN 생성 실행'}
+                {isNativeSdRunning
+                  ? '내장 sd.cpp 생성 진행 중...'
+                  : settings.mediaBackend === 'forge'
+                    ? 'Forge 로컬 API로 생성 실행'
+                    : settings.mediaBackend === 'comfyui'
+                      ? 'ComfyUI 로컬 워크플로우 실행'
+                      : isNative
+                        ? '내장 온디바이스 sd.cpp로 생성 실행'
+                        : 'sd.cpp 온디바이스 / LAN 생성 실행'}
               </button>
             </div>
 
@@ -2874,7 +3396,7 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
       ) : viewMode === 'gallery' ? (
         /* VIEW MODE 3: UNIFIED GALLERY (Images + Videos persisted in IndexedDB) */
         <div className="flex-1 overflow-y-auto">
-          <div className="max-w-7xl mx-auto p-4 lg:p-6 space-y-4">
+          <div className="max-w-7xl mx-auto p-4 lg:p-6 pb-24 md:pb-6 space-y-4">
             <div className="rounded-2xl bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#222630] p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -3442,6 +3964,161 @@ export const MediaStudio: React.FC<MediaStudioProps> = ({
                   삭제
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Custom Tag Dictionary Upload & Editor Modal */}
+      {showTagDictModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-xs p-0 sm:p-4"
+          onClick={() => setShowTagDictModal(false)}
+        >
+          <div
+            className="w-full sm:max-w-xl max-h-[88dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#12141A] border border-slate-200 dark:border-[#262B36] overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 px-5 py-4 border-b border-slate-200 dark:border-[#222630]">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  커스텀 태그 사전 관리 ({customTagDict.length}개)
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {hasConnectedLlm
+                    ? `현재 LLM(${settings.llmModelName}) 연결됨 · 한→영 정리 시 LLM이 아래 사전을 우선 참조합니다.`
+                    : '현재 LLM 미연결 · 한→영 정리 시 이 커스텀 사전 + 내장 Danbooru 사전으로 변환합니다.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTagDictModal(false)}
+                className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-[#1C2029]"
+                aria-label="닫기"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
+              {/* Upload CSV / TXT / JSON */}
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200 dark:border-[#262B36] flex flex-wrap items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    태그 사전 파일 업로드 (.csv / .txt / .json)
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    예: <code className="font-mono">은발, silver hair</code> 또는{' '}
+                    <code className="font-mono">silver hair, 은발</code> 형식 자동 인식
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => tagDictFileRef.current?.click()}
+                    className="h-9 px-3 rounded-lg bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    사전 파일 올리기
+                  </button>
+                  {customTagDict.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => saveCustomTagDict([])}
+                      className="h-9 px-2.5 rounded-lg border border-rose-500/35 text-rose-500 text-xs font-medium hover:bg-rose-500/10"
+                    >
+                      전체 삭제
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Manual quick add */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <input
+                  type="text"
+                  value={newTagKo}
+                  onChange={(e) => setNewTagKo(e.target.value)}
+                  placeholder="한국어 (예: 붉은 눈)"
+                  className="sm:col-span-5 h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100"
+                />
+                <input
+                  type="text"
+                  value={newTagEn}
+                  onChange={(e) => setNewTagEn(e.target.value)}
+                  placeholder="영문 태그 (예: red eyes)"
+                  className="sm:col-span-5 h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] font-mono text-xs text-slate-900 dark:text-slate-100"
+                />
+                <button
+                  type="button"
+                  disabled={!newTagKo.trim() || !newTagEn.trim()}
+                  onClick={() => {
+                    const ko = newTagKo.trim();
+                    const en = newTagEn.trim();
+                    if (!ko || !en) return;
+                    saveCustomTagDict([{ ko, en }, ...customTagDict]);
+                    setNewTagKo('');
+                    setNewTagEn('');
+                  }}
+                  className="sm:col-span-2 h-9 rounded-lg bg-slate-900 dark:bg-[#3B9EFF] text-white text-xs font-semibold disabled:opacity-40"
+                >
+                  + 추가
+                </button>
+              </div>
+
+              {/* Search & List */}
+              {customTagDict.length > 0 && (
+                <div className="space-y-2">
+                  <input
+                    type="text"
+                    value={tagDictSearch}
+                    onChange={(e) => setTagDictSearch(e.target.value)}
+                    placeholder="등록된 태그 검색..."
+                    className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100"
+                  />
+                  <div className="max-h-60 overflow-y-auto space-y-1.5">
+                    {customTagDict
+                      .filter((entry) => {
+                        const q = tagDictSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          entry.ko.toLowerCase().includes(q) ||
+                          entry.en.toLowerCase().includes(q)
+                        );
+                      })
+                      .slice(0, 100)
+                      .map((entry, idx) => (
+                        <div
+                          key={`${entry.ko}-${entry.en}-${idx}`}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#171A21] border border-slate-200 dark:border-[#242934] text-xs"
+                        >
+                          <div className="min-w-0 flex items-center gap-2">
+                            <span className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                              {entry.ko}
+                            </span>
+                            <span className="text-slate-400">→</span>
+                            <span className="font-mono text-[#3B9EFF] truncate">
+                              {entry.en}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              saveCustomTagDict(
+                                customTagDict.filter(
+                                  (item) => !(item.ko === entry.ko && item.en === entry.en)
+                                )
+                              )
+                            }
+                            className="p-1 text-slate-400 hover:text-rose-500 shrink-0"
+                            aria-label="삭제"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

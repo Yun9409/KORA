@@ -57,6 +57,7 @@ export interface LocalModel {
   id: string;
   name: string;
   fileName: string;
+  filePath?: string;
   category: ModelCategory;
   format: ModelFormat;
   baseArch: ImageBaseArch;
@@ -88,6 +89,19 @@ export interface LorebookEntry {
   enabled: boolean;
   insertionOrder: number;
   alwaysActive?: boolean;
+}
+
+export interface UserPersona {
+  id: string;
+  name: string;
+  memo: string;
+  description: string;
+  updatedAt: string;
+}
+
+export interface CustomTagEntry {
+  ko: string;
+  en: string;
 }
 
 export interface RegexScript {

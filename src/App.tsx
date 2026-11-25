@@ -18,6 +18,7 @@ import type {
   LocalModel,
   MediaQueueJob,
   RisuPreset,
+  UserPersona,
   VideoGenConfig,
   WorkflowNode,
 } from './types/studio';
@@ -38,6 +39,7 @@ import { EngineSettingsView } from './components/EngineSettingsView';
 import {
   clearTokensFromDevice,
   loadTokensFromDevice,
+  loadTokensSyncFallback,
   saveTokensToDevice,
 } from './utils/tokenVault';
 import {
@@ -99,6 +101,20 @@ export default function App() {
   const [messagesByChar, setMessagesByChar] = useState<Record<string, ChatMessage[]>>(() =>
     loadSavedState('messagesByChar', buildInitialMessages(INITIAL_CHARACTERS))
   );
+  const [personas, setPersonas] = useState<UserPersona[]>(() =>
+    loadSavedState<UserPersona[]>('personas', [
+      {
+        id: 'persona-default',
+        name: '사용자',
+        memo: '기본 프로필',
+        description: '',
+        updatedAt: '기본값',
+      },
+    ])
+  );
+  const [activePersonaId, setActivePersonaId] = useState<string>(() =>
+    loadSavedState('activePersonaId', 'persona-default')
+  );
   const [models, setModels] = useState<LocalModel[]>(() =>
     loadSavedState('models', INITIAL_MODELS)
   );
@@ -131,6 +147,8 @@ export default function App() {
   const [galleryItems, setGalleryItems] = useState<GalleryItem[]>([]);
   const [settings, setSettings] = useState<EngineSettings>(() => {
     const saved = loadSavedState<Partial<EngineSettings>>('settings', {});
+    const remember = saved.rememberTokens ?? INITIAL_ENGINE_SETTINGS.rememberTokens;
+    const syncTokens = remember ? loadTokensSyncFallback() : null;
     return {
       ...INITIAL_ENGINE_SETTINGS,
       ...saved,
@@ -138,12 +156,11 @@ export default function App() {
         ...INITIAL_ENGINE_SETTINGS.bigMoe,
         ...(saved.bigMoe || {}),
       },
-      // Hydrated asynchronously from encrypted IndexedDB token vault below
-      llmAccessToken: '',
-      forgeAccessToken: '',
-      comfyAccessToken: '',
-      hfToken: '',
-      civitaiToken: '',
+      llmAccessToken: syncTokens?.llmAccessToken || '',
+      forgeAccessToken: syncTokens?.forgeAccessToken || '',
+      comfyAccessToken: syncTokens?.comfyAccessToken || '',
+      hfToken: syncTokens?.hfToken || '',
+      civitaiToken: syncTokens?.civitaiToken || '',
     };
   });
   const [vaultReady, setVaultReady] = useState(false);
@@ -194,11 +211,11 @@ export default function App() {
         if (active && stored) {
           setSettings((prev) => ({
             ...prev,
-            llmAccessToken: stored.llmAccessToken ?? prev.llmAccessToken,
-            forgeAccessToken: stored.forgeAccessToken ?? prev.forgeAccessToken,
-            comfyAccessToken: stored.comfyAccessToken ?? prev.comfyAccessToken,
-            hfToken: stored.hfToken ?? prev.hfToken,
-            civitaiToken: stored.civitaiToken ?? prev.civitaiToken,
+            llmAccessToken: prev.llmAccessToken || stored.llmAccessToken || '',
+            forgeAccessToken: prev.forgeAccessToken || stored.forgeAccessToken || '',
+            comfyAccessToken: prev.comfyAccessToken || stored.comfyAccessToken || '',
+            hfToken: prev.hfToken || stored.hfToken || '',
+            civitaiToken: prev.civitaiToken || stored.civitaiToken || '',
           }));
         }
       }
@@ -270,6 +287,8 @@ export default function App() {
         activeCharId,
         presets,
         activePresetId,
+        personas,
+        activePersonaId,
         messagesByChar,
         models,
         imageConfig,
@@ -286,6 +305,8 @@ export default function App() {
     activeCharId,
     presets,
     activePresetId,
+    personas,
+    activePersonaId,
     messagesByChar,
     models,
     imageConfig,
@@ -332,6 +353,8 @@ export default function App() {
             exportedAt: new Date().toISOString(),
             characters,
             presets,
+            personas,
+            activePersonaId,
             messagesByChar,
             models,
             settings: safeSettings,
@@ -355,6 +378,8 @@ export default function App() {
       const data = JSON.parse(jsonText) as Partial<{
         characters: CharacterCard[];
         presets: RisuPreset[];
+        personas: UserPersona[];
+        activePersonaId: string;
         messagesByChar: Record<string, ChatMessage[]>;
         models: LocalModel[];
         settings: EngineSettings;
@@ -366,6 +391,10 @@ export default function App() {
       if (Array.isArray(data.presets) && data.presets.length > 0) {
         setPresets(data.presets);
         setActivePresetId(data.presets[0].id);
+      }
+      if (Array.isArray(data.personas) && data.personas.length > 0) {
+        setPersonas(data.personas);
+        setActivePersonaId(data.activePersonaId || data.personas[0].id);
       }
       if (data.messagesByChar) setMessagesByChar(data.messagesByChar);
       if (Array.isArray(data.models)) setModels(data.models);
@@ -493,6 +522,35 @@ export default function App() {
             onUpdateMessages={(charId, msgs) =>
               setMessagesByChar((prev) => ({ ...prev, [charId]: msgs }))
             }
+            personas={personas}
+            activePersonaId={activePersonaId}
+            onSelectPersona={setActivePersonaId}
+            onAddPersona={(p) => {
+              setPersonas((prev) => [p, ...prev]);
+              setActivePersonaId(p.id);
+            }}
+            onUpdatePersona={(p) =>
+              setPersonas((prev) => prev.map((x) => (x.id === p.id ? p : x)))
+            }
+            onDeletePersona={(id) => {
+              setPersonas((prev) => {
+                const next = prev.filter((x) => x.id !== id);
+                if (next.length === 0) {
+                  const fallback: UserPersona = {
+                    id: 'persona-default',
+                    name: '사용자',
+                    memo: '기본 프로필',
+                    description: '',
+                    updatedAt: '기본값',
+                  };
+                  setActivePersonaId(fallback.id);
+                  return [fallback];
+                }
+                if (activePersonaId === id) setActivePersonaId(next[0].id);
+                return next;
+              });
+            }}
+            models={models}
             settings={settings}
             onUpdateSettings={updateSettings}
             onSendPromptToImageStudio={(prompt) => {
@@ -558,6 +616,9 @@ export default function App() {
               }));
               setActiveTab('video');
             }}
+            onUpdateModel={(m) =>
+              setModels((prev) => prev.map((x) => (x.id === m.id ? m : x)))
+            }
             onOpenModelsTab={() => setActiveTab('models')}
           />
         )}

@@ -213,10 +213,7 @@ export async function testForgeConnection(
     headers.Authorization = `Bearer ${accessToken.trim()}`;
   }
   try {
-    const res = await fetch(`${base}/sdapi/v1/sd-models`, {
-      headers,
-      signal: AbortSignal.timeout(5500),
-    });
+    const res = await safeFetch(`${base}/sdapi/v1/sd-models`, { headers }, 5500);
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
@@ -225,10 +222,7 @@ export async function testForgeConnection(
 
     let loras: string[] = [];
     try {
-      const loraRes = await fetch(`${base}/sdapi/v1/loras`, {
-        headers,
-        signal: AbortSignal.timeout(4000),
-      });
+      const loraRes = await safeFetch(`${base}/sdapi/v1/loras`, { headers }, 4000);
       if (loraRes.ok) {
         const rawLoras = (await loraRes.json()) as Array<{ name?: string; alias?: string }>;
         loras = rawLoras.map((l) => l.name || l.alias || '').filter(Boolean);
@@ -354,10 +348,7 @@ export async function testComfyConnection(
     headers.Authorization = `Bearer ${accessToken.trim()}`;
   }
   try {
-    const res = await fetch(`${base}/system_stats`, {
-      headers,
-      signal: AbortSignal.timeout(5500),
-    });
+    const res = await safeFetch(`${base}/system_stats`, { headers }, 5500);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
     const modelSet = new Set<string>();
@@ -367,10 +358,7 @@ export async function testComfyConnection(
     let installedNodes: string[] = [];
 
     try {
-      const infoRes = await fetch(`${base}/object_info`, {
-        headers,
-        signal: AbortSignal.timeout(8000),
-      });
+      const infoRes = await safeFetch(`${base}/object_info`, { headers }, 8000);
       if (infoRes.ok) {
         const infoObj = (await infoRes.json()) as Record<
           string,
@@ -406,10 +394,7 @@ export async function testComfyConnection(
     } catch {
       // Fallback: try CheckpointLoaderSimple only if full /object_info timed out
       try {
-        const ckptRes = await fetch(`${base}/object_info/CheckpointLoaderSimple`, {
-          headers,
-          signal: AbortSignal.timeout(4000),
-        });
+        const ckptRes = await safeFetch(`${base}/object_info/CheckpointLoaderSimple`, { headers }, 4000);
         if (ckptRes.ok) {
           const obj = (await ckptRes.json()) as {
             CheckpointLoaderSimple?: { input?: { required?: { ckpt_name?: [string[]] } } };
@@ -426,10 +411,7 @@ export async function testComfyConnection(
     // Check if ComfyUI-Manager is available for remote missing node installs
     let managerAvailable = false;
     try {
-      const mgrRes = await fetch(`${base}/manager/version`, {
-        headers,
-        signal: AbortSignal.timeout(2500),
-      });
+      const mgrRes = await safeFetch(`${base}/manager/version`, { headers }, 2500);
       managerAvailable = mgrRes.ok;
     } catch {
       managerAvailable = false;
@@ -995,17 +977,20 @@ export async function installComfyCustomNode(
   }
 
   try {
-    const res = await fetch(`${base}/customnode/install`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        reference: repoUrl,
-        files: [repoUrl],
-        install_type: 'git-clone',
-        js_path: '.',
-      }),
-      signal: AbortSignal.timeout(25000),
-    });
+    const res = await safeFetch(
+      `${base}/customnode/install`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          reference: repoUrl,
+          files: [repoUrl],
+          install_type: 'git-clone',
+          js_path: '.',
+        }),
+      },
+      25000
+    );
     if (res.ok) {
       return {
         ok: true,
@@ -1174,6 +1159,34 @@ function isCapacitorNative(): boolean {
   return Boolean(cap?.isNativePlatform?.());
 }
 
+/**
+ * CapacitorHttp's patched fetch on Android can reject AbortSignal.timeout().
+ * Use Promise.race timeout in native mode and standard AbortController on web.
+ */
+async function safeFetch(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 15000
+): Promise<Response> {
+  if (isCapacitorNative()) {
+    const { signal: _ignored, ...cleanInit } = init;
+    void _ignored;
+    return Promise.race([
+      fetch(url, cleanInit),
+      new Promise<Response>((_, reject) =>
+        setTimeout(() => reject(new Error(`요청 시간 초과 (${Math.round(timeoutMs / 1000)}초)`)), timeoutMs)
+      ),
+    ]);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function buildDirectRemoteHeaders(endpointUrl: string, token?: string): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -1204,20 +1217,38 @@ export async function testLocalLlmConnection(
     const directMode = isLocalOrLanUrl(modelsUrl) || isCapacitorNative();
 
     if (directMode) {
-      const res = await fetch(modelsUrl, {
-        headers: buildDirectRemoteHeaders(modelsUrl, accessToken),
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as { data?: Array<{ id?: string }> };
-      models = (data.data || []).map((m) => m.id || '').filter(Boolean);
+      const res = await safeFetch(
+        modelsUrl,
+        {
+          method: 'GET',
+          headers: buildDirectRemoteHeaders(modelsUrl, accessToken),
+        },
+        15000
+      );
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        throw new Error(`HTTP ${res.status}${errBody ? `: ${errBody.slice(0, 120)}` : ''}`);
+      }
+      const data = (await res.json()) as {
+        data?: Array<{ id?: string; name?: string }>;
+        models?: Array<{ id?: string; name?: string }>;
+      };
+      const list = Array.isArray(data.data)
+        ? data.data
+        : Array.isArray(data.models)
+          ? data.models
+          : [];
+      models = list.map((m) => m.id || m.name || '').filter(Boolean);
     } else {
-      const res = await fetch('/api/llm/models', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ modelsUrl, token: accessToken?.trim() || '' }),
-        signal: AbortSignal.timeout(13000),
-      });
+      const res = await safeFetch(
+        '/api/llm/models',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ modelsUrl, token: accessToken?.trim() || '' }),
+        },
+        15000
+      );
       const data = (await res.json()) as { models?: string[]; error?: string };
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       models = data.models || [];
@@ -1283,11 +1314,15 @@ export async function sendLocalLlmChat(
   };
 
   if (directMode) {
-    const res = await fetch(completionsUrl, {
-      method: 'POST',
-      headers: buildDirectRemoteHeaders(completionsUrl, settings.llmAccessToken),
-      body: JSON.stringify(body),
-    });
+    const res = await safeFetch(
+      completionsUrl,
+      {
+        method: 'POST',
+        headers: buildDirectRemoteHeaders(completionsUrl, settings.llmAccessToken),
+        body: JSON.stringify(body),
+      },
+      90000
+    );
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');

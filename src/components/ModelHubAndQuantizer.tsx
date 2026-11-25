@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
@@ -6,9 +6,14 @@ import {
   Download,
   ExternalLink,
   FolderOpen,
+  HardDrive,
+  Play,
   Plus,
+  RefreshCw,
   Search,
   Settings2,
+  ShieldCheck,
+  Square,
   Trash2,
   Upload,
   Zap,
@@ -26,6 +31,11 @@ import type {
 } from '../types/studio';
 import { inspectLocalModelFile, estimateKvCacheMB } from '../utils/fileParsers';
 import { buildConversionPipelineCommands } from '../utils/localBackends';
+import {
+  isNativeAndroidApp,
+  KoraOnDevice,
+  type OnDeviceEngineStatus,
+} from '../utils/nativeBridge';
 
 interface ModelHubAndQuantizerProps {
   models: LocalModel[];
@@ -60,14 +70,6 @@ const QUANT_RATIOS: Record<QuantType, { ratio: number; label: string; desc: stri
   FP16: { ratio: 1.0, label: 'FP16', desc: '원본 정밀도' },
 };
 
-const TURBO_LORA_PRESETS = [
-  { name: 'Hyper-FLUX-4step-Turbo.safetensors', steps: 4 as const },
-  { name: 'FLUX-Turbo-Alpha-8step.safetensors', steps: 8 as const },
-  { name: 'Krea2-Distilled-8step.safetensors', steps: 8 as const },
-  { name: 'MOSS-Turbo-4step-v1.safetensors', steps: 4 as const },
-  { name: 'DMD2-SDXL-4step.safetensors', steps: 4 as const },
-];
-
 export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
   models,
   onAddModel,
@@ -76,20 +78,33 @@ export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
   settings,
   onUpdateSettings,
 }) => {
+  const isNative = isNativeAndroidApp();
   const [subTab, setSubTab] = useState<'local' | 'convert' | 'hub'>('local');
   const [categoryFilter, setCategoryFilter] = useState<'all' | LocalModel['category']>('all');
   const [adapterModalModel, setAdapterModalModel] = useState<LocalModel | null>(null);
-  const [inspectBanner, setInspectBanner] = useState<string | null>(null);
+  const [inspectBanner, setInspectBanner] = useState<{
+    type: 'success' | 'error' | 'info';
+    text: string;
+  } | null>(null);
 
-  // Turbo LoRA + Q4_K_M Converter State
+  // Real Android Device Telemetry & Native Engine Status
+  const [deviceStatus, setDeviceStatus] = useState<OnDeviceEngineStatus | null>(null);
+  const [scanningLocal, setScanningLocal] = useState(false);
+  const [busyLlmId, setBusyLlmId] = useState<string | null>(null);
+
+  // Real On-Device Converter State (sd-cli -M convert) & Real Turbo LoRA file
   const [convBaseArch, setConvBaseArch] = useState<ImageBaseArch>('Flux 2 Klein 4B');
-  const [convFileName, setConvFileName] = useState('flux2_klein_4b_fp16.safetensors');
+  const [convFileName, setConvFileName] = useState('');
+  const [convSourcePath, setConvSourcePath] = useState('');
   const [convOrigSizeGB, setConvOrigSizeGB] = useState(8.4);
-  const [convTurboLora, setConvTurboLora] = useState(TURBO_LORA_PRESETS[0].name);
+  const [convTurboLoraFile, setConvTurboLoraFile] = useState('');
+  const [convTurboLoraPath, setConvTurboLoraPath] = useState('');
   const [convTurboSteps, setConvTurboSteps] = useState<4 | 8>(4);
   const [convTurboStrength, setConvTurboStrength] = useState(1.0);
   const [convTargetQuant, setConvTargetQuant] = useState<QuantType>('Q4_K_M');
   const [convCopied, setConvCopied] = useState(false);
+  const [isConverting, setIsConverting] = useState(false);
+  const [convertLogs, setConvertLogs] = useState<string[]>([]);
 
   // Civitai & HuggingFace Hub State
   const [hubSource, setHubSource] = useState<'huggingface' | 'civitai'>('huggingface');
@@ -103,43 +118,86 @@ export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
 
   const localModelFileRef = useRef<HTMLInputElement>(null);
   const convSourceFileRef = useRef<HTMLInputElement>(null);
+  const turboLoraFileRef = useRef<HTMLInputElement>(null);
 
-  // Storage & Memory Budget math (8~10GB Mobile Free Space Optimization)
+  const refreshDeviceStatus = async () => {
+    if (!isNative) return;
+    try {
+      const st = await KoraOnDevice.getEngineStatus();
+      setDeviceStatus(st);
+    } catch {
+      // ignore on web
+    }
+  };
+
+  useEffect(() => {
+    if (!isNative) return;
+    void refreshDeviceStatus();
+    const timer = window.setInterval(() => {
+      void refreshDeviceStatus();
+    }, 10000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isNative]);
+
+  // Real device storage vs registered catalog math
   const storageStats = useMemo(() => {
-    const rawTotalMB = models.reduce((acc, m) => acc + m.sizeMB, 0);
-    const sharedReusableCount = models.filter((m) => m.reusesSharedBase).length;
-    const savedBySharedBaseMB =
-      settings.sharedBaseReuse && sharedReusableCount > 1
-        ? (sharedReusableCount - 1) * 920
-        : 0;
-    const effectiveUsedMB = Math.max(400, rawTotalMB - savedBySharedBaseMB);
-    const budgetMB = settings.mobileStorageBudgetGB * 1024;
-    const pct = Math.min(100, Math.round((effectiveUsedMB / budgetMB) * 100));
+    const realFiles = models.filter((m) => Boolean(m.filePath));
+    const catalogOnlyCount = models.length - realFiles.length;
+    const realTotalMB = realFiles.reduce((acc, m) => acc + m.sizeMB, 0);
+    const allTotalMB = models.reduce((acc, m) => acc + m.sizeMB, 0);
     const kvCacheMB = estimateKvCacheMB(settings.contextSize, settings.kvCacheQuant);
 
+    if (deviceStatus && deviceStatus.totalStorageGB > 0) {
+      const usedDeviceGB = Math.max(0, deviceStatus.totalStorageGB - deviceStatus.freeStorageGB);
+      const pct = Math.min(100, Math.round((usedDeviceGB / deviceStatus.totalStorageGB) * 100));
+      return {
+        isLiveDevice: true,
+        realFileCount: realFiles.length,
+        catalogOnlyCount,
+        realModelsGB: realTotalMB / 1024,
+        usedDeviceGB,
+        freeDeviceGB: deviceStatus.freeStorageGB,
+        totalDeviceGB: deviceStatus.totalStorageGB,
+        freeRamGB: deviceStatus.freeRamGB,
+        totalRamGB: deviceStatus.totalRamGB,
+        pct,
+        kvCacheMB,
+        isTight: deviceStatus.freeStorageGB < 6,
+        isOver: deviceStatus.freeStorageGB < 2.5,
+      };
+    }
+
+    const budgetMB = settings.mobileStorageBudgetGB * 1024;
+    const pct = Math.min(100, Math.round((allTotalMB / Math.max(1, budgetMB)) * 100));
     return {
-      effectiveUsedGB: effectiveUsedMB / 1024,
-      savedBySharedBaseGB: savedBySharedBaseMB / 1024,
-      budgetGB: settings.mobileStorageBudgetGB,
+      isLiveDevice: false,
+      realFileCount: realFiles.length,
+      catalogOnlyCount,
+      realModelsGB: allTotalMB / 1024,
+      usedDeviceGB: allTotalMB / 1024,
+      freeDeviceGB: Math.max(0, settings.mobileStorageBudgetGB - allTotalMB / 1024),
+      totalDeviceGB: settings.mobileStorageBudgetGB,
+      freeRamGB: 0,
+      totalRamGB: 0,
       pct,
       kvCacheMB,
       isTight: pct >= 82,
-      isOver: effectiveUsedMB > budgetMB,
+      isOver: allTotalMB > budgetMB,
     };
-  }, [models, settings]);
+  }, [models, settings, deviceStatus]);
 
   const estimatedConvertedGB = useMemo(() => {
     const ratio = QUANT_RATIOS[convTargetQuant]?.ratio ?? 0.28;
-    const baseSharingDiscount = settings.sharedBaseReuse ? 0.88 : 1.0;
-    return Number((convOrigSizeGB * ratio * baseSharingDiscount).toFixed(2));
-  }, [convOrigSizeGB, convTargetQuant, settings.sharedBaseReuse]);
+    return Number((convOrigSizeGB * ratio).toFixed(2));
+  }, [convOrigSizeGB, convTargetQuant]);
 
   const conversionScript = useMemo(
     () =>
       buildConversionPipelineCommands({
-        sourceFile: convFileName,
+        sourceFile: convSourcePath || convFileName || 'model_fp16.safetensors',
         baseArch: convBaseArch,
-        turboLoraName: convTurboLora,
+        turboLoraName: convTurboLoraPath || convTurboLoraFile || '',
         turboSteps: convTurboSteps,
         turboStrength: convTurboStrength,
         targetQuant: convTargetQuant,
@@ -147,9 +205,11 @@ export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
         accelerator: settings.hardwareBackend,
       }),
     [
+      convSourcePath,
       convFileName,
       convBaseArch,
-      convTurboLora,
+      convTurboLoraPath,
+      convTurboLoraFile,
       convTurboSteps,
       convTurboStrength,
       convTargetQuant,
@@ -157,6 +217,206 @@ export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
       settings.hardwareBackend,
     ]
   );
+
+  const classifyFileMetadata = (
+    name: string,
+    sizeBytes: number,
+    filePath?: string
+  ): LocalModel => {
+    const lower = name.toLowerCase();
+    const format: LocalModel['format'] = lower.endsWith('.gguf')
+      ? 'gguf'
+      : lower.endsWith('.litertlm') || lower.endsWith('.tflite') || lower.endsWith('.task')
+        ? 'litert'
+        : lower.endsWith('.qnn') || lower.endsWith('.bin') || lower.endsWith('.dlc')
+          ? 'qnn'
+          : 'safetensors';
+
+    const isLora = lower.includes('lora') || lower.includes('turbo') && sizeBytes < 650 * 1024 * 1024;
+    const isVideo = lower.includes('wan') || lower.includes('ltx') || lower.includes('cogvideo');
+    const isImage =
+      !isLora &&
+      !isVideo &&
+      (lower.includes('flux') ||
+        lower.includes('sdxl') ||
+        lower.includes('sd15') ||
+        lower.includes('sd3') ||
+        lower.includes('krea') ||
+        lower.includes('moss') ||
+        lower.includes('illustrious') ||
+        lower.includes('pony') ||
+        lower.includes('z-image') ||
+        lower.includes('qwen-image') ||
+        lower.includes('chroma') ||
+        format === 'safetensors');
+
+    const category: LocalModel['category'] = isLora
+      ? 'lora'
+      : isVideo
+        ? 'video'
+        : isImage
+          ? 'image'
+          : 'llm';
+
+    const quantization: QuantType = lower.includes('q4_k_m')
+      ? 'Q4_K_M'
+      : lower.includes('q4_0')
+        ? 'Q4_0'
+        : lower.includes('q5_k_m')
+          ? 'Q5_K_M'
+          : lower.includes('iq4_xs')
+            ? 'IQ4_XS'
+            : lower.includes('q8_0')
+              ? 'Q8_0'
+              : format === 'litert'
+                ? 'INT4'
+                : format === 'qnn'
+                  ? 'W4A16'
+                  : 'FP16';
+
+    return {
+      id: `mdl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: name.replace(/\.[^.]+$/, ''),
+      fileName: name,
+      filePath,
+      category,
+      format,
+      baseArch: lower.includes('flux')
+        ? 'Flux 2 Klein 4B'
+        : lower.includes('krea')
+          ? 'Krea 2'
+          : lower.includes('moss')
+            ? 'MOSS'
+            : lower.includes('wan')
+              ? 'Wan 2.2 Turbo'
+              : lower.includes('sdxl') || lower.includes('illustrious') || lower.includes('pony')
+                ? 'SDXL'
+                : isImage
+                  ? 'SDXL'
+                  : 'LLM',
+      engine:
+        format === 'litert'
+          ? 'litert'
+          : format === 'qnn'
+            ? 'qnn'
+            : category === 'llm'
+              ? 'llama.cpp'
+              : 'sd.cpp',
+      quantization,
+      sizeMB: Math.max(1, Math.round(sizeBytes / (1024 * 1024))),
+      reusesSharedBase: category === 'image' && settings.sharedBaseReuse,
+      sourceHub: 'local',
+      addedAt: new Date().toISOString().slice(0, 10),
+    };
+  };
+
+  const handlePickNativeOrWebLocalModel = async () => {
+    if (isNative) {
+      try {
+        const picked = await KoraOnDevice.pickModelFile();
+        const existing = models.find((m) => m.filePath === picked.path);
+        if (existing) {
+          setInspectBanner({
+            type: 'info',
+            text: `이미 등록된 기기 모델 파일입니다: ${picked.name}`,
+          });
+          return;
+        }
+        const model = classifyFileMetadata(picked.name, picked.sizeBytes, picked.path);
+        onAddModel(model);
+        setInspectBanner({
+          type: 'success',
+          text: `기기 실제 모델 등록 완료: ${picked.name} (${(picked.sizeBytes / (1024 * 1024 * 1024)).toFixed(2)} GB) · 경로: ${picked.path}`,
+        });
+        void refreshDeviceStatus();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '파일 선택 취소됨';
+        if (!msg.includes('취소')) {
+          setInspectBanner({ type: 'error', text: msg });
+        }
+      }
+      return;
+    }
+    localModelFileRef.current?.click();
+  };
+
+  const handleScanDeviceModels = async () => {
+    if (!isNative || scanningLocal) return;
+    setScanningLocal(true);
+    setInspectBanner(null);
+    try {
+      const res = await KoraOnDevice.scanLocalModels();
+      let addedCount = 0;
+      const existingPaths = new Set(models.map((m) => m.filePath).filter(Boolean));
+      for (const f of res.files) {
+        if (existingPaths.has(f.path)) continue;
+        onAddModel(classifyFileMetadata(f.name, f.sizeBytes, f.path));
+        existingPaths.add(f.path);
+        addedCount += 1;
+      }
+      await refreshDeviceStatus();
+      if (res.files.length === 0) {
+        setInspectBanner({
+          type: 'info',
+          text: res.hasAllFilesAccess
+            ? 'Download / KoraStudio / Models 폴더에서 .gguf · .safetensors 모델 파일을 찾지 못했습니다. [기기 모델 파일 선택]으로 직접 지정할 수 있습니다.'
+            : '저장소 스캔 결과가 0개입니다. 위 [모든 파일 접근 권한 허용]을 먼저 켜거나 [기기 모델 파일 선택]으로 직접 지정하세요.',
+        });
+      } else {
+        setInspectBanner({
+          type: 'success',
+          text: `기기 저장소 스캔 완료: 총 ${res.files.length}개 발견 · 새 모델 ${addedCount}개 등록됨`,
+        });
+      }
+    } catch (err) {
+      setInspectBanner({
+        type: 'error',
+        text: err instanceof Error ? err.message : '기기 저장소 스캔 오류',
+      });
+    } finally {
+      setScanningLocal(false);
+    }
+  };
+
+  const handleStartOrStopLlm = async (model: LocalModel) => {
+    if (!isNative || !model.filePath) return;
+    setBusyLlmId(model.id);
+    setInspectBanner(null);
+    try {
+      const isThisRunning =
+        deviceStatus?.llamaRunning && deviceStatus.llamaLoadedModel === model.fileName;
+      if (isThisRunning) {
+        await KoraOnDevice.stopLlamaServer();
+        setInspectBanner({ type: 'info', text: '내장 llama.cpp 서버를 중지했습니다.' });
+      } else {
+        const res = await KoraOnDevice.startLlamaServer({
+          modelPath: model.filePath,
+          contextSize: settings.contextSize,
+          threads: settings.nThreads,
+        });
+        onUpdateSettings({
+          llmBaseUrl: `${res.baseUrl}/chat/completions`,
+          llmModelName: res.modelName,
+          useBuiltInFreeChat: false,
+          llmFetchedModels: Array.from(
+            new Set([res.modelName, ...settings.llmFetchedModels])
+          ),
+        });
+        setInspectBanner({
+          type: 'success',
+          text: `내장 llama.cpp 실행 완료! 이제 채팅 탭에서 "${res.modelName}" 모델로 바로 대화할 수 있습니다.`,
+        });
+      }
+      await refreshDeviceStatus();
+    } catch (err) {
+      setInspectBanner({
+        type: 'error',
+        text: err instanceof Error ? err.message : '내장 llama.cpp 실행 실패',
+      });
+    } finally {
+      setBusyLlmId(null);
+    }
+  };
 
   const handleRegisterLocalFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -188,17 +448,80 @@ export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
         addedAt: new Date().toISOString().slice(0, 10),
       };
       onAddModel(newModel);
-      setInspectBanner(
-        `파일 검증 완료: ${file.name} · ${inspected.summary}`
-      );
-      setTimeout(() => setInspectBanner(null), 5000);
+      setInspectBanner({
+        type: 'success',
+        text: `파일 검증 완료: ${file.name} · ${inspected.summary}`,
+      });
     } catch (err) {
-      setInspectBanner(
-        `파일 헤더 검사 오류: ${err instanceof Error ? err.message : '알 수 없는 오류'}`
-      );
+      setInspectBanner({
+        type: 'error',
+        text: `파일 헤더 검사 오류: ${err instanceof Error ? err.message : '알 수 없는 오류'}`,
+      });
     } finally {
       e.target.value = '';
     }
+  };
+
+  const handlePickConverterSource = async () => {
+    if (isNative) {
+      try {
+        const picked = await KoraOnDevice.pickModelFile();
+        setConvFileName(picked.name);
+        setConvSourcePath(picked.path);
+        setConvOrigSizeGB(
+          Math.max(0.1, Number((picked.sizeBytes / (1024 * 1024 * 1024)).toFixed(2)))
+        );
+        setInspectBanner({
+          type: 'success',
+          text: `변환 대상 원본 파일 지정됨: ${picked.name} (${(picked.sizeBytes / (1024 * 1024 * 1024)).toFixed(2)} GB)`,
+        });
+      } catch {
+        // user cancelled
+      }
+      return;
+    }
+    convSourceFileRef.current?.click();
+  };
+
+  const handlePickTurboLoraFile = async () => {
+    if (isNative) {
+      try {
+        const picked = await KoraOnDevice.pickModelFile();
+        setConvTurboLoraFile(picked.name);
+        setConvTurboLoraPath(picked.path);
+        const existing = models.find((m) => m.filePath === picked.path);
+        if (!existing) {
+          onAddModel({
+            id: `lora-turbo-${Date.now()}`,
+            name: picked.name.replace(/\.[^.]+$/, ''),
+            fileName: picked.name,
+            filePath: picked.path,
+            category: 'lora',
+            format: 'safetensors',
+            baseArch: convBaseArch,
+            engine: 'sd.cpp',
+            quantization: 'FP16',
+            sizeMB: Math.max(1, Math.round(picked.sizeBytes / (1024 * 1024))),
+            reusesSharedBase: false,
+            turboLora: {
+              name: picked.name,
+              steps: convTurboSteps,
+              strength: convTurboStrength,
+            },
+            sourceHub: 'local',
+            addedAt: new Date().toISOString().slice(0, 10),
+          });
+        }
+        setInspectBanner({
+          type: 'success',
+          text: `실제 터보 LoRA 파일 등록됨: ${picked.name} (이미지 탭 LoRA 스택에서 바로 적용 가능)`,
+        });
+      } catch {
+        // user cancelled
+      }
+      return;
+    }
+    turboLoraFileRef.current?.click();
   };
 
   const handleSelectConverterFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -206,57 +529,91 @@ export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
     if (!file) return;
     const inspected = await inspectLocalModelFile(file, convBaseArch);
     setConvFileName(file.name);
-    setConvOrigSizeGB(Math.max(0.5, Number((file.size / (1024 * 1024 * 1024)).toFixed(2))));
-    setInspectBanner(`변환 대상 체크포인트 확인: ${file.name} (${inspected.summary})`);
-    setTimeout(() => setInspectBanner(null), 5000);
+    setConvOrigSizeGB(Math.max(0.1, Number((file.size / (1024 * 1024 * 1024)).toFixed(2))));
+    setInspectBanner({
+      type: 'success',
+      text: `변환 대상 체크포인트 확인: ${file.name} (${inspected.summary})`,
+    });
     e.target.value = '';
   };
 
-  const handleRegisterConvertedProfile = () => {
-    const cleanName = convFileName.replace(/\.(safetensors|gguf)$/i, '');
-    const ext =
-      convTargetQuant === 'W4A16'
-        ? 'bin'
-        : convTargetQuant === 'INT4'
-          ? 'litertlm'
-          : 'gguf';
-    const outFile = `${cleanName}_turbo${convTurboSteps}_${convTargetQuant.toLowerCase()}.${ext}`;
-    const newModel: LocalModel = {
-      id: `mdl-conv-${Date.now()}`,
-      name: `[${convBaseArch}] ${cleanName} (${convTurboSteps}step ${convTargetQuant})`,
-      fileName: outFile,
-      category: convBaseArch === 'Wan 2.2 Turbo' ? 'video' : 'image',
-      format:
-        convTargetQuant === 'W4A16'
-          ? 'qnn'
-          : convTargetQuant === 'INT4'
-            ? 'litert'
-            : 'gguf',
-      baseArch: convBaseArch,
-      engine:
-        convTargetQuant === 'W4A16'
-          ? 'qnn'
-          : convTargetQuant === 'INT4'
-            ? 'litert'
-            : 'sd.cpp',
-      quantization: convTargetQuant,
-      sizeMB: Math.round(estimatedConvertedGB * 1024),
-      originalSizeMB: Math.round(convOrigSizeGB * 1024),
-      reusesSharedBase: settings.sharedBaseReuse,
-      sharedBaseGroup: 'MOSS/Flux 공용 TextEncoder+VAE',
-      turboLora: {
-        name: convTurboLora,
-        steps: convTurboSteps,
-        strength: convTurboStrength,
-      },
-      sourceHub: 'local',
-      addedAt: new Date().toISOString().slice(0, 10),
-    };
-    onAddModel(newModel);
-    setInspectBanner(
-      `변환 프로필 등록 완료: ${outFile} (${convOrigSizeGB} GB → ${estimatedConvertedGB} GB)`
-    );
-    setSubTab('local');
+  const handleRunRealGgufQuantization = async () => {
+    if (!isNative) {
+      setInspectBanner({
+        type: 'info',
+        text: '실제 GGUF 양자화는 Android 앱 내장 sd.cpp 엔진 또는 우측 CLI 스크립트로 PC/Termux에서 실행됩니다 (가짜 변환을 수행하지 않습니다).',
+      });
+      return;
+    }
+    if (!convSourcePath) {
+      setInspectBanner({
+        type: 'error',
+        text: '먼저 [파일 선택] 버튼으로 기기에 저장된 실제 .safetensors / .ckpt 원본 모델 파일을 선택해 주세요.',
+      });
+      return;
+    }
+    if (convTargetQuant === 'W4A16' || convTargetQuant === 'INT4') {
+      setInspectBanner({
+        type: 'error',
+        text: `${convTargetQuant} 포맷은 PC Qualcomm QNN / LiteRT SDK 컴파일러가 필요합니다. 온디바이스 즉시 변환은 Q4_K_M · Q4_0 · Q5_K_M · Q8_0을 선택하세요.`,
+      });
+      return;
+    }
+
+    setIsConverting(true);
+    setConvertLogs([`sd-cli -M convert 시작 (${convTargetQuant})...`]);
+    setInspectBanner(null);
+
+    const listener = await KoraOnDevice.addListener('sdConvertProgress', (ev) => {
+      setConvertLogs((prev) => [...prev.slice(-24), ev.line]);
+    });
+
+    try {
+      const res = await KoraOnDevice.runSdConvert({
+        inputPath: convSourcePath,
+        quantType: convTargetQuant.toLowerCase(),
+      });
+      const newModel: LocalModel = {
+        id: `mdl-conv-${Date.now()}`,
+        name: `[${convBaseArch}] ${res.outputName.replace(/\.gguf$/i, '')}`,
+        fileName: res.outputName,
+        filePath: res.outputPath,
+        category: convBaseArch === 'Wan 2.2 Turbo' ? 'video' : 'image',
+        format: 'gguf',
+        baseArch: convBaseArch,
+        engine: 'sd.cpp',
+        quantization: convTargetQuant,
+        sizeMB: Math.max(1, Math.round(res.sizeBytes / (1024 * 1024))),
+        originalSizeMB: Math.max(1, Math.round(res.originalSizeBytes / (1024 * 1024))),
+        reusesSharedBase: settings.sharedBaseReuse,
+        ...(convTurboLoraFile
+          ? {
+              turboLora: {
+                name: convTurboLoraFile,
+                steps: convTurboSteps,
+                strength: convTurboStrength,
+              },
+            }
+          : {}),
+        sourceHub: 'local',
+        addedAt: new Date().toISOString().slice(0, 10),
+      };
+      onAddModel(newModel);
+      await refreshDeviceStatus();
+      setInspectBanner({
+        type: 'success',
+        text: `실제 온디바이스 GGUF 변환 완료: ${res.outputName} (${(res.originalSizeBytes / (1024 * 1024 * 1024)).toFixed(2)} GB → ${(res.sizeBytes / (1024 * 1024 * 1024)).toFixed(2)} GB)`,
+      });
+      setSubTab('local');
+    } catch (err) {
+      setInspectBanner({
+        type: 'error',
+        text: err instanceof Error ? err.message : '온디바이스 양자화 실패',
+      });
+    } finally {
+      await listener.remove();
+      setIsConverting(false);
+    }
   };
 
   const handleSearchHub = async (overrideSource?: 'huggingface' | 'civitai', overrideQuery?: string) => {
@@ -511,8 +868,10 @@ export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
       addedAt: new Date().toISOString().slice(0, 10),
     };
     onAddModel(newModel);
-    setInspectBanner(`"${item.name}" 모델을 로컬 레지스트리에 등록했습니다.`);
-    setTimeout(() => setInspectBanner(null), 4000);
+    setInspectBanner({
+      type: 'success',
+      text: `"${item.name}" 모델을 목록에 추가했습니다. 실제 온디바이스 구동하려면 [다운로드]로 폰에 받은 뒤 [기기 저장소 자동 스캔]을 누르세요.`,
+    });
   };
 
   const filteredModels = models.filter(
@@ -524,63 +883,99 @@ export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
       <input
         ref={localModelFileRef}
         type="file"
-        accept=".safetensors,.gguf,.litertlm,.tflite,.task,.qnn,.bin,.dlc"
         className="hidden"
         onChange={handleRegisterLocalFile}
       />
       <input
         ref={convSourceFileRef}
         type="file"
-        accept=".safetensors,.gguf"
         className="hidden"
         onChange={handleSelectConverterFile}
       />
+      <input
+        ref={turboLoraFileRef}
+        type="file"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            setConvTurboLoraFile(f.name);
+            setInspectBanner({
+              type: 'success',
+              text: `터보 LoRA 파일 선택됨: ${f.name}`,
+            });
+          }
+          e.target.value = '';
+        }}
+      />
 
-      <div className="max-w-7xl mx-auto p-4 lg:p-6 space-y-5">
-        {/* 8-10GB MOBILE STORAGE & MEMORY BUDGET GUARD */}
+      <div className="max-w-7xl mx-auto p-4 lg:p-6 pb-24 md:pb-6 space-y-5">
+        {/* REAL DEVICE STORAGE & RAM GUARD */}
         <section className="rounded-2xl bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#222630] p-4 sm:p-5 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <h1 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                모바일 8~10GB 여유공간 최적화 가드
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h1 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <HardDrive className="w-4 h-4 text-[#3B9EFF] shrink-0" />
+                {storageStats.isLiveDevice
+                  ? '실시간 기기 저장소 · RAM 리소스 모니터'
+                  : '모델 저장소 용량 현황 (웹 미리보기)'}
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                시스템 점유 용량을 제외한 여유 스토리지 안에서 LLM · 이미지 · 비디오 모델을 안전하게 서빙합니다.
+                {storageStats.isLiveDevice
+                  ? `실제 기기에서 읽은 저장공간 및 가용 메모리입니다 · 등록된 실제 파일 ${storageStats.realFileCount}개 (${storageStats.realModelsGB.toFixed(2)} GB)`
+                  : 'Android 앱에서 실행 시 기기의 실제 남은 저장공간과 실시간 RAM 사용량이 자동으로 표시됩니다.'}
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-                <span>공용 베이스 재사용</span>
-                <input
-                  type="checkbox"
-                  checked={settings.sharedBaseReuse}
-                  onChange={(e) =>
-                    onUpdateSettings({ sharedBaseReuse: e.target.checked })
-                  }
-                  className="accent-[#3B9EFF] w-4 h-4"
-                />
-              </label>
+            <div className="flex flex-wrap items-center gap-2">
+              {isNative && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleScanDeviceModels()}
+                    disabled={scanningLocal}
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#3B9EFF]/50 bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${scanningLocal ? 'animate-spin' : ''}`} />
+                    {scanningLocal ? '스캔 중...' : '기기 모델 자동 스캔'}
+                  </button>
+                  {deviceStatus && !deviceStatus.hasAllFilesAccess && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await KoraOnDevice.requestStoragePermission();
+                        setTimeout(() => void refreshDeviceStatus(), 800);
+                      }}
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl border border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      파일 권한 허용
+                    </button>
+                  )}
+                </>
+              )}
               <button
                 type="button"
-                onClick={() => localModelFileRef.current?.click()}
-                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#3B9EFF] text-white text-xs font-semibold hover:bg-[#2B8EF0] flex items-center gap-1.5 whitespace-nowrap"
+                onClick={() => void handlePickNativeOrWebLocalModel()}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#3B9EFF] text-white text-xs font-semibold hover:bg-[#2B8EF0] flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Upload className="w-3.5 h-3.5" />
-                로컬 모델 파일 등록
+                기기 모델 파일 선택
               </button>
             </div>
           </div>
 
-          {/* Budget Progress Bar */}
+          {/* Live Storage & RAM Progress Bar */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
               <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
-                실효 사용량 {storageStats.effectiveUsedGB.toFixed(2)} GB /{' '}
-                {storageStats.budgetGB.toFixed(1)} GB 목표 상한 ({storageStats.pct}%)
+                {storageStats.isLiveDevice
+                  ? `실제 기기 여유공간 ${storageStats.freeDeviceGB.toFixed(2)} GB / 전체 ${storageStats.totalDeviceGB.toFixed(1)} GB (사용률 ${storageStats.pct}%)`
+                  : `목록 모델 합계 ${storageStats.realModelsGB.toFixed(2)} GB / 목표 ${storageStats.totalDeviceGB.toFixed(1)} GB (${storageStats.pct}%)`}
               </span>
               <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                베이스 공유 절감 -{storageStats.savedBySharedBaseGB.toFixed(2)} GB · KV 캐시 예상{' '}
-                {storageStats.kvCacheMB} MB ({settings.kvCacheQuant})
+                {storageStats.isLiveDevice
+                  ? `실시간 가용 RAM ${storageStats.freeRamGB.toFixed(1)} / ${storageStats.totalRamGB.toFixed(1)} GB · KV 예상 ${storageStats.kvCacheMB} MB`
+                  : `KV 캐시 예상 ${storageStats.kvCacheMB} MB (${settings.kvCacheQuant})`}
               </span>
             </div>
             <div className="h-2.5 w-full rounded-full bg-slate-200 dark:bg-[#20242E] overflow-hidden">
@@ -597,31 +992,57 @@ export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
               <span>
-                {storageStats.isOver
-                  ? '경고: 모바일 여유공간 상한을 초과했습니다. 큰 .safetensors 모델은 Q4_K_M 또는 QNN W4A16으로 변환하세요.'
-                  : '정상: 공용 TextEncoder/VAE 재사용 및 Q4_K_M 양자화로 8~10GB 모바일 환경에 최적화되어 있습니다.'}
+                {storageStats.isLiveDevice
+                  ? `내장 엔진: llama.cpp ${deviceStatus?.hasLlamaBinary ? '준비됨' : '미설치'} · sd.cpp ${deviceStatus?.hasSdBinary ? '준비됨' : '미설치'}${storageStats.catalogOnlyCount > 0 ? ` · 참고 카탈로그 ${storageStats.catalogOnlyCount}개(파일 미연결)` : ''}`
+                  : '실제 파일이 연결된 모델만 기기 내장 llama.cpp / sd.cpp로 직접 실행됩니다.'}
               </span>
-              <span className="font-mono">
-                가속기: {settings.hardwareBackend.toUpperCase()} · Flash Attention{' '}
-                {settings.flashAttention ? 'ON' : 'OFF'}
-              </span>
+              {isNative && (
+                <button
+                  type="button"
+                  onClick={() => void refreshDeviceStatus()}
+                  className="font-mono text-[#3B9EFF] hover:underline"
+                >
+                  실시간 갱신
+                </button>
+              )}
             </div>
           </div>
         </section>
 
         {inspectBanner && (
-          <div className="px-4 py-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
-            <Check className="w-4 h-4 shrink-0" />
-            <span>{inspectBanner}</span>
+          <div
+            className={`px-4 py-3 rounded-xl border text-xs flex items-start justify-between gap-2 ${
+              inspectBanner.type === 'error'
+                ? 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
+                : inspectBanner.type === 'info'
+                  ? 'bg-[#3B9EFF]/10 border-[#3B9EFF]/30 text-[#3B9EFF]'
+                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              {inspectBanner.type === 'error' ? (
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              ) : (
+                <Check className="w-4 h-4 shrink-0 mt-0.5" />
+              )}
+              <span>{inspectBanner.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setInspectBanner(null)}
+              className="underline shrink-0"
+            >
+              닫기
+            </button>
           </div>
         )}
 
-        {/* Sub Navigation Tabs */}
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#222630] w-full sm:w-fit overflow-x-auto">
+        {/* Sub Navigation Tabs — grid-cols-3 on mobile so zero right-edge clipping */}
+        <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#222630] w-full sm:w-fit">
           {[
-            { id: 'local' as const, label: `내 로컬 모델 (${models.length})` },
-            { id: 'convert' as const, label: '터보 LoRA + Q4_K_M 변환' },
-            { id: 'hub' as const, label: 'Civitai · HuggingFace 허브' },
+            { id: 'local' as const, label: `내 모델 (${models.length})` },
+            { id: 'convert' as const, label: '양자화 · LoRA' },
+            { id: 'hub' as const, label: '허브 검색' },
           ].map((t) => (
             <button
               key={t.id}
@@ -629,10 +1050,10 @@ export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
               onClick={() => {
                 setSubTab(t.id);
                 if (t.id === 'hub' && !hasSearchedHub) {
-                  handleSearchHub('huggingface', 'gguf q4_k_m');
+                  void handleSearchHub('huggingface', 'gguf q4_k_m');
                 }
               }}
-              className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`px-2.5 sm:px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap truncate text-center ${
                 subTab === t.id
                   ? 'bg-[#3B9EFF] text-white'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1B1F29]'
@@ -677,86 +1098,157 @@ export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {filteredModels.map((model) => (
-                <div
-                  key={model.id}
-                  className="rounded-2xl bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#222630] p-4 flex flex-col justify-between gap-3"
-                >
-                  <div className="space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                          {model.name}
-                        </h3>
-                        <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                          {model.fileName}
-                        </p>
+              {filteredModels.map((model) => {
+                const isRunningThisLlm = Boolean(
+                  deviceStatus?.llamaRunning &&
+                    deviceStatus.llamaLoadedModel === model.fileName
+                );
+                return (
+                  <div
+                    key={model.id}
+                    className="rounded-2xl bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#222630] p-4 flex flex-col justify-between gap-3"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {model.name}
+                          </h3>
+                          <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            {model.fileName}
+                          </p>
+                        </div>
+                        <span className="text-xs font-mono font-semibold text-[#3B9EFF] tabular-nums shrink-0">
+                          {(model.sizeMB / 1024).toFixed(2)} GB
+                        </span>
                       </div>
-                      <span className="text-xs font-mono font-semibold text-[#3B9EFF] tabular-nums shrink-0">
-                        {(model.sizeMB / 1024).toFixed(2)} GB
-                      </span>
+
+                      <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                        {model.format.toUpperCase()} · {model.engine} · {model.baseArch} ·{' '}
+                        {model.quantization}
+                      </p>
+
+                      {model.filePath ? (
+                        <p className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
+                          실제 파일 연결됨 · {model.filePath}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                          카탈로그 항목 (실제 실행하려면 폰의 모델 파일을 선택·연결하세요)
+                        </p>
+                      )}
+
+                      {model.turboLora && (
+                        <p className="text-xs text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                          <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span className="truncate">
+                            {model.turboLora.steps}스텝 터보 ({model.turboLora.name})
+                          </span>
+                        </p>
+                      )}
+
+                      {model.originalSizeMB && model.originalSizeMB > model.sizeMB && (
+                        <p className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
+                          원본 {(model.originalSizeMB / 1024).toFixed(2)} GB → 경량화{' '}
+                          {Math.round((1 - model.sizeMB / model.originalSizeMB) * 100)}% 절감
+                        </p>
+                      )}
                     </div>
 
-                    <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                      {model.format.toUpperCase()} · {model.engine} · {model.baseArch} ·{' '}
-                      {model.quantization}
-                    </p>
-
-                    {model.turboLora && (
-                      <p className="text-xs text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
-                        <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                        <span className="truncate">
-                          {model.turboLora.steps}스텝 터보 병합 ({model.turboLora.name})
-                        </span>
-                      </p>
-                    )}
-
-                    {model.originalSizeMB && model.originalSizeMB > model.sizeMB && (
-                      <p className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
-                        원본 {(model.originalSizeMB / 1024).toFixed(2)} GB → 경량화{' '}
-                        {Math.round((1 - model.sizeMB / model.originalSizeMB) * 100)}% 절감
-                      </p>
-                    )}
+                    <div className="flex flex-wrap items-center justify-between pt-3 border-t border-slate-100 dark:border-[#20242E] gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isNative &&
+                          model.category === 'llm' &&
+                          model.filePath &&
+                          model.fileName.toLowerCase().endsWith('.gguf') && (
+                            <button
+                              type="button"
+                              disabled={busyLlmId === model.id}
+                              onClick={() => void handleStartOrStopLlm(model)}
+                              className={`h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 ${
+                                isRunningThisLlm
+                                  ? 'bg-rose-500/15 border border-rose-500/40 text-rose-500'
+                                  : 'bg-[#3B9EFF] text-white hover:bg-[#2B8EF0]'
+                              }`}
+                            >
+                              {isRunningThisLlm ? (
+                                <>
+                                  <Square className="w-3 h-3" />
+                                  실행 중 · 중지
+                                </>
+                              ) : (
+                                <>
+                                  <Play className="w-3 h-3" />
+                                  {busyLlmId === model.id ? '로딩 중...' : '내장 llama.cpp 실행'}
+                                </>
+                              )}
+                            </button>
+                          )}
+                        {isNative && !model.filePath && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const picked = await KoraOnDevice.pickModelFile();
+                                onUpdateModel({
+                                  ...model,
+                                  fileName: picked.name,
+                                  filePath: picked.path,
+                                  sizeMB: Math.max(1, Math.round(picked.sizeBytes / (1024 * 1024))),
+                                });
+                                setInspectBanner({
+                                  type: 'success',
+                                  text: `"${model.name}"에 실제 파일(${picked.name})을 연결했습니다.`,
+                                });
+                              } catch {
+                                // cancelled
+                              }
+                            }}
+                            className="h-9 px-3 rounded-lg bg-[#3B9EFF]/15 border border-[#3B9EFF]/40 text-xs font-semibold text-[#3B9EFF] flex items-center gap-1.5"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                            파일 연결
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setAdapterModalModel(model)}
+                          className="h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5"
+                        >
+                          <Settings2 className="w-3.5 h-3.5" />
+                          어댑터 설정
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteModel(model.id)}
+                        className="h-9 px-2.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
+                        aria-label="모델 삭제"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
-
-                  <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-[#20242E] gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setAdapterModalModel(model)}
-                      className="h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5"
-                    >
-                      <Settings2 className="w-3.5 h-3.5" />
-                      모델 · 어댑터 설정
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteModel(model.id)}
-                      className="h-9 px-2.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
-                      aria-label="모델 삭제"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
 
-        {/* SUBTAB 2: SAFETENSORS -> TURBO LORA (4/8 STEP) + Q4_K_M / QNN / LITERT CONVERTER */}
+        {/* SUBTAB 2: REAL ON-DEVICE GGUF QUANTIZER (sd-cli -M convert) + REAL TURBO LORA FILE */}
         {subTab === 'convert' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <section className="lg:col-span-7 rounded-2xl bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#222630] p-5 space-y-5">
               <div>
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                  대형 Safetensors → 터보 LoRA 병합 및 Q4_K_M 양자화 변환
+                  온디바이스 실제 GGUF 양자화 (sd.cpp) · 터보 LoRA 등록
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  Flux 2, Krea 2, MOSS, Qwen Image 같은 대형 .safetensors 체크포인트에 4스텝/8스텝 터보 LoRA를 병합하고 Q4_K_M GGUF 또는 Qualcomm QNN NPU 포맷으로 변환합니다.
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                  기기에 저장된 실제 <code className="font-mono">.safetensors</code> / <code className="font-mono">.ckpt</code> 체크포인트를 내장 <code className="font-mono">sd-cli -M convert</code> 엔진으로 실제 Q4_K_M / Q4_0 / Q5_K_M / Q8_0 GGUF 파일로 변환합니다. (수 분 소요될 수 있으며 가짜 완료를 띄우지 않습니다.)
                 </p>
               </div>
 
-              {/* Base Architecture */}
+              {/* Base Architecture & Orig Size */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
@@ -777,13 +1269,13 @@ export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
 
                 <div>
                   <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
-                    원본 체크포인트 크기 (GB)
+                    원본 파일 크기 (GB · 파일 선택 시 자동 측정)
                   </label>
                   <input
                     type="number"
                     step={0.1}
-                    min={0.5}
-                    max={32}
+                    min={0.1}
+                    max={64}
                     value={convOrigSizeGB}
                     onChange={(e) => setConvOrigSizeGB(Number(e.target.value) || 4)}
                     className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] font-mono tabular-nums text-sm text-slate-900 dark:text-slate-100"
@@ -794,18 +1286,20 @@ export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
               {/* Source .safetensors picker */}
               <div>
                 <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
-                  모델 체크포인트 (.safetensors 또는 .gguf)
+                  원본 체크포인트 파일 (실제 기기 파일 필수)
                 </label>
                 <div className="flex gap-2">
                   <input
                     type="text"
-                    value={convFileName}
+                    readOnly={isNative}
+                    value={convSourcePath || convFileName}
                     onChange={(e) => setConvFileName(e.target.value)}
+                    placeholder="오른쪽 [파일 선택]으로 기기의 .safetensors 파일을 선택하세요"
                     className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] font-mono text-xs text-slate-900 dark:text-slate-100"
                   />
                   <button
                     type="button"
-                    onClick={() => convSourceFileRef.current?.click()}
+                    onClick={() => void handlePickConverterSource()}
                     className="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#181B22] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
                     <FolderOpen className="w-4 h-4 text-[#3B9EFF]" />
@@ -814,12 +1308,17 @@ export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
                 </div>
               </div>
 
-              {/* Turbo LoRA Merge Options */}
+              {/* Real Turbo LoRA File Selector (No fake un-downloaded merge!) */}
               <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200 dark:border-[#262B36] space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                    터보 LoRA 병합 설정 (4-Step / 8-Step)
-                  </span>
+                  <div>
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      터보 LoRA 파일 적용 (4-Step / 8-Step · 실제 파일 필요)
+                    </span>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      터보 LoRA 가중치는 허브에서 직접 받은 실제 <code className="font-mono">.safetensors</code> 파일을 지정해야 적용됩니다. 등록하면 이미지 탭 LoRA 스택에서 생성 시 자동 적용됩니다.
+                    </p>
+                  </div>
                   <div className="inline-flex p-0.5 rounded-lg bg-slate-200 dark:bg-[#101218] shrink-0">
                     {([4, 8] as const).map((st) => (
                       <button
@@ -838,46 +1337,42 @@ export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="sm:col-span-2">
-                    <select
-                      value={convTurboLora}
-                      onChange={(e) => {
-                        const found = TURBO_LORA_PRESETS.find((p) => p.name === e.target.value);
-                        setConvTurboLora(e.target.value);
-                        if (found) setConvTurboSteps(found.steps);
-                      }}
-                      className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#12141A] font-mono text-xs text-slate-900 dark:text-slate-100"
-                    >
-                      {TURBO_LORA_PRESETS.map((p) => (
-                        <option key={p.name} value={p.name}>
-                          {p.name} ({p.steps}step)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <input
-                      type="number"
-                      step={0.05}
-                      min={0.1}
-                      max={1.5}
-                      value={convTurboStrength}
-                      onChange={(e) => setConvTurboStrength(Number(e.target.value) || 1)}
-                      className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#12141A] font-mono text-xs text-slate-900 dark:text-slate-100"
-                      aria-label="터보 LoRA 병합 강도"
-                    />
-                  </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={convTurboLoraPath || convTurboLoraFile}
+                    placeholder="선택된 터보 LoRA 파일 없음 (선택 사항)"
+                    className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#12141A] font-mono text-xs text-slate-900 dark:text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handlePickTurboLoraFile()}
+                    className="h-9 px-3 rounded-lg bg-[#3B9EFF]/15 border border-[#3B9EFF]/40 text-[#3B9EFF] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    LoRA 파일 선택
+                  </button>
+                  <input
+                    type="number"
+                    step={0.05}
+                    min={0.1}
+                    max={1.5}
+                    value={convTurboStrength}
+                    onChange={(e) => setConvTurboStrength(Number(e.target.value) || 1)}
+                    className="w-20 h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#12141A] font-mono text-xs text-slate-900 dark:text-slate-100"
+                    aria-label="터보 LoRA 강도"
+                  />
                 </div>
               </div>
 
               {/* Target Quantization Grid */}
               <div className="space-y-2">
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  목표 양자화 / 온디바이스 백엔드 포맷
+                  목표 양자화 포맷 (Q4_K_M · Q4_0 · Q5_K_M · Q8_0 온디바이스 실행 지원)
                 </p>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {(['Q4_K_M', 'Q4_0', 'Q5_K_M', 'IQ4_XS', 'W4A16', 'INT4'] as QuantType[]).map(
+                  {(['Q4_K_M', 'Q4_0', 'Q5_K_M', 'Q8_0', 'W4A16', 'INT4'] as QuantType[]).map(
                     (q) => (
                       <button
                         key={q}
@@ -903,46 +1398,67 @@ export const ModelHubAndQuantizer: React.FC<ModelHubAndQuantizerProps> = ({
 
               <button
                 type="button"
-                onClick={handleRegisterConvertedProfile}
-                className="w-full h-11 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white font-semibold text-sm flex items-center justify-center gap-2"
+                disabled={isConverting || (isNative && !convSourcePath)}
+                onClick={() => void handleRunRealGgufQuantization()}
+                className="w-full h-11 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] disabled:opacity-45 text-white font-semibold text-sm flex items-center justify-center gap-2"
               >
-                <Zap className="w-4 h-4" />
-                터보 LoRA 병합 + {convTargetQuant} 변환 프로필 생성 및 등록
+                {isConverting ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    내장 sd.cpp 실제 양자화 진행 중... (기기를 끄지 마세요)
+                  </>
+                ) : (
+                  <>
+                    <Zap className="w-4 h-4" />
+                    {isNative
+                      ? `실제 온디바이스 ${convTargetQuant} GGUF 양자화 시작`
+                      : `CLI 변환 명령 생성 (${convTargetQuant} · 실제 변환은 Android 앱 내장 엔진에서 실행)`}
+                  </>
+                )}
               </button>
+
+              {convertLogs.length > 0 && (
+                <div className="p-3 rounded-xl bg-slate-950 text-emerald-300 font-mono text-[11px] max-h-40 overflow-y-auto space-y-0.5">
+                  {convertLogs.map((line, i) => (
+                    <p key={i} className="break-all">
+                      {line}
+                    </p>
+                  ))}
+                </div>
+              )}
             </section>
 
             {/* Right: Size Reduction Preview + Exact sd-cli / QNN Script */}
             <section className="lg:col-span-5 space-y-4">
               <div className="rounded-2xl bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#222630] p-5 space-y-4">
                 <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                  모바일 용량 절감 시뮬레이션
+                  변환 예상 용량 계산
                 </h3>
                 <div className="flex items-center justify-between gap-3 p-4 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200 dark:border-[#262B36]">
                   <div>
-                    <p className="text-[11px] text-slate-500">변환 전 (FP16)</p>
+                    <p className="text-[11px] text-slate-500">변환 전</p>
                     <p className="text-xl font-mono font-bold tabular-nums text-slate-700 dark:text-slate-300">
                       {convOrigSizeGB.toFixed(2)} GB
                     </p>
                   </div>
                   <ArrowRight className="w-5 h-5 text-[#3B9EFF]" />
                   <div className="text-right">
-                    <p className="text-[11px] text-slate-500">변환 후 ({convTargetQuant})</p>
+                    <p className="text-[11px] text-slate-500">변환 후 예상 ({convTargetQuant})</p>
                     <p className="text-xl font-mono font-bold tabular-nums text-[#3B9EFF]">
                       {estimatedConvertedGB.toFixed(2)} GB
                     </p>
                   </div>
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  {estimatedConvertedGB <= settings.mobileStorageBudgetGB * 0.45
-                    ? `적합: 변환 후 용량이 ${estimatedConvertedGB} GB로, 8~10GB 모바일 여유공간에서 LLM 및 공용 TextEncoder/VAE와 함께 안정적으로 동작합니다.`
-                    : `참고: 변환 후 용량이 ${estimatedConvertedGB} GB입니다. Q4_0 또는 IQ4_XS를 선택하면 여유공간을 더 확보할 수 있습니다.`}
+                  실제 변환 시 원본 + 변환 결과물 공간이 함께 필요하므로, 기기에 최소{' '}
+                  <strong className="font-mono">{(estimatedConvertedGB + 1.0).toFixed(1)} GB</strong> 이상의 여유 공간이 확보되어 있는지 확인하세요.
                 </p>
               </div>
 
               <div className="rounded-2xl bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#222630] p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                    실행 파이프라인 스크립트 (sd.cpp / QNN / LiteRT)
+                    실행 파이프라인 명령어 (sd.cpp / QNN / LiteRT)
                   </h3>
                   <button
                     type="button"

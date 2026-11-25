@@ -1,8 +1,9 @@
 /**
- * On-device encrypted credential vault for Android APK / personal browser use.
- * Stores a non-extractable AES-GCM 256-bit CryptoKey in IndexedDB and encrypts
- * API/Hub tokens before storing them in IndexedDB (never plaintext in localStorage,
- * and automatically excluded from JSON backup exports).
+ * On-device credential vault for Android APK / browser use.
+ * Uses AES-GCM encrypted IndexedDB when WebCrypto + structured-clone CryptoKey are supported,
+ * and falls back transparently to IndexedDB / localStorage on Android WebViews where
+ * non-extractable CryptoKey persistence or http://localhost WebCrypto throws.
+ * Tokens are ALWAYS excluded from JSON backup exports.
  */
 
 export interface StoredTokens {
@@ -18,6 +19,7 @@ const STORE_KEYS = 'keys';
 const STORE_VAULT = 'vault';
 const MASTER_KEY_ID = 'device_aes_gcm_key';
 const VAULT_RECORD_ID = 'api_tokens';
+const FALLBACK_LS_KEY = 'kora_device_tokens_v1';
 
 function openKeystoreDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -63,42 +65,91 @@ function idbDelete(db: IDBDatabase, store: string, key: string): Promise<void> {
   });
 }
 
+function writeFallbackStorage(tokens: StoredTokens): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(FALLBACK_LS_KEY, JSON.stringify(tokens));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function readFallbackStorage(): Partial<StoredTokens> | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(FALLBACK_LS_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as Partial<StoredTokens>;
+  } catch {
+    return null;
+  }
+}
+
+function clearFallbackStorage(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(FALLBACK_LS_KEY);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
 async function getOrCreateDeviceKey(db: IDBDatabase): Promise<CryptoKey | null> {
   if (typeof crypto === 'undefined' || !crypto.subtle) return null;
-  const existing = await idbGet<CryptoKey>(db, STORE_KEYS, MASTER_KEY_ID);
-  if (existing) return existing;
+  try {
+    const existing = await idbGet<CryptoKey>(db, STORE_KEYS, MASTER_KEY_ID);
+    if (existing) return existing;
 
-  const generated = await crypto.subtle.generateKey(
-    { name: 'AES-GCM', length: 256 },
-    false, // non-extractable device key
-    ['encrypt', 'decrypt']
-  );
-  await idbPut(db, STORE_KEYS, MASTER_KEY_ID, generated);
-  return generated;
+    const generated = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+    await idbPut(db, STORE_KEYS, MASTER_KEY_ID, generated);
+    return generated;
+  } catch {
+    return null;
+  }
+}
+
+export function loadTokensSyncFallback(): Partial<StoredTokens> | null {
+  return readFallbackStorage();
 }
 
 export async function saveTokensToDevice(tokens: StoredTokens): Promise<void> {
+  // Always persist synchronous fallback immediately so rapid tab switches / Android WebView kills never lose keys
+  writeFallbackStorage(tokens);
+
   if (typeof indexedDB === 'undefined') return;
   try {
     const db = await openKeystoreDb();
-    const key = await getOrCreateDeviceKey(db);
     const json = JSON.stringify(tokens);
+    let storedEncrypted = false;
 
-    if (key && crypto.subtle) {
-      const iv = crypto.getRandomValues(new Uint8Array(12));
-      const encoded = new TextEncoder().encode(json);
-      const cipherBuf = await crypto.subtle.encrypt(
-        { name: 'AES-GCM', iv },
-        key,
-        encoded
-      );
-      await idbPut(db, STORE_VAULT, VAULT_RECORD_ID, {
-        enc: true,
-        iv: Array.from(iv),
-        ct: Array.from(new Uint8Array(cipherBuf)),
-      });
-    } else {
-      // Fallback for non-HTTPS LAN WebView origins where WebCrypto subtle is restricted
+    try {
+      const key = await getOrCreateDeviceKey(db);
+      if (key && crypto.subtle) {
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const encoded = new TextEncoder().encode(json);
+        const cipherBuf = await crypto.subtle.encrypt(
+          { name: 'AES-GCM', iv },
+          key,
+          encoded
+        );
+        await idbPut(db, STORE_VAULT, VAULT_RECORD_ID, {
+          enc: true,
+          iv: Array.from(iv),
+          ct: Array.from(new Uint8Array(cipherBuf)),
+        });
+        storedEncrypted = true;
+      }
+    } catch {
+      storedEncrypted = false;
+    }
+
+    if (!storedEncrypted) {
       await idbPut(db, STORE_VAULT, VAULT_RECORD_ID, {
         enc: false,
         raw: json,
@@ -106,12 +157,13 @@ export async function saveTokensToDevice(tokens: StoredTokens): Promise<void> {
     }
     db.close();
   } catch {
-    // Fail quietly without crashing UI
+    // Fallback storage already saved
   }
 }
 
 export async function loadTokensFromDevice(): Promise<Partial<StoredTokens> | null> {
-  if (typeof indexedDB === 'undefined') return null;
+  const fallback = readFallbackStorage();
+  if (typeof indexedDB === 'undefined') return fallback;
   try {
     const db = await openKeystoreDb();
     const record = await idbGet<{
@@ -123,38 +175,43 @@ export async function loadTokensFromDevice(): Promise<Partial<StoredTokens> | nu
 
     if (!record) {
       db.close();
-      return null;
+      return fallback;
     }
 
     if (record.enc && record.iv && record.ct && crypto?.subtle) {
-      const key = await idbGet<CryptoKey>(db, STORE_KEYS, MASTER_KEY_ID);
-      if (!key) {
-        db.close();
-        return null;
+      try {
+        const key = await idbGet<CryptoKey>(db, STORE_KEYS, MASTER_KEY_ID);
+        if (key) {
+          const plainBuf = await crypto.subtle.decrypt(
+            { name: 'AES-GCM', iv: new Uint8Array(record.iv) },
+            key,
+            new Uint8Array(record.ct)
+          );
+          db.close();
+          const text = new TextDecoder().decode(plainBuf);
+          const parsed = JSON.parse(text) as Partial<StoredTokens>;
+          return { ...fallback, ...parsed };
+        }
+      } catch {
+        // Fall through to fallback
       }
-      const plainBuf = await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: new Uint8Array(record.iv) },
-        key,
-        new Uint8Array(record.ct)
-      );
-      db.close();
-      const text = new TextDecoder().decode(plainBuf);
-      return JSON.parse(text) as Partial<StoredTokens>;
     }
 
     if (!record.enc && typeof record.raw === 'string') {
       db.close();
-      return JSON.parse(record.raw) as Partial<StoredTokens>;
+      const parsed = JSON.parse(record.raw) as Partial<StoredTokens>;
+      return { ...fallback, ...parsed };
     }
 
     db.close();
-    return null;
+    return fallback;
   } catch {
-    return null;
+    return fallback;
   }
 }
 
 export async function clearTokensFromDevice(): Promise<void> {
+  clearFallbackStorage();
   if (typeof indexedDB === 'undefined') return;
   try {
     const db = await openKeystoreDb();

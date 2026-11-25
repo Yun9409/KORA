@@ -205,12 +205,17 @@ ${cardStyles}
       try {
         const doc = iframe.contentDocument;
         const root = doc?.getElementById('kora-risu-root');
-        if (!root) return;
+        if (!doc || !root) return;
         const measured = Math.ceil(
-          Math.max(root.getBoundingClientRect().height, root.scrollHeight)
+          Math.max(
+            root.getBoundingClientRect().height,
+            root.scrollHeight,
+            doc.body ? doc.body.scrollHeight : 0,
+            doc.documentElement ? doc.documentElement.scrollHeight : 0
+          )
         );
         if (measured > 16) {
-          const clamped = Math.min(measured + 2, 6400);
+          const clamped = Math.min(measured + 28, 24000);
           setHeight((prev) => (Math.abs(clamped - prev) >= 2 ? clamped : prev));
         }
       } catch {
@@ -242,9 +247,10 @@ ${cardStyles}
 
         const imgs = Array.from(doc.querySelectorAll('img'));
         imgs.forEach((img) => {
-          if (!img.complete) {
-            img.addEventListener('load', scheduleSync, { once: true });
-            img.addEventListener('error', scheduleSync, { once: true });
+          img.addEventListener('load', scheduleSync, { once: true });
+          img.addEventListener('error', scheduleSync, { once: true });
+          if (typeof img.decode === 'function') {
+            img.decode().then(() => scheduleSync()).catch(() => {});
           }
         });
         if (doc.fonts?.ready) {
@@ -253,6 +259,7 @@ ${cardStyles}
         if (typeof ResizeObserver !== 'undefined') {
           resizeObserver = new ResizeObserver(() => scheduleSync());
           resizeObserver.observe(root);
+          if (doc.body) resizeObserver.observe(doc.body);
         }
         if (typeof MutationObserver !== 'undefined') {
           mutationObserver = new MutationObserver(() => scheduleSync());
@@ -268,14 +275,18 @@ ${cardStyles}
     };
 
     iframe.addEventListener('load', attach);
-    const t1 = window.setTimeout(attach, 100);
-    const t2 = window.setTimeout(scheduleSync, 380);
+    const t1 = window.setTimeout(attach, 120);
+    const t2 = window.setTimeout(scheduleSync, 450);
+    const t3 = window.setTimeout(scheduleSync, 1000);
+    const t4 = window.setTimeout(scheduleSync, 2000);
 
     return () => {
       disposed = true;
       iframe.removeEventListener('load', attach);
       window.clearTimeout(t1);
       window.clearTimeout(t2);
+      window.clearTimeout(t3);
+      window.clearTimeout(t4);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();

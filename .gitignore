@@ -10,3 +10,5 @@ coverage/
 android/local.properties
 android/app/build/
 android/.gradle/
+public/assets/aistudio/
+releases/
