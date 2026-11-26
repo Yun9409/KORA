@@ -97,6 +97,27 @@ export interface ChatLiteRtResult {
   backend: string;
 }
 
+export interface RisuOtaStatus {
+  hasOtaOverride: boolean;
+  sha: string;
+  shortSha: string;
+  commitDate: string;
+  commitMessage: string;
+  builtAt: string;
+}
+
+export interface RisuOtaUpdateResult {
+  ok: boolean;
+  updated: boolean;
+  upToDate?: boolean;
+  sha: string;
+  shortSha: string;
+  commitDate: string;
+  commitMessage: string;
+  builtAt: string;
+  message?: string;
+}
+
 export interface KoraOnDevicePlugin {
   getEngineStatus(): Promise<OnDeviceEngineStatus>;
   requestStoragePermission(): Promise<{ granted: boolean; openedSettings?: boolean }>;
@@ -113,6 +134,13 @@ export interface KoraOnDevicePlugin {
   chatLiteRt(options: ChatLiteRtParams): Promise<ChatLiteRtResult>;
   cancelLiteRtChat(): Promise<{ ok: boolean }>;
   clearAppCache(): Promise<{ ok: boolean; freedBytes: number; freedMB: number }>;
+  getRisuOtaStatus(): Promise<RisuOtaStatus>;
+  installRisuOtaFromUrl(options: {
+    manifestUrl: string;
+    currentSha?: string;
+    force?: boolean;
+  }): Promise<RisuOtaUpdateResult>;
+  resetRisuOta(): Promise<{ ok: boolean }>;
 }
 
 export const KoraOnDevice = registerPlugin<KoraOnDevicePlugin>('KoraOnDevice');

@@ -20,7 +20,10 @@ import type {
 } from '../types/studio';
 import { DEFAULT_ENGINE_SETTINGS } from '../data/defaults';
 import { estimateKvCacheMB } from '../utils/fileParsers';
-import { testLocalLlmConnection } from '../utils/localBackends';
+import {
+  sanitizeBearerToken,
+  testLocalLlmConnection,
+} from '../utils/localBackends';
 import {
   buildStartLlamaParams,
   isNativeAndroidApp,
@@ -106,6 +109,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
   const backupInputRef = useRef<HTMLInputElement>(null);
+  const baseUrlInputRef = useRef<HTMLInputElement>(null);
+  const tokenInputRef = useRef<HTMLInputElement>(null);
 
   const allOpen = Object.values(openBlocks).every(Boolean);
 
@@ -142,18 +147,40 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     return list.filter((m) => m.toLowerCase().includes(q));
   }, [settings.llmFetchedModels, modelSearch]);
 
+  const syncTokenFromInput = (rawValue?: string) => {
+    const val = rawValue ?? tokenInputRef.current?.value ?? '';
+    if (val !== settings.llmAccessToken) {
+      onUpdateSettings({ llmAccessToken: val });
+    }
+  };
+
   const handleTestAndFetchModels = async () => {
+    // Always read live DOM input values first so Android WebView / Samsung Keyboard
+    // clipboard pastes or IME commits are NEVER lost or overwritten on re-render.
+    const rawUrl = baseUrlInputRef.current?.value ?? settings.llmBaseUrl;
+    const rawToken = tokenInputRef.current?.value ?? settings.llmAccessToken;
+    const effectiveUrl = rawUrl.trim();
+    const effectiveToken = sanitizeBearerToken(rawToken);
+
+    if (rawUrl !== settings.llmBaseUrl || effectiveToken !== settings.llmAccessToken) {
+      onUpdateSettings({
+        ...(rawUrl !== settings.llmBaseUrl ? { llmBaseUrl: effectiveUrl } : {}),
+        ...(effectiveToken !== settings.llmAccessToken
+          ? { llmAccessToken: effectiveToken }
+          : {}),
+      });
+    }
+
     setTestingApi(true);
     setApiNotice(null);
     setApiError(null);
     try {
-      const res = await testLocalLlmConnection(
-        settings.llmBaseUrl,
-        settings.llmAccessToken
-      );
+      const res = await testLocalLlmConnection(effectiveUrl, effectiveToken);
       if (res.ok) {
         const fetched = res.models || [];
         onUpdateSettings({
+          llmBaseUrl: effectiveUrl,
+          llmAccessToken: effectiveToken,
           llmFetchedModels: fetched,
           activeLlmRuntime: 'api',
           useBuiltInFreeChat: false,
@@ -163,6 +190,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         });
         setApiNotice(`${res.message} (${res.latencyMs}ms)`);
       } else {
+        // Still keep any fetched models & the live token intact
+        if (res.models && res.models.length > 0) {
+          onUpdateSettings({ llmFetchedModels: res.models });
+        }
         setApiError(res.message);
       }
     } finally {
@@ -364,10 +395,18 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 API 엔드포인트 URL
               </label>
               <input
+                ref={baseUrlInputRef}
                 type="url"
                 value={settings.llmBaseUrl}
                 onChange={(e) => onUpdateSettings({ llmBaseUrl: e.target.value })}
+                onInput={(e) =>
+                  onUpdateSettings({ llmBaseUrl: e.currentTarget.value })
+                }
                 placeholder="https://openrouter.ai/api/v1"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
               />
             </div>
@@ -391,18 +430,31 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </div>
               <div className="flex items-center gap-2">
                 <input
+                  ref={tokenInputRef}
                   type={showToken ? 'text' : 'password'}
                   value={settings.llmAccessToken}
-                  onChange={(e) =>
-                    onUpdateSettings({ llmAccessToken: e.target.value })
-                  }
+                  onChange={(e) => syncTokenFromInput(e.target.value)}
+                  onInput={(e) => syncTokenFromInput(e.currentTarget.value)}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData('text');
+                    if (pasted) {
+                      setTimeout(() => syncTokenFromInput(), 0);
+                    }
+                  }}
+                  onBlur={() => syncTokenFromInput()}
                   placeholder="sk-or-v1-..."
                   autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
                   className="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
                 />
                 <button
                   type="button"
-                  onClick={() => setShowToken((v) => !v)}
+                  onClick={() => {
+                    syncTokenFromInput();
+                    setShowToken((v) => !v);
+                  }}
                   className="h-11 w-11 shrink-0 flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-500 hover:text-[#3B9EFF]"
                   aria-label={showToken ? '토큰 숨기기' : '토큰 보기'}
                 >
@@ -413,6 +465,22 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   )}
                 </button>
               </div>
+              {(() => {
+                const cleaned = sanitizeBearerToken(settings.llmAccessToken);
+                if (!cleaned) return null;
+                const masked =
+                  cleaned.length > 12
+                    ? `${cleaned.slice(0, 8)}...${cleaned.slice(-4)}`
+                    : `${cleaned.slice(0, 3)}***`;
+                return (
+                  <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-mono flex items-center gap-1">
+                    <Check className="w-3 h-3 shrink-0" />
+                    <span>
+                      키 입력 확인됨 ({masked} · {cleaned.length}자)
+                    </span>
+                  </p>
+                );
+              })()}
             </div>
 
             <button
@@ -1492,23 +1560,23 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </p>
             )}
 
-            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-[#1E222B]">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2.5 border-t border-slate-100 dark:border-[#1E222B]">
               <button
                 type="button"
                 onClick={onClearHistory}
-                className="min-h-[40px] px-3.5 rounded-xl border border-rose-500/35 text-rose-600 dark:text-rose-400 text-xs font-medium hover:bg-rose-500/10 flex items-center gap-1.5"
+                className="w-full min-h-[44px] px-4 rounded-xl border border-rose-500/35 bg-rose-500/[0.04] text-rose-600 dark:text-rose-400 text-xs font-semibold hover:bg-rose-500/10 flex items-center justify-center gap-2 whitespace-nowrap"
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Trash2 className="w-4 h-4 shrink-0" />
                 전체 대화 기록 초기화
               </button>
               <button
                 type="button"
                 disabled={clearingCache}
                 onClick={() => void handleClearAppCache()}
-                className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-700 dark:text-slate-200 text-xs font-medium hover:border-[#3B9EFF] disabled:opacity-50 flex items-center gap-1.5"
+                className="w-full min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-700 dark:text-slate-200 text-xs font-semibold hover:border-[#3B9EFF] disabled:opacity-50 flex items-center justify-center gap-2 whitespace-nowrap"
               >
                 <RotateCcw
-                  className={`w-3.5 h-3.5 text-[#3B9EFF] ${
+                  className={`w-4 h-4 shrink-0 text-[#3B9EFF] ${
                     clearingCache ? 'animate-spin' : ''
                   }`}
                 />
@@ -1520,8 +1588,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   onClearSavedTokens();
                   setApiNotice('기기에 저장된 API 토큰을 삭제했습니다.');
                 }}
-                className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 dark:border-[#262B36] text-slate-600 dark:text-slate-300 text-xs font-medium hover:border-rose-500 hover:text-rose-500"
+                className="w-full min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-700 dark:text-slate-200 text-xs font-semibold hover:border-rose-500 hover:text-rose-500 flex items-center justify-center gap-2 whitespace-nowrap"
               >
+                <Trash2 className="w-4 h-4 shrink-0 text-slate-400" />
                 저장된 API 키 삭제
               </button>
             </div>

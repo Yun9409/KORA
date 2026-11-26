@@ -14,7 +14,7 @@ const config: CapacitorConfig = {
   android: {
     allowMixedContent: true,
     backgroundColor: '#0B0C0F',
-    captureInput: true,
+    captureInput: false,
     webContentsDebuggingEnabled: true,
   },
   plugins: {

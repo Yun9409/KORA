@@ -119,6 +119,9 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
 
   userPersonaName: '사용자',
   renderRisuCustomUi: true,
+  risuAutoUpdate: true,
+  risuOtaManifestUrl:
+    'https://github.com/Yun9409/KORA/releases/download/risu-latest/risu-version.json',
 
   // On-Device llama.cpp / LiteRT-LM Loader & Memory Architecture
   contextSize: 8192,

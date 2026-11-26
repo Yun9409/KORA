@@ -34,10 +34,14 @@ import com.google.ai.edge.litertlm.SamplerConfig;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -1312,6 +1316,308 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
         return freed;
+    }
+
+    @PluginMethod
+    public void getRisuOtaStatus(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                File otaDir = new File(getContext().getFilesDir(), "risu_ota");
+                File indexFile = new File(otaDir, "index.html");
+                File metaFile = new File(otaDir, "kora-risu-meta.json");
+
+                JSObject ret = new JSObject();
+                boolean hasOverride = otaDir.isDirectory() && indexFile.isFile();
+                ret.put("hasOtaOverride", hasOverride);
+                String sha = "";
+                String shortSha = "";
+                String commitDate = "";
+                String commitMessage = "";
+                String builtAt = "";
+
+                if (hasOverride && metaFile.isFile()) {
+                    String raw = readFileUtf8(metaFile);
+                    JSONObject obj = new JSONObject(raw);
+                    sha = obj.optString("sha", "");
+                    shortSha = obj.optString("shortSha", sha.length() >= 7 ? sha.substring(0, 7) : sha);
+                    commitDate = obj.optString("commitDate", "");
+                    commitMessage = obj.optString("commitMessage", "");
+                    builtAt = obj.optString("builtAt", "");
+                }
+
+                ret.put("sha", sha);
+                ret.put("shortSha", shortSha);
+                ret.put("commitDate", commitDate);
+                ret.put("commitMessage", commitMessage);
+                ret.put("builtAt", builtAt);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("RisuAI OTA 상태 확인 오류: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void installRisuOtaFromUrl(PluginCall call) {
+        final String manifestUrl = call.getString("manifestUrl", "").trim();
+        final String currentSha = call.getString("currentSha", "").trim();
+        final boolean force = safeBool(call, "force", false);
+
+        if (manifestUrl.isEmpty() || (!manifestUrl.startsWith("https://") && !manifestUrl.startsWith("http://"))) {
+            call.reject("유효한 RisuAI 업데이트 매니페스트 URL을 입력해 주세요.");
+            return;
+        }
+
+        IO_EXECUTOR.execute(() -> {
+            File zipTemp = null;
+            File stagingDir = new File(getContext().getFilesDir(), "risu_ota_staging");
+            File targetDir = new File(getContext().getFilesDir(), "risu_ota");
+            File backupDir = new File(getContext().getFilesDir(), "risu_ota_prev");
+
+            try {
+                String manifestJson = downloadTextWithRedirects(manifestUrl, 20000);
+                JSONObject manifest = new JSONObject(manifestJson);
+                String remoteSha = manifest.optString("sha", "").trim();
+                String shortSha = manifest.optString(
+                    "shortSha",
+                    remoteSha.length() >= 7 ? remoteSha.substring(0, 7) : remoteSha
+                );
+                String commitDate = manifest.optString("commitDate", "");
+                String commitMessage = manifest.optString("commitMessage", "");
+                String builtAt = manifest.optString("builtAt", "");
+                String bundleUrl = manifest.optString("bundleUrl", "").trim();
+
+                if (bundleUrl.isEmpty()) {
+                    // Derive sibling risu-bundle.zip from manifestUrl
+                    int slash = manifestUrl.lastIndexOf('/');
+                    if (slash > 0) {
+                        bundleUrl = manifestUrl.substring(0, slash + 1) + "risu-bundle.zip";
+                    }
+                }
+                if (bundleUrl.isEmpty()) {
+                    call.reject("매니페스트에 risu-bundle.zip 경로가 없습니다.");
+                    return;
+                }
+
+                // Already on latest version?
+                if (!force && !remoteSha.isEmpty() && !currentSha.isEmpty() && remoteSha.equalsIgnoreCase(currentSha)) {
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("updated", false);
+                    ret.put("upToDate", true);
+                    ret.put("sha", remoteSha);
+                    ret.put("shortSha", shortSha);
+                    ret.put("commitDate", commitDate);
+                    ret.put("commitMessage", commitMessage);
+                    ret.put("builtAt", builtAt);
+                    ret.put("message", "이미 최신 RisuAI 버전입니다.");
+                    call.resolve(ret);
+                    return;
+                }
+
+                // Download zip to cache
+                zipTemp = new File(getContext().getCacheDir(), "risu-ota-" + System.currentTimeMillis() + ".zip");
+                downloadFileWithRedirects(bundleUrl, zipTemp, 120000);
+
+                // Clean staging dir and extract zip safely
+                deleteDirRecursive(stagingDir);
+                if (!stagingDir.mkdirs()) {
+                    throw new IOException("임시 업데이트 폴더를 생성할 수 없습니다.");
+                }
+                unzipSafely(zipTemp, stagingDir);
+
+                File stagedIndex = new File(stagingDir, "index.html");
+                if (!stagedIndex.isFile()) {
+                    throw new IOException("다운로드된 번들에 index.html이 없습니다.");
+                }
+
+                // Write kora-risu-meta.json if not already included in zip
+                File stagedMeta = new File(stagingDir, "kora-risu-meta.json");
+                if (!stagedMeta.isFile()) {
+                    try (FileOutputStream fos = new FileOutputStream(stagedMeta)) {
+                        fos.write(manifest.toString(2).getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+
+                // Atomic-style swap into filesDir/risu_ota
+                deleteDirRecursive(backupDir);
+                if (targetDir.exists()) {
+                    if (!targetDir.renameTo(backupDir)) {
+                        deleteDirRecursive(targetDir);
+                    }
+                }
+                if (!stagingDir.renameTo(targetDir)) {
+                    if (backupDir.exists()) {
+                        backupDir.renameTo(targetDir);
+                    }
+                    throw new IOException("RisuAI OTA 폴더 교체에 실패했습니다.");
+                }
+                deleteDirRecursive(backupDir);
+
+                // Clear WebView cache on UI thread so updated assets load immediately
+                Activity act = getActivity();
+                if (act != null && getBridge() != null && getBridge().getWebView() != null) {
+                    act.runOnUiThread(() -> {
+                        try {
+                            getBridge().getWebView().clearCache(true);
+                        } catch (Throwable ignored) {
+                            // Ignore
+                        }
+                    });
+                }
+
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("updated", true);
+                ret.put("upToDate", false);
+                ret.put("sha", remoteSha);
+                ret.put("shortSha", shortSha);
+                ret.put("commitDate", commitDate);
+                ret.put("commitMessage", commitMessage);
+                ret.put("builtAt", builtAt);
+                ret.put("message", "RisuAI 최신 버전(" + shortSha + ")을 적용했습니다.");
+                call.resolve(ret);
+            } catch (Exception e) {
+                deleteDirRecursive(stagingDir);
+                call.reject("RisuAI OTA 업데이트 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            } finally {
+                if (zipTemp != null && zipTemp.exists()) {
+                    zipTemp.delete();
+                }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void resetRisuOta(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                File targetDir = new File(getContext().getFilesDir(), "risu_ota");
+                deleteDirRecursive(targetDir);
+                Activity act = getActivity();
+                if (act != null && getBridge() != null && getBridge().getWebView() != null) {
+                    act.runOnUiThread(() -> {
+                        try {
+                            getBridge().getWebView().clearCache(true);
+                        } catch (Throwable ignored) {
+                            // Ignore
+                        }
+                    });
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("OTA 초기화 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    private String readFileUtf8(File file) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (InputStream in = new FileInputStream(file)) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+        }
+        return out.toString("UTF-8");
+    }
+
+    private HttpURLConnection openHttpWithRedirects(String urlStr, int timeoutMs) throws IOException {
+        String current = urlStr;
+        for (int hops = 0; hops < 6; hops++) {
+            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestProperty("User-Agent", "KoraStudio-Android/1.0");
+            conn.setRequestProperty("Accept", "*/*");
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String location = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (location == null || location.trim().isEmpty()) {
+                    throw new IOException("HTTP " + code + " 리다이렉트 주소 없음");
+                }
+                current = new URL(new URL(current), location).toString();
+                continue;
+            }
+            if (code < 200 || code >= 300) {
+                conn.disconnect();
+                throw new IOException("HTTP " + code);
+            }
+            return conn;
+        }
+        throw new IOException("리다이렉트 횟수 초과");
+    }
+
+    private String downloadTextWithRedirects(String urlStr, int timeoutMs) throws IOException {
+        HttpURLConnection conn = openHttpWithRedirects(urlStr, timeoutMs);
+        try (InputStream in = new BufferedInputStream(conn.getInputStream())) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            return out.toString("UTF-8");
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private void downloadFileWithRedirects(String urlStr, File destFile, int timeoutMs) throws IOException {
+        HttpURLConnection conn = openHttpWithRedirects(urlStr, timeoutMs);
+        try (InputStream in = new BufferedInputStream(conn.getInputStream());
+             OutputStream out = new FileOutputStream(destFile)) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private void unzipSafely(File zipFile, File destDir) throws IOException {
+        File canonicalDest = destDir.getCanonicalFile();
+        String destPrefix = canonicalDest.getPath() + File.separator;
+        byte[] buf = new byte[16384];
+        try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(zipFile)))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                String name = entry.getName();
+                if (name == null || name.isEmpty()) continue;
+                File outFile = new File(canonicalDest, name).getCanonicalFile();
+                if (!outFile.getPath().startsWith(destPrefix) && !outFile.equals(canonicalDest)) {
+                    throw new IOException("잘못된 ZIP 경로가 감지되었습니다: " + name);
+                }
+                if (entry.isDirectory()) {
+                    outFile.mkdirs();
+                } else {
+                    File parent = outFile.getParentFile();
+                    if (parent != null && !parent.exists()) {
+                        parent.mkdirs();
+                    }
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        int len;
+                        while ((len = zis.read(buf)) > 0) {
+                            fos.write(buf, 0, len);
+                        }
+                    }
+                }
+                zis.closeEntry();
+            }
+        }
+    }
+
+    private void deleteDirRecursive(File dir) {
+        if (dir == null || !dir.exists()) return;
+        deleteDirContents(dir);
+        dir.delete();
     }
 
     @Override

@@ -128,7 +128,9 @@ async function safeFetch(
 export function sanitizeBearerToken(raw?: string): string {
   if (!raw) return '';
   return raw
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
     .trim()
+    .replace(/^["'`]+|["'`]+$/g, '')
     .replace(/^bearer\s+/i, '')
     .replace(/[\r\n\t]+/g, '')
     .trim();

@@ -1,8 +1,11 @@
 package com.korastudio.app;
 
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
@@ -11,6 +14,13 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebViewClient;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
 
 public class MainActivity extends BridgeActivity {
     @Override
@@ -18,8 +28,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(KoraOnDevicePlugin.class);
         super.onCreate(savedInstanceState);
 
-        // Ensure proper Android 15/16 (API 35/36) Edge-to-Edge inset padding
-        // so system status bar, camera cutout, navigation bar, and soft keyboard never overlap UI controls.
+        // Edge-to-Edge inset handling paired with android:windowSoftInputMode="adjustResize":
+        // Prevents Android's default adjustPan from double-shifting the WebView upward while
+        // keeping status bar, cutout, navigation bar, and soft keyboard cleanly padded once.
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         getWindow().getDecorView().setBackgroundColor(Color.parseColor("#0B0C0F"));
 
@@ -27,15 +38,32 @@ public class MainActivity extends BridgeActivity {
         if (contentRoot != null) {
             contentRoot.setBackgroundColor(Color.parseColor("#0B0C0F"));
             ViewCompat.setOnApplyWindowInsetsListener(contentRoot, (v, windowInsets) -> {
-                Insets bars = windowInsets.getInsets(
-                    WindowInsetsCompat.Type.systemBars()
-                        | WindowInsetsCompat.Type.displayCutout()
-                        | WindowInsetsCompat.Type.ime()
+                Insets sysBars = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
                 );
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+                int bottomInset = Math.max(sysBars.bottom, ime.bottom);
+                v.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomInset);
                 return WindowInsetsCompat.CONSUMED;
             });
             ViewCompat.requestApplyInsets(contentRoot);
+        }
+
+        // Same-origin OTA asset interceptor for embedded RisuAI (/risu/*):
+        // When an OTA RisuAI bundle is installed in filesDir/risu_ota/, serve it transparently
+        // on http://localhost/risu/* so RisuAI's IndexedDB/localStorage data is 100% preserved.
+        Bridge bridge = getBridge();
+        if (bridge != null) {
+            bridge.setWebViewClient(new BridgeWebViewClient(bridge) {
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                    WebResourceResponse otaResponse = tryServeRisuOtaFile(request);
+                    if (otaResponse != null) {
+                        return otaResponse;
+                    }
+                    return super.shouldInterceptRequest(view, request);
+                }
+            });
         }
 
         // Intercept Android hardware / gesture back navigation:
@@ -64,5 +92,89 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         });
+    }
+
+    private WebResourceResponse tryServeRisuOtaFile(WebResourceRequest request) {
+        if (request == null) return null;
+        Uri uri = request.getUrl();
+        if (uri == null) return null;
+        String host = uri.getHost();
+        if (!"localhost".equalsIgnoreCase(host)) return null;
+
+        String path = uri.getPath();
+        if (path == null || (!path.equals("/risu") && !path.startsWith("/risu/"))) {
+            return null;
+        }
+
+        File otaRoot = new File(getFilesDir(), "risu_ota");
+        File otaIndex = new File(otaRoot, "index.html");
+        if (!otaRoot.isDirectory() || !otaIndex.isFile()) {
+            return null;
+        }
+
+        String relPath = path.equals("/risu") || path.equals("/risu/")
+            ? "index.html"
+            : path.substring("/risu/".length());
+        if (relPath.endsWith("/")) {
+            relPath = relPath + "index.html";
+        }
+
+        try {
+            File canonicalRoot = otaRoot.getCanonicalFile();
+            File target = new File(canonicalRoot, relPath).getCanonicalFile();
+            String rootPrefix = canonicalRoot.getPath() + File.separator;
+            if (!target.getPath().startsWith(rootPrefix) && !target.equals(canonicalRoot)) {
+                return null;
+            }
+            if (!target.isFile()) {
+                return null;
+            }
+
+            String mime = guessMimeType(target.getName());
+            String encoding = isTextMime(mime) ? "UTF-8" : null;
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-cache");
+            headers.put("Access-Control-Allow-Origin", "*");
+            return new WebResourceResponse(
+                mime,
+                encoding,
+                200,
+                "OK",
+                headers,
+                new FileInputStream(target)
+            );
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isTextMime(String mime) {
+        return mime.startsWith("text/")
+            || mime.equals("application/javascript")
+            || mime.equals("application/json")
+            || mime.equals("image/svg+xml");
+    }
+
+    private static String guessMimeType(String fileName) {
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html";
+        if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "application/javascript";
+        if (lower.endsWith(".css")) return "text/css";
+        if (lower.endsWith(".json")) return "application/json";
+        if (lower.endsWith(".wasm")) return "application/wasm";
+        if (lower.endsWith(".svg")) return "image/svg+xml";
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".gif")) return "image/gif";
+        if (lower.endsWith(".ico")) return "image/x-icon";
+        if (lower.endsWith(".woff2")) return "font/woff2";
+        if (lower.endsWith(".woff")) return "font/woff";
+        if (lower.endsWith(".ttf")) return "font/ttf";
+        if (lower.endsWith(".mp3")) return "audio/mpeg";
+        if (lower.endsWith(".wav")) return "audio/wav";
+        if (lower.endsWith(".ogg")) return "audio/ogg";
+        if (lower.endsWith(".txt") || lower.endsWith(".lua")) return "text/plain";
+        return "application/octet-stream";
     }
 }

@@ -261,9 +261,30 @@
     return res;
   };
 
+  // Keep RisuAI viewport locked to the iframe's actual height so Android soft-keyboard
+  // resize shrinks smoothly without leaving blank space or pushing inputs off-screen.
+  try {
+    var injectViewportStyle = function () {
+      if (document.getElementById('kora-risu-viewport-fix')) return;
+      var style = document.createElement('style');
+      style.id = 'kora-risu-viewport-fix';
+      style.textContent =
+        'html, body { height: 100% !important; max-height: 100% !important; overscroll-behavior: none; }' +
+        '#app { height: 100% !important; max-height: 100% !important; }';
+      (document.head || document.documentElement).appendChild(style);
+    };
+    if (document.head || document.documentElement) {
+      injectViewportStyle();
+    } else {
+      document.addEventListener('DOMContentLoaded', injectViewportStyle, { once: true });
+    }
+  } catch (e) {
+    // Ignore style injection errors
+  }
+
   // Expose lightweight runtime status for parent Kora Studio
   window.__koraRisuBridge = {
-    version: '1.0.0',
+    version: '1.1.0',
     localOpenAiUrl: 'http://127.0.0.1:8080/v1/chat/completions',
   };
 })();

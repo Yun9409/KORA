@@ -3,6 +3,12 @@ name: Build Android APK (Kora Studio)
 on:
   push:
   workflow_dispatch:
+  schedule:
+    # Daily auto-rebuild at 03:00 KST (18:00 UTC) so RisuAI, llama.cpp, and LiteRT-LM stay up-to-date
+    - cron: '0 18 * * *'
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -46,8 +52,8 @@ jobs:
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "Resolved NDK: $NDK_DIR"
 
-      - name: Install ninja-build
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
+      - name: Install ninja-build & zip
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build zip
 
       - name: Cross-compile ARM64 llama.cpp (libllama_server.so)
         run: |
@@ -90,22 +96,57 @@ jobs:
           npm run build
           rm -rf dist/assets/aistudio
 
-      - name: Build embedded official RisuAI mini-app (/risu/)
+      - name: Build embedded official RisuAI mini-app (/risu/) & OTA bundle
         run: |
           npm install -g pnpm@latest
-          rm -rf /tmp/risuai-build
+          rm -rf /tmp/risuai-build /tmp/risuai-dist /tmp/risu-ota
           git clone --depth 1 https://github.com/kwaroran/RisuAI.git /tmp/risuai-build
-          echo "Latest RisuAI HEAD: $(git -C /tmp/risuai-build log -1 --oneline)"
+          RISU_SHA=$(git -C /tmp/risuai-build rev-parse HEAD)
+          RISU_SHORT=$(git -C /tmp/risuai-build rev-parse --short HEAD)
+          RISU_DATE=$(git -C /tmp/risuai-build log -1 --format=%cI)
+          RISU_MSG=$(git -C /tmp/risuai-build log -1 --format=%s)
+          BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          echo "Latest RisuAI HEAD: $RISU_SHORT $RISU_MSG"
+
           node scripts/patch-risuai-for-kora.mjs /tmp/risuai-build public/kora-risu-bridge.js
           pnpm --dir /tmp/risuai-build install --frozen-lockfile --ignore-scripts
           VITE_RISU_LEGAL_CONFIGURED=TRUE pnpm --dir /tmp/risuai-build exec vite build --base=/risu/ --outDir /tmp/risuai-dist
           rm -f /tmp/risuai-dist/logo_typo_trans_bg.png
           find /tmp/risuai-dist -name "*.map" -delete
-          mkdir -p dist/risu
+
+          # Embed build metadata inside /risu/kora-risu-meta.json & prepare OTA zip + manifest
+          mkdir -p dist/risu /tmp/risu-ota
+          RISU_SHA="$RISU_SHA" RISU_SHORT="$RISU_SHORT" RISU_DATE="$RISU_DATE" RISU_MSG="$RISU_MSG" BUILT_AT="$BUILT_AT" REPO="${GITHUB_REPOSITORY}" \
+            node -e '
+              const fs = require("fs");
+              const meta = {
+                sha: process.env.RISU_SHA,
+                shortSha: process.env.RISU_SHORT,
+                commitDate: process.env.RISU_DATE,
+                commitMessage: process.env.RISU_MSG,
+                builtAt: process.env.BUILT_AT,
+                bundleUrl: `https://github.com/${process.env.REPO}/releases/download/risu-latest/risu-bundle.zip`
+              };
+              fs.writeFileSync("/tmp/risuai-dist/kora-risu-meta.json", JSON.stringify(meta, null, 2));
+              fs.writeFileSync("/tmp/risu-ota/risu-version.json", JSON.stringify(meta, null, 2));
+            '
           cp -a /tmp/risuai-dist/. dist/risu/
-          ls -lh dist/risu/index.html dist/risu/kora-risu-bridge.js
+          (cd /tmp/risuai-dist && zip -qr /tmp/risu-ota/risu-bundle.zip .)
+          ls -lh dist/risu/index.html dist/risu/kora-risu-bridge.js dist/risu/kora-risu-meta.json /tmp/risu-ota/risu-bundle.zip
           du -sh dist/risu
           rm -rf /tmp/risuai-build /tmp/risuai-dist
+
+      - name: Publish RisuAI OTA bundle to risu-latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view risu-latest >/dev/null 2>&1; then
+            gh release upload risu-latest /tmp/risu-ota/risu-version.json /tmp/risu-ota/risu-bundle.zip --clobber || true
+          else
+            gh release create risu-latest /tmp/risu-ota/risu-version.json /tmp/risu-ota/risu-bundle.zip \
+              --title "RisuAI OTA Bundle (Latest)" \
+              --notes "Automatically built official RisuAI same-origin OTA bundle for Kora Studio." || true
+          fi
 
       - name: Sync Capacitor Android project
         run: npx cap sync android
@@ -147,7 +188,7 @@ jobs:
 
       - name: Verify embedded ARM64 native LLM engines & RisuAI inside APK
         run: |
-          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "libllama_server\.so|litert|assets/public/risu/index\.html|assets/public/risu/kora-risu-bridge\.js"
+          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "libllama_server\.so|litert|assets/public/risu/index\.html|assets/public/risu/kora-risu-bridge\.js|assets/public/risu/kora-risu-meta\.json"
           ls -lh android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload Kora Studio APK artifact
@@ -156,3 +197,10 @@ jobs:
           name: KoraStudio-Android-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
+
+      - name: Upload RisuAI OTA bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: RisuAI-OTA-Bundle
+          path: /tmp/risu-ota/
+          retention-days: 14

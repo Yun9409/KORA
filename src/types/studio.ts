@@ -308,9 +308,11 @@ export interface EngineSettings {
   rememberTokens: boolean;
   useBuiltInFreeChat: boolean;
 
-  // RisuAI Chat Display & Persona
+  // RisuAI Chat Display, Persona & Auto-Update
   userPersonaName: string;
   renderRisuCustomUi: boolean;
+  risuAutoUpdate: boolean;
+  risuOtaManifestUrl: string;
 
   // On-Device llama.cpp / LiteRT-LM Loader & Memory Architecture (Layla / LM Studio / Unsloth)
   contextSize: number;

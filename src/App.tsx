@@ -583,6 +583,7 @@ export default function App() {
           <RisuFullMiniApp
             settings={settings}
             models={models}
+            onUpdateSettings={updateSettings}
             onOpenModelsApp={() => navigateToTab('models')}
             onOpenLiteChat={() => navigateToTab('chat')}
           />

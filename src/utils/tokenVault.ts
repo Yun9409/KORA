@@ -161,6 +161,28 @@ export async function saveTokensToDevice(tokens: StoredTokens): Promise<void> {
   }
 }
 
+function mergeNonEmptyTokens(
+  fallback: Partial<StoredTokens> | null,
+  primary: Partial<StoredTokens> | null
+): Partial<StoredTokens> {
+  const keys: Array<keyof StoredTokens> = [
+    'llmAccessToken',
+    'forgeAccessToken',
+    'comfyAccessToken',
+    'hfToken',
+    'civitaiToken',
+  ];
+  const merged: Partial<StoredTokens> = {};
+  for (const k of keys) {
+    const p = typeof primary?.[k] === 'string' ? primary[k]!.trim() : '';
+    const f = typeof fallback?.[k] === 'string' ? fallback[k]!.trim() : '';
+    if (p || f) {
+      merged[k] = p || f;
+    }
+  }
+  return merged;
+}
+
 export async function loadTokensFromDevice(): Promise<Partial<StoredTokens> | null> {
   const fallback = readFallbackStorage();
   if (typeof indexedDB === 'undefined') return fallback;
@@ -190,7 +212,7 @@ export async function loadTokensFromDevice(): Promise<Partial<StoredTokens> | nu
           db.close();
           const text = new TextDecoder().decode(plainBuf);
           const parsed = JSON.parse(text) as Partial<StoredTokens>;
-          return { ...fallback, ...parsed };
+          return mergeNonEmptyTokens(fallback, parsed);
         }
       } catch {
         // Fall through to fallback
@@ -200,7 +222,7 @@ export async function loadTokensFromDevice(): Promise<Partial<StoredTokens> | nu
     if (!record.enc && typeof record.raw === 'string') {
       db.close();
       const parsed = JSON.parse(record.raw) as Partial<StoredTokens>;
-      return { ...fallback, ...parsed };
+      return mergeNonEmptyTokens(fallback, parsed);
     }
 
     db.close();
