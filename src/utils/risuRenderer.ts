@@ -51,7 +51,9 @@ export function resolveRisuAsset(
   }
 
   // 3. Contains / suffix match (e.g. "Place:office:day" matching "office_day" or "bg_office_day")
-  const tokens = norm.split('_').filter((t) => t && t !== 'place' && t !== 'bg' && t !== 'char');
+  const tokens = norm
+    .split('_')
+    .filter((t) => t && t !== 'place' && t !== 'bg' && t !== 'char');
   const joinedTokens = tokens.join('_');
   if (joinedTokens) {
     for (const a of assets) {
@@ -80,6 +82,28 @@ export function resolveRisuAsset(
   return null;
 }
 
+/**
+ * Detects how many virtual greetings are embedded inside `firstMessage` via `{{firstmsgindex}}`
+ * (e.g. `{{#when {{firstmsgindex}}::is::0}}...{{/}}{{#when {{firstmsgindex}}::is::1}}...{{/}}`).
+ */
+export function detectMaxFirstMsgIndex(firstMessage: string): number {
+  if (!firstMessage || !/firstmsgindex/i.test(firstMessage)) return 1;
+  let maxIdx = 0;
+  const patterns = [
+    /firstmsgindex\s*\}\}\s*::\s*(?:is|vis|tis)\s*::\s*(\d+)/gi,
+    /firstmsgindex\s*\}\}\s*(?:==|=)\s*(\d+)/gi,
+    /(?:equal|greater_equal|less_equal)\s*::\s*\{\{\s*firstmsgindex\s*\}\}\s*::\s*(\d+)/gi,
+  ];
+  for (const re of patterns) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(firstMessage)) !== null) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxIdx) maxIdx = n;
+    }
+  }
+  return maxIdx + 1;
+}
+
 function stripOuterParens(s: string): string {
   let str = String(s || '').trim();
   while (str.length >= 2 && str.startsWith('(') && str.endsWith(')')) {
@@ -104,13 +128,33 @@ function stripOuterParens(s: string): string {
   return str.trim();
 }
 
+function isCbsTruthy(valRaw: string): boolean {
+  const v = stripOuterParens(valRaw);
+  if (!v) return false;
+  const lower = v.toLowerCase();
+  if (v === '0' || lower === 'false' || lower === 'null' || lower === 'undefined' || lower === 'nan') {
+    return false;
+  }
+  if (v === '1' || lower === 'true') return true;
+  const num = Number(v);
+  if (!Number.isNaN(num)) return num !== 0;
+  return false;
+}
+
 function cbsValuesMatch(aRaw: string, bRaw: string): boolean {
   const a = stripOuterParens(aRaw);
   const b = stripOuterParens(bRaw);
   if (a === b) return true;
+  if ((a === '' && b === '0') || (a === '0' && b === '')) return false;
   const aNum = Number(a);
   const bNum = Number(b);
   if (a !== '' && b !== '' && !Number.isNaN(aNum) && !Number.isNaN(bNum) && aNum === bNum) {
+    return true;
+  }
+  if ((a.toLowerCase() === 'true' && b === '1') || (a === '1' && b.toLowerCase() === 'true')) {
+    return true;
+  }
+  if ((a.toLowerCase() === 'false' && b === '0') || (a === '0' && b.toLowerCase() === 'false')) {
     return true;
   }
   if (a.includes(',')) {
@@ -125,12 +169,11 @@ function cbsValuesMatch(aRaw: string, bRaw: string): boolean {
 }
 
 /**
- * Safely evaluates simple arithmetic expressions inside RisuAI `{{? ...}}` without eval()
- * (e.g. `1-1`, `0 + 2`, `3 * 4`, `(10 - 2) / 2`)
+ * Safely evaluates arithmetic expressions inside RisuAI `{{? ...}}` without eval()
  */
 function evalSafeArithmetic(expr: string): number | null {
   const clean = expr.replace(/\s+/g, '');
-  if (!/^[0-9+\-*/%.()]+$/.test(clean) || !clean) return null;
+  if (!/^[0-9+\-*/%.^()]+$/.test(clean) || !clean) return null;
 
   let idx = 0;
   const parseExpr = (): number => {
@@ -143,15 +186,24 @@ function evalSafeArithmetic(expr: string): number | null {
     return left;
   };
   const parseTerm = (): number => {
-    let left = parseFactor();
+    let left = parsePower();
     while (idx < clean.length && (clean[idx] === '*' || clean[idx] === '/' || clean[idx] === '%')) {
       const op = clean[idx++];
-      const right = parseFactor();
+      const right = parsePower();
       if (op === '*') left *= right;
       else if (op === '/') left = right === 0 ? 0 : left / right;
       else left = right === 0 ? 0 : left % right;
     }
     return left;
+  };
+  const parsePower = (): number => {
+    const base = parseFactor();
+    if (idx < clean.length && clean[idx] === '^') {
+      idx++;
+      const exp = parsePower();
+      return Math.pow(base, exp);
+    }
+    return base;
   };
   const parseFactor = (): number => {
     if (clean[idx] === '+') {
@@ -180,14 +232,17 @@ function evalSafeArithmetic(expr: string): number | null {
 }
 
 function evalSingleComp(tokenRaw: string): boolean {
-  const token = stripOuterParens(tokenRaw);
-  const m = token.match(/^(.*?)\s*(>=|<=|!=|==|=|>|<)\s*(.*)$/);
+  let token = stripOuterParens(tokenRaw);
+  if (token.startsWith('!')) {
+    return !evalSingleComp(token.slice(1));
+  }
+  const m = token.match(/^(.*?)\s*(>=|<=|!=|===|!==|==|=|>|<)\s*(.*)$/);
   if (m) {
     const lhs = stripOuterParens(m[1]);
     const op = m[2];
     const rhs = stripOuterParens(m[3]);
-    if (op === '=' || op === '==') return cbsValuesMatch(lhs, rhs);
-    if (op === '!=') return !cbsValuesMatch(lhs, rhs);
+    if (op === '=' || op === '==' || op === '===') return cbsValuesMatch(lhs, rhs);
+    if (op === '!=' || op === '!==') return !cbsValuesMatch(lhs, rhs);
     const lNum = Number(lhs);
     const rNum = Number(rhs);
     if (op === '>=') return lNum >= rNum;
@@ -200,25 +255,29 @@ function evalSingleComp(tokenRaw: string): boolean {
       .split(',')
       .map((p) => p.trim())
       .filter(Boolean)
-      .some((p) => p !== '0' && p.toLowerCase() !== 'false');
+      .some((p) => isCbsTruthy(p));
   }
-  return (
-    token === '1' ||
-    token.toLowerCase() === 'true' ||
-    (token !== '' && !Number.isNaN(Number(token)) && Number(token) > 0)
-  );
+  return isCbsTruthy(token);
+}
+
+function lookupVar(vars: Record<string, string>, rawKey: string): string {
+  const k = rawKey.trim();
+  if (!k) return '';
+  if (k in vars) return vars[k];
+  const bare = k.replace(/^toggle_/i, '');
+  if (bare in vars) return vars[bare];
+  if (`toggle_${bare}` in vars) return vars[`toggle_${bare}`];
+  return '';
 }
 
 function evalRisuCalcOrBool(exprRaw: string, vars: Record<string, string>): string {
   const expr = String(exprRaw || '')
     .trim()
     .replace(/\$([a-zA-Z0-9_.\-\uAC00-\uD7A3]+)/g, (_, key: string) => {
-      const k = key.trim();
-      const withoutPrefix = k.replace(/^toggle_/i, '');
-      return vars[k] ?? vars[withoutPrefix] ?? vars[`toggle_${withoutPrefix}`] ?? '0';
+      const val = lookupVar(vars, key);
+      return val !== '' ? val : '0';
     });
 
-  // If pure arithmetic expression (e.g. `{{? 0-1}}` or `{{? 3+2}}`), return numeric string
   if (!/[=<>!&|]/.test(expr)) {
     const num = evalSafeArithmetic(expr);
     if (num !== null) {
@@ -226,7 +285,6 @@ function evalRisuCalcOrBool(exprRaw: string, vars: Record<string, string>): stri
     }
   }
 
-  // Otherwise evaluate boolean comparison (`&&`, `||`, `=`, `!=`, `>=`, etc.)
   const orParts = expr.split(/\|\||\|/);
   for (const orPart of orParts) {
     const andParts = orPart.split(/&&|&/);
@@ -237,41 +295,66 @@ function evalRisuCalcOrBool(exprRaw: string, vars: Record<string, string>): stri
   return '0';
 }
 
-function lookupVar(vars: Record<string, string>, rawKey: string): string {
-  const k = rawKey.trim();
-  if (k in vars) return vars[k];
-  const bare = k.replace(/^toggle_/i, '');
-  if (bare in vars) return vars[bare];
-  if (`toggle_${bare}` in vars) return vars[`toggle_${bare}`];
-  return '';
-}
+/**
+ * PocketRisu-authentic `#when` condition evaluator (`src/ts/cbs.ts` semantics).
+ * Supports both `#when::...` and `#when ...`, `keep`/`legacy` flags, `var`, `toggle`,
+ * `is`, `isnot`, `vis`, `visnot`, `tis`, `tisnot`, `>`, `<`, `>=`, `<=`, `not`, `and`, `or`.
+ */
+function evalWhenCondition(
+  condRaw: string,
+  vars: Record<string, string>
+): { ok: boolean; keepWhitespace: boolean } {
+  const trimmed = condRaw.trim();
+  if (!trimmed) return { ok: false, keepWhitespace: false };
 
-function evalWhenCondition(condRaw: string, vars: Record<string, string>): boolean {
-  let parts = condRaw.split('::').map((p) => p.trim());
-  // Strip optional leading modifiers like `keep`
-  while (parts.length > 1 && ['keep', 'legacy'].includes(parts[0].toLowerCase())) {
-    parts = parts.slice(1);
+  // If no `::` operator tokens exist, evaluate as boolean / comparison expression (e.g. `{{#when 1}}`, `{{#when {{? $a > 0}}}}`)
+  if (!trimmed.includes('::')) {
+    return {
+      ok: evalRisuCalcOrBool(trimmed, vars) === '1',
+      keepWhitespace: false,
+    };
   }
 
-  // Split by `::or::`
-  const orGroups: string[][] = [[]];
-  for (const tok of parts) {
-    if (tok.toLowerCase() === 'or') orGroups.push([]);
-    else orGroups[orGroups.length - 1].push(tok);
+  const rawParts = trimmed.split('::').map((p) => p.trim());
+  let keepWhitespace = false;
+  const parts: string[] = [];
+  for (const p of rawParts) {
+    const low = p.toLowerCase();
+    if (low === 'keep') {
+      keepWhitespace = true;
+      continue;
+    }
+    if (low === 'legacy') {
+      continue;
+    }
+    parts.push(p);
   }
+
+  if (parts.length === 0) return { ok: false, keepWhitespace };
 
   const evalAtom = (tokens: string[]): boolean => {
     if (tokens.length === 0) return false;
     const t0 = tokens[0].toLowerCase();
-    const t1 = (tokens[1] || '').toLowerCase();
 
+    // Prefix unary `not` (can chain: `not::var::foo`, `not::toggle::bar`, `not::A::is::B`)
     if (t0 === 'not' && tokens.length >= 2) {
       return !evalAtom(tokens.slice(1));
     }
+    // `var::<name>` — true if variable is truthy (non-empty and not '0' / 'false' / 'null')
+    if (t0 === 'var' && tokens.length >= 2) {
+      const v = lookupVar(vars, tokens.slice(1).join('::'));
+      if (v === '' || v === '0' || v.toLowerCase() === 'false' || v === 'null' || v === 'undefined') {
+        return false;
+      }
+      return true;
+    }
+    // `toggle::<name>` — true if toggle == '1' / 'true'
     if (t0 === 'toggle' && tokens.length >= 2) {
-      const v = lookupVar(vars, tokens[1]);
+      const v = lookupVar(vars, tokens.slice(1).join('::'));
       return cbsValuesMatch(v || '0', '1') || v.toLowerCase() === 'true';
     }
+
+    const t1 = (tokens[1] || '').toLowerCase();
     if ((t1 === 'tis' || t1 === 'vis') && tokens.length >= 3) {
       const v = lookupVar(vars, tokens[0]);
       return cbsValuesMatch(v || '0', tokens.slice(2).join('::'));
@@ -292,11 +375,17 @@ function evalWhenCondition(condRaw: string, vars: Record<string, string>): boole
     if (t1 === '<=' && tokens.length >= 3) return Number(tokens[0]) <= Number(tokens[2]);
 
     const joined = tokens.join('::').trim();
-    return joined === '1' || joined.toLowerCase() === 'true';
+    return evalRisuCalcOrBool(joined, vars) === '1';
   };
 
-  return orGroups.some((group) => {
-    // Split group by `::and::`
+  // Split by `::or::` and `::and::`
+  const orGroups: string[][] = [[]];
+  for (const tok of parts) {
+    if (tok.toLowerCase() === 'or') orGroups.push([]);
+    else orGroups[orGroups.length - 1].push(tok);
+  }
+
+  const ok = orGroups.some((group) => {
     const andClauses: string[][] = [[]];
     for (const tok of group) {
       if (tok.toLowerCase() === 'and') andClauses.push([]);
@@ -304,72 +393,211 @@ function evalWhenCondition(condRaw: string, vars: Record<string, string>): boole
     }
     return andClauses.every((clause) => evalAtom(clause));
   });
+
+  return { ok, keepWhitespace };
 }
 
-function resolveSimpleInnerMacro(
-  innerRaw: string,
-  opts: {
-    charName: string;
-    userName: string;
-    assets: CharxAsset[];
-    vars: Record<string, string>;
-    messageIndex: number;
-    lastMessageId: number;
-    role: string;
+export interface CbsEvalContext {
+  charName: string;
+  userName: string;
+  assets: CharxAsset[];
+  vars: Record<string, string>;
+  tempVars?: Record<string, string>;
+  messageIndex?: number;
+  lastMessageId?: number;
+  firstMsgIndex?: number;
+  role?: string;
+  card?: CharacterCard;
+  personaDesc?: string;
+  authorNote?: string;
+  globalNote?: string;
+  modelName?: string;
+  maxContext?: number;
+  lastMessageText?: string;
+  prevCharChat?: string;
+  prevUserChat?: string;
+  hideAllImages?: boolean;
+}
+
+function deterministicHash(seedStr: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seedStr.length; i++) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619);
   }
-): string | null {
+  return h >>> 0;
+}
+
+function resolveLeafMacro(innerRaw: string, ctx: Required<Pick<CbsEvalContext, 'charName' | 'userName' | 'assets' | 'vars'>> & CbsEvalContext): string {
   const inner = innerRaw.trim();
+  if (!inner) return '';
   const lower = inner.toLowerCase();
+  const tempVars = ctx.tempVars || {};
 
-  // Do NOT treat block openers/closers/else as leaf macros
-  if (lower.startsWith('#') || lower.startsWith('/') || lower === ':else' || lower.startsWith(':else')) {
-    return null;
+  // Comments
+  if (inner.startsWith('//')) return '';
+
+  // Simple 0-arg PocketRisu macros
+  switch (lower) {
+    case 'user':
+      return ctx.userName || '사용자';
+    case 'char':
+    case 'bot':
+      return ctx.charName || '캐릭터';
+    case 'chat_index':
+    case 'chatindex':
+      return String(ctx.messageIndex ?? 0);
+    case 'lastmessageid':
+    case 'lastmessageindex':
+      return String(ctx.lastMessageId ?? 0);
+    case 'firstmsgindex':
+    case 'first_msg_index':
+      return String(ctx.firstMsgIndex ?? 0);
+    case 'isfirstmsg':
+    case 'is_first_message':
+    case 'is_first_msg':
+      return (ctx.messageIndex ?? 0) === 0 ? '1' : '0';
+    case 'role':
+      return ctx.role || 'char';
+    case 'newline':
+    case 'br':
+    case 'cbr':
+      return '\n';
+    case 'blank':
+    case 'none':
+    case 'trim':
+      return '';
+    case 'bo':
+      return '{{';
+    case 'bc':
+      return '}}';
+    case 'decbo':
+      return '{';
+    case 'decbc':
+      return '}';
+    case 'persona':
+    case 'user_persona':
+      return ctx.personaDesc || '';
+    case 'description':
+    case 'char_desc':
+    case 'chardesc':
+      return ctx.card?.description || '';
+    case 'personality':
+    case 'char_personality':
+      return ctx.card?.personality || '';
+    case 'scenario':
+      return ctx.card?.scenario || '';
+    case 'example_dialogue':
+    case 'mes_example':
+      return ctx.card?.mesExample || '';
+    case 'authornote':
+    case 'authorsnote':
+      return ctx.authorNote || '';
+    case 'globalnote':
+    case 'ujb':
+    case 'jb':
+      return ctx.globalNote || ctx.card?.replaceGlobalNote || ctx.card?.postHistoryInstructions || '';
+    case 'model':
+      return ctx.modelName || '';
+    case 'maxcontext':
+      return String(ctx.maxContext ?? 8192);
+    case 'lastmessage':
+      return ctx.lastMessageText || '';
+    case 'previouscharchat':
+    case 'lastcharmessage':
+      return ctx.prevCharChat || '';
+    case 'previoususerchat':
+    case 'lastusermessage':
+      return ctx.prevUserChat || '';
+    case 'screen_width':
+      return typeof window !== 'undefined' ? String(window.innerWidth || 390) : '390';
+    case 'screen_height':
+      return typeof window !== 'undefined' ? String(window.innerHeight || 844) : '844';
+    case 'date':
+      return new Date().toLocaleDateString('ko-KR');
+    case 'time':
+      return new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+    case 'isodate':
+      return new Date().toISOString().slice(0, 10);
+    case 'isotime':
+      return new Date().toISOString().slice(11, 19);
+    case 'unixtime':
+      return String(Math.floor(Date.now() / 1000));
+    default:
+      break;
   }
 
-  if (lower === 'user') return opts.userName || '사용자';
-  if (lower === 'char') return opts.charName || '캐릭터';
-  if (lower === 'chat_index' || lower === 'chatindex') return String(opts.messageIndex);
-  if (lower === 'lastmessageid' || lower === 'lastmessageindex') return String(opts.lastMessageId);
-  if (lower === 'isfirstmsg' || lower === 'is_first_message') {
-    return opts.messageIndex === 0 ? '1' : '0';
-  }
-  if (lower === 'role') return opts.role;
-  if (lower === 'newline' || lower === 'br') return '\n';
-  if (lower === 'trim') return '';
-
-  // {{? expr}} arithmetic or boolean evaluator
+  // `{{? expr}}` arithmetic or boolean evaluator
   if (inner.startsWith('?')) {
-    return evalRisuCalcOrBool(inner.slice(1), opts.vars);
+    return evalRisuCalcOrBool(inner.slice(1), { ...ctx.vars, ...tempVars });
+  }
+
+  // Support `random:a,b,c` or `pick:a,b,c` single-colon legacy shorthand
+  if (/^(random|pick):[^:]/i.test(inner)) {
+    const sepIdx = inner.indexOf(':');
+    const items = inner
+      .slice(sepIdx + 1)
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (items.length === 0) return '';
+    const idx = deterministicHash(`${ctx.messageIndex ?? 0}:${inner}`) % items.length;
+    return items[idx];
   }
 
   const colonIdx = inner.indexOf('::');
-  if (colonIdx === -1) return null;
+  if (colonIdx === -1) {
+    // Unknown single token: keep quiet if it looks like an uninitialized slot, otherwise preserve literal
+    return `{{${innerRaw}}}`;
+  }
 
   const cmd = inner.slice(0, colonIdx).trim().toLowerCase();
   const rest = inner.slice(colonIdx + 2);
   const args = rest.split('::');
 
   switch (cmd) {
-    case 'setvar':
+    case 'setvar': {
+      const k = (args[0] || '').trim();
+      const v = args.slice(1).join('::');
+      if (k) {
+        ctx.vars[k] = v;
+        if (!k.startsWith('toggle_')) ctx.vars[`toggle_${k}`] = v;
+      }
+      return '';
+    }
+    case 'setdefaultvar': {
+      const k = (args[0] || '').trim();
+      const v = args.slice(1).join('::');
+      if (k && lookupVar(ctx.vars, k) === '') {
+        ctx.vars[k] = v;
+      }
+      return '';
+    }
     case 'settempvar': {
       const k = (args[0] || '').trim();
-      const v = args.slice(1).join('::').trim();
-      if (k) opts.vars[k] = v;
+      const v = args.slice(1).join('::');
+      if (k && ctx.tempVars) ctx.tempVars[k] = v;
+      else if (k) ctx.vars[k] = v;
       return '';
     }
     case 'addvar': {
       const k = (args[0] || '').trim();
       const delta = Number(args[1] || '0');
-      const cur = Number(opts.vars[k] || '0');
+      const cur = Number(lookupVar(ctx.vars, k) || '0');
       if (k && Number.isFinite(delta)) {
-        opts.vars[k] = String((Number.isFinite(cur) ? cur : 0) + delta);
+        ctx.vars[k] = String((Number.isFinite(cur) ? cur : 0) + delta);
       }
       return '';
     }
     case 'getvar':
     case 'getglobalvar':
-    case 'gettempvar':
-      return lookupVar(opts.vars, rest);
+      return lookupVar(ctx.vars, rest);
+    case 'tempvar':
+    case 'gettempvar': {
+      const k = rest.trim();
+      if (ctx.tempVars && k in ctx.tempVars) return ctx.tempVars[k];
+      return lookupVar(ctx.vars, k);
+    }
     case 'equal':
       return cbsValuesMatch(args[0] || '', args[1] || '') ? '1' : '0';
     case 'not_equal':
@@ -380,8 +608,10 @@ function resolveSimpleInnerMacro(
     case 'less':
       return Number(args[0]) < Number(args[1]) ? '1' : '0';
     case 'greater_equal':
+    case 'greaterequal':
       return Number(args[0]) >= Number(args[1]) ? '1' : '0';
     case 'less_equal':
+    case 'lessequal':
       return Number(args[0]) <= Number(args[1]) ? '1' : '0';
     case 'and':
       return args.every((a) => evalSingleComp(a)) ? '1' : '0';
@@ -389,16 +619,98 @@ function resolveSimpleInnerMacro(
       return args.some((a) => evalSingleComp(a)) ? '1' : '0';
     case 'not':
       return evalSingleComp(args[0] || '') ? '0' : '1';
+    case 'all':
+      return args.every((a) => isCbsTruthy(a)) ? '1' : '0';
+    case 'any':
+      return args.some((a) => isCbsTruthy(a)) ? '1' : '0';
+    case 'contains':
+      return (args[0] || '').includes(args[1] || '') ? '1' : '0';
+    case 'startswith':
+      return (args[0] || '').startsWith(args[1] || '') ? '1' : '0';
+    case 'endswith':
+      return (args[0] || '').endsWith(args[1] || '') ? '1' : '0';
+    case 'replace':
+      return (args[0] || '').split(args[1] ?? '').join(args[2] ?? '');
     case 'length':
       return String((args[0] || '').length);
+    case 'lower':
+      return rest.toLowerCase();
+    case 'upper':
+      return rest.toUpperCase();
+    case 'capitalize':
+      return rest ? rest.charAt(0).toUpperCase() + rest.slice(1) : '';
     case 'trim':
       return rest.trim();
+    case 'tonumber': {
+      const m = rest.match(/-?\d+(\.\d+)?/);
+      return m ? m[0] : '0';
+    }
+    case 'round':
+      return String(Math.round(Number(rest) || 0));
+    case 'floor':
+      return String(Math.floor(Number(rest) || 0));
+    case 'ceil':
+      return String(Math.ceil(Number(rest) || 0));
+    case 'abs':
+      return String(Math.abs(Number(rest) || 0));
+    case 'remaind': {
+      const b = Number(args[1] || '1');
+      return b === 0 ? '0' : String((Number(args[0]) || 0) % b);
+    }
+    case 'pow':
+      return String(Math.pow(Number(args[0]) || 0, Number(args[1]) || 0));
+    case 'min':
+      return String(Math.min(...args.map((x) => Number(x) || 0)));
+    case 'max':
+      return String(Math.max(...args.map((x) => Number(x) || 0)));
+    case 'calc':
+      return evalRisuCalcOrBool(rest, { ...ctx.vars, ...tempVars });
+    case 'split':
+      return JSON.stringify((args[0] || '').split(args[1] ?? ','));
+    case 'join': {
+      try {
+        const parsed = JSON.parse(args[0] || '[]');
+        if (Array.isArray(parsed)) return parsed.join(args[1] ?? '');
+      } catch {
+        // Fallback
+      }
+      return args[0] || '';
+    }
+    case 'spread': {
+      try {
+        const parsed = JSON.parse(rest || '[]');
+        if (Array.isArray(parsed)) return parsed.join('::');
+      } catch {
+        // Fallback
+      }
+      return rest;
+    }
     case 'random':
-      return args[0] ?? '';
+    case 'pick': {
+      const list = args.length > 1 ? args : rest.split(',');
+      if (list.length === 0) return '';
+      const idx = deterministicHash(`${ctx.messageIndex ?? 0}:${rest}`) % list.length;
+      return list[idx] ?? '';
+    }
+    case 'roll':
+    case 'rollp': {
+      const sides = Math.max(1, Number(args[0]) || 20);
+      const val = (deterministicHash(`${ctx.messageIndex ?? 0}:${rest}`) % sides) + 1;
+      return String(val);
+    }
+    case 'slot':
+      return lookupVar({ ...ctx.vars, ...tempVars }, rest);
+    case 'comment':
+      return '';
     case 'raw':
     case 'path':
-    case 'inlay': {
-      const found = resolveRisuAsset(rest, opts.assets);
+    case 'inlay':
+    case 'inlayed':
+    case 'inlayeddata':
+    case 'source': {
+      if (ctx.hideAllImages) return '';
+      if (rest.toLowerCase() === 'char') return ctx.card?.avatar || '';
+      const found = resolveRisuAsset(rest, ctx.assets);
       return found ? found.dataUrl : '';
     }
     case 'img':
@@ -408,7 +720,8 @@ function resolveSimpleInnerMacro(
     case 'video':
     case 'audio':
     case 'bgm': {
-      const found = resolveRisuAsset(rest, opts.assets);
+      if (ctx.hideAllImages) return '';
+      const found = resolveRisuAsset(rest, ctx.assets);
       if (!found) {
         return `<span class="kora-cue">${escapeHtml(rest.trim())}</span>`;
       }
@@ -421,107 +734,304 @@ function resolveSimpleInnerMacro(
       return `<img class="kora-asset-img" src="${found.dataUrl}" alt="${escapeHtml(found.alias || found.name)}" />`;
     }
     default:
-      return null;
+      return `{{${innerRaw}}}`;
   }
 }
 
 /**
- * Iterative innermost-first fixed-point RisuAI Curly-Brace Syntax (CBS) evaluator.
- * Properly resolves arbitrarily nested expressions like:
- *   `{{#when::{{chat_index}}::is::{{? {{lastmessageid}}-1}}}}...{{:else}}...{{/when}}`
- *   `{{#if {{equal::{{getglobalvar::toggle_style}}::1}}}}...{{/if}}`
+ * Finds the matching closing `}}` for a `{{` starting at `openPos`, respecting nested `{{ ... }}`.
  */
-export function evaluateRisuCbs(
-  input: string,
-  opts: {
-    charName: string;
-    userName: string;
-    assets: CharxAsset[];
-    vars: Record<string, string>;
-    messageIndex?: number;
-    lastMessageId?: number;
-    role?: string;
+function findMatchingDoubleClose(text: string, openPos: number): number {
+  let depth = 0;
+  let i = openPos;
+  while (i < text.length - 1) {
+    if (text[i] === '{' && text[i + 1] === '{') {
+      depth++;
+      i += 2;
+      continue;
+    }
+    if (text[i] === '}' && text[i + 1] === '}') {
+      depth--;
+      if (depth === 0) return i;
+      i += 2;
+      continue;
+    }
+    i++;
   }
+  return -1;
+}
+
+type BlockHeaderInfo =
+  | { kind: 'when'; condExpr: string }
+  | { kind: 'if'; pure: boolean; condExpr: string }
+  | { kind: 'pure' }
+  | { kind: 'each'; expr: string }
+  | { kind: 'func'; expr: string };
+
+function parseBlockHeader(rawInner: string): BlockHeaderInfo | null {
+  const trimmed = rawInner.trim();
+  if (!trimmed.startsWith('#')) return null;
+
+  if (/^#when(?:::|\s|$)/i.test(trimmed)) {
+    const after = trimmed.replace(/^#when(?:::|\s)?/i, '');
+    return { kind: 'when', condExpr: after };
+  }
+  if (/^#if_pure(?:::|\s|$)/i.test(trimmed)) {
+    const after = trimmed.replace(/^#if_pure(?:::|\s)?/i, '');
+    return { kind: 'if', pure: true, condExpr: after };
+  }
+  if (/^#if(?:::|\s|$)/i.test(trimmed)) {
+    const after = trimmed.replace(/^#if(?:::|\s)?/i, '');
+    return { kind: 'if', pure: false, condExpr: after };
+  }
+  if (/^#(?:pure|puredisplay)(?:::|\s|$)/i.test(trimmed)) {
+    return { kind: 'pure' };
+  }
+  if (/^#each(?:::|\s|$)/i.test(trimmed)) {
+    const after = trimmed.replace(/^#each(?:::|\s)?/i, '');
+    return { kind: 'each', expr: after };
+  }
+  if (/^#func(?:::|\s|$)/i.test(trimmed)) {
+    const after = trimmed.replace(/^#func(?:::|\s)?/i, '');
+    return { kind: 'func', expr: after };
+  }
+  return null;
+}
+
+function isBlockCloser(rawInner: string): boolean {
+  const t = rawInner.trim().toLowerCase();
+  return (
+    t === '/' ||
+    t === '/when' ||
+    t === '/if' ||
+    t === '/if_pure' ||
+    t === '/pure' ||
+    t === '/puredisplay' ||
+    t === '/each' ||
+    t === '/func'
+  );
+}
+
+function isElseTag(rawInner: string): boolean {
+  const t = rawInner.trim().toLowerCase();
+  return t === ':else';
+}
+
+function trimPureBlockEdges(s: string): string {
+  return s.replace(/^\r?\n/, '').replace(/\r?\n$/, '');
+}
+
+/**
+ * Balanced recursive RisuAI / PocketRisu CBS parser & evaluator.
+ * Evaluates outer block conditions BEFORE touching inner branches so untaken branches
+ * (e.g. alternate `firstmsgindex` scenes or English `{{:else}}` translations) are NEVER leaked!
+ */
+function evalCbsSegment(
+  text: string,
+  ctx: Required<Pick<CbsEvalContext, 'charName' | 'userName' | 'assets' | 'vars'>> & CbsEvalContext,
+  depth = 0
 ): string {
-  if (!input) return '';
-  let out = input;
+  if (!text || !text.includes('{{') || depth > 20) return text;
 
-  // 0. Strip CBS comments {{// ...}} upfront
-  out = out.replace(/\{\{\/\/[\s\S]*?\}\}/g, '');
+  let out = '';
+  let pos = 0;
 
-  const ctx = {
-    charName: opts.charName || '캐릭터',
-    userName: opts.userName || '사용자',
-    assets: opts.assets || [],
-    vars: opts.vars,
-    messageIndex: opts.messageIndex ?? 0,
-    lastMessageId: opts.lastMessageId ?? 0,
-    role: opts.role || 'char',
-  };
+  while (pos < text.length) {
+    const nextOpen = text.indexOf('{{', pos);
+    if (nextOpen === -1) {
+      out += text.slice(pos);
+      break;
+    }
 
-  // Fixed-point innermost-first resolution (max 24 iterations to prevent infinite loops)
-  for (let iter = 0; iter < 24; iter++) {
-    let changed = false;
+    if (nextOpen > pos) {
+      out += text.slice(pos, nextOpen);
+    }
 
-    // Step A: Resolve innermost leaf macros `{{ ... }}` (containing no nested `{{` or `}}`)
-    const afterLeaf = out.replace(/\{\{((?:(?!\{\{|\}\})[\s\S])+?)\}\}/g, (full, inner: string) => {
-      const resolved = resolveSimpleInnerMacro(inner, ctx);
-      if (resolved !== null) {
-        changed = true;
-        return resolved;
+    // Comment tag `{{// ... }}`
+    if (text.slice(nextOpen + 2, nextOpen + 4) === '//') {
+      const closeComment = findMatchingDoubleClose(text, nextOpen);
+      if (closeComment === -1) break;
+      pos = closeComment + 2;
+      continue;
+    }
+
+    const closeHeader = findMatchingDoubleClose(text, nextOpen);
+    if (closeHeader === -1) {
+      // Unclosed `{{` — append remaining literal safely
+      out += text.slice(nextOpen);
+      break;
+    }
+
+    const rawHeaderInner = text.slice(nextOpen + 2, closeHeader);
+    const blockInfo = parseBlockHeader(rawHeaderInner);
+
+    if (blockInfo) {
+      // Scan forward to find matching block closer (`{{/}}`, `{{/when}}`, `{{/if}}`, etc.) at blockDepth === 1
+      let blockDepth = 1;
+      let cursor = closeHeader + 2;
+      let elseSplitAt = -1;
+      let blockEndOpen = -1;
+      let blockEndClose = -1;
+
+      while (cursor < text.length) {
+        const tagOpen = text.indexOf('{{', cursor);
+        if (tagOpen === -1) break;
+        if (text.slice(tagOpen + 2, tagOpen + 4) === '//') {
+          const cEnd = findMatchingDoubleClose(text, tagOpen);
+          if (cEnd === -1) break;
+          cursor = cEnd + 2;
+          continue;
+        }
+        const tagClose = findMatchingDoubleClose(text, tagOpen);
+        if (tagClose === -1) break;
+
+        const tagInner = text.slice(tagOpen + 2, tagClose);
+        if (parseBlockHeader(tagInner)) {
+          blockDepth++;
+        } else if (isBlockCloser(tagInner)) {
+          blockDepth--;
+          if (blockDepth === 0) {
+            blockEndOpen = tagOpen;
+            blockEndClose = tagClose;
+            break;
+          }
+        } else if (blockDepth === 1 && elseSplitAt === -1 && isElseTag(tagInner)) {
+          elseSplitAt = tagOpen;
+        }
+
+        cursor = tagClose + 2;
       }
-      return full;
-    });
-    out = afterLeaf;
 
-    // Step B: Resolve innermost conditional blocks `{{#when::...}}...{{/when|}}` and `{{#if(_pure)? ...}}...{{/if(_pure)?|}}`
-    // Supports RisuAI's universal shorthand closing tag `{{/}}` as well as explicit `{{/when}}` / `{{/if}}`!
-    const afterWhen = out.replace(
-      /\{\{\s*#when::((?:(?!\{\{|\}\})[\s\S])*?)\}\}((?:(?!\{\{\s*#(?:when|if)\b)[\s\S])*?)\{\{\s*\/(?:when)?\s*\}\}/gi,
-      (_, cond: string, body: string) => {
-        changed = true;
-        const elseSplit = body.split(/\{\{\s*:else\s*\}\}/i);
-        const trueBranch = elseSplit[0] ?? '';
-        const falseBranch = elseSplit[1] ?? '';
-        return evalWhenCondition(cond, ctx.vars) ? trueBranch : falseBranch;
+      if (blockEndOpen !== -1 && blockEndClose !== -1) {
+        let trueRaw = '';
+        let falseRaw = '';
+        if (elseSplitAt !== -1) {
+          const elseClose = findMatchingDoubleClose(text, elseSplitAt);
+          trueRaw = text.slice(closeHeader + 2, elseSplitAt);
+          falseRaw = elseClose !== -1 ? text.slice(elseClose + 2, blockEndOpen) : '';
+        } else {
+          trueRaw = text.slice(closeHeader + 2, blockEndOpen);
+        }
+
+        if (blockInfo.kind === 'pure') {
+          out += trueRaw;
+        } else if (blockInfo.kind === 'func') {
+          // Function definition does not emit text on declaration
+        } else if (blockInfo.kind === 'each') {
+          const evalExpr = evalCbsSegment(blockInfo.expr, ctx, depth + 1).trim();
+          const asMatch = evalExpr.match(/^([\s\S]+?)\s+as\s+([a-zA-Z0-9_.\-\uAC00-\uD7A3]+)$/i);
+          const listRaw = asMatch ? asMatch[1].trim() : (evalExpr.split('::')[0] || '').trim();
+          const itemVar = asMatch ? asMatch[2].trim() : (evalExpr.split('::')[1] || 'item').trim();
+          let arr: string[] = [];
+          try {
+            const parsed = JSON.parse(listRaw);
+            if (Array.isArray(parsed)) arr = parsed.map(String);
+          } catch {
+            arr = listRaw ? listRaw.split('::').filter(Boolean) : [];
+          }
+          for (const item of arr) {
+            const nextTemp = { ...(ctx.tempVars || {}), [itemVar]: item };
+            out += evalCbsSegment(trueRaw, { ...ctx, tempVars: nextTemp }, depth + 1);
+          }
+        } else if (blockInfo.kind === 'when') {
+          const resolvedCond = evalCbsSegment(blockInfo.condExpr, ctx, depth + 1);
+          const { ok, keepWhitespace } = evalWhenCondition(resolvedCond, {
+            ...ctx.vars,
+            ...(ctx.tempVars || {}),
+          });
+          const chosen = ok ? trueRaw : falseRaw;
+          const evaluatedChosen = evalCbsSegment(chosen, ctx, depth + 1);
+          out += keepWhitespace ? evaluatedChosen : trimPureBlockEdges(evaluatedChosen);
+        } else if (blockInfo.kind === 'if') {
+          const resolvedCond = evalCbsSegment(blockInfo.condExpr, ctx, depth + 1);
+          const ok =
+            evalRisuCalcOrBool(resolvedCond, {
+              ...ctx.vars,
+              ...(ctx.tempVars || {}),
+            }) === '1';
+          const chosen = ok ? trueRaw : falseRaw;
+          const evaluatedChosen = evalCbsSegment(chosen, ctx, depth + 1);
+          out += blockInfo.pure ? trimPureBlockEdges(evaluatedChosen) : evaluatedChosen;
+        }
+
+        pos = blockEndClose + 2;
+        continue;
+      } else {
+        // Unclosed `#when`/`#if` block at end of streaming output:
+        // Evaluate condition; if FALSE, discard remainder instead of dumping untaken scenes!
+        if (blockInfo.kind === 'when') {
+          const resolvedCond = evalCbsSegment(blockInfo.condExpr, ctx, depth + 1);
+          const { ok } = evalWhenCondition(resolvedCond, {
+            ...ctx.vars,
+            ...(ctx.tempVars || {}),
+          });
+          if (!ok) break;
+          pos = closeHeader + 2;
+          continue;
+        }
+        if (blockInfo.kind === 'if') {
+          const resolvedCond = evalCbsSegment(blockInfo.condExpr, ctx, depth + 1);
+          const ok =
+            evalRisuCalcOrBool(resolvedCond, {
+              ...ctx.vars,
+              ...(ctx.tempVars || {}),
+            }) === '1';
+          if (!ok) break;
+          pos = closeHeader + 2;
+          continue;
+        }
+        pos = closeHeader + 2;
+        continue;
       }
-    );
-    out = afterWhen;
+    }
 
-    const afterIf = out.replace(
-      /\{\{\s*#(if_pure|if)\s+((?:(?!\{\{|\}\})[\s\S])*?)\}\}((?:(?!\{\{\s*#(?:when|if)\b)[\s\S])*?)\{\{\s*\/(?:if_pure|if)?\s*\}\}/gi,
-      (_, _tag: string, cond: string, body: string) => {
-        changed = true;
-        const elseSplit = body.split(/\{\{\s*:else\s*\}\}/i);
-        const trueBranch = elseSplit[0] ?? '';
-        const falseBranch = elseSplit[1] ?? '';
-        return evalSingleComp(cond) ? trueBranch : falseBranch;
-      }
-    );
-    out = afterIf;
+    // Stray unmatched closer / `:else` outside a block: swallow silently
+    if (isBlockCloser(rawHeaderInner) || isElseTag(rawHeaderInner)) {
+      pos = closeHeader + 2;
+      continue;
+    }
 
-    if (!changed) break;
+    // Normal macro `{{ ... }}` — evaluate any nested `{{ ... }}` inside its arguments first!
+    const evaluatedInner = evalCbsSegment(rawHeaderInner, ctx, depth + 1);
+    out += resolveLeafMacro(evaluatedInner, ctx);
+    pos = closeHeader + 2;
   }
-
-  // Final cleanup of any unmatched stray CBS control wrappers (never leak raw `{{#when...}}`, `{{/when}}`, or `{{/}}`)
-  out = out.replace(/\{\{\s*#(?:if_pure|if|when|each|func)[\s\S]*?\}\}/gi, '');
-  out = out.replace(/\{\{\s*\/(?:if_pure|if|when|each|func)?\s*\}\}/gi, '');
-  out = out.replace(/\{\{\s*:else\s*\}\}/gi, '');
-  out = out.replace(/\{\{\s*trim\s*\}\}/gi, '');
-  // Clean up orphaned trailing `}}` left on its own line after stripped malformed nested tags
-  out = out.replace(/^\s*\}\}\s*$/gm, '');
 
   return out;
 }
 
 /**
+ * PocketRisu-compatible Curly-Brace Syntax (CBS) evaluator.
+ */
+export function evaluateRisuCbs(input: string, opts: CbsEvalContext): string {
+  if (!input) return '';
+  const ctx = {
+    ...opts,
+    charName: opts.charName || opts.card?.nickname || opts.card?.name || '캐릭터',
+    userName: opts.userName || '사용자',
+    assets: opts.assets || opts.card?.assets || [],
+    vars: opts.vars,
+    tempVars: opts.tempVars || {},
+    messageIndex: opts.messageIndex ?? 0,
+    lastMessageId: opts.lastMessageId ?? 0,
+    firstMsgIndex: opts.firstMsgIndex ?? 0,
+    role: opts.role || 'char',
+  };
+
+  let out = evalCbsSegment(input, ctx, 0);
+  // If a macro expanded into another CBS string (e.g. `{{char_desc}}` containing `{{user}}`), run a second pass
+  if (out.includes('{{') && out !== input) {
+    out = evalCbsSegment(out, ctx, 1);
+  }
+  return out;
+}
+
+/**
  * Strictly sanitizes RisuAI card HTML/CSS before rendering inside a script-disabled sandbox iframe.
- * Never allows <script>, inline event handlers, javascript: URLs, or external iframes/objects.
  */
 export function sanitizeRisuHtml(html: string): string {
   let clean = html;
 
-  // Strip dangerous container elements completely
   clean = clean.replace(
     /<\s*(script|noscript|iframe|object|embed|applet|form|base|link|meta)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
     ''
@@ -531,7 +1041,6 @@ export function sanitizeRisuHtml(html: string): string {
     ''
   );
 
-  // Sanitize <style> blocks against CSS script/exfiltration vectors (@import, expression, javascript:)
   clean = clean.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_, css: string) => {
     const safeCss = css
       .replace(/@import[^;]*;?/gi, '')
@@ -542,10 +1051,8 @@ export function sanitizeRisuHtml(html: string): string {
     return `<style>${safeCss}</style>`;
   });
 
-  // Remove inline JS event handlers (onclick=, onload=, onerror=, etc.)
   clean = clean.replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
 
-  // Neutralize javascript: / vbscript: / data:text/html in href/src/action/style
   clean = clean.replace(
     /\b(href|src|poster|action)\s*=\s*(["'])\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"']*\2/gi,
     '$1=""'
@@ -565,8 +1072,6 @@ export function sanitizeRisuHtml(html: string): string {
 
 /**
  * Formats narrative text (outside of HTML tags) without breaking CSS Grid/Flex layouts!
- * Crucial rule: NEVER convert whitespace-only text nodes between HTML tags into `<br />`,
- * because `<br />` becomes an anonymous grid/flex item and pushes multi-column cards to the right!
  */
 function formatNarrativeSegments(htmlOrText: string, hasStructuralHtml: boolean): string {
   const parts = htmlOrText.split(/(<[^>]+>)/g);
@@ -584,13 +1089,10 @@ function formatNarrativeSegments(htmlOrText: string, hasStructuralHtml: boolean)
       }
       if (insideStyle || insidePre || !part) return part;
 
-      // If this message contains structured HTML layout tags (<div>, <section>, <table>, <style>, etc.),
-      // pure whitespace/newlines between tags MUST remain whitespace — NEVER inject `<br />`!
       if (hasStructuralHtml && /^\s+$/.test(part)) {
         return part;
       }
 
-      // Convert basic Markdown emphasis safely
       let s = part
         .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
         .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?]|$)/g, '$1<em>$2</em>');
@@ -598,7 +1100,6 @@ function formatNarrativeSegments(htmlOrText: string, hasStructuralHtml: boolean)
       s = s.replace(/\r\n/g, '\n');
 
       if (hasStructuralHtml) {
-        // Trim leading/trailing newlines adjacent to HTML tags, only turn internal paragraph breaks into <br />
         const trimmedLead = s.replace(/^\n+/, '').replace(/\n+$/, '');
         if (!trimmedLead) return '';
         return trimmedLead.replace(/\n/g, '<br />');
@@ -614,15 +1115,16 @@ export interface ProcessedRisuMessage {
   backgroundHtml: string;
   plainText: string;
   hasRichUiOrAssets: boolean;
+  mutatedVars: Record<string, string>;
 }
 
 /**
- * Complete RisuAI display pipeline:
- * 1) Nested fixed-point CBS macro evaluation ({{user}}, {{char}}, {{chat_index}}, {{lastmessageid}}, {{? ...}}, {{#when::...}}, {{getglobalvar::toggle_*}})
+ * Complete RisuAI / PocketRisu display pipeline:
+ * 1) Balanced AST CBS evaluation (`#when`, `#if`, `#if_pure`, `{{firstmsgindex}}`, `{{setvar}}`, `{{getglobalvar}}`)
  * 2) Card + Module + Preset `editdisplay` Regex scripts
- * 3) Second-pass CBS evaluation (resolves {{raw::...}} / {{img::...}} / {{#when}} emitted by regex!)
- * 4) Smart visual fallback for bracket directives like [[Place:office:day]], [[Yunha:sleepy]], [[SFX:드르륵!]]
- * 5) Grid/Flex-safe narrative formatting + strict HTML/CSS sanitization
+ * 3) Second-pass CBS evaluation (resolves `{{raw::...}}` / `{{img::...}}` / `{{#when}}` emitted by regex!)
+ * 4) Visual fallback for bracket directives (`[[Place:office:day]]`, `[[SFX:...]]`)
+ * 5) Optional `removedQuotes` & `hideAllImages` card display filters + strict HTML/CSS sanitization
  */
 export function processRisuDisplayContent(
   rawText: string,
@@ -632,41 +1134,56 @@ export function processRisuDisplayContent(
   extraCtx?: {
     messageIndex?: number;
     lastMessageId?: number;
+    firstMsgIndex?: number;
     role?: string;
     toggleValues?: Record<string, string>;
+    scriptState?: Record<string, string>;
+    personaDesc?: string;
+    authorNote?: string;
   }
 ): ProcessedRisuMessage {
   const assets = card?.assets || [];
+  const hideAllImages = Boolean(card?.hideAllImages);
   const vars: Record<string, string> = {
     ...(card?.risuVars || {}),
     ...(card?.moduleToggleValues || {}),
+    ...(extraCtx?.scriptState || {}),
     ...(extraCtx?.toggleValues || {}),
   };
-  // Mirror toggle keys with `toggle_` prefix so both `{{getglobalvar::toggle_foo}}` and `{{getvar::foo}}` resolve
-  for (const [k, v] of Object.entries(vars)) {
+  for (const [k, v] of Object.entries({ ...vars })) {
     if (!k.startsWith('toggle_')) {
       vars[`toggle_${k}`] = v;
     }
   }
 
-  const cbsCtx = {
-    charName: card?.name || '캐릭터',
+  const cbsCtx: CbsEvalContext = {
+    charName: card?.nickname?.trim() || card?.name || '캐릭터',
     userName: userName || '사용자',
     assets,
     vars,
+    tempVars: {},
     messageIndex: extraCtx?.messageIndex ?? 0,
     lastMessageId: extraCtx?.lastMessageId ?? 0,
+    firstMsgIndex: extraCtx?.firstMsgIndex ?? 0,
     role: extraCtx?.role || 'char',
+    card,
+    personaDesc: extraCtx?.personaDesc,
+    authorNote: extraCtx?.authorNote,
+    hideAllImages,
   };
 
-  // Pass 1: Pre-regex CBS (handles {{user}}, {{char}}, variables, nested {{#when}})
+  // Pass 1: Pre-regex CBS (evaluates {{firstmsgindex}}, {{#when}}, {{user}}, {{char}}, variables)
   let working = evaluateRisuCbs(rawText, cbsCtx);
 
   // Pass 2: Apply editdisplay regex scripts
   working = applyRegexScripts(working, regexScripts, 'editdisplay');
 
-  // Pass 3: Post-regex CBS (handles {{raw::...}}, {{img::...}}, or {{#when}} inserted by regex scripts!)
+  // Pass 3: Post-regex CBS (resolves {{raw::...}}, {{img::...}}, or {{#when}} inserted by regex scripts!)
   working = evaluateRisuCbs(working, cbsCtx);
+
+  if (card?.removedQuotes) {
+    working = working.replace(/[“”"]/g, '');
+  }
 
   // Pass 4: Handle remaining RisuAI bracket directives such as [[Place:office:day]], [[Yunha:sleepy]], [[SFX:드르륵!]]
   let replacedDirectives = false;
@@ -674,13 +1191,11 @@ export function processRisuDisplayContent(
     replacedDirectives = true;
     const trimmed = inner.trim();
 
-    // SFX sound effect directive: [[SFX:드르륵!]]
     if (/^sfx\s*[:|]/i.test(trimmed)) {
       const sfxText = trimmed.replace(/^sfx\s*[:|]\s*/i, '').trim();
       return `<div class="kora-sfx-wrap"><span class="kora-sfx">${escapeHtml(sfxText)}</span></div>`;
     }
 
-    // Try matching card assets with full directive or colon-joined segments
     const segments = trimmed
       .split(/[:|]/)
       .map((s) => s.trim())
@@ -693,9 +1208,11 @@ export function processRisuDisplayContent(
     ].filter(Boolean);
 
     let matchedAsset: CharxAsset | null = null;
-    for (const cand of candidates) {
-      matchedAsset = resolveRisuAsset(cand, assets);
-      if (matchedAsset) break;
+    if (!hideAllImages) {
+      for (const cand of candidates) {
+        matchedAsset = resolveRisuAsset(cand, assets);
+        if (matchedAsset) break;
+      }
     }
 
     if (matchedAsset && matchedAsset.type.startsWith('image/')) {
@@ -708,12 +1225,18 @@ export function processRisuDisplayContent(
       return `<div class="kora-cue-wrap"><span class="kora-cue">${escapeHtml(trimmed)}</span><audio class="kora-asset-audio" src="${matchedAsset.dataUrl}" controls></audio></div>`;
     }
 
-    // Clean, non-code scene/emotion indicator when asset binary isn't bundled in this card
     const cleanLabel = segments
       .filter((s) => !/^place$|^bg$/i.test(s))
       .join(' · ');
     return `<div class="kora-cue-wrap"><span class="kora-cue">${escapeHtml(cleanLabel || trimmed)}</span></div>`;
   });
+
+  if (hideAllImages) {
+    working = working.replace(/<img\b[^>]*>/gi, '');
+    working = working.replace(/<video\b[^>]*>[\s\S]*?<\/video>/gi, '');
+  }
+
+  working = working.trim();
 
   const hasHtmlMarkup = /<[a-z][\s\S]*>/i.test(working);
   const hasStructuralHtml = /<(?:div|section|article|header|footer|main|nav|aside|table|style|figure|details|ul|ol|dl)\b/i.test(
@@ -744,5 +1267,6 @@ export function processRisuDisplayContent(
     backgroundHtml: resolvedBgHtml,
     plainText,
     hasRichUiOrAssets,
+    mutatedVars: vars,
   };
 }

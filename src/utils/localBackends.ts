@@ -143,10 +143,6 @@ function buildDirectRemoteHeaders(
   return headers;
 }
 
-/**
- * Tests any OpenAI-compatible LLM endpoint (OpenRouter, local llama.cpp, Ollama, LM Studio, custom HTTPS)
- * and fetches the live model list.
- */
 export async function testLocalLlmConnection(
   baseUrl: string,
   accessToken?: string
@@ -218,8 +214,13 @@ export async function testLocalLlmConnection(
   }
 }
 
+function stripThinkingIfDisabled(raw: string, keepThinking: boolean): string {
+  if (keepThinking) return raw;
+  return raw.replace(/<think>[\s\S]*?<\/think>\s*/gi, '').trim();
+}
+
 /**
- * Unified chat sender supporting ALL 3 real runtimes + AbortSignal cancellation:
+ * Unified chat sender supporting ALL 3 real runtimes + AbortSignal + full Unsloth/LM Studio/Layla sampling:
  * 1) litert_native -> Google AI Edge LiteRT-LM (.litertlm / .task) inside Android app
  * 2) llama_native  -> Embedded llama.cpp server (127.0.0.1:8080/v1) inside Android app
  * 3) api           -> OpenRouter or any OpenAI-compatible HTTP endpoint
@@ -228,7 +229,8 @@ export async function sendLocalLlmChat(
   settings: EngineSettings,
   systemInstruction: string,
   messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  userPersonaName?: string
 ): Promise<{ text: string; model: string }> {
   if (signal?.aborted) {
     throw createAbortError();
@@ -254,6 +256,7 @@ export async function sendLocalLlmChat(
           temperature: settings.temperature,
           topP: settings.topP,
           topK: settings.topK,
+          seed: settings.seed,
         })
           .then((result) => {
             if (signal) signal.removeEventListener('abort', onAbort);
@@ -270,12 +273,12 @@ export async function sendLocalLlmChat(
       }
     );
     return {
-      text: res.text || '',
+      text: stripThinkingIfDisabled(res.text || '', settings.keepThinking),
       model: `${res.model} (LiteRT ${res.backend})`,
     };
   }
 
-  // 2. Embedded llama.cpp (127.0.0.1:8080/v1) OR External API (OpenRouter / Custom)
+  // 2. Embedded llama.cpp (127.0.0.1:8080/v1) OR External API (OpenRouter / LM Studio / Ollama / Custom)
   const targetBaseUrl =
     settings.activeLlmRuntime === 'llama_native'
       ? 'http://127.0.0.1:8080/v1'
@@ -288,33 +291,131 @@ export async function sendLocalLlmChat(
   }
 
   const completionsUrl = deriveChatCompletionsUrl(targetBaseUrl);
-  const stopList = settings.stopStrings
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const stopSet = new Set<string>(
+    settings.stopStrings
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+
+  // Prevent local/open models from hallucinating the user's next turn or leaking chat template markers
+  if (settings.autoStopRoleTurns) {
+    stopSet.add('<|im_end|>');
+    stopSet.add('<|eot_id|>');
+    stopSet.add('<end_of_turn>');
+    stopSet.add('</s>');
+    const uName = (userPersonaName || settings.userPersonaName || '').trim();
+    if (uName && uName.length >= 2) {
+      stopSet.add(`\n${uName}:`);
+    }
+  }
+  const stopList = Array.from(stopSet).slice(0, 16);
 
   const isLocal = isLocalOrLanUrl(completionsUrl);
   const directMode = isLocal || isNativeAndroidApp();
 
+  // Format system instruction according to selected systemRoleMode
+  const formattedMessages: Array<{ role: string; content: string }> = [];
+  if (systemInstruction.trim()) {
+    if (settings.systemRoleMode === 'merge_user') {
+      // Merge system instruction into the first user message for models without a system role
+      let merged = false;
+      for (const m of messages) {
+        if (!merged && m.role === 'user') {
+          formattedMessages.push({
+            role: 'user',
+            content: `[시스템 지침]\n${systemInstruction.trim()}\n\n---\n\n${m.content}`,
+          });
+          merged = true;
+        } else {
+          formattedMessages.push({ role: m.role === 'system' ? 'user' : m.role, content: m.content });
+        }
+      }
+      if (!merged) {
+        formattedMessages.push({ role: 'user', content: systemInstruction.trim() });
+      }
+    } else {
+      formattedMessages.push({
+        role: settings.systemRoleMode === 'developer' ? 'developer' : 'system',
+        content: systemInstruction.trim(),
+      });
+      formattedMessages.push(...messages);
+    }
+  } else {
+    formattedMessages.push(...messages);
+  }
+
+  const samplerSeq = settings.samplersOrder
+    .split(/[;,\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
   const body: Record<string, unknown> = {
     model: settings.llmModelName || 'local-gguf-model',
-    messages: [
-      ...(systemInstruction ? [{ role: 'system', content: systemInstruction }] : []),
-      ...messages,
-    ],
+    messages: formattedMessages,
     temperature: settings.temperature,
     top_p: settings.topP,
-    max_tokens: settings.maxTokens,
+    ...(settings.frequencyPenalty !== 0 ? { frequency_penalty: settings.frequencyPenalty } : {}),
+    ...(settings.presencePenalty !== 0 ? { presence_penalty: settings.presencePenalty } : {}),
+    ...(settings.seed >= 0 ? { seed: settings.seed } : {}),
     ...(stopList.length > 0 ? { stop: stopList } : {}),
-    ...(isLocal
-      ? {
-          top_k: settings.topK,
-          min_p: settings.minP,
-          repeat_penalty: settings.repeatPenalty,
-          repeat_last_n: settings.repeatPenaltyRange,
-        }
+    ...(settings.reasoningEffort !== 'auto'
+      ? { reasoning_effort: settings.reasoningEffort }
       : {}),
   };
+
+  // Max output tokens: -1 (or <= 0) means UNLIMITED!
+  if (settings.maxTokens > 0) {
+    body.max_tokens = settings.maxTokens;
+    if (isLocal) {
+      body.n_predict = settings.maxTokens;
+    }
+  } else if (isLocal) {
+    // llama.cpp treats n_predict: -1 as infinite generation up to context window / EOS
+    body.n_predict = -1;
+  }
+
+  // Full llama.cpp / LM Studio / Unsloth local inference & sampler extensions
+  if (isLocal) {
+    body.cache_prompt = settings.cachePrompt;
+    body.chat_template_kwargs = {
+      enable_thinking: settings.enableThinking,
+    };
+    if (settings.topK > 0) body.top_k = settings.topK;
+    if (settings.minP > 0) body.min_p = settings.minP;
+    if (settings.typicalP > 0 && settings.typicalP < 1) body.typical_p = settings.typicalP;
+    if (settings.topNSigma > 0) body.top_n_sigma = settings.topNSigma;
+    body.repeat_penalty = settings.repeatPenalty;
+    body.repeat_last_n = settings.repeatPenaltyRange;
+
+    if (settings.dynatempRange > 0) {
+      body.dynatemp_range = settings.dynatempRange;
+      body.dynatemp_exponent = settings.dynatempExponent;
+    }
+    if (settings.dryMultiplier > 0) {
+      body.dry_multiplier = settings.dryMultiplier;
+      body.dry_base = settings.dryBase;
+      body.dry_allowed_length = settings.dryAllowedLength;
+      body.dry_penalty_last_n = settings.dryPenaltyLastN;
+    }
+    if (settings.xtcProbability > 0) {
+      body.xtc_probability = settings.xtcProbability;
+      body.xtc_threshold = settings.xtcThreshold;
+    }
+    if (settings.mirostat > 0) {
+      body.mirostat = settings.mirostat;
+      body.mirostat_tau = settings.mirostatTau;
+      body.mirostat_eta = settings.mirostatEta;
+    }
+    if (samplerSeq.length > 0) {
+      body.samplers = samplerSeq;
+    }
+  } else if (completionsUrl.toLowerCase().includes('openrouter.ai')) {
+    // OpenRouter also supports min_p, top_k, and repetition_penalty natively
+    if (settings.topK > 0) body.top_k = settings.topK;
+    if (settings.minP > 0) body.min_p = settings.minP;
+    if (settings.repeatPenalty !== 1) body.repetition_penalty = settings.repeatPenalty;
+  }
 
   if (directMode) {
     const headers = buildDirectRemoteHeaders(
@@ -328,7 +429,7 @@ export async function sendLocalLlmChat(
         headers,
         body: JSON.stringify(body),
       },
-      120000,
+      180000,
       signal
     );
     if (!res.ok) {
@@ -337,11 +438,20 @@ export async function sendLocalLlmChat(
     }
     const data = (await res.json()) as {
       model?: string;
-      choices?: Array<{ message?: { content?: string }; text?: string }>;
+      choices?: Array<{
+        message?: { content?: string; reasoning_content?: string };
+        text?: string;
+      }>;
     };
-    const text = data.choices?.[0]?.message?.content ?? data.choices?.[0]?.text ?? '';
+    const msgObj = data.choices?.[0]?.message;
+    const rawContent = msgObj?.content ?? data.choices?.[0]?.text ?? '';
+    const reasoning = msgObj?.reasoning_content?.trim();
+    const combined =
+      settings.keepThinking && reasoning
+        ? `<think>\n${reasoning}\n</think>\n\n${rawContent}`
+        : stripThinkingIfDisabled(rawContent, settings.keepThinking);
     return {
-      text,
+      text: combined,
       model:
         settings.activeLlmRuntime === 'llama_native'
           ? `${settings.llmModelName || data.model || 'llama.cpp'} (로컬 GGUF)`
@@ -361,7 +471,7 @@ export async function sendLocalLlmChat(
         payload: body,
       }),
     },
-    60000,
+    90000,
     signal
   );
   const data = (await res.json()) as { text?: string; model?: string; error?: string };
@@ -369,7 +479,7 @@ export async function sendLocalLlmChat(
     throw new Error(data.error || `원격 LLM API 오류 (HTTP ${res.status})`);
   }
   return {
-    text: data.text ?? '',
+    text: stripThinkingIfDisabled(data.text ?? '', settings.keepThinking),
     model: data.model || settings.llmModelName,
   };
 }

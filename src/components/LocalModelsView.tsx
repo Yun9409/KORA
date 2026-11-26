@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { EngineSettings, LocalModel, QuantType } from '../types/studio';
 import {
+  buildStartLlamaParams,
   isNativeAndroidApp,
   KoraOnDevice,
   type OnDeviceEngineStatus,
@@ -271,11 +272,9 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           }`
         );
       } else {
-        const res = await KoraOnDevice.startLlamaServer({
-          modelPath: model.filePath,
-          contextSize: settings.contextSize,
-          threads: settings.nThreads,
-        });
+        const res = await KoraOnDevice.startLlamaServer(
+          buildStartLlamaParams(model.filePath, settings)
+        );
         onUpdateSettings({
           activeLlmRuntime: 'llama_native',
           activeLocalModelId: model.id,

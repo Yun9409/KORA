@@ -36,8 +36,10 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
@@ -52,6 +54,14 @@ import org.json.JSONObject;
 @CapacitorPlugin(name = "KoraOnDevice")
 public class KoraOnDevicePlugin extends Plugin {
     private static final ExecutorService IO_EXECUTOR = Executors.newCachedThreadPool();
+
+    private static final Set<String> VALID_KV_TYPES = new HashSet<>(Arrays.asList(
+        "f32", "f16", "bf16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl"
+    ));
+
+    private static final Set<String> VALID_BUILTIN_TEMPLATES = new HashSet<>(Arrays.asList(
+        "chatml", "llama3", "gemma", "deepseek3", "mistral-v3", "command-r", "phi3", "phi4", "zephyr", "vicuna"
+    ));
 
     // Embedded llama.cpp process state (.gguf)
     private volatile Process llamaProcess = null;
@@ -90,6 +100,11 @@ public class KoraOnDevicePlugin extends Plugin {
 
     private double safeDouble(PluginCall call, String key, double fallback) {
         Double v = call.getDouble(key, fallback);
+        return v != null ? v : fallback;
+    }
+
+    private boolean safeBool(PluginCall call, String key, boolean fallback) {
+        Boolean v = call.getBoolean(key, fallback);
         return v != null ? v : fallback;
     }
 
@@ -227,11 +242,9 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private boolean isLikelyNonLlmFile(String lowerName) {
-        // Keep .litertlm / .task always as LLM
         if (lowerName.endsWith(".litertlm") || lowerName.endsWith(".task")) {
             return false;
         }
-        // Filter out obvious diffusion/image/adapter gguf files from LLM scan
         return lowerName.contains("flux") ||
             lowerName.contains("sdxl") ||
             lowerName.contains("sd15") ||
@@ -329,7 +342,6 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
 
-                // Fallback: copy into app-private external models directory if direct path cannot be accessed
                 File targetDir = new File(getContext().getExternalFilesDir(null), "imported_models");
                 if (!targetDir.exists()) targetDir.mkdirs();
                 String safeName = (displayName != null && !displayName.isEmpty())
@@ -443,9 +455,25 @@ public class KoraOnDevicePlugin extends Plugin {
     public void startLlamaServer(PluginCall call) {
         String modelPath = call.getString("modelPath", "");
         int port = safeInt(call, "port", 8080);
-        int contextSize = safeInt(call, "contextSize", 4096);
+        int contextSize = safeInt(call, "contextSize", 8192);
         int defaultThreads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() / 2));
         int threads = safeInt(call, "threads", defaultThreads);
+        int threadsBatch = safeInt(call, "threadsBatch", threads);
+        int batchSize = safeInt(call, "batchSize", 2048);
+        int ubatchSize = safeInt(call, "ubatchSize", 512);
+        int nGpuLayers = safeInt(call, "nGpuLayers", -1);
+
+        String kvCacheTypeK = call.getString("kvCacheTypeK", "q8_0");
+        String kvCacheTypeV = call.getString("kvCacheTypeV", "q8_0");
+        String flashAttn = call.getString("flashAttn", "auto");
+        boolean useMmap = safeBool(call, "useMmap", true);
+        boolean useMlock = safeBool(call, "useMlock", false);
+        boolean contextShift = safeBool(call, "contextShift", true);
+        boolean useJinja = safeBool(call, "useJinja", true);
+        String chatTemplateMode = call.getString("chatTemplateMode", "auto");
+        String customChatTemplate = call.getString("customChatTemplate", "");
+        double ropeFreqBase = safeDouble(call, "ropeFreqBase", 0.0);
+        double ropeFreqScale = safeDouble(call, "ropeFreqScale", 0.0);
 
         if (modelPath == null || modelPath.trim().isEmpty()) {
             call.reject("실행할 GGUF 모델 파일 경로를 먼저 선택해 주세요.");
@@ -487,8 +515,80 @@ public class KoraOnDevicePlugin extends Plugin {
                 cmd.add(String.valueOf(Math.max(512, contextSize)));
                 cmd.add("-t");
                 cmd.add(String.valueOf(Math.max(1, threads)));
+                cmd.add("-tb");
+                cmd.add(String.valueOf(Math.max(1, threadsBatch)));
+                cmd.add("-b");
+                cmd.add(String.valueOf(Math.max(64, batchSize)));
+                cmd.add("-ub");
+                cmd.add(String.valueOf(Math.max(32, Math.min(batchSize, ubatchSize))));
                 cmd.add("--parallel");
                 cmd.add("1");
+
+                // GPU Offload Layers (-ngl)
+                cmd.add("-ngl");
+                if (nGpuLayers < 0) {
+                    cmd.add("auto");
+                } else {
+                    cmd.add(String.valueOf(nGpuLayers));
+                }
+
+                // KV Cache Quantization (--cache-type-k / --cache-type-v)
+                String safeK = (kvCacheTypeK != null && VALID_KV_TYPES.contains(kvCacheTypeK.toLowerCase(Locale.ROOT)))
+                    ? kvCacheTypeK.toLowerCase(Locale.ROOT)
+                    : "f16";
+                String safeV = (kvCacheTypeV != null && VALID_KV_TYPES.contains(kvCacheTypeV.toLowerCase(Locale.ROOT)))
+                    ? kvCacheTypeV.toLowerCase(Locale.ROOT)
+                    : "f16";
+                cmd.add("-ctk");
+                cmd.add(safeK);
+                cmd.add("-ctv");
+                cmd.add(safeV);
+
+                // Flash Attention (--flash-attn auto|on|off)
+                String faMode = "auto";
+                if ("on".equalsIgnoreCase(flashAttn)) faMode = "on";
+                else if ("off".equalsIgnoreCase(flashAttn)) faMode = "off";
+                cmd.add("--flash-attn");
+                cmd.add(faMode);
+
+                // Memory mapping & locking
+                if (!useMmap) {
+                    cmd.add("--no-mmap");
+                }
+                if (useMlock) {
+                    cmd.add("--mlock");
+                }
+
+                // Context shifting
+                cmd.add(contextShift ? "--context-shift" : "--no-context-shift");
+
+                // Jinja chat template engine & custom/preset templates
+                if ("custom".equalsIgnoreCase(chatTemplateMode) && customChatTemplate != null && !customChatTemplate.trim().isEmpty()) {
+                    cmd.add("--jinja");
+                    File tplFile = new File(getContext().getCacheDir(), "kora_custom_template.jinja");
+                    try (FileOutputStream fos = new FileOutputStream(tplFile, false)) {
+                        fos.write(customChatTemplate.getBytes(StandardCharsets.UTF_8));
+                        fos.flush();
+                    }
+                    cmd.add("--chat-template-file");
+                    cmd.add(tplFile.getAbsolutePath());
+                } else {
+                    cmd.add(useJinja ? "--jinja" : "--no-jinja");
+                    if (chatTemplateMode != null && VALID_BUILTIN_TEMPLATES.contains(chatTemplateMode.toLowerCase(Locale.ROOT))) {
+                        cmd.add("--chat-template");
+                        cmd.add(chatTemplateMode.toLowerCase(Locale.ROOT));
+                    }
+                }
+
+                // Optional RoPE NTK / Linear scaling
+                if (ropeFreqBase > 0.0) {
+                    cmd.add("--rope-freq-base");
+                    cmd.add(String.valueOf(ropeFreqBase));
+                }
+                if (ropeFreqScale > 0.0) {
+                    cmd.add("--rope-freq-scale");
+                    cmd.add(String.valueOf(ropeFreqScale));
+                }
 
                 ProcessBuilder pb = new ProcessBuilder(cmd);
                 pb.redirectErrorStream(true);
@@ -614,7 +714,7 @@ public class KoraOnDevicePlugin extends Plugin {
     public void loadLiteRtModel(PluginCall call) {
         String modelPath = call.getString("modelPath", "");
         String preferredBackend = call.getString("backend", "gpu");
-        int maxTokens = safeInt(call, "maxTokens", 4096);
+        int maxTokens = safeInt(call, "maxTokens", 8192);
         int defaultThreads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() / 2));
         int threads = safeInt(call, "threads", defaultThreads);
 
@@ -631,14 +731,13 @@ public class KoraOnDevicePlugin extends Plugin {
         IO_EXECUTOR.execute(() -> {
             synchronized (liteRtLock) {
                 try {
-                    // Free llama-server RAM before loading LiteRT-LM
                     stopLlamaInternal();
                     unloadLiteRtInternal();
 
                     File cacheDir = new File(getContext().getCacheDir(), "litert_cache");
                     if (!cacheDir.exists()) cacheDir.mkdirs();
 
-                    int clampedTokens = Math.max(1024, Math.min(8192, maxTokens));
+                    int clampedTokens = Math.max(1024, Math.min(32768, maxTokens));
                     boolean wantGpu = !"cpu".equalsIgnoreCase(preferredBackend);
                     Engine loaded = null;
                     String actualBackend = wantGpu ? "GPU" : "CPU";
@@ -736,6 +835,7 @@ public class KoraOnDevicePlugin extends Plugin {
         double temperature = Math.max(0.0, Math.min(2.0, safeDouble(call, "temperature", 0.8)));
         double topP = Math.max(0.05, Math.min(1.0, safeDouble(call, "topP", 0.95)));
         int topK = Math.max(1, safeInt(call, "topK", 40));
+        int seed = safeInt(call, "seed", -1);
 
         if (messagesArr == null || messagesArr.length() == 0) {
             call.reject("전송할 메시지가 비어 있습니다.");
@@ -757,7 +857,6 @@ public class KoraOnDevicePlugin extends Plugin {
                     JSONArray rawList = messagesArr;
                     int count = rawList.length();
 
-                    // Find the last user message to send via conv.sendMessage(...)
                     int lastUserIdx = -1;
                     for (int i = count - 1; i >= 0; i--) {
                         JSONObject obj = rawList.optJSONObject(i);
@@ -768,8 +867,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         }
                     }
 
-                    // Build initial conversation history prior to the last user turn
-                    int startIdx = Math.max(0, count - 16); // Keep recent context bounded for mobile RAM/KV
+                    int startIdx = Math.max(0, count - 16);
                     for (int i = startIdx; i < count; i++) {
                         if (i == lastUserIdx) continue;
                         JSONObject obj = rawList.optJSONObject(i);
@@ -795,7 +893,8 @@ public class KoraOnDevicePlugin extends Plugin {
                         ? Contents.Companion.of(systemInstruction.trim())
                         : null;
 
-                    SamplerConfig sampler = new SamplerConfig(topK, topP, temperature, 0);
+                    int resolvedSeed = seed >= 0 ? seed : (int) (System.currentTimeMillis() & 0x7fffffff);
+                    SamplerConfig sampler = new SamplerConfig(topK, topP, temperature, resolvedSeed);
                     ConversationConfig convConfig = new ConversationConfig(
                         sysContents,
                         initialMessages,

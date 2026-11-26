@@ -16,6 +16,7 @@ import type {
   LocalModel,
 } from '../types/studio';
 import {
+  buildStartLlamaParams,
   isNativeAndroidApp,
   KoraOnDevice,
   type OnDeviceEngineStatus,
@@ -179,11 +180,9 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             }`
           );
         } else {
-          const res = await KoraOnDevice.startLlamaServer({
-            modelPath: found.filePath,
-            contextSize: settings.contextSize,
-            threads: settings.nThreads,
-          });
+          const res = await KoraOnDevice.startLlamaServer(
+            buildStartLlamaParams(found.filePath, settings)
+          );
           onUpdateSettings({
             activeLlmRuntime: 'llama_native',
             activeLocalModelId: found.id,

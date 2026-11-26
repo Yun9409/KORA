@@ -353,9 +353,29 @@ export async function parseRisumBuffer(bytes: Uint8Array): Promise<{
         : Array.isArray(entry.keys)
           ? entry.keys.map(String).filter(Boolean)
           : [],
+    secondaryKeys:
+      typeof entry.secondkey === 'string'
+        ? entry.secondkey
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : Array.isArray(entry.secondary_keys)
+          ? entry.secondary_keys.map(String).filter(Boolean)
+          : undefined,
+    selective: Boolean(entry.selective),
+    caseSensitive: Boolean(entry.case_sensitive ?? entry.caseSensitive),
+    useRegex: Boolean(entry.use_regex ?? entry.useRegex),
+    activationPercent:
+      typeof entry.activationPercent === 'number'
+        ? entry.activationPercent
+        : typeof entry.probability === 'number'
+          ? entry.probability
+          : 100,
+    folder: typeof entry.folder === 'string' ? entry.folder : undefined,
     content: String(entry.content || ''),
     enabled: entry.enabled !== false,
     insertionOrder: Number(entry.insertorder ?? entry.insertion_order ?? 100),
+    constant: Boolean(entry.alwaysActive || entry.constant),
     alwaysActive: Boolean(entry.alwaysActive || entry.constant),
   }));
 
@@ -441,28 +461,67 @@ function normalizeCharacterJson(
     (specStr.includes('v3') ? 'chara_card_v3' : 'chara_card_v2');
 
   const rawBook = (data.character_book || raw.character_book) as
-    | { entries?: Array<Record<string, unknown>> }
+    | {
+        scan_depth?: number;
+        token_budget?: number;
+        recursive_scanning?: boolean;
+        entries?: Array<Record<string, unknown>>;
+      }
     | undefined;
 
   const lorebook: LorebookEntry[] = [
     ...(Array.isArray(rawBook?.entries)
-      ? rawBook.entries.map((entry, idx) => ({
-          id: `lore-${Date.now()}-${idx}`,
-          name: String(entry.name || entry.comment || `로어북 항목 #${idx + 1}`),
-          keys: Array.isArray(entry.keys)
-            ? entry.keys.map(String).filter(Boolean)
-            : [],
-          content: String(entry.content || ''),
-          enabled: entry.enabled !== false,
-          insertionOrder: Number(entry.insertion_order ?? entry.priority ?? 100),
-          alwaysActive: Boolean(entry.constant),
-        }))
+      ? rawBook.entries.map((entry, idx) => {
+          const entryExt = (entry.extensions || {}) as Record<string, unknown>;
+          const secKeys = Array.isArray(entry.secondary_keys)
+            ? entry.secondary_keys.map(String).filter(Boolean)
+            : typeof entry.secondkey === 'string'
+              ? entry.secondkey
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              : undefined;
+          return {
+            id: `lore-${Date.now()}-${idx}`,
+            name: String(entry.name || entry.comment || `로어북 항목 #${idx + 1}`),
+            keys: Array.isArray(entry.keys)
+              ? entry.keys.map(String).filter(Boolean)
+              : typeof entry.key === 'string'
+                ? entry.key
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                : [],
+            secondaryKeys: secKeys,
+            selective: Boolean(entry.selective),
+            caseSensitive: Boolean(entry.case_sensitive ?? entryExt.case_sensitive),
+            useRegex: Boolean(entry.use_regex ?? entryExt.use_regex),
+            activationPercent:
+              typeof entryExt.probability === 'number'
+                ? entryExt.probability
+                : typeof entry.probability === 'number'
+                  ? entry.probability
+                  : typeof entry.activationPercent === 'number'
+                    ? entry.activationPercent
+                    : 100,
+            folder: typeof entry.folder === 'string' ? entry.folder : undefined,
+            content: String(entry.content || ''),
+            enabled: entry.enabled !== false,
+            insertionOrder: Number(entry.insertion_order ?? entry.priority ?? 100),
+            constant: Boolean(entry.constant || entry.alwaysActive),
+            alwaysActive: Boolean(entry.constant || entry.alwaysActive),
+          };
+        })
       : []),
     ...(extra?.lorebook || []),
   ];
 
   const extensions = (data.extensions || raw.extensions || {}) as Record<string, unknown>;
   const risuai = (extensions.risuai || {}) as Record<string, unknown>;
+  const extDepthPrompt = (extensions.depth_prompt || risuai.depth_prompt) as
+    | { depth?: number; prompt?: string }
+    | undefined;
+
   const rawRegex = Array.isArray(risuai.customScripts)
     ? (risuai.customScripts as Array<Record<string, unknown>>)
     : Array.isArray(raw.regex)
@@ -533,12 +592,14 @@ function normalizeCharacterJson(
     id: `char-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     spec,
     name: String(data.name || fallbackName),
+    nickname: typeof data.nickname === 'string' ? data.nickname : undefined,
     subtitle: String(
       data.creator_notes
         ? String(data.creator_notes).replace(/<[^>]+>/g, '').trim().slice(0, 80)
         : `${spec.toUpperCase()} 캐릭터 카드`
     ),
     creator: String(data.creator || '로컬 가져오기'),
+    creatorNotes: String(data.creator_notes || ''),
     version: String(data.character_version || '1.0'),
     avatar: avatarUrl,
     description: String(data.description || ''),
@@ -551,8 +612,27 @@ function normalizeCharacterJson(
     mesExample: String(data.mes_example || ''),
     systemPrompt: String(data.system_prompt || ''),
     postHistoryInstructions: String(data.post_history_instructions || ''),
+    replaceGlobalNote:
+      typeof risuai.replaceGlobalNote === 'string' ? risuai.replaceGlobalNote : '',
+    additionalText:
+      typeof risuai.additionalText === 'string' ? risuai.additionalText : '',
+    depthPrompt:
+      extDepthPrompt && typeof extDepthPrompt.prompt === 'string'
+        ? {
+            depth: Number(extDepthPrompt.depth ?? 4),
+            prompt: extDepthPrompt.prompt,
+          }
+        : undefined,
+    defaultVariables: defaultVarsStr || undefined,
     tags: Array.isArray(data.tags) ? data.tags.map(String) : [],
     lorebook,
+    loreSettings: {
+      scanDepth: Number(rawBook?.scan_depth ?? risuai.loreBookDepth ?? 6),
+      tokenBudget: Number(rawBook?.token_budget ?? risuai.loreBookToken ?? 2048),
+      recursiveScanning:
+        rawBook?.recursive_scanning !== false && risuai.loreBookRecursive !== false,
+      fullWordMatching: Boolean(risuai.fullWordMatching),
+    },
     regexScripts,
     assets,
     backgroundHTML: bgParts.join('\n'),
@@ -564,7 +644,11 @@ function normalizeCharacterJson(
       Object.keys(parsedModuleToggles.initialValues).length > 0
         ? parsedModuleToggles.initialValues
         : undefined,
-    responseLang: '한국어',
+    largePortrait: Boolean(risuai.largePortrait),
+    removedQuotes: Boolean(risuai.removedQuotes),
+    hideAllImages: false,
+    maxHistoryMessages: 24,
+    responseLang: '자동 (원문 유지)',
     auxStatusMode: 'aux',
   };
 }

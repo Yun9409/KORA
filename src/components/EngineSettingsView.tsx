@@ -8,15 +8,30 @@ import {
   Eye,
   EyeOff,
   RefreshCw,
+  RotateCcw,
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { EngineSettings } from '../types/studio';
+import type {
+  ChatTemplatePreset,
+  EngineSettings,
+  KvCacheQuantType,
+  LocalModel,
+} from '../types/studio';
+import { DEFAULT_ENGINE_SETTINGS } from '../data/defaults';
+import { estimateKvCacheMB } from '../utils/fileParsers';
 import { testLocalLlmConnection } from '../utils/localBackends';
+import {
+  buildStartLlamaParams,
+  isNativeAndroidApp,
+  KoraOnDevice,
+} from '../utils/nativeBridge';
 import { CollapsibleBlock } from './CollapsibleBlock';
+import { NumericInput } from './NumericInput';
 
 interface EngineSettingsViewProps {
   settings: EngineSettings;
+  models: LocalModel[];
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onExportBackup: () => void;
   onImportBackup: (jsonText: string) => void;
@@ -33,8 +48,36 @@ const API_PRESETS = [
   { label: 'LM Studio', url: 'http://127.0.0.1:1234/v1' },
 ];
 
+const KV_CACHE_TYPES: Array<{ value: KvCacheQuantType; label: string }> = [
+  { value: 'f16', label: 'F16 (무손실 표준 · 기본)' },
+  { value: 'bf16', label: 'BF16 (BFloat16)' },
+  { value: 'q8_0', label: 'Q8_0 (권장 · 메모리 약 47% 절감)' },
+  { value: 'q5_1', label: 'Q5_1 (고품질 압축)' },
+  { value: 'q5_0', label: 'Q5_0 (중간 압축)' },
+  { value: 'q4_1', label: 'Q4_1 (고압축)' },
+  { value: 'q4_0', label: 'Q4_0 (최대 압축 · 메모리 약 72% 절감)' },
+  { value: 'iq4_nl', label: 'IQ4_NL (비선형 4비트 · Unsloth 권장)' },
+  { value: 'f32', label: 'F32 (32비트 원본)' },
+];
+
+const CHAT_TEMPLATE_PRESETS: Array<{ value: ChatTemplatePreset; label: string }> = [
+  { value: 'auto', label: '자동 (GGUF 내장 메타데이터 템플릿 사용)' },
+  { value: 'chatml', label: 'ChatML (Qwen / Yi / Hermes 표준)' },
+  { value: 'llama3', label: 'Llama 3 / 3.1 / 3.3 Instruct' },
+  { value: 'gemma', label: 'Gemma 2 / 3 / 4 (<start_of_turn>)' },
+  { value: 'deepseek3', label: 'DeepSeek V3 / R1' },
+  { value: 'mistral-v3', label: 'Mistral v3 / Nemo' },
+  { value: 'command-r', label: 'Cohere Command-R' },
+  { value: 'phi3', label: 'Microsoft Phi-3' },
+  { value: 'phi4', label: 'Microsoft Phi-4' },
+  { value: 'zephyr', label: 'Zephyr' },
+  { value: 'vicuna', label: 'Vicuna' },
+  { value: 'custom', label: '커스텀 Jinja2 템플릿 직접 입력' },
+];
+
 export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   settings,
+  models,
   onUpdateSettings,
   onExportBackup,
   onImportBackup,
@@ -43,16 +86,22 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   messageCount,
   modelCount,
 }) => {
+  const isNative = isNativeAndroidApp();
   const [openBlocks, setOpenBlocks] = useState({
     api: true,
-    ondevice: false,
-    sampling: false,
+    loader: true,
+    template: false,
+    samplingBasic: true,
+    samplingAdv: false,
     backup: false,
   });
   const [showToken, setShowToken] = useState(false);
   const [testingApi, setTestingApi] = useState(false);
+  const [reloadingLocal, setReloadingLocal] = useState(false);
   const [apiNotice, setApiNotice] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [loaderNotice, setLoaderNotice] = useState<string | null>(null);
+  const [loaderError, setLoaderError] = useState<string | null>(null);
   const [modelSearch, setModelSearch] = useState('');
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
@@ -63,11 +112,27 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     const next = !allOpen;
     setOpenBlocks({
       api: next,
-      ondevice: next,
-      sampling: next,
+      loader: next,
+      template: next,
+      samplingBasic: next,
+      samplingAdv: next,
       backup: next,
     });
   };
+
+  const activeLocalModel = useMemo(
+    () =>
+      models.find(
+        (m) => m.id === settings.activeLocalModelId && Boolean(m.filePath)
+      ) || null,
+    [models, settings.activeLocalModelId]
+  );
+
+  const estimatedKvMB = useMemo(() => {
+    const kMB = estimateKvCacheMB(settings.contextSize, settings.kvCacheTypeK) / 2;
+    const vMB = estimateKvCacheMB(settings.contextSize, settings.kvCacheTypeV) / 2;
+    return Math.max(16, Math.round(kMB + vMB));
+  }, [settings.contextSize, settings.kvCacheTypeK, settings.kvCacheTypeV]);
 
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
@@ -104,6 +169,73 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     }
   };
 
+  const handleReloadActiveLocalModel = async () => {
+    if (!isNative || !activeLocalModel?.filePath) return;
+    setReloadingLocal(true);
+    setLoaderNotice(null);
+    setLoaderError(null);
+    try {
+      const isLiteRt =
+        activeLocalModel.format === 'LITERT' ||
+        /\.(litertlm|task)$/i.test(activeLocalModel.fileName);
+      if (isLiteRt) {
+        const res = await KoraOnDevice.loadLiteRtModel({
+          modelPath: activeLocalModel.filePath,
+          backend: settings.liteRtBackend,
+          maxTokens: settings.contextSize,
+          threads: settings.nThreads,
+        });
+        setLoaderNotice(
+          `LiteRT-LM 설정 적용 완료: ${res.modelName} (${res.backend} · 컨텍스트 ${settings.contextSize})`
+        );
+      } else {
+        const res = await KoraOnDevice.startLlamaServer(
+          buildStartLlamaParams(activeLocalModel.filePath, settings)
+        );
+        setLoaderNotice(
+          `llama.cpp 재시작 완료: ${res.modelName} (K:${settings.kvCacheTypeK} / V:${settings.kvCacheTypeV} · FA:${settings.flashAttn} · ctx:${settings.contextSize})`
+        );
+      }
+    } catch (err) {
+      setLoaderError(
+        err instanceof Error ? err.message : '로컬 모델 재시작에 실패했습니다.'
+      );
+    } finally {
+      setReloadingLocal(false);
+    }
+  };
+
+  const handleResetSamplingDefaults = () => {
+    onUpdateSettings({
+      maxTokens: DEFAULT_ENGINE_SETTINGS.maxTokens,
+      temperature: DEFAULT_ENGINE_SETTINGS.temperature,
+      dynatempRange: DEFAULT_ENGINE_SETTINGS.dynatempRange,
+      dynatempExponent: DEFAULT_ENGINE_SETTINGS.dynatempExponent,
+      topP: DEFAULT_ENGINE_SETTINGS.topP,
+      topK: DEFAULT_ENGINE_SETTINGS.topK,
+      minP: DEFAULT_ENGINE_SETTINGS.minP,
+      typicalP: DEFAULT_ENGINE_SETTINGS.typicalP,
+      topNSigma: DEFAULT_ENGINE_SETTINGS.topNSigma,
+      repeatPenalty: DEFAULT_ENGINE_SETTINGS.repeatPenalty,
+      repeatPenaltyRange: DEFAULT_ENGINE_SETTINGS.repeatPenaltyRange,
+      frequencyPenalty: DEFAULT_ENGINE_SETTINGS.frequencyPenalty,
+      presencePenalty: DEFAULT_ENGINE_SETTINGS.presencePenalty,
+      dryMultiplier: DEFAULT_ENGINE_SETTINGS.dryMultiplier,
+      dryBase: DEFAULT_ENGINE_SETTINGS.dryBase,
+      dryAllowedLength: DEFAULT_ENGINE_SETTINGS.dryAllowedLength,
+      dryPenaltyLastN: DEFAULT_ENGINE_SETTINGS.dryPenaltyLastN,
+      xtcProbability: DEFAULT_ENGINE_SETTINGS.xtcProbability,
+      xtcThreshold: DEFAULT_ENGINE_SETTINGS.xtcThreshold,
+      mirostat: DEFAULT_ENGINE_SETTINGS.mirostat,
+      mirostatTau: DEFAULT_ENGINE_SETTINGS.mirostatTau,
+      mirostatEta: DEFAULT_ENGINE_SETTINGS.mirostatEta,
+      seed: DEFAULT_ENGINE_SETTINGS.seed,
+      samplersOrder: DEFAULT_ENGINE_SETTINGS.samplersOrder,
+      autoStopRoleTurns: DEFAULT_ENGINE_SETTINGS.autoStopRoleTurns,
+      stopStrings: DEFAULT_ENGINE_SETTINGS.stopStrings,
+    });
+  };
+
   const handleImportBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -118,9 +250,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     }
   };
 
+  const numInputClass =
+    'w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]';
+
   return (
     <div className="flex-1 overflow-y-auto bg-[#F6F7F9] dark:bg-[#0B0C0F]">
-      {/* Omit accept so Android file picker never disables .json */}
       <input
         ref={backupInputRef}
         type="file"
@@ -128,15 +262,15 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         onChange={handleImportBackupFile}
       />
 
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-4 pb-10">
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-4 pb-12">
         {/* Top Control Row */}
         <div className="flex items-center justify-between gap-3 px-1">
           <div>
             <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-              API · 엔진 설정
+              API · 엔진 상세 설정
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              필요한 설정 블럭만 펼쳐서 조정할 수 있습니다.
+              Layla · LM Studio · Unsloth · llama.cpp · LiteRT-LM 파라미터를 직접 제어합니다.
             </p>
           </div>
           <button
@@ -158,7 +292,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           </button>
         </div>
 
-        {/* Block 1: API Connection (OpenRouter / Custom OpenAI-compatible) */}
+        {/* Block 1: API Connection */}
         <CollapsibleBlock
           title="API 연결 (OpenRouter · OpenAI 호환)"
           subtitle={
@@ -172,7 +306,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, api: v }))}
         >
           <div className="space-y-4 pt-2">
-            {/* Quick Provider Presets */}
             <div className="flex flex-wrap gap-1.5">
               {API_PRESETS.map((preset) => (
                 <button
@@ -190,7 +323,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               ))}
             </div>
 
-            {/* Base URL */}
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                 API 엔드포인트 URL
@@ -204,7 +336,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               />
             </div>
 
-            {/* API Key / Token */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -248,7 +379,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </div>
             </div>
 
-            {/* Fetch Models Button */}
             <button
               type="button"
               disabled={testingApi || !settings.llmBaseUrl.trim()}
@@ -272,20 +402,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </div>
             )}
 
-            {/* Active API Model Selector */}
             <div className="space-y-2 pt-1">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  사용할 API 모델 ({settings.llmFetchedModels.length}개 불러옴)
-                </label>
-              </div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                사용할 API 모델 ({settings.llmFetchedModels.length}개 불러옴)
+              </label>
 
               {settings.llmFetchedModels.length > 10 && (
                 <input
                   type="text"
                   value={modelSearch}
                   onChange={(e) => setModelSearch(e.target.value)}
-                  placeholder="모델 이름 필터 (예: claude, gemini, deepseek, free)..."
+                  placeholder="모델 이름 필터 (예: claude, gemini, deepseek, qwen)..."
                   className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
                 />
               )}
@@ -334,17 +461,18 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           </div>
         </CollapsibleBlock>
 
-        {/* Block 2: On-Device Engine (LiteRT-LM & llama.cpp) */}
+        {/* Block 2: On-Device Loader, KV Cache Quantization & Hardware Acceleration */}
         <CollapsibleBlock
-          title="온디바이스 엔진 (LiteRT-LM · llama.cpp)"
-          subtitle={`LiteRT ${settings.liteRtBackend.toUpperCase()} · 컨텍스트 ${settings.contextSize} · 스레드 ${settings.nThreads}`}
-          open={openBlocks.ondevice}
-          onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, ondevice: v }))}
+          title="온디바이스 로더 · KV 캐시 양자화 · 가속"
+          subtitle={`컨텍스트 ${settings.contextSize} · KV(${settings.kvCacheTypeK}/${settings.kvCacheTypeV}, ~${estimatedKvMB}MB) · FA ${settings.flashAttn.toUpperCase()}`}
+          open={openBlocks.loader}
+          onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, loader: v }))}
         >
           <div className="space-y-4 pt-2">
+            {/* LiteRT-LM Accelerator */}
             <div className="space-y-1.5">
               <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                LiteRT-LM (.litertlm) 가속기 백엔드
+                LiteRT-LM (.litertlm / .task) 가속기 백엔드
               </p>
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -372,211 +500,930 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-300 flex justify-between">
-                  <span>컨텍스트 크기</span>
-                  <span className="font-mono tabular-nums">{settings.contextSize}</span>
+            {/* Context Length */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  컨텍스트 크기 (-c / maxNumTokens)
+                </label>
+                <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  예상 KV 캐시 점유: 약 {estimatedKvMB} MB
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5 pb-1">
+                {[2048, 4096, 8192, 16384, 32768, 65536].map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => onUpdateSettings({ contextSize: v })}
+                    className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-mono tabular-nums transition-colors ${
+                      settings.contextSize === v
+                        ? 'border-[#3B9EFF] bg-[#3B9EFF]/12 text-[#3B9EFF] font-semibold'
+                        : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {v}
+                  </button>
+                ))}
+              </div>
+              <NumericInput
+                value={settings.contextSize}
+                min={512}
+                max={131072}
+                fallbackOnEmpty={8192}
+                onChange={(v) => onUpdateSettings({ contextSize: v })}
+                ariaLabel="컨텍스트 크기 직접 입력"
+                className={numInputClass}
+              />
+            </div>
+
+            {/* KV Cache Quantization K & V (llama.cpp -ctk / -ctv) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  KV 캐시 K 양자화 (-ctk)
                 </label>
                 <select
-                  value={settings.contextSize}
+                  value={settings.kvCacheTypeK}
                   onChange={(e) =>
-                    onUpdateSettings({ contextSize: Number(e.target.value) })
+                    onUpdateSettings({
+                      kvCacheTypeK: e.target.value as KvCacheQuantType,
+                    })
                   }
                   className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
                 >
-                  {[2048, 4096, 8192, 16384, 32768].map((v) => (
-                    <option key={v} value={v}>
-                      {v} tokens
+                  {KV_CACHE_TYPES.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
                     </option>
                   ))}
                 </select>
               </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-300 flex justify-between">
-                  <span>최대 출력 토큰</span>
-                  <span className="font-mono tabular-nums">{settings.maxTokens}</span>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  KV 캐시 V 양자화 (-ctv)
                 </label>
-                <input
-                  type="number"
-                  min={128}
-                  max={8192}
-                  step={128}
-                  value={settings.maxTokens}
+                <select
+                  value={settings.kvCacheTypeV}
                   onChange={(e) =>
                     onUpdateSettings({
-                      maxTokens: Math.max(128, Number(e.target.value) || 1024),
+                      kvCacheTypeV: e.target.value as KvCacheQuantType,
                     })
                   }
-                  className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
+                >
+                  {KV_CACHE_TYPES.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Flash Attention */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Flash Attention (--flash-attn)
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  V 캐시 양자화 사용 시 Auto 또는 ON 필수
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { v: 'auto', label: 'Auto (자동)' },
+                    { v: 'on', label: 'ON (강제 활성)' },
+                    { v: 'off', label: 'OFF (비활성)' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.v}
+                    type="button"
+                    onClick={() => onUpdateSettings({ flashAttn: item.v })}
+                    className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold transition-colors ${
+                      settings.flashAttn === item.v
+                        ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                        : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Threads, Batch, uBatch, GPU Layers */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  생성 스레드 (-t)
+                </label>
+                <NumericInput
+                  value={settings.nThreads}
+                  min={1}
+                  max={16}
+                  fallbackOnEmpty={4}
+                  onChange={(v) => onUpdateSettings({ nThreads: v })}
+                  className={numInputClass}
                 />
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-300 flex justify-between">
-                  <span>CPU 스레드 수</span>
-                  <span className="font-mono tabular-nums">{settings.nThreads}</span>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  배치 스레드 (-tb)
                 </label>
-                <input
-                  type="number"
+                <NumericInput
+                  value={settings.nThreadsBatch}
                   min={1}
-                  max={12}
-                  value={settings.nThreads}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      nThreads: Math.min(12, Math.max(1, Number(e.target.value) || 4)),
-                    })
-                  }
-                  className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                  max={16}
+                  fallbackOnEmpty={6}
+                  onChange={(v) => onUpdateSettings({ nThreadsBatch: v })}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  GPU 레이어 (-ngl, -1=자동)
+                </label>
+                <NumericInput
+                  value={settings.nGpuLayers}
+                  allowMinusOne
+                  min={0}
+                  max={256}
+                  fallbackOnEmpty={0}
+                  onChange={(v) => onUpdateSettings({ nGpuLayers: v })}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  논리 배치 크기 (-b)
+                </label>
+                <NumericInput
+                  value={settings.batchSize}
+                  min={32}
+                  max={8192}
+                  fallbackOnEmpty={512}
+                  onChange={(v) => onUpdateSettings({ batchSize: v })}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  물리 uBatch (-ub)
+                </label>
+                <NumericInput
+                  value={settings.ubatchSize}
+                  min={32}
+                  max={4096}
+                  fallbackOnEmpty={256}
+                  onChange={(v) => onUpdateSettings({ ubatchSize: v })}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  RoPE Freq Scale (0=자동)
+                </label>
+                <NumericInput
+                  value={settings.ropeFreqScale}
+                  allowFloat
+                  min={0}
+                  max={16}
+                  fallbackOnEmpty={0}
+                  onChange={(v) => onUpdateSettings({ ropeFreqScale: v })}
+                  className={numInputClass}
                 />
               </div>
             </div>
+
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                RoPE Freq Base (0 = 모델 기본값 유지)
+              </label>
+              <NumericInput
+                value={settings.ropeFreqBase}
+                allowFloat
+                min={0}
+                max={10000000}
+                fallbackOnEmpty={0}
+                onChange={(v) => onUpdateSettings({ ropeFreqBase: v })}
+                className={numInputClass}
+              />
+            </div>
+
+            {/* Loader Switches */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+              {[
+                {
+                  key: 'useMmap' as const,
+                  label: 'mmap 메모리 매핑 사용',
+                  desc: '빠른 로드 · OS 페이지 캐시 공유',
+                },
+                {
+                  key: 'useMlock' as const,
+                  label: 'mlock RAM 고정 (--mlock)',
+                  desc: '스와핑 방지 (여유 RAM 충분할 때만)',
+                },
+                {
+                  key: 'contextShift' as const,
+                  label: 'Context Shift 자동 슬라이딩',
+                  desc: '컨텍스트 초과 시 앞부분 자동 이동',
+                },
+                {
+                  key: 'cachePrompt' as const,
+                  label: '프롬프트 KV 캐시 재사용 (cache_prompt)',
+                  desc: '매 턴 캐릭터 시트 재연산 생략',
+                },
+              ].map((sw) => (
+                <label
+                  key={sw.key}
+                  className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      {sw.label}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {sw.desc}
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings[sw.key])}
+                    onChange={(e) =>
+                      onUpdateSettings({ [sw.key]: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-[#3B9EFF] shrink-0"
+                  />
+                </label>
+              ))}
+            </div>
+
+            {isNative && activeLocalModel && (
+              <div className="pt-1 space-y-2">
+                <button
+                  type="button"
+                  disabled={reloadingLocal}
+                  onClick={() => void handleReloadActiveLocalModel()}
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`w-4 h-4 ${reloadingLocal ? 'animate-spin' : ''}`}
+                  />
+                  {reloadingLocal
+                    ? '로컬 엔진 재시작 중...'
+                    : `변경된 로더·KV 캐시 설정으로 ${activeLocalModel.fileName} 재적용`}
+                </button>
+                {loaderNotice && (
+                  <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                    {loaderNotice}
+                  </p>
+                )}
+                {loaderError && (
+                  <p className="text-xs text-rose-600 dark:text-rose-400">
+                    {loaderError}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </CollapsibleBlock>
 
-        {/* Block 3: Sampling Parameters */}
+        {/* Block 3: Chat Template & Reasoning / Thinking Controls */}
         <CollapsibleBlock
-          title="LLM 추론 · 샘플링 파라미터"
-          subtitle={`Temp ${settings.temperature} · Top-P ${settings.topP} · Top-K ${settings.topK}`}
-          open={openBlocks.sampling}
-          onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, sampling: v }))}
+          title="챗 템플릿 · 시스템 역할 · 추론(Thinking) 제어"
+          subtitle={`템플릿: ${settings.chatTemplateMode} · Jinja ${settings.useJinja ? 'ON' : 'OFF'} · Thinking ${settings.enableThinking ? 'ON' : 'OFF'}`}
+          open={openBlocks.template}
+          onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, template: v }))}
         >
           <div className="space-y-4 pt-2">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <label className="space-y-1.5 block">
-                <div className="flex justify-between text-xs">
-                  <span className="text-slate-700 dark:text-slate-300">Temperature</span>
-                  <span className="font-mono tabular-nums text-[#3B9EFF]">
-                    {settings.temperature.toFixed(2)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={2}
-                  step={0.05}
-                  value={settings.temperature}
+            <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] cursor-pointer">
+              <div>
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  Jinja2 챗 템플릿 엔진 활성화 (--jinja)
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Qwen3, Gemma 3/4, Llama 3.3, DeepSeek 등 최신 GGUF 포맷 정확도 향상
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.useJinja}
+                onChange={(e) => onUpdateSettings({ useJinja: e.target.checked })}
+                className="w-4 h-4 accent-[#3B9EFF] shrink-0"
+              />
+            </label>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                llama.cpp 챗 템플릿 (--chat-template)
+              </label>
+              <select
+                value={settings.chatTemplateMode}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    chatTemplateMode: e.target.value as ChatTemplatePreset,
+                  })
+                }
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
+              >
+                {CHAT_TEMPLATE_PRESETS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {settings.chatTemplateMode === 'custom' && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  커스텀 Jinja2 챗 템플릿 (--chat-template-file로 전달)
+                </label>
+                <textarea
+                  rows={6}
+                  value={settings.customChatTemplate}
                   onChange={(e) =>
-                    onUpdateSettings({ temperature: Number(e.target.value) })
+                    onUpdateSettings({ customChatTemplate: e.target.value })
                   }
-                  className="w-full accent-[#3B9EFF]"
+                  placeholder="{%- for message in messages -%}\n<|im_start|>{{ message['role'] }}\n{{ message['content'] }}<|im_end|>\n{%- endfor -%}\n{%- if add_generation_prompt -%}<|im_start|>assistant\n{%- endif -%}"
+                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
                 />
-              </label>
+              </div>
+            )}
 
-              <label className="space-y-1.5 block">
-                <div className="flex justify-between text-xs">
-                  <span className="text-slate-700 dark:text-slate-300">Top-P</span>
-                  <span className="font-mono tabular-nums text-[#3B9EFF]">
-                    {settings.topP.toFixed(2)}
-                  </span>
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                시스템 프롬프트 역할 전달 방식
+              </label>
+              <select
+                value={settings.systemRoleMode}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    systemRoleMode: e.target.value as EngineSettings['systemRoleMode'],
+                  })
+                }
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100"
+              >
+                <option value="system">표준 system 역할로 전송 (권장)</option>
+                <option value="developer">developer 역할로 전송 (OpenAI o-시리즈 호환)</option>
+                <option value="merge_user">
+                  첫 user 메시지에 병합 (구형 Gemma 등 system 미지원 모델용)
+                </option>
+              </select>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] cursor-pointer">
+                <div>
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    추론/Thinking 허용 (enable_thinking)
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Qwen3 / Unsloth 모델의 &lt;think&gt; 추론 제어
+                  </p>
                 </div>
                 <input
-                  type="range"
-                  min={0.1}
-                  max={1}
-                  step={0.01}
-                  value={settings.topP}
-                  onChange={(e) => onUpdateSettings({ topP: Number(e.target.value) })}
-                  className="w-full accent-[#3B9EFF]"
-                />
-              </label>
-
-              <label className="space-y-1.5 block">
-                <div className="flex justify-between text-xs">
-                  <span className="text-slate-700 dark:text-slate-300">Top-K</span>
-                  <span className="font-mono tabular-nums text-[#3B9EFF]">
-                    {settings.topK}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={1}
-                  max={100}
-                  step={1}
-                  value={settings.topK}
-                  onChange={(e) => onUpdateSettings({ topK: Number(e.target.value) })}
-                  className="w-full accent-[#3B9EFF]"
-                />
-              </label>
-
-              <label className="space-y-1.5 block">
-                <div className="flex justify-between text-xs">
-                  <span className="text-slate-700 dark:text-slate-300">Min-P (로컬)</span>
-                  <span className="font-mono tabular-nums text-[#3B9EFF]">
-                    {settings.minP.toFixed(2)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={0.5}
-                  step={0.01}
-                  value={settings.minP}
-                  onChange={(e) => onUpdateSettings({ minP: Number(e.target.value) })}
-                  className="w-full accent-[#3B9EFF]"
-                />
-              </label>
-
-              <label className="space-y-1.5 block">
-                <div className="flex justify-between text-xs">
-                  <span className="text-slate-700 dark:text-slate-300">Repeat Penalty</span>
-                  <span className="font-mono tabular-nums text-[#3B9EFF]">
-                    {settings.repeatPenalty.toFixed(2)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={1}
-                  max={1.5}
-                  step={0.02}
-                  value={settings.repeatPenalty}
+                  type="checkbox"
+                  checked={settings.enableThinking}
                   onChange={(e) =>
-                    onUpdateSettings({ repeatPenalty: Number(e.target.value) })
+                    onUpdateSettings({ enableThinking: e.target.checked })
                   }
-                  className="w-full accent-[#3B9EFF]"
+                  className="w-4 h-4 accent-[#3B9EFF] shrink-0"
                 />
               </label>
 
-              <label className="space-y-1.5 block">
-                <div className="flex justify-between text-xs">
-                  <span className="text-slate-700 dark:text-slate-300">
-                    Repeat Penalty 범위
-                  </span>
-                  <span className="font-mono tabular-nums text-[#3B9EFF]">
-                    {settings.repeatPenaltyRange}
-                  </span>
+              <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] cursor-pointer">
+                <div>
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    다중 턴 사칭 자동 차단
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    &lt;|im_end|&gt;, &lt;end_of_turn&gt; 자동 중단어 주입
+                  </p>
                 </div>
                 <input
-                  type="range"
-                  min={16}
-                  max={512}
-                  step={16}
-                  value={settings.repeatPenaltyRange}
+                  type="checkbox"
+                  checked={settings.autoStopRoleTurns}
                   onChange={(e) =>
-                    onUpdateSettings({ repeatPenaltyRange: Number(e.target.value) })
+                    onUpdateSettings({ autoStopRoleTurns: e.target.checked })
                   }
-                  className="w-full accent-[#3B9EFF]"
+                  className="w-4 h-4 accent-[#3B9EFF] shrink-0"
                 />
               </label>
             </div>
 
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                중단 문자열 (줄바꿈으로 구분)
+                Reasoning Effort (API / 추론 강도)
+              </label>
+              <div className="grid grid-cols-5 gap-1.5">
+                {(
+                  [
+                    { v: 'auto', l: '자동' },
+                    { v: 'none', l: '끔' },
+                    { v: 'low', l: '낮음' },
+                    { v: 'medium', l: '중간' },
+                    { v: 'high', l: '높음' },
+                  ] as const
+                ).map((r) => (
+                  <button
+                    key={r.v}
+                    type="button"
+                    onClick={() => onUpdateSettings({ reasoningEffort: r.v })}
+                    className={`min-h-[36px] rounded-lg border text-xs font-medium transition-colors ${
+                      settings.reasoningEffort === r.v
+                        ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                        : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {r.l}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </CollapsibleBlock>
+
+        {/* Block 4: Core Sampling & Max Output Tokens */}
+        <CollapsibleBlock
+          title="기본 샘플링 · 최대 출력 토큰"
+          subtitle={`최대 토큰: ${
+            settings.maxTokens <= 0 ? '제한없음(-1)' : settings.maxTokens
+          } · Temp ${settings.temperature} · Top-P ${settings.topP} · Min-P ${settings.minP}`}
+          open={openBlocks.samplingBasic}
+          onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, samplingBasic: v }))}
+          headerRight={
+            <button
+              type="button"
+              onClick={handleResetSamplingDefaults}
+              className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] font-medium text-slate-500 hover:text-[#3B9EFF] flex items-center gap-1"
+              title="샘플링 기본값으로 초기화"
+            >
+              <RotateCcw className="w-3 h-3" />
+              초기화
+            </button>
+          }
+        >
+          <div className="space-y-4 pt-2">
+            {/* Max Output Tokens with full clear & -1 = unlimited */}
+            <div className="p-3.5 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  최대 출력 토큰 (-1 = 제한없음)
+                </label>
+                <span className="text-xs font-mono tabular-nums text-[#3B9EFF] font-semibold">
+                  {settings.maxTokens <= 0 ? '제한없음 (-1)' : `${settings.maxTokens} tokens`}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                칸의 숫자를 모두 지우고 원하는 값을 자유롭게 입력할 수 있습니다. -1을 입력하면 출력 길이 제한을 두지 않습니다.
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { v: -1, label: '-1 (제한없음)' },
+                  { v: 1024, label: '1024' },
+                  { v: 2048, label: '2048' },
+                  { v: 4096, label: '4096' },
+                  { v: 8192, label: '8192' },
+                ].map((chip) => (
+                  <button
+                    key={chip.v}
+                    type="button"
+                    onClick={() => onUpdateSettings({ maxTokens: chip.v })}
+                    className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-mono tabular-nums transition-colors ${
+                      settings.maxTokens === chip.v
+                        ? 'border-[#3B9EFF] bg-[#3B9EFF]/12 text-[#3B9EFF] font-semibold'
+                        : 'border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#111318] text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+              <NumericInput
+                value={settings.maxTokens}
+                allowMinusOne
+                min={1}
+                max={131072}
+                fallbackOnEmpty={-1}
+                placeholder="-1 (제한없음)"
+                ariaLabel="최대 출력 토큰"
+                onChange={(v) => onUpdateSettings({ maxTokens: v })}
+                className={numInputClass}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Temperature
+                </label>
+                <NumericInput
+                  value={settings.temperature}
+                  allowFloat
+                  min={0}
+                  max={5}
+                  fallbackOnEmpty={0.8}
+                  onChange={(v) => onUpdateSettings({ temperature: v })}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Top-P
+                </label>
+                <NumericInput
+                  value={settings.topP}
+                  allowFloat
+                  min={0}
+                  max={1}
+                  fallbackOnEmpty={0.95}
+                  onChange={(v) => onUpdateSettings({ topP: v })}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Top-K (0=비활성)
+                </label>
+                <NumericInput
+                  value={settings.topK}
+                  min={0}
+                  max={500}
+                  fallbackOnEmpty={40}
+                  onChange={(v) => onUpdateSettings({ topK: v })}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Min-P (Unsloth 권장 0.05)
+                </label>
+                <NumericInput
+                  value={settings.minP}
+                  allowFloat
+                  min={0}
+                  max={1}
+                  fallbackOnEmpty={0.05}
+                  onChange={(v) => onUpdateSettings({ minP: v })}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Typical-P (1=비활성)
+                </label>
+                <NumericInput
+                  value={settings.typicalP}
+                  allowFloat
+                  min={0}
+                  max={1}
+                  fallbackOnEmpty={1}
+                  onChange={(v) => onUpdateSettings({ typicalP: v })}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Top-N-Sigma (-1=비활성)
+                </label>
+                <NumericInput
+                  value={settings.topNSigma}
+                  allowMinusOne
+                  allowFloat
+                  min={-1}
+                  max={10}
+                  fallbackOnEmpty={-1}
+                  onChange={(v) => onUpdateSettings({ topNSigma: v })}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Repeat Penalty
+                </label>
+                <NumericInput
+                  value={settings.repeatPenalty}
+                  allowFloat
+                  min={0.5}
+                  max={3}
+                  fallbackOnEmpty={1.08}
+                  onChange={(v) => onUpdateSettings({ repeatPenalty: v })}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Penalty 범위 (-1=전체)
+                </label>
+                <NumericInput
+                  value={settings.repeatPenaltyRange}
+                  allowMinusOne
+                  min={0}
+                  max={32768}
+                  fallbackOnEmpty={128}
+                  onChange={(v) => onUpdateSettings({ repeatPenaltyRange: v })}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  시드 (Seed, -1=랜덤)
+                </label>
+                <NumericInput
+                  value={settings.seed}
+                  allowMinusOne
+                  min={0}
+                  max={2147483647}
+                  fallbackOnEmpty={-1}
+                  onChange={(v) => onUpdateSettings({ seed: v })}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Frequency Penalty
+                </label>
+                <NumericInput
+                  value={settings.frequencyPenalty}
+                  allowFloat
+                  min={-2}
+                  max={2}
+                  fallbackOnEmpty={0}
+                  onChange={(v) => onUpdateSettings({ frequencyPenalty: v })}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Presence Penalty
+                </label>
+                <NumericInput
+                  value={settings.presencePenalty}
+                  allowFloat
+                  min={-2}
+                  max={2}
+                  fallbackOnEmpty={0}
+                  onChange={(v) => onUpdateSettings({ presencePenalty: v })}
+                  className={numInputClass}
+                />
+              </div>
+            </div>
+          </div>
+        </CollapsibleBlock>
+
+        {/* Block 5: Advanced Samplers (DRY / XTC / Dynamic Temp / Mirostat / Sampler Order / Stop Strings) */}
+        <CollapsibleBlock
+          title="고급 샘플링 (DRY · XTC · Dynatemp · Mirostat · 중단어)"
+          subtitle={`DRY ${settings.dryMultiplier} · XTC ${settings.xtcProbability} · Mirostat ${settings.mirostat}`}
+          open={openBlocks.samplingAdv}
+          onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, samplingAdv: v }))}
+        >
+          <div className="space-y-4 pt-2">
+            {/* Dynamic Temperature */}
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Dynamic Temperature (동적 온도)
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                    Dynatemp 범위 (0=비활성)
+                  </label>
+                  <NumericInput
+                    value={settings.dynatempRange}
+                    allowFloat
+                    min={0}
+                    max={5}
+                    fallbackOnEmpty={0}
+                    onChange={(v) => onUpdateSettings({ dynatempRange: v })}
+                    className={numInputClass}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                    Dynatemp 지수 (Exponent)
+                  </label>
+                  <NumericInput
+                    value={settings.dynatempExponent}
+                    allowFloat
+                    min={0.1}
+                    max={5}
+                    fallbackOnEmpty={1}
+                    onChange={(v) => onUpdateSettings({ dynatempExponent: v })}
+                    className={numInputClass}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* DRY Anti-Repetition Sampler */}
+            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-[#1E222B]">
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                DRY 반복 억제 샘플러 (문장·클리셰 복붙 방지 · 권장 배수 0.8)
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                    DRY 배수 (0=비활성)
+                  </label>
+                  <NumericInput
+                    value={settings.dryMultiplier}
+                    allowFloat
+                    min={0}
+                    max={5}
+                    fallbackOnEmpty={0}
+                    onChange={(v) => onUpdateSettings({ dryMultiplier: v })}
+                    className={numInputClass}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                    DRY Base
+                  </label>
+                  <NumericInput
+                    value={settings.dryBase}
+                    allowFloat
+                    min={1}
+                    max={5}
+                    fallbackOnEmpty={1.75}
+                    onChange={(v) => onUpdateSettings({ dryBase: v })}
+                    className={numInputClass}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                    허용 길이 (Allowed Len)
+                  </label>
+                  <NumericInput
+                    value={settings.dryAllowedLength}
+                    min={1}
+                    max={32}
+                    fallbackOnEmpty={2}
+                    onChange={(v) => onUpdateSettings({ dryAllowedLength: v })}
+                    className={numInputClass}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                    탐색 범위 (-1=전체)
+                  </label>
+                  <NumericInput
+                    value={settings.dryPenaltyLastN}
+                    allowMinusOne
+                    min={0}
+                    max={65536}
+                    fallbackOnEmpty={-1}
+                    onChange={(v) => onUpdateSettings({ dryPenaltyLastN: v })}
+                    className={numInputClass}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* XTC & Mirostat */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100 dark:border-[#1E222B]">
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  XTC 창의성 샘플러 (뻔한 토큰 제거)
+                </p>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      확률 (0=비활성)
+                    </label>
+                    <NumericInput
+                      value={settings.xtcProbability}
+                      allowFloat
+                      min={0}
+                      max={1}
+                      fallbackOnEmpty={0}
+                      onChange={(v) => onUpdateSettings({ xtcProbability: v })}
+                      className={numInputClass}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      임계값 (Threshold)
+                    </label>
+                    <NumericInput
+                      value={settings.xtcThreshold}
+                      allowFloat
+                      min={0}
+                      max={0.5}
+                      fallbackOnEmpty={0.1}
+                      onChange={(v) => onUpdateSettings({ xtcThreshold: v })}
+                      className={numInputClass}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  Mirostat 엔트로피 제어
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      모드
+                    </label>
+                    <select
+                      value={settings.mirostat}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          mirostat: Number(e.target.value) as 0 | 1 | 2,
+                        })
+                      }
+                      className="w-full h-10 px-2 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
+                    >
+                      <option value={0}>OFF</option>
+                      <option value={1}>v1</option>
+                      <option value={2}>v2</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      Tau
+                    </label>
+                    <NumericInput
+                      value={settings.mirostatTau}
+                      allowFloat
+                      min={0}
+                      max={20}
+                      fallbackOnEmpty={5}
+                      onChange={(v) => onUpdateSettings({ mirostatTau: v })}
+                      className={numInputClass}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      Eta
+                    </label>
+                    <NumericInput
+                      value={settings.mirostatEta}
+                      allowFloat
+                      min={0}
+                      max={2}
+                      fallbackOnEmpty={0.1}
+                      onChange={(v) => onUpdateSettings({ mirostatEta: v })}
+                      className={numInputClass}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Sampler Chain Order & Stop Strings */}
+            <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-[#1E222B]">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                llama.cpp 샘플러 실행 순서 (세미콜론 `;` 구분)
+              </label>
+              <input
+                type="text"
+                value={settings.samplersOrder}
+                onChange={(e) => onUpdateSettings({ samplersOrder: e.target.value })}
+                placeholder="penalties;dry;top_n_sigma;top_k;typ_p;top_p;min_p;xtc;temperature"
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                추가 중단 문자열 (줄바꿈으로 구분)
               </label>
               <textarea
                 rows={2}
                 value={settings.stopStrings}
                 onChange={(e) => onUpdateSettings({ stopStrings: e.target.value })}
-                placeholder="예: &#10;사용자:&#10;###"
+                placeholder="예:&#10;사용자:&#10;###"
                 className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
               />
             </div>
           </div>
         </CollapsibleBlock>
 
-        {/* Block 4: Backup & Data Management */}
+        {/* Block 6: Backup & Data Management */}
         <CollapsibleBlock
           title="백업 · 데이터 관리"
           subtitle={`대화 ${messageCount}건 · 등록 모델 ${modelCount}개`}

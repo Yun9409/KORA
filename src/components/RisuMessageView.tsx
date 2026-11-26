@@ -5,26 +5,34 @@ interface RisuMessageViewProps {
   html: string;
   backgroundHTML?: string;
   theme: 'dark' | 'light';
+  largePortrait?: boolean;
 }
 
 /**
  * Renders RisuAI custom card UI (HTML + CSS + embedded CharX/PNG/risum assets)
  * inside a script-disabled sandboxed iframe (`allow-same-origin` ONLY, zero JS execution).
+ * Uses `display: flow-root` + exact `root.getBoundingClientRect().height` measurement
+ * so iframe height never inflates or leaves trailing blank space below scoreboards.
  */
 export const RisuMessageView: React.FC<RisuMessageViewProps> = ({
   html,
   backgroundHTML,
   theme,
+  largePortrait = false,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const [height, setHeight] = useState<number>(120);
+  const [height, setHeight] = useState<number>(48);
 
-  // Extract only sanitized <style> blocks from card backgroundHTML for message styling
+  // Extract sanitized <style> blocks from card backgroundHTML and neutralize viewport-filling `100vh` rules
   const cardStyles = useMemo(() => {
     if (!backgroundHTML?.trim()) return '';
     const sanitizedBg = sanitizeRisuHtml(backgroundHTML);
     const styleMatches = sanitizedBg.match(/<style\b[^>]*>[\s\S]*?<\/style>/gi);
-    return styleMatches ? styleMatches.join('\n') : '';
+    if (!styleMatches) return '';
+    return styleMatches
+      .join('\n')
+      .replace(/min-height\s*:\s*\d+(?:\.\d+)?(?:d|s|l)?vh\b/gi, 'min-height: 0')
+      .replace(/\bheight\s*:\s*100(?:d|s|l)?vh\b/gi, 'height: auto');
   }, [backgroundHTML]);
 
   const hasCardStyles = Boolean(cardStyles.trim());
@@ -35,6 +43,8 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = ({
     const mutedColor = isDark ? '#94A3B8' : '#64748B';
     const surfaceBg = isDark ? '#1A1E28' : '#F1F5F9';
     const borderColor = isDark ? '#2B3242' : '#CBD5E1';
+    const portraitMaxWidth = largePortrait ? '460px' : '300px';
+    const portraitMaxHeight = largePortrait ? '540px' : '360px';
 
     return `<!doctype html>
 <html lang="ko">
@@ -47,10 +57,11 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = ({
     color-scheme: ${isDark ? 'dark' : 'light'};
   }
   html, body {
-    margin: 0;
-    padding: 0;
+    margin: 0 !important;
+    padding: 0 !important;
     width: 100%;
-    min-height: 100%;
+    height: auto !important;
+    min-height: 0 !important;
     background: transparent;
     color: ${textColor};
     font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Noto Sans KR", system-ui, sans-serif;
@@ -58,7 +69,7 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = ({
     line-height: 1.65;
     word-break: keep-all;
     overflow-wrap: break-word;
-    overflow: hidden;
+    overflow: hidden !important;
   }
   img, video {
     max-width: 100%;
@@ -78,7 +89,7 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = ({
     max-width: 100%;
   }
   .kora-asset-portrait {
-    max-width: 300px;
+    max-width: ${portraitMaxWidth};
   }
   .kora-asset-bg img {
     width: 100%;
@@ -88,7 +99,7 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = ({
   }
   .kora-asset-portrait img {
     width: 100%;
-    max-height: 360px;
+    max-height: ${portraitMaxHeight};
     object-fit: cover;
     border-radius: 0;
   }
@@ -100,7 +111,7 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = ({
   }
   .kora-asset-img {
     margin: 8px 0;
-    max-height: 360px;
+    max-height: ${portraitMaxHeight};
     object-fit: contain;
   }
   .kora-asset-audio {
@@ -161,27 +172,35 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = ({
 </style>
 ${cardStyles}
 <style>
-  /* Post-card layout guard: keep text, grids, and headers cleanly inside decorative card borders */
+  /* Post-card layout guard: contain child margins via flow-root and prevent 100vh inflation */
   html, body {
+    height: auto !important;
+    min-height: 0 !important;
     overflow: hidden !important;
     max-width: 100%;
   }
   #kora-risu-root {
+    display: flow-root;
     position: relative;
     z-index: 1;
     width: 100%;
     max-width: 100%;
-    padding: ${hasCardStyles ? '28px 30px' : '2px 4px'};
+    height: auto !important;
+    min-height: 0 !important;
+    padding: ${hasCardStyles ? '18px 20px' : '2px 4px'};
     overflow-x: hidden;
     word-break: keep-all;
     overflow-wrap: anywhere;
+  }
+  #kora-risu-root > *:last-child {
+    margin-bottom: 0 !important;
   }
   #kora-risu-root > * {
     max-width: 100%;
   }
   @media (max-width: 520px) {
     #kora-risu-root {
-      padding: ${hasCardStyles ? '22px 18px' : '2px 2px'};
+      padding: ${hasCardStyles ? '14px 14px' : '2px 2px'};
     }
   }
 </style>
@@ -190,7 +209,7 @@ ${cardStyles}
   <div id="kora-risu-root" class="chattext risu-chat">${html}</div>
 </body>
 </html>`;
-  }, [html, cardStyles, hasCardStyles, theme]);
+  }, [html, cardStyles, hasCardStyles, theme, largePortrait]);
 
   useEffect(() => {
     const iframe = iframeRef.current;
@@ -206,16 +225,11 @@ ${cardStyles}
         const doc = iframe.contentDocument;
         const root = doc?.getElementById('kora-risu-root');
         if (!doc || !root) return;
-        const measured = Math.ceil(
-          Math.max(
-            root.getBoundingClientRect().height,
-            root.scrollHeight,
-            doc.body ? doc.body.scrollHeight : 0,
-            doc.documentElement ? doc.documentElement.scrollHeight : 0
-          )
-        );
-        if (measured > 16) {
-          const clamped = Math.min(measured + 28, 24000);
+        // Measure ONLY #kora-risu-root (never doc.body.scrollHeight which equals iframe viewport height!)
+        const rectHeight = root.getBoundingClientRect().height;
+        const measured = Math.ceil(rectHeight > 0 ? rectHeight : root.offsetHeight);
+        if (measured > 8) {
+          const clamped = Math.min(Math.max(24, measured + 2), 24000);
           setHeight((prev) => (Math.abs(clamped - prev) >= 2 ? clamped : prev));
         }
       } catch {
@@ -258,8 +272,8 @@ ${cardStyles}
         }
         if (typeof ResizeObserver !== 'undefined') {
           resizeObserver = new ResizeObserver(() => scheduleSync());
+          // Observe ONLY root — NEVER doc.body (observing body creates a +padding feedback loop!)
           resizeObserver.observe(root);
-          if (doc.body) resizeObserver.observe(doc.body);
         }
         if (typeof MutationObserver !== 'undefined') {
           mutationObserver = new MutationObserver(() => scheduleSync());
@@ -275,10 +289,9 @@ ${cardStyles}
     };
 
     iframe.addEventListener('load', attach);
-    const t1 = window.setTimeout(attach, 120);
-    const t2 = window.setTimeout(scheduleSync, 450);
-    const t3 = window.setTimeout(scheduleSync, 1000);
-    const t4 = window.setTimeout(scheduleSync, 2000);
+    const t1 = window.setTimeout(attach, 90);
+    const t2 = window.setTimeout(scheduleSync, 350);
+    const t3 = window.setTimeout(scheduleSync, 900);
 
     return () => {
       disposed = true;
@@ -286,7 +299,6 @@ ${cardStyles}
       window.clearTimeout(t1);
       window.clearTimeout(t2);
       window.clearTimeout(t3);
-      window.clearTimeout(t4);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();

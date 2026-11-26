@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Moon, Sun } from 'lucide-react';
 import type {
   AppTab,
   CharacterCard,
   ChatMessage,
+  ChatSession,
   EngineSettings,
   LocalModel,
   RisuPreset,
@@ -30,6 +31,13 @@ import {
   loadAllCharAssetsFromIdb,
   saveCharAssetsToIdb,
 } from './utils/assetStore';
+import { consumeTopOverlayBackHandler } from './utils/backNavigation';
+
+declare global {
+  interface Window {
+    __koraHandleBack?: () => 'handled' | 'exit';
+  }
+}
 
 const STORAGE_KEY = 'kora_studio_state_v1';
 
@@ -46,7 +54,6 @@ function loadSavedState<T>(key: string, fallback: T): T {
 
 /**
  * Purges legacy fake/catalog placeholder models (entries with no real filePath or non-LLM types)
- * when upgrading over older APK versions.
  */
 function sanitizeLoadedModels(raw: unknown): LocalModel[] {
   if (!Array.isArray(raw)) return INITIAL_MODELS;
@@ -62,18 +69,39 @@ function sanitizeLoadedModels(raw: unknown): LocalModel[] {
   );
 }
 
-function buildInitialMessages(chars: CharacterCard[]): Record<string, ChatMessage[]> {
-  const map: Record<string, ChatMessage[]> = {};
+function createInitialSessionForChar(card: CharacterCard, existingMessages?: ChatMessage[]): ChatSession {
+  const msgs: ChatMessage[] =
+    existingMessages && existingMessages.length > 0
+      ? existingMessages
+      : [
+          {
+            id: `init-${card.id}-${Date.now()}`,
+            role: 'assistant',
+            content: card.firstMessage,
+            createdAt: '시작',
+            greetingIndex: 0,
+          },
+        ];
+  return {
+    id: `session-${card.id}-1`,
+    name: '기본 채팅 #1',
+    updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    messages: msgs,
+    authorNote: '',
+    authorNoteDepth: 2,
+    memorySummary: '',
+    firstMessageDisabled: false,
+    scriptState: card.risuVars ? { ...card.risuVars } : {},
+  };
+}
+
+function buildInitialSessionsMap(
+  chars: CharacterCard[],
+  legacyMessages?: Record<string, ChatMessage[]>
+): Record<string, ChatSession[]> {
+  const map: Record<string, ChatSession[]> = {};
   for (const c of chars) {
-    map[c.id] = [
-      {
-        id: `init-${c.id}`,
-        role: 'assistant',
-        content: c.firstMessage,
-        createdAt: '시작',
-        greetingIndex: 0,
-      },
-    ];
+    map[c.id] = [createInitialSessionForChar(c, legacyMessages?.[c.id])];
   }
   return map;
 }
@@ -87,6 +115,72 @@ const APP_TITLES: Record<AppTab, string> = {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const tabStackRef = useRef<AppTab[]>(['home']);
+  const activeTabRef = useRef<AppTab>('home');
+  activeTabRef.current = activeTab;
+
+  const navigateToTab = useCallback((nextTab: AppTab) => {
+    setActiveTab((prev) => {
+      if (prev === nextTab) return prev;
+      if (nextTab === 'home') {
+        tabStackRef.current = ['home'];
+      } else {
+        const stack = tabStackRef.current;
+        if (stack[stack.length - 1] !== nextTab) {
+          tabStackRef.current = [...stack, nextTab];
+        }
+      }
+      try {
+        window.history.pushState({ koraTab: nextTab }, '');
+      } catch {
+        // Ignore history state restrictions in sandboxed frames
+      }
+      return nextTab;
+    });
+  }, []);
+
+  const stepBackNavigation = useCallback((): 'handled' | 'exit' => {
+    // 1. Close topmost open modal / drawer / lightbox / inline editor first
+    if (consumeTopOverlayBackHandler()) {
+      return 'handled';
+    }
+    // 2. Step back through mini-app history stack (`settings` -> `chat` -> `home`)
+    const stack = tabStackRef.current;
+    if (stack.length > 1) {
+      const nextStack = stack.slice(0, -1);
+      const target = nextStack[nextStack.length - 1] || 'home';
+      tabStackRef.current = nextStack;
+      setActiveTab(target);
+      return 'handled';
+    }
+    if (activeTabRef.current !== 'home') {
+      tabStackRef.current = ['home'];
+      setActiveTab('home');
+      return 'handled';
+    }
+    // 3. Already at root Home Launcher with zero overlays open
+    return 'exit';
+  }, []);
+
+  // Register native Android back bridge (`MainActivity.java` OnBackPressedCallback) + browser popstate
+  useEffect(() => {
+    window.__koraHandleBack = () => stepBackNavigation();
+    const onPopState = () => {
+      const res = stepBackNavigation();
+      if (res === 'handled') {
+        try {
+          window.history.pushState({ koraTab: activeTabRef.current }, '');
+        } catch {
+          // Ignore
+        }
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      delete window.__koraHandleBack;
+    };
+  }, [stepBackNavigation]);
 
   const [characters, setCharacters] = useState<CharacterCard[]>(() =>
     loadSavedState('characters', INITIAL_CHARACTERS)
@@ -100,9 +194,34 @@ export default function App() {
   const [activePresetId, setActivePresetId] = useState<string>(() =>
     loadSavedState('activePresetId', INITIAL_PRESETS[0].id)
   );
-  const [messagesByChar, setMessagesByChar] = useState<Record<string, ChatMessage[]>>(() =>
-    loadSavedState('messagesByChar', buildInitialMessages(INITIAL_CHARACTERS))
+
+  // Multi-session state per character (seamlessly migrates legacy `messagesByChar` on upgrade)
+  const [sessionsByChar, setSessionsByChar] = useState<Record<string, ChatSession[]>>(() => {
+    const savedChars = loadSavedState('characters', INITIAL_CHARACTERS);
+    const legacyMsgs = loadSavedState<Record<string, ChatMessage[]> | undefined>(
+      'messagesByChar',
+      undefined
+    );
+    const savedSessions = loadSavedState<Record<string, ChatSession[]> | undefined>(
+      'sessionsByChar',
+      undefined
+    );
+    if (savedSessions && Object.keys(savedSessions).length > 0) {
+      const merged: Record<string, ChatSession[]> = { ...savedSessions };
+      for (const c of savedChars) {
+        if (!merged[c.id] || merged[c.id].length === 0) {
+          merged[c.id] = [createInitialSessionForChar(c, legacyMsgs?.[c.id])];
+        }
+      }
+      return merged;
+    }
+    return buildInitialSessionsMap(savedChars, legacyMsgs);
+  });
+
+  const [activeSessionByChar, setActiveSessionByChar] = useState<Record<string, string>>(() =>
+    loadSavedState('activeSessionByChar', {})
   );
+
   const [personas, setPersonas] = useState<UserPersona[]>(() =>
     loadSavedState<UserPersona[]>('personas', [
       {
@@ -126,7 +245,6 @@ export default function App() {
     const remember = saved.rememberTokens ?? DEFAULT_ENGINE_SETTINGS.rememberTokens;
     const syncTokens = remember ? loadTokensSyncFallback() : null;
 
-    // Clean out legacy fake placeholder default model string if upgrading from old build
     let llmModelName = saved.llmModelName ?? DEFAULT_ENGINE_SETTINGS.llmModelName;
     let llmBaseUrl = saved.llmBaseUrl ?? DEFAULT_ENGINE_SETTINGS.llmBaseUrl;
     if (
@@ -241,7 +359,8 @@ export default function App() {
         activePresetId,
         personas,
         activePersonaId,
-        messagesByChar,
+        sessionsByChar,
+        activeSessionByChar,
         models,
         settings: sanitizedSettings,
       };
@@ -256,7 +375,8 @@ export default function App() {
     activePresetId,
     personas,
     activePersonaId,
-    messagesByChar,
+    sessionsByChar,
+    activeSessionByChar,
     models,
     settings,
   ]);
@@ -269,17 +389,14 @@ export default function App() {
     if (card.assets.length > 0 || card.avatar.length > 50_000) {
       void saveCharAssetsToIdb(card.id, card.assets, card.avatar);
     }
-    setMessagesByChar((prev) => ({
+    const initSession = createInitialSessionForChar(card);
+    setSessionsByChar((prev) => ({
       ...prev,
-      [card.id]: [
-        {
-          id: `init-${card.id}`,
-          role: 'assistant',
-          content: card.firstMessage,
-          createdAt: '시작',
-          greetingIndex: 0,
-        },
-      ],
+      [card.id]: [initSession],
+    }));
+    setActiveSessionByChar((prev) => ({
+      ...prev,
+      [card.id]: initSession.id,
     }));
   };
 
@@ -297,7 +414,8 @@ export default function App() {
             presets,
             personas,
             activePersonaId,
-            messagesByChar,
+            sessionsByChar,
+            activeSessionByChar,
             models,
             settings: safeSettings,
           },
@@ -322,6 +440,8 @@ export default function App() {
         presets: RisuPreset[];
         personas: UserPersona[];
         activePersonaId: string;
+        sessionsByChar: Record<string, ChatSession[]>;
+        activeSessionByChar: Record<string, string>;
         messagesByChar: Record<string, ChatMessage[]>;
         models: LocalModel[];
         settings: EngineSettings;
@@ -338,7 +458,12 @@ export default function App() {
         setPersonas(data.personas);
         setActivePersonaId(data.activePersonaId || data.personas[0].id);
       }
-      if (data.messagesByChar) setMessagesByChar(data.messagesByChar);
+      if (data.sessionsByChar) {
+        setSessionsByChar(data.sessionsByChar);
+        if (data.activeSessionByChar) setActiveSessionByChar(data.activeSessionByChar);
+      } else if (data.messagesByChar && Array.isArray(data.characters)) {
+        setSessionsByChar(buildInitialSessionsMap(data.characters, data.messagesByChar));
+      }
       if (Array.isArray(data.models)) setModels(sanitizeLoadedModels(data.models));
       if (data.settings) {
         setSettings((prev) => ({
@@ -352,8 +477,9 @@ export default function App() {
     }
   };
 
-  const totalMessages = Object.values(messagesByChar).reduce(
-    (sum, list) => sum + list.length,
+  const totalMessages = Object.values(sessionsByChar).reduce(
+    (sum, sessions) =>
+      sum + sessions.reduce((s2, sess) => s2 + sess.messages.length, 0),
     0
   );
 
@@ -365,17 +491,17 @@ export default function App() {
   ];
 
   return (
-    <div className="flex flex-col h-[100dvh] w-full overflow-hidden bg-[#F6F7F9] dark:bg-[#0B0C0F] text-[#111318] dark:text-[#ECEFF4]">
-      {/* Clean 3-Zone Top Bar (<=52px height, no bottom tab bar clutter) */}
+    <div className="flex flex-col h-full w-full overflow-hidden bg-[#F6F7F9] dark:bg-[#0B0C0F] text-[#111318] dark:text-[#ECEFF4]">
+      {/* Clean 3-Zone Top Bar */}
       <header className="h-[52px] shrink-0 flex items-center justify-between gap-4 lg:gap-8 px-3 sm:px-4 lg:px-6 border-b border-slate-200 dark:border-[#1E222B] bg-white/95 dark:bg-[#101217]/95 backdrop-blur-md z-30">
-        {/* Zone 1: Brand Wordmark (on Home) or Back-to-Home + Mini-App Title (inside Mini-App) */}
+        {/* Zone 1: Brand Wordmark (on Home) or Back + Mini-App Title (inside Mini-App) */}
         <div className="flex items-center gap-2 min-w-0 shrink-0">
           {activeTab !== 'home' ? (
             <button
               type="button"
-              onClick={() => setActiveTab('home')}
-              className="min-h-[40px] px-2 -ml-1 rounded-lg flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-[#1B1E25] transition-colors whitespace-nowrap shrink-0"
-              aria-label="홈 앱 런처로 돌아가기"
+              onClick={() => stepBackNavigation()}
+              className="min-h-[42px] px-2.5 -ml-1 rounded-lg flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-[#1B1E25] transition-colors whitespace-nowrap shrink-0"
+              aria-label="이전 화면으로 돌아가기"
             >
               <ArrowLeft className="w-4 h-4 text-[#3B9EFF]" />
               <span>{APP_TITLES[activeTab]}</span>
@@ -383,7 +509,7 @@ export default function App() {
           ) : (
             <button
               type="button"
-              onClick={() => setActiveTab('home')}
+              onClick={() => navigateToTab('home')}
               className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
             >
               코라 스튜디오
@@ -399,7 +525,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => navigateToTab(item.id)}
                 className={`py-1.5 text-sm font-medium whitespace-nowrap shrink-0 transition-colors border-b-2 ${
                   active
                     ? 'border-[#3B9EFF] text-slate-900 dark:text-white'
@@ -419,7 +545,7 @@ export default function App() {
             onClick={() =>
               updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
             }
-            className="min-h-[38px] min-w-[38px] px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="min-h-[40px] min-w-[40px] px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap shrink-0"
             aria-label="테마 전환"
           >
             {settings.theme === 'dark' ? (
@@ -437,7 +563,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content Viewport (100% height — no bottom tab bar eating chat space) */}
+      {/* Main Content Viewport */}
       <main className="flex-1 flex min-h-0 overflow-hidden">
         {activeTab === 'home' && (
           <HomeLauncher
@@ -446,7 +572,7 @@ export default function App() {
             models={models}
             settings={settings}
             onUpdateSettings={updateSettings}
-            onOpenApp={setActiveTab}
+            onOpenApp={navigateToTab}
           />
         )}
 
@@ -486,10 +612,20 @@ export default function App() {
                 return next;
               });
             }}
-            messagesByChar={messagesByChar}
-            onUpdateMessages={(charId, msgs) =>
-              setMessagesByChar((prev) => ({ ...prev, [charId]: msgs }))
+            sessionsByChar={sessionsByChar}
+            activeSessionByChar={activeSessionByChar}
+            onSelectSession={(charId, sessionId) =>
+              setActiveSessionByChar((prev) => ({ ...prev, [charId]: sessionId }))
             }
+            onUpdateSessions={(charId, nextSessions, nextActiveId) => {
+              setSessionsByChar((prev) => ({ ...prev, [charId]: nextSessions }));
+              if (nextActiveId) {
+                setActiveSessionByChar((prev) => ({
+                  ...prev,
+                  [charId]: nextActiveId,
+                }));
+              }
+            }}
             personas={personas}
             activePersonaId={activePersonaId}
             onSelectPersona={setActivePersonaId}
@@ -521,8 +657,8 @@ export default function App() {
             models={models}
             settings={settings}
             onUpdateSettings={updateSettings}
-            onOpenModelsApp={() => setActiveTab('models')}
-            onOpenSettingsApp={() => setActiveTab('settings')}
+            onOpenModelsApp={() => navigateToTab('models')}
+            onOpenSettingsApp={() => navigateToTab('settings')}
           />
         )}
 
@@ -535,17 +671,21 @@ export default function App() {
             }
             settings={settings}
             onUpdateSettings={updateSettings}
-            onOpenChat={() => setActiveTab('chat')}
+            onOpenChat={() => navigateToTab('chat')}
           />
         )}
 
         {activeTab === 'settings' && (
           <EngineSettingsView
             settings={settings}
+            models={models}
             onUpdateSettings={updateSettings}
             onExportBackup={handleExportBackup}
             onImportBackup={handleImportBackup}
-            onClearHistory={() => setMessagesByChar(buildInitialMessages(characters))}
+            onClearHistory={() => {
+              const reset = buildInitialSessionsMap(characters);
+              setSessionsByChar(reset);
+            }}
             onClearSavedTokens={() => {
               void clearTokensFromDevice();
               updateSettings({ llmAccessToken: '' });

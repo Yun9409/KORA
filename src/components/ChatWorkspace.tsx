@@ -1,15 +1,23 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   BookOpen,
-  ChevronDown,
+  Check,
   ChevronLeft,
   ChevronRight,
-  ChevronsDownUp,
-  ChevronsUpDown,
+  Copy,
+  Database,
+  Edit3,
+  Eye,
+  EyeOff,
   FastForward,
+  GitBranch,
   Image as ImageIcon,
   Layers,
+  MessageSquarePlus,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Send,
   Settings2,
   Sliders,
@@ -18,20 +26,14 @@ import {
   Upload,
   User,
   X,
-  Database,
-  Check,
-  AlertCircle,
-  RefreshCw,
-  RotateCcw,
-  Edit3,
 } from 'lucide-react';
 import type {
   CharacterCard,
   CharxAsset,
   ChatMessage,
+  ChatSession,
   EngineSettings,
   LocalModel,
-  LorebookEntry,
   PresetToggle,
   RisuPreset,
   UserPersona,
@@ -43,14 +45,23 @@ import {
 } from '../utils/fileParsers';
 import { retrieveLocalContext } from '../utils/localRag';
 import { sendLocalLlmChat, testLocalLlmConnection } from '../utils/localBackends';
-import { evaluateRisuCbs, processRisuDisplayContent } from '../utils/risuRenderer';
+import {
+  detectMaxFirstMsgIndex,
+  evaluateRisuCbs,
+  processRisuDisplayContent,
+} from '../utils/risuRenderer';
 import {
   parseMultiSelectIndices,
   toggleMultiSelectIndex,
 } from '../utils/risupCodec';
-import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
+import {
+  buildStartLlamaParams,
+  isNativeAndroidApp,
+  KoraOnDevice,
+} from '../utils/nativeBridge';
+import { useOverlayBackHandler } from '../utils/backNavigation';
 import { RisuMessageView } from './RisuMessageView';
-import { CollapsibleBlock } from './CollapsibleBlock';
+import { CharacterConfigModal } from './CharacterConfigModal';
 
 interface ChatWorkspaceProps {
   characters: CharacterCard[];
@@ -65,8 +76,14 @@ interface ChatWorkspaceProps {
   onAddPreset: (preset: RisuPreset) => void;
   onUpdatePreset: (preset: RisuPreset) => void;
   onDeletePreset: (id: string) => void;
-  messagesByChar: Record<string, ChatMessage[]>;
-  onUpdateMessages: (charId: string, messages: ChatMessage[]) => void;
+  sessionsByChar: Record<string, ChatSession[]>;
+  activeSessionByChar: Record<string, string>;
+  onSelectSession: (charId: string, sessionId: string) => void;
+  onUpdateSessions: (
+    charId: string,
+    nextSessions: ChatSession[],
+    nextActiveId?: string
+  ) => void;
   personas: UserPersona[];
   activePersonaId: string;
   onSelectPersona: (id: string) => void;
@@ -94,6 +111,10 @@ function isAudioAsset(asset: CharxAsset): boolean {
   );
 }
 
+function nowTimeStamp(): string {
+  return new Date().toISOString().slice(0, 16).replace('T', ' ');
+}
+
 export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   characters,
   activeCharId,
@@ -107,8 +128,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onAddPreset,
   onUpdatePreset,
   onDeletePreset,
-  messagesByChar,
-  onUpdateMessages,
+  sessionsByChar,
+  activeSessionByChar,
+  onSelectSession,
+  onUpdateSessions,
   personas,
   activePersonaId,
   onSelectPersona,
@@ -129,6 +152,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     personas.find((p) => p.id === activePersonaId) || personas[0];
   const effectiveUserName =
     activePersona?.name?.trim() || settings.userPersonaName || '사용자';
+  const effectiveCharName =
+    activeChar?.nickname?.trim() || activeChar?.name || '캐릭터';
   const isNative = isNativeAndroidApp();
 
   const localLlms = useMemo(
@@ -149,15 +174,82 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     [localLlms, settings.activeLocalModelId]
   );
 
-  const messages = useMemo(
-    () => messagesByChar[activeChar?.id || ''] || [],
-    [messagesByChar, activeChar?.id]
-  );
+  const charSessions: ChatSession[] = useMemo(() => {
+    if (!activeChar) return [];
+    const list = sessionsByChar[activeChar.id];
+    if (list && list.length > 0) return list;
+    return [
+      {
+        id: `session-${activeChar.id}-fallback`,
+        name: '기본 채팅 #1',
+        updatedAt: nowTimeStamp(),
+        messages: [
+          {
+            id: `init-${activeChar.id}`,
+            role: 'assistant',
+            content: activeChar.firstMessage,
+            createdAt: '시작',
+            greetingIndex: 0,
+          },
+        ],
+        authorNote: '',
+        authorNoteDepth: 2,
+        memorySummary: '',
+        firstMessageDisabled: false,
+        scriptState: activeChar.risuVars ? { ...activeChar.risuVars } : {},
+      },
+    ];
+  }, [sessionsByChar, activeChar]);
+
+  const activeSession: ChatSession = useMemo(() => {
+    if (!activeChar) return charSessions[0];
+    const desiredId = activeSessionByChar[activeChar.id];
+    return (
+      charSessions.find((s) => s.id === desiredId) || charSessions[0]
+    );
+  }, [charSessions, activeSessionByChar, activeChar]);
+
+  const messages = activeSession?.messages || [];
+
+  const updateActiveSession = (patch: Partial<ChatSession>) => {
+    if (!activeChar || !activeSession) return;
+    const updated: ChatSession = {
+      ...activeSession,
+      ...patch,
+      updatedAt: nowTimeStamp(),
+    };
+    const exists = (sessionsByChar[activeChar.id] || []).some(
+      (s) => s.id === activeSession.id
+    );
+    const nextList = exists
+      ? charSessions.map((s) => (s.id === activeSession.id ? updated : s))
+      : [updated];
+    onUpdateSessions(activeChar.id, nextList, updated.id);
+  };
+
+  const updateMessagesInActiveSession = (
+    nextMsgs: ChatMessage[],
+    scriptStatePatch?: Record<string, string>
+  ) => {
+    updateActiveSession({
+      messages: nextMsgs,
+      ...(scriptStatePatch
+        ? {
+            scriptState: {
+              ...(activeSession?.scriptState || {}),
+              ...scriptStatePatch,
+            },
+          }
+        : {}),
+    });
+  };
 
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
+  const [isSummarizing, setIsSummarizing] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [charDrawerOpen, setCharDrawerOpen] = useState(false);
+  const [sessionsModalOpen, setSessionsModalOpen] = useState(false);
   const [presetModalOpen, setPresetModalOpen] = useState(false);
   const [personaModalOpen, setPersonaModalOpen] = useState(false);
   const [editingPersonaId, setEditingPersonaId] = useState<string | null>(null);
@@ -165,23 +257,37 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [personaFormMemo, setPersonaFormMemo] = useState('');
   const [personaFormDesc, setPersonaFormDesc] = useState('');
   const [startingLocalLlm, setStartingLocalLlm] = useState(false);
-  const [presetTab, setPresetTab] = useState<'toggles' | 'module' | 'regex' | 'compiled'>('toggles');
+  const [presetTab, setPresetTab] = useState<
+    'toggles' | 'module' | 'regex' | 'compiled'
+  >('toggles');
   const [presetFilter, setPresetFilter] = useState('');
   const [charConfigOpen, setCharConfigOpen] = useState(false);
-  const [charConfigBlocks, setCharConfigBlocks] = useState({
-    session: true,
-    profile: false,
-    prompts: false,
-    lorebook: true,
-  });
-  const [loreSearch, setLoreSearch] = useState('');
-  const [expandedLoreIds, setExpandedLoreIds] = useState<Record<string, boolean>>({});
   const [assetsModalOpen, setAssetsModalOpen] = useState(false);
   const [assetSearch, setAssetSearch] = useState('');
   const [previewAsset, setPreviewAsset] = useState<CharxAsset | null>(null);
   const [charxEnabled, setCharxEnabled] = useState(true);
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const [refreshingModels, setRefreshingModels] = useState(false);
+
+  // Inline message editor state
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingMsgDraft, setEditingMsgDraft] = useState('');
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+
+  // Register overlays on LIFO Android Back stack (deeper modals close before parent modals!)
+  useOverlayBackHandler(charDrawerOpen, () => setCharDrawerOpen(false));
+  useOverlayBackHandler(sessionsModalOpen, () => setSessionsModalOpen(false));
+  useOverlayBackHandler(presetModalOpen, () => setPresetModalOpen(false));
+  useOverlayBackHandler(personaModalOpen, () => {
+    if (editingPersonaId) setEditingPersonaId(null);
+    else setPersonaModalOpen(false);
+  });
+  useOverlayBackHandler(assetsModalOpen, () => setAssetsModalOpen(false));
+  useOverlayBackHandler(Boolean(previewAsset), () => setPreviewAsset(null));
+  useOverlayBackHandler(Boolean(editingMsgId), () => {
+    setEditingMsgId(null);
+    setEditingMsgDraft('');
+  });
 
   const sendingLockRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -196,7 +302,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     return [...presetRx, ...charRx];
   }, [activePreset, activeChar, charxEnabled]);
 
-  // Live merged key->value map for CBS evaluation (preset toggles + CharX module toggles)
   const mergedToggleValues = useMemo(() => {
     const map: Record<string, string> = {};
     if (activePreset?.toggleValues) {
@@ -230,32 +335,55 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   }, [activePreset, activeChar, charxEnabled]);
 
   const ragHits = useMemo(() => {
-    if (!activeChar) return [];
-    const recentCombined = [
+    if (!activeChar || !charxEnabled) return [];
+    return retrieveLocalContext(
       inputText,
-      ...messages.slice(-3).map((m) => m.content),
-    ].join(' ');
-    return retrieveLocalContext(recentCombined, activeChar.lorebook, messages);
-  }, [activeChar, inputText, messages]);
+      activeChar.lorebook,
+      messages,
+      activeChar.loreSettings
+    );
+  }, [activeChar, charxEnabled, inputText, messages]);
+
+  const firstMsgGreetingIdx = messages[0]?.greetingIndex ?? 0;
+
+  const totalGreetingsCount = useMemo(() => {
+    if (!activeChar) return 1;
+    const explicitCount = 1 + activeChar.alternateGreetings.length;
+    const cbsFirstMsgCount = detectMaxFirstMsgIndex(activeChar.firstMessage);
+    return Math.max(explicitCount, cbsFirstMsgCount);
+  }, [activeChar]);
 
   const compiledSystemPrompt = useMemo(() => {
     if (!activeChar) return '';
     const cbsVars: Record<string, string> = {
       ...(activeChar.risuVars || {}),
+      ...(activeSession?.scriptState || {}),
       ...mergedToggleValues,
     };
+
+    const effectiveGlobalNote =
+      activeChar.replaceGlobalNote?.trim() ||
+      activePreset?.postHistory ||
+      '';
+
     const evalPromptCbs = (raw: string) =>
       evaluateRisuCbs(raw, {
-        charName: activeChar.name,
+        charName: effectiveCharName,
         userName: effectiveUserName,
         assets: activeChar.assets,
         vars: { ...cbsVars },
         messageIndex: Math.max(0, messages.length - 1),
         lastMessageId: Math.max(0, messages.length - 1),
+        firstMsgIndex: firstMsgGreetingIdx,
         role: 'system',
+        card: activeChar,
+        personaDesc: activePersona?.description || '',
+        authorNote: activeSession?.authorNote || '',
+        globalNote: effectiveGlobalNote,
+        modelName: settings.llmModelName,
+        maxContext: settings.contextSize,
       }).trim();
 
-    // If this preset has authentic RisuAI promptBlocks (e.g. from .risup), evaluate them with live CBS toggles!
     const evaluatedBlocks = (activePreset?.promptBlocks || [])
       .filter((b) => b.enabled && b.content.trim())
       .map((b) => evalPromptCbs(b.content))
@@ -283,10 +411,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       .join('\n');
 
     const loreSection = ragHits
-      .map((h) => `[${h.source === 'lorebook' ? '로어북' : '장기기억'}: ${h.title}]\n${evalPromptCbs(h.content)}`)
+      .map(
+        (h) =>
+          `[${h.source === 'lorebook' ? '로어북' : '장기기억'}: ${h.title}]\n${evalPromptCbs(h.content)}`
+      )
       .join('\n\n');
 
-    // Persona block: ONLY name + description are sent to LLM; memo is NEVER included!
     const personaDesc = activePersona?.description?.trim()
       ? evalPromptCbs(activePersona.description)
       : '';
@@ -300,19 +430,135 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         : evalPromptCbs(activePreset?.systemTemplate || ''),
       evalPromptCbs(activeChar.systemPrompt),
       personaBlock,
-      `[캐릭터 이름] ${activeChar.name}`,
-      activeChar.description ? `[캐릭터 설명]\n${evalPromptCbs(activeChar.description)}` : '',
+      `[캐릭터 이름] ${effectiveCharName}`,
+      activeChar.description
+        ? `[캐릭터 설명]\n${evalPromptCbs(activeChar.description)}`
+        : '',
+      activeChar.additionalText?.trim()
+        ? `[추가 캐릭터 정보]\n${evalPromptCbs(activeChar.additionalText)}`
+        : '',
       activeChar.personality ? `[성격] ${evalPromptCbs(activeChar.personality)}` : '',
       activeChar.scenario ? `[시나리오] ${evalPromptCbs(activeChar.scenario)}` : '',
-      activeChar.responseLang ? `[응답 언어] ${activeChar.responseLang}` : '',
-      evaluatedBlocks.length === 0 && activeToggles ? `[활성화된 RisuP 설정]\n${activeToggles}` : '',
-      loreSection ? `[로컬 RAG 검색 컨텍스트]\n${loreSection}` : '',
-      evalPromptCbs(activePreset?.postHistory || ''),
+      activeChar.mesExample?.trim()
+        ? `[예시 대화]\n${evalPromptCbs(activeChar.mesExample)}`
+        : '',
+      activeSession?.memorySummary?.trim()
+        ? `[장기기억 · 이전 대화 요약]\n${evalPromptCbs(activeSession.memorySummary)}`
+        : '',
+      activeChar.responseLang && activeChar.responseLang !== '자동 (원문 유지)'
+        ? `[응답 언어] ${activeChar.responseLang}`
+        : '',
+      evaluatedBlocks.length === 0 && activeToggles
+        ? `[활성화된 RisuP 설정]\n${activeToggles}`
+        : '',
+      loreSection ? `[활성 로어북 · RAG 컨텍스트]\n${loreSection}` : '',
+      evalPromptCbs(effectiveGlobalNote),
       evalPromptCbs(activeChar.postHistoryInstructions || ''),
     ].filter(Boolean);
 
     return blocks.join('\n\n');
-  }, [activeChar, activePreset, activePersona, effectiveUserName, ragHits, mergedToggleValues, messages.length]);
+  }, [
+    activeChar,
+    activePreset,
+    activePersona,
+    activeSession,
+    effectiveCharName,
+    effectiveUserName,
+    ragHits,
+    mergedToggleValues,
+    messages.length,
+    firstMsgGreetingIdx,
+    settings.llmModelName,
+    settings.contextSize,
+  ]);
+
+  /**
+   * Builds final message array sent to LLM, honoring:
+   * - `session.firstMessageDisabled` & per-message `msg.disabled`
+   * - CBS evaluation on greeting #0 (`{{firstmsgindex}}` so only the chosen opening is sent to LLM!)
+   * - `editprocess` regex scripts
+   * - `card.maxHistoryMessages` (`<= 0` = send all)
+   * - `card.depthPrompt` injected at `depthPrompt.depth` from end
+   * - `session.authorNote` injected at `authorNoteDepth` from end
+   */
+  const buildApiMessagesForCompletion = (historySource: ChatMessage[]) => {
+    const cbsVars: Record<string, string> = {
+      ...(activeChar?.risuVars || {}),
+      ...(activeSession?.scriptState || {}),
+      ...mergedToggleValues,
+    };
+
+    const filtered: Array<{ role: 'user' | 'assistant' | 'system'; content: string }> = [];
+    historySource.forEach((m, idx) => {
+      if (m.disabled) return;
+      if (idx === 0 && activeSession?.firstMessageDisabled) return;
+
+      let content = m.content;
+      if (activeChar) {
+        content = evaluateRisuCbs(content, {
+          charName: effectiveCharName,
+          userName: effectiveUserName,
+          assets: activeChar.assets,
+          vars: { ...cbsVars },
+          messageIndex: idx,
+          lastMessageId: Math.max(0, historySource.length - 1),
+          firstMsgIndex: idx === 0 ? (m.greetingIndex ?? 0) : firstMsgGreetingIdx,
+          role: m.role === 'user' ? 'user' : 'char',
+          card: activeChar,
+        });
+      }
+      content = applyRegexScripts(content, allRegexScripts, 'editprocess');
+      if (content.trim()) {
+        filtered.push({ role: m.role, content });
+      }
+    });
+
+    const maxTurns = activeChar?.maxHistoryMessages ?? 24;
+    const windowed =
+      maxTurns > 0 ? filtered.slice(-maxTurns) : [...filtered];
+
+    // Inject Character Depth Prompt (from end)
+    if (activeChar?.depthPrompt?.prompt?.trim()) {
+      const resolvedDepthPrompt = evaluateRisuCbs(activeChar.depthPrompt.prompt, {
+        charName: effectiveCharName,
+        userName: effectiveUserName,
+        assets: activeChar.assets,
+        vars: { ...cbsVars },
+        role: 'system',
+        card: activeChar,
+      }).trim();
+      if (resolvedDepthPrompt) {
+        const depth = Math.max(0, activeChar.depthPrompt.depth ?? 4);
+        const insertIdx = Math.max(0, windowed.length - depth);
+        windowed.splice(insertIdx, 0, {
+          role: 'system',
+          content: `[심층 지시문] ${resolvedDepthPrompt}`,
+        });
+      }
+    }
+
+    // Inject Author's Note at `authorNoteDepth` from end
+    if (activeSession?.authorNote?.trim() && activeChar) {
+      const resolvedNote = evaluateRisuCbs(activeSession.authorNote, {
+        charName: effectiveCharName,
+        userName: effectiveUserName,
+        assets: activeChar.assets,
+        vars: { ...cbsVars },
+        role: 'system',
+        card: activeChar,
+      }).trim();
+      if (resolvedNote) {
+        const depth = Math.max(0, activeSession.authorNoteDepth ?? 2);
+        const insertIdx = Math.max(0, windowed.length - depth);
+        windowed.splice(insertIdx, 0, {
+          role: 'system',
+          content: `[작가의 노트] ${resolvedNote}`,
+        });
+      }
+    }
+
+    return windowed;
+  };
 
   const handleImportCharacter = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -374,7 +620,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       onUpdateCharacter(merged);
       setCharxEnabled(true);
       setImportNotice(
-        `모듈 병합 완료 · 로어북 +${parsed.lorebook.length}, 정규식 +${parsed.regexScripts.length}, 에셋 +${parsed.assets.length}${parsed.moduleToggles?.length ? `, 모듈 설정 +${parsed.moduleToggles.length}` : ''}`
+        `모듈 병합 완료 · 로어북 +${parsed.lorebook.length}, 정규식 +${parsed.regexScripts.length}, 에셋 +${parsed.assets.length}`
       );
       setTimeout(() => setImportNotice(null), 5000);
     } catch (err) {
@@ -385,19 +631,121 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   };
 
   const handleSwipeGreeting = (delta: number) => {
-    if (!activeChar || messages.length === 0) return;
-    const allGreetings = [activeChar.firstMessage, ...activeChar.alternateGreetings].filter(Boolean);
-    if (allGreetings.length <= 1) return;
+    if (!activeChar || messages.length === 0 || totalGreetingsCount <= 1) return;
+    const allExplicitGreetings = [
+      activeChar.firstMessage,
+      ...activeChar.alternateGreetings,
+    ];
     const firstMsg = messages[0];
     const currIdx = firstMsg.greetingIndex ?? 0;
-    const nextIdx = (currIdx + delta + allGreetings.length) % allGreetings.length;
+    const nextIdx =
+      (currIdx + delta + totalGreetingsCount) % totalGreetingsCount;
+    // If card uses explicit alternateGreetings, pick that entry; if card uses {{firstmsgindex}} inside firstMessage, keep firstMessage and update greetingIndex!
+    const nextContent =
+      nextIdx < allExplicitGreetings.length && allExplicitGreetings[nextIdx]
+        ? allExplicitGreetings[nextIdx]
+        : activeChar.firstMessage;
+
     const updated = [...messages];
     updated[0] = {
       ...firstMsg,
-      content: allGreetings[nextIdx],
+      content: nextContent,
       greetingIndex: nextIdx,
     };
-    onUpdateMessages(activeChar.id, updated);
+    updateMessagesInActiveSession(updated);
+  };
+
+  const handleCreateNewSession = () => {
+    if (!activeChar) return;
+    const nextNum = charSessions.length + 1;
+    const created: ChatSession = {
+      id: `session-${activeChar.id}-${Date.now()}`,
+      name: `채팅 #${nextNum}`,
+      updatedAt: nowTimeStamp(),
+      messages: [
+        {
+          id: `init-${activeChar.id}-${Date.now()}`,
+          role: 'assistant',
+          content: activeChar.firstMessage,
+          createdAt: '시작',
+          greetingIndex: 0,
+        },
+      ],
+      authorNote: '',
+      authorNoteDepth: 2,
+      memorySummary: '',
+      firstMessageDisabled: false,
+      scriptState: activeChar.risuVars ? { ...activeChar.risuVars } : {},
+    };
+    onUpdateSessions(activeChar.id, [created, ...charSessions], created.id);
+    setSessionsModalOpen(false);
+    setImportNotice(`새 대화(${created.name})를 시작했습니다.`);
+    setTimeout(() => setImportNotice(null), 3000);
+  };
+
+  const handleBranchSessionAt = (uptoIndex: number, customName?: string) => {
+    if (!activeChar || !activeSession) return;
+    const sliced = messages.slice(0, uptoIndex + 1).map((m) => ({ ...m }));
+    const created: ChatSession = {
+      ...activeSession,
+      id: `session-${activeChar.id}-${Date.now()}`,
+      name: customName || `${activeSession.name} (분기 #${uptoIndex + 1})`,
+      updatedAt: nowTimeStamp(),
+      messages: sliced,
+      scriptState: activeSession.scriptState ? { ...activeSession.scriptState } : {},
+    };
+    onUpdateSessions(activeChar.id, [created, ...charSessions], created.id);
+    setSessionsModalOpen(false);
+    setImportNotice(`대화를 분기하여 "${created.name}"으로 전환했습니다.`);
+    setTimeout(() => setImportNotice(null), 3500);
+  };
+
+  const handleDeleteSession = (sessionId: string) => {
+    if (!activeChar || charSessions.length <= 1) return;
+    const remaining = charSessions.filter((s) => s.id !== sessionId);
+    const nextActive =
+      activeSession.id === sessionId ? remaining[0].id : activeSession.id;
+    onUpdateSessions(activeChar.id, remaining, nextActive);
+  };
+
+  const handleSummarizeMemory = async () => {
+    if (!activeChar || !activeSession || isSummarizing || messages.length < 2) return;
+    setIsSummarizing(true);
+    setChatError(null);
+    try {
+      const transcript = messages
+        .filter((m) => !m.disabled)
+        .slice(-24)
+        .map(
+          (m) =>
+            `${m.role === 'user' ? effectiveUserName : effectiveCharName}: ${m.content.slice(0, 800)}`
+        )
+        .join('\n\n');
+
+      const res = await sendLocalLlmChat(
+        settings,
+        '당신은 롤플레잉 장기기억 요약 보조기입니다. 주어진 대화에서 핵심 사건, 장소, 감정/관계 변화, 중요 약속만 간결한 한국어 개조식(5~8줄)으로 요약하세요.',
+        [
+          {
+            role: 'user',
+            content: `${
+              activeSession.memorySummary
+                ? `[기존 요약]\n${activeSession.memorySummary}\n\n`
+                : ''
+            }[최근 대화 기록]\n${transcript}\n\n위 내용을 통합해 최신 장기기억 요약을 작성하세요.`,
+          },
+        ]
+      );
+      if (res.text.trim()) {
+        updateActiveSession({ memorySummary: res.text.trim() });
+      }
+    } catch (err) {
+      setChatError(
+        err instanceof Error ? err.message : '대화 요약 생성에 실패했습니다.'
+      );
+    } finally {
+      setIsSummarizing(false);
+    }
   };
 
   const handleStopGeneration = () => {
@@ -425,10 +773,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setIsSending(true);
 
     try {
-      const apiMessages = historyToSend.slice(-14).map((m) => ({
-        role: m.role,
-        content: m.content,
-      }));
+      const apiMessages = buildApiMessagesForCompletion(historyToSend);
 
       if (options?.appendToLastAssistant) {
         apiMessages.push({
@@ -445,7 +790,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         controller.signal
       );
 
-      // Discard late result if user pressed Stop Generation
       if (runId !== generationRunIdRef.current || controller.signal.aborted) {
         return;
       }
@@ -455,6 +799,27 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         allRegexScripts,
         'editoutput'
       );
+
+      // Capture any CBS {{setvar::k::v}} / {{addvar::k::n}} side-effects emitted in the response
+      const varProbe: Record<string, string> = {
+        ...(activeChar.risuVars || {}),
+        ...(activeSession?.scriptState || {}),
+      };
+      evaluateRisuCbs(postProcessed, {
+        charName: effectiveCharName,
+        userName: effectiveUserName,
+        assets: activeChar.assets,
+        vars: varProbe,
+        messageIndex: historyToSend.length,
+        lastMessageId: historyToSend.length,
+        firstMsgIndex: firstMsgGreetingIdx,
+        role: 'char',
+        card: activeChar,
+      });
+      const cleanMutatedVars: Record<string, string> = {};
+      for (const [k, v] of Object.entries(varProbe)) {
+        if (!k.startsWith('toggle_')) cleanMutatedVars[k] = v;
+      }
 
       if (options?.appendToLastAssistant && historyToSend.length > 0) {
         const lastIdx = historyToSend.length - 1;
@@ -470,7 +835,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             content: `${lastMsg.content}${glue}${postProcessed}`,
             modelUsed: localRes.model,
           };
-          onUpdateMessages(activeChar.id, updated);
+          updateMessagesInActiveSession(updated, cleanMutatedVars);
           return;
         }
       }
@@ -486,7 +851,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         modelUsed: localRes.model,
       };
 
-      onUpdateMessages(activeChar.id, [...historyToSend, assistantMsg]);
+      updateMessagesInActiveSession(
+        [...historyToSend, assistantMsg],
+        cleanMutatedVars
+      );
     } catch (err) {
       if (
         runId !== generationRunIdRef.current ||
@@ -508,7 +876,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const handleSend = async () => {
     if (!inputText.trim() || !activeChar || isSending || sendingLockRef.current) return;
-    const processedInput = applyRegexScripts(inputText.trim(), allRegexScripts, 'editinput');
+    const processedInput = applyRegexScripts(
+      inputText.trim(),
+      allRegexScripts,
+      'editinput'
+    );
     const userMsg: ChatMessage = {
       id: `msg-${Date.now()}-u`,
       role: 'user',
@@ -520,17 +892,56 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     };
 
     const nextHistory = [...messages, userMsg];
-    onUpdateMessages(activeChar.id, nextHistory);
+    updateMessagesInActiveSession(nextHistory);
     setInputText('');
     await runCompletionForHistory(nextHistory);
   };
 
   const handleDeleteMessage = (msgId: string) => {
     if (!activeChar) return;
-    onUpdateMessages(
-      activeChar.id,
-      messages.filter((m) => m.id !== msgId)
+    updateMessagesInActiveSession(messages.filter((m) => m.id !== msgId));
+  };
+
+  const handleToggleDisableMessage = (msgId: string) => {
+    updateMessagesInActiveSession(
+      messages.map((m) =>
+        m.id === msgId ? { ...m, disabled: !m.disabled } : m
+      )
     );
+  };
+
+  const handleSaveEditedMessage = async (
+    msgId: string,
+    regenerateAfter = false
+  ) => {
+    const idx = messages.findIndex((m) => m.id === msgId);
+    if (idx === -1) return;
+    const updated = messages.map((m) =>
+      m.id === msgId ? { ...m, content: editingMsgDraft } : m
+    );
+    setEditingMsgId(null);
+    setEditingMsgDraft('');
+
+    if (regenerateAfter) {
+      const sliced =
+        updated[idx].role === 'user'
+          ? updated.slice(0, idx + 1)
+          : updated.slice(0, idx);
+      updateMessagesInActiveSession(sliced);
+      await runCompletionForHistory(sliced);
+    } else {
+      updateMessagesInActiveSession(updated);
+    }
+  };
+
+  const handleCopyMessage = async (msgId: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedMsgId(msgId);
+      setTimeout(() => setCopiedMsgId((cur) => (cur === msgId ? null : cur)), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
   };
 
   const handleRegenerateLast = async () => {
@@ -538,7 +949,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const last = messages[messages.length - 1];
     if (last.role !== 'assistant') return;
     const trimmed = messages.slice(0, -1);
-    onUpdateMessages(activeChar.id, trimmed);
+    updateMessagesInActiveSession(trimmed);
     await runCompletionForHistory(trimmed);
   };
 
@@ -582,11 +993,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           }`
         );
       } else {
-        const res = await KoraOnDevice.startLlamaServer({
-          modelPath: model.filePath,
-          contextSize: settings.contextSize,
-          threads: settings.nThreads,
-        });
+        const res = await KoraOnDevice.startLlamaServer(
+          buildStartLlamaParams(model.filePath, settings)
+        );
         onUpdateSettings({
           activeLlmRuntime: 'llama_native',
           activeLocalModelId: model.id,
@@ -601,46 +1010,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     } finally {
       setStartingLocalLlm(false);
     }
-  };
-
-  const handleAddLorebookEntry = () => {
-    if (!activeChar) return;
-    const newEntry: LorebookEntry = {
-      id: `lore-${Date.now()}`,
-      name: '새 로어북 항목',
-      keys: [],
-      content: '',
-      enabled: true,
-      insertionOrder: 100,
-      constant: false,
-      alwaysActive: false,
-    };
-    onUpdateCharacter({
-      ...activeChar,
-      lorebook: [newEntry, ...activeChar.lorebook],
-    });
-    setExpandedLoreIds((prev) => ({ ...prev, [newEntry.id]: true }));
-  };
-
-  const handleUpdateLorebookEntry = (
-    entryId: string,
-    patch: Partial<LorebookEntry>
-  ) => {
-    if (!activeChar) return;
-    onUpdateCharacter({
-      ...activeChar,
-      lorebook: activeChar.lorebook.map((l) =>
-        l.id === entryId ? { ...l, ...patch } : l
-      ),
-    });
-  };
-
-  const handleDeleteLorebookEntry = (entryId: string) => {
-    if (!activeChar) return;
-    onUpdateCharacter({
-      ...activeChar,
-      lorebook: activeChar.lorebook.filter((l) => l.id !== entryId),
-    });
   };
 
   const openNewPersonaForm = () => {
@@ -697,10 +1066,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       const nextList = (activeChar.moduleToggles || []).map((t) =>
         t.id === toggleId ? { ...t, ...patch } : t
       );
-      const nextVals: Record<string, string> = { ...(activeChar.moduleToggleValues || {}) };
+      const nextVals: Record<string, string> = {
+        ...(activeChar.moduleToggleValues || {}),
+      };
       const changed = nextList.find((t) => t.id === toggleId);
       if (changed) {
-        if (changed.kind === 'select' || changed.kind === 'text' || changed.kind === 'number') {
+        if (
+          changed.kind === 'select' ||
+          changed.kind === 'text' ||
+          changed.kind === 'number'
+        ) {
           nextVals[changed.key] = changed.value ?? '0';
         } else {
           nextVals[changed.key] = changed.enabled ? '1' : '0';
@@ -718,10 +1093,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const nextList = activePreset.toggles.map((t) =>
       t.id === toggleId ? { ...t, ...patch } : t
     );
-    const nextVals: Record<string, string> = { ...(activePreset.toggleValues || {}) };
+    const nextVals: Record<string, string> = {
+      ...(activePreset.toggleValues || {}),
+    };
     const changed = nextList.find((t) => t.id === toggleId);
     if (changed) {
-      if (changed.kind === 'select' || changed.kind === 'text' || changed.kind === 'number') {
+      if (
+        changed.kind === 'select' ||
+        changed.kind === 'text' ||
+        changed.kind === 'number'
+      ) {
         nextVals[changed.key] = changed.value ?? '0';
       } else {
         nextVals[changed.key] = changed.enabled ? '1' : '0';
@@ -792,7 +1173,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             key={toggle.id}
             className="pt-2.5 pb-1 px-1 flex items-center gap-2 border-b border-slate-200/80 dark:border-[#232732]"
           >
-            <span className="w-1.5 h-1.5 rounded-full bg-[#3B9EFF] shrink-0" />
             <span className="text-xs font-bold tracking-wide text-slate-700 dark:text-slate-200">
               {toggle.label}
             </span>
@@ -844,7 +1224,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     ? 'border-[#3B9EFF] bg-[#3B9EFF]/15 text-[#3B9EFF]'
                     : 'border-slate-300 dark:border-[#2A303D] text-slate-500 dark:text-slate-400 hover:border-[#3B9EFF]/50'
                 }`}
-                title="여러 옵션을 동시에 선택하는 다중선택 모드 전환"
               >
                 {isMulti ? '다중선택 ON' : '다중선택'}
               </button>
@@ -929,7 +1308,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               </p>
             </div>
             <input
-              type={toggle.kind === 'number' ? 'number' : 'text'}
+              type="text"
+              inputMode={toggle.kind === 'number' ? 'decimal' : 'text'}
               value={toggle.value ?? ''}
               onChange={(e) =>
                 updatePresetToggleField(
@@ -989,8 +1369,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-1 overflow-hidden">
-      {/* Hidden file inputs — omit accept so Android picker never grays out .charx / .risup / .risum */}
+    <div className="flex h-full min-h-0 flex-1 overflow-hidden relative">
+      {/* Hidden file inputs */}
       <input
         ref={charFileInputRef}
         type="file"
@@ -1010,11 +1390,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         onChange={handleImportCharxModule}
       />
 
-      {/* Left Character & Card Rail (Desktop fixed, Mobile slide-over) */}
+      {/* Left Character & Card Rail */}
       <aside
         className={`${
           charDrawerOpen
-            ? 'fixed inset-y-0 left-0 z-50 flex w-80 shadow-2xl'
+            ? 'fixed inset-y-0 left-0 z-50 flex w-80 max-w-[88vw] shadow-2xl'
             : 'hidden'
         } lg:static lg:z-auto lg:flex lg:w-76 lg:shrink-0 flex-col border-r border-slate-200 dark:border-[#222630] bg-white dark:bg-[#111318]`}
       >
@@ -1024,7 +1404,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               캐릭터 카드
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              ST v2/v3 · CharX · JSON
+              CharX · ST v2/v3 · .risum
             </p>
           </div>
           <div className="flex items-center gap-1.5">
@@ -1050,6 +1430,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         <div className="flex-1 overflow-y-auto p-3 space-y-2">
           {characters.map((card) => {
             const isSelected = card.id === activeChar?.id;
+            const chatCount = (sessionsByChar[card.id] || []).length || 1;
             return (
               <div
                 key={card.id}
@@ -1105,13 +1486,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
                     {card.subtitle}
                   </p>
-                  <p className="text-[11px] font-mono text-slate-400 dark:text-slate-500 mt-1 truncate">
-                    {card.spec === 'charx'
-                      ? 'CharX'
-                      : card.spec === 'chara_card_v3'
-                        ? 'ST v3'
-                        : 'ST v2'}{' '}
-                    · 로어북 {card.lorebook.length} · 정규식 {card.regexScripts.length}
+                  <p className="text-[11px] font-mono text-slate-400 dark:text-slate-500 mt-1 truncate tabular-nums">
+                    채팅 {chatCount} · 로어북 {card.lorebook.length} · 정규식 {card.regexScripts.length}
                   </p>
                 </div>
               </div>
@@ -1130,7 +1506,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {activePreset?.name || 'RisuP 프리셋 선택'}
               </p>
-              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                 토글 {activeToggleCount} · 정규식 {activeRegexCount}
               </p>
             </div>
@@ -1140,10 +1516,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 px-1">
             <span className="flex items-center gap-1.5">
               <Database className="w-3.5 h-3.5 text-[#3B9EFF]" />
-              로컬 RAG 컨텍스트
+              활성 로어북 · RAG
             </span>
             <span className="font-mono tabular-nums">
-              {ragHits.length}개 항목 활성화
+              {ragHits.length}개 주입됨
             </span>
           </div>
         </div>
@@ -1160,28 +1536,47 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       {/* Main Chat Column */}
       <div className="flex flex-1 flex-col min-w-0 bg-[#F6F7F9] dark:bg-[#0B0C0F]">
         {/* Chat Sub-header */}
-        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 sm:py-3 border-b border-slate-200 dark:border-[#1E222B] bg-white/85 dark:bg-[#111318]/90 backdrop-blur-md">
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 border-b border-slate-200 dark:border-[#1E222B] bg-white/90 dark:bg-[#111318]/90 backdrop-blur-md">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setCharDrawerOpen(true)}
-              className="lg:hidden min-h-[38px] min-w-[38px] shrink-0 flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#262B36] text-slate-700 dark:text-slate-200"
+              className="lg:hidden min-h-[40px] min-w-[40px] shrink-0 flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#262B36] text-slate-700 dark:text-slate-200"
               aria-label="캐릭터 목록 열기"
             >
               <BookOpen className="w-4 h-4" />
             </button>
             {activeChar && (
               <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                <img
-                  src={activeChar.avatar}
-                  alt={activeChar.name}
-                  referrerPolicy="no-referrer"
-                  className="w-9 h-9 rounded-lg object-cover shrink-0 bg-slate-200 dark:bg-[#1E222B]"
-                />
+                {activeChar.avatar ? (
+                  <img
+                    src={activeChar.avatar}
+                    alt={activeChar.name}
+                    referrerPolicy="no-referrer"
+                    className="w-9 h-9 rounded-lg object-cover shrink-0 bg-slate-200 dark:bg-[#1E222B]"
+                  />
+                ) : (
+                  <div className="w-9 h-9 rounded-lg shrink-0 bg-slate-200 dark:bg-[#1E222B] flex items-center justify-center">
+                    <User className="w-4 h-4 text-slate-400" />
+                  </div>
+                )}
                 <div className="min-w-0 flex-1">
-                  <h1 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                    {activeChar.name}
-                  </h1>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <h1 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {activeChar.name}
+                    </h1>
+                    <button
+                      type="button"
+                      onClick={() => setSessionsModalOpen(true)}
+                      className="text-[11px] font-mono text-[#3B9EFF] hover:underline truncate shrink-0 flex items-center gap-1"
+                      title="멀티 채팅방 전환 · 새 채팅 · 대화 분기"
+                    >
+                      <MessageSquarePlus className="w-3 h-3" />
+                      <span className="max-w-[96px] truncate">
+                        {activeSession?.name || '채팅 #1'}
+                      </span>
+                    </button>
+                  </div>
                   <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
                     {settings.activeLlmRuntime === 'litert_native'
                       ? `[LiteRT ${settings.liteRtBackend.toUpperCase()}] ${activeLocalModel?.fileName || settings.llmModelName || '모델 선택 필요'}`
@@ -1196,8 +1591,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 w-full sm:w-auto shrink-0">
-            {/* Unified Active Model Selector: ALL real local (.gguf / .litertlm) + connected API models */}
+          <div className="flex flex-wrap items-center justify-end gap-1.5 w-full sm:w-auto shrink-0">
+            {/* Unified Active Model Selector */}
             <div className="flex items-center gap-1 min-w-0 flex-1 sm:flex-none">
               <select
                 value={
@@ -1236,7 +1631,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 }}
                 disabled={startingLocalLlm}
                 aria-label="활성 채팅 모델 선택"
-                className="h-9 flex-1 sm:flex-none min-w-0 max-w-full sm:max-w-[220px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#161920] font-mono text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+                className="h-9 flex-1 sm:flex-none min-w-0 max-w-full sm:max-w-[200px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#161920] font-mono text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
               >
                 {localLlms.length === 0 &&
                   (!settings.llmBaseUrl.trim() ||
@@ -1290,7 +1685,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   )}
                 <optgroup label="모델 추가 / 설정">
                   <option value="__open_models__">+ 로컬 모델 스캔·로드 열기</option>
-                  <option value="__open_settings__">+ API 연결 설정 열기</option>
+                  <option value="__open_settings__">+ API · 엔진 상세 설정 열기</option>
                 </optgroup>
               </select>
               {settings.llmBaseUrl.trim() && (
@@ -1326,7 +1721,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     }
                   }}
                   className="h-9 w-9 shrink-0 flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#161920] text-slate-500 hover:text-[#3B9EFF]"
-                  title="API 엔드포인트에서 모델 목록 새로고침"
                   aria-label="모델 목록 새로고침"
                 >
                   <RefreshCw
@@ -1338,25 +1732,25 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               )}
             </div>
 
-            {/* Multi-Persona Switcher Button */}
+            {/* Persona Switcher */}
             <button
               type="button"
               onClick={() => {
                 setEditingPersonaId(null);
                 setPersonaModalOpen(true);
               }}
-              className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF]/60 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF]/60 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
               title="내 페르소나 선택 및 관리"
             >
               <User className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
-              <span className="max-w-[84px] truncate">{effectiveUserName}</span>
+              <span className="max-w-[72px] truncate">{effectiveUserName}</span>
             </button>
 
             {activeChar && activeChar.assets.length > 0 && (
               <button
                 type="button"
                 onClick={() => setAssetsModalOpen(true)}
-                className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF]/60 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
+                className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF]/60 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums"
               >
                 <ImageIcon className="w-3.5 h-3.5 text-[#3B9EFF]" />
                 에셋 {activeChar.assets.length}
@@ -1365,33 +1759,18 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
             <button
               type="button"
-              onClick={() =>
-                onUpdateSettings({ renderRisuCustomUi: !settings.renderRisuCustomUi })
-              }
-              className={`hidden md:flex min-h-[38px] px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors items-center whitespace-nowrap shrink-0 ${
-                settings.renderRisuCustomUi
-                  ? 'border-[#3B9EFF]/50 bg-[#3B9EFF]/10 text-[#3B9EFF]'
-                  : 'border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-slate-500 dark:text-slate-400'
-              }`}
-              title="RisuAI 카드 전용 HTML/CSS UI 및 에셋 렌더링 전환"
-            >
-              {settings.renderRisuCustomUi ? '리수 UI ON' : '원문 텍스트'}
-            </button>
-
-            <button
-              type="button"
               onClick={() => setPresetModalOpen(true)}
-              className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF]/60 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF]/60 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
             >
               <Layers className="w-3.5 h-3.5 text-[#3B9EFF]" />
-              RisuP · CharX
+              RisuP · 모듈
             </button>
 
             <button
               type="button"
               onClick={() => setCharConfigOpen(true)}
               className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF]/60 transition-colors"
-              aria-label="캐릭터 카드 상세 설정"
+              aria-label="캐릭터 및 채팅 상세 설정"
             >
               <Settings2 className="w-4 h-4" />
             </button>
@@ -1422,10 +1801,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         )}
 
         {/* Message Feed */}
-        <div className="flex-1 overflow-y-auto px-3 sm:px-4 py-5 space-y-5">
-          <div className="max-w-4xl mx-auto space-y-5">
+        <div className="flex-1 overflow-y-auto px-3 sm:px-4 py-4 space-y-4">
+          <div className="max-w-4xl mx-auto space-y-4">
             {messages.map((msg, idx) => {
               const isUser = msg.role === 'user';
+              const isEditingThis = editingMsgId === msg.id;
+              const isContextDisabled =
+                Boolean(msg.disabled) ||
+                (idx === 0 && Boolean(activeSession?.firstMessageDisabled));
+
               const processed = processRisuDisplayContent(
                 msg.content,
                 activeChar,
@@ -1434,40 +1818,55 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 {
                   messageIndex: idx,
                   lastMessageId: Math.max(0, messages.length - 1),
+                  firstMsgIndex:
+                    idx === 0 ? (msg.greetingIndex ?? 0) : firstMsgGreetingIdx,
                   role: isUser ? 'user' : 'char',
                   toggleValues: mergedToggleValues,
+                  scriptState: activeSession?.scriptState,
+                  personaDesc: activePersona?.description,
+                  authorNote: activeSession?.authorNote,
                 }
               );
+
               const useRisuFrame =
-                !isUser && settings.renderRisuCustomUi && processed.hasRichUiOrAssets;
-              const altCount =
-                idx === 0 && activeChar
-                  ? 1 + activeChar.alternateGreetings.length
-                  : 1;
+                !isUser &&
+                !isEditingThis &&
+                settings.renderRisuCustomUi &&
+                processed.hasRichUiOrAssets;
 
               return (
                 <div
                   key={msg.id}
-                  className={`flex gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
+                  className={`flex gap-3 ${isUser ? 'justify-end' : 'justify-start'} ${
+                    isContextDisabled ? 'opacity-60' : ''
+                  }`}
                 >
                   {!isUser && activeChar && (
-                    <img
-                      src={activeChar.avatar}
-                      alt={activeChar.name}
-                      referrerPolicy="no-referrer"
-                      className="w-9 h-9 rounded-xl object-cover shrink-0 mt-0.5 bg-slate-200 dark:bg-[#1E222B]"
-                    />
+                    activeChar.avatar ? (
+                      <img
+                        src={activeChar.avatar}
+                        alt={activeChar.name}
+                        referrerPolicy="no-referrer"
+                        className="w-9 h-9 rounded-xl object-cover shrink-0 mt-0.5 bg-slate-200 dark:bg-[#1E222B]"
+                      />
+                    ) : (
+                      <div className="w-9 h-9 rounded-xl shrink-0 mt-0.5 bg-slate-200 dark:bg-[#1E222B] flex items-center justify-center">
+                        <User className="w-4 h-4 text-slate-400" />
+                      </div>
+                    )
                   )}
 
                   <div
                     className={`${
-                      useRisuFrame ? 'w-full max-w-[96%] sm:max-w-[92%]' : 'max-w-[85%] sm:max-w-[78%]'
+                      useRisuFrame || isEditingThis
+                        ? 'w-full max-w-[96%] sm:max-w-[92%]'
+                        : 'max-w-[86%] sm:max-w-[78%]'
                     } space-y-1.5 ${isUser ? 'items-end' : 'items-start'}`}
                   >
                     {!isUser && activeChar && (
-                      <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                         <span className="font-semibold text-slate-800 dark:text-slate-200">
-                          {activeChar.name}
+                          {effectiveCharName}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono text-[11px]">{msg.createdAt}</span>
@@ -1479,105 +1878,236 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             </span>
                           </>
                         )}
+                        {isContextDisabled && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                              컨텍스트 제외됨
+                            </span>
+                          </>
+                        )}
                       </div>
                     )}
 
-                    <div
-                      className={`rounded-2xl text-[15px] leading-relaxed overflow-hidden ${
-                        isUser
-                          ? 'px-4 py-3 bg-[#3B9EFF] text-white whitespace-pre-wrap'
-                          : useRisuFrame
-                            ? 'p-1.5 sm:p-2 bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#232732] text-slate-800 dark:text-slate-100'
-                            : 'px-4 py-3 bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#232732] text-slate-800 dark:text-slate-100'
-                      }`}
-                    >
-                      {useRisuFrame ? (
-                        <RisuMessageView
-                          html={processed.html}
-                          backgroundHTML={processed.backgroundHtml}
-                          theme={settings.theme}
+                    {isEditingThis ? (
+                      <div className="w-full p-3 rounded-2xl bg-white dark:bg-[#14161C] border border-[#3B9EFF] space-y-2.5">
+                        <textarea
+                          rows={Math.min(
+                            14,
+                            Math.max(4, editingMsgDraft.split('\n').length + 1)
+                          )}
+                          value={editingMsgDraft}
+                          onChange={(e) => setEditingMsgDraft(e.target.value)}
+                          className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs sm:text-sm font-mono text-slate-900 dark:text-slate-100 leading-relaxed focus:outline-none focus:border-[#3B9EFF]"
                         />
-                      ) : (
-                        <div className="whitespace-pre-wrap">
-                          {isUser ? msg.content : processed.plainText}
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingMsgId(null);
+                              setEditingMsgDraft('');
+                            }}
+                            className="min-h-[36px] px-3 rounded-lg border border-slate-200 dark:border-[#262B36] text-xs font-medium text-slate-600 dark:text-slate-300"
+                          >
+                            취소
+                          </button>
+                          {isUser && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleSaveEditedMessage(msg.id, true)
+                              }
+                              className="min-h-[36px] px-3 rounded-lg border border-[#3B9EFF] text-xs font-semibold text-[#3B9EFF] hover:bg-[#3B9EFF]/10"
+                            >
+                              저장 후 다시 답변받기
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleSaveEditedMessage(msg.id, false)
+                            }
+                            className="min-h-[36px] px-3.5 rounded-lg bg-[#3B9EFF] text-white text-xs font-semibold hover:bg-[#2B8EF0]"
+                          >
+                            수정 저장
+                          </button>
                         </div>
-                      )}
-                    </div>
+                      </div>
+                    ) : (
+                      <div
+                        className={`rounded-2xl text-[15px] leading-relaxed overflow-hidden ${
+                          isUser
+                            ? 'px-4 py-3 bg-[#3B9EFF] text-white whitespace-pre-wrap'
+                            : useRisuFrame
+                              ? 'p-1.5 sm:p-2 bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#232732] text-slate-800 dark:text-slate-100'
+                              : 'px-4 py-3 bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#232732] text-slate-800 dark:text-slate-100'
+                        }`}
+                      >
+                        {useRisuFrame ? (
+                          <RisuMessageView
+                            html={processed.html}
+                            backgroundHTML={processed.backgroundHtml}
+                            theme={settings.theme}
+                            largePortrait={activeChar?.largePortrait}
+                          />
+                        ) : (
+                          <div className="whitespace-pre-wrap">
+                            {isUser ? msg.content : processed.plainText}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
-                    {/* Message actions: greeting swipe, regenerate, continue, delete */}
-                    <div
-                      className={`flex flex-wrap items-center gap-3 px-1 ${
-                        isUser ? 'justify-end' : 'justify-start'
-                      }`}
-                    >
-                      {!isUser && idx === 0 && altCount > 1 && (
-                        <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                    {/* Message Action Bar */}
+                    {!isEditingThis && (
+                      <div
+                        className={`flex flex-wrap items-center gap-2.5 px-1 ${
+                          isUser ? 'justify-end' : 'justify-start'
+                        }`}
+                      >
+                        {/* Greeting Swipe (< 1 / N >) for explicit alternateGreetings OR {{firstmsgindex}} */}
+                        {!isUser && idx === 0 && totalGreetingsCount > 1 && (
+                          <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                            <button
+                              type="button"
+                              onClick={() => handleSwipeGreeting(-1)}
+                              className="min-h-[32px] min-w-[28px] flex items-center justify-center rounded hover:bg-slate-200 dark:hover:bg-[#1E222B]"
+                              aria-label="이전 인사말"
+                            >
+                              <ChevronLeft className="w-3.5 h-3.5" />
+                            </button>
+                            <span>
+                              {(msg.greetingIndex ?? 0) + 1} / {totalGreetingsCount}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleSwipeGreeting(1)}
+                              className="min-h-[32px] min-w-[28px] flex items-center justify-center rounded hover:bg-slate-200 dark:hover:bg-[#1E222B]"
+                              aria-label="다음 인사말"
+                            >
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+
+                        {!isUser && idx === messages.length - 1 && idx > 0 && (
                           <button
                             type="button"
-                            onClick={() => handleSwipeGreeting(-1)}
-                            className="p-1 rounded hover:bg-slate-200 dark:hover:bg-[#1E222B]"
-                            aria-label="이전 인사말"
+                            disabled={isSending}
+                            onClick={() => void handleRegenerateLast()}
+                            className="min-h-[32px] text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center gap-1 disabled:opacity-40"
                           >
-                            <ChevronLeft className="w-3.5 h-3.5" />
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            재생성
                           </button>
-                          <span>
-                            {(msg.greetingIndex ?? 0) + 1} / {altCount}
-                          </span>
+                        )}
+
+                        {!isUser && idx === messages.length - 1 && (
                           <button
                             type="button"
-                            onClick={() => handleSwipeGreeting(1)}
-                            className="p-1 rounded hover:bg-slate-200 dark:hover:bg-[#1E222B]"
-                            aria-label="다음 인사말"
+                            disabled={isSending}
+                            onClick={() => void handleContinueLast()}
+                            className="min-h-[32px] text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center gap-1 disabled:opacity-40"
                           >
-                            <ChevronRight className="w-3.5 h-3.5" />
+                            <FastForward className="w-3.5 h-3.5" />
+                            이어서 작성
                           </button>
-                        </div>
-                      )}
-                      {!isUser && idx === messages.length - 1 && idx > 0 && (
+                        )}
+
+                        {isUser && idx === messages.length - 1 && (
+                          <button
+                            type="button"
+                            disabled={isSending}
+                            onClick={() => void runCompletionForHistory(messages)}
+                            className="min-h-[32px] text-xs text-[#3B9EFF] hover:underline transition-colors flex items-center gap-1 disabled:opacity-40"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            답변 생성
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           disabled={isSending}
-                          onClick={() => void handleRegenerateLast()}
-                          className="min-h-[32px] text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center gap-1 disabled:opacity-40"
+                          onClick={() => {
+                            setEditingMsgId(msg.id);
+                            setEditingMsgDraft(msg.content);
+                          }}
+                          className="min-h-[32px] text-xs text-slate-400 hover:text-[#3B9EFF] transition-colors flex items-center gap-1 disabled:opacity-40"
                         >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          재생성
+                          <Edit3 className="w-3.5 h-3.5" />
+                          수정
                         </button>
-                      )}
-                      {!isUser && idx === messages.length - 1 && (
+
                         <button
                           type="button"
-                          disabled={isSending}
-                          onClick={() => void handleContinueLast()}
-                          className="min-h-[32px] text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center gap-1 disabled:opacity-40"
+                          onClick={() =>
+                            void handleCopyMessage(
+                              msg.id,
+                              isUser ? msg.content : processed.plainText || msg.content
+                            )
+                          }
+                          className="min-h-[32px] text-xs text-slate-400 hover:text-[#3B9EFF] transition-colors flex items-center gap-1"
                         >
-                          <FastForward className="w-3.5 h-3.5" />
-                          이어서 작성
+                          {copiedMsgId === msg.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-500" />
+                              복사됨
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              복사
+                            </>
+                          )}
                         </button>
-                      )}
-                      {isUser && idx === messages.length - 1 && (
-                        <button
-                          type="button"
-                          disabled={isSending}
-                          onClick={() => void runCompletionForHistory(messages)}
-                          className="min-h-[32px] text-xs text-[#3B9EFF] hover:underline transition-colors flex items-center gap-1 disabled:opacity-40"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          답변 생성
-                        </button>
-                      )}
-                      {idx > 0 && (
-                        <button
-                          type="button"
-                          disabled={isSending}
-                          onClick={() => handleDeleteMessage(msg.id)}
-                          className="min-h-[32px] text-xs text-slate-400 hover:text-rose-500 transition-colors flex items-center gap-1 disabled:opacity-40"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          삭제
-                        </button>
-                      )}
-                    </div>
+
+                        {idx > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleDisableMessage(msg.id)}
+                            className="min-h-[32px] text-xs text-slate-400 hover:text-amber-500 transition-colors flex items-center gap-1"
+                            title="삭제하지 않고 LLM 프롬프트 컨텍스트에서만 제외/포함"
+                          >
+                            {msg.disabled ? (
+                              <>
+                                <Eye className="w-3.5 h-3.5 text-amber-500" />
+                                포함
+                              </>
+                            ) : (
+                              <>
+                                <EyeOff className="w-3.5 h-3.5" />
+                                제외
+                              </>
+                            )}
+                          </button>
+                        )}
+
+                        {idx > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleBranchSessionAt(idx)}
+                            className="min-h-[32px] text-xs text-slate-400 hover:text-[#3B9EFF] transition-colors flex items-center gap-1"
+                            title="이 지점까지의 대화를 새 채팅방으로 복제·분기"
+                          >
+                            <GitBranch className="w-3.5 h-3.5" />
+                            분기
+                          </button>
+                        )}
+
+                        {idx > 0 && (
+                          <button
+                            type="button"
+                            disabled={isSending}
+                            onClick={() => handleDeleteMessage(msg.id)}
+                            className="min-h-[32px] text-xs text-slate-400 hover:text-rose-500 transition-colors flex items-center gap-1 disabled:opacity-40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            삭제
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -1598,7 +2128,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={handleStopGeneration}
-                  className="min-h-[32px] px-2.5 rounded-lg bg-rose-500/12 text-rose-600 dark:text-rose-400 font-semibold hover:bg-rose-500/20 flex items-center gap-1 whitespace-nowrap shrink-0"
+                  className="min-h-[34px] px-3 rounded-lg bg-rose-500/12 text-rose-600 dark:text-rose-400 font-semibold hover:bg-rose-500/20 flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
                   <Square className="w-3 h-3 fill-current" />
                   생성 중단
@@ -1621,7 +2151,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 }
               }}
               rows={1}
-              placeholder={`${activeChar?.name || '캐릭터'}에게 메시지 입력... (Shift+Enter 줄바꿈)`}
+              placeholder={`${effectiveCharName}에게 메시지 입력... (Shift+Enter 줄바꿈)`}
               className="flex-1 min-h-[44px] max-h-32 resize-none rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#3B9EFF]"
             />
             {isSending ? (
@@ -1650,17 +2180,128 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       </div>
 
-      {/* RisuP Preset & CharX Module Engine Modal (Inspired by Layla Preset Engine) */}
+      {/* Multi-Chat Sessions Switcher / Brancher Modal */}
+      {sessionsModalOpen && activeChar && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-xs p-0 sm:p-4">
+          <div className="w-full sm:max-w-lg max-h-[85%] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#12141A] border border-slate-200 dark:border-[#262B36] overflow-hidden shadow-2xl">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-[#222630]">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  {activeChar.name} · 채팅방 관리 ({charSessions.length}개)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  캐릭터별로 여러 개의 독립된 대화 세션을 만들고 분기할 수 있습니다.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSessionsModalOpen(false)}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#1C2029]"
+                aria-label="닫기"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="px-5 py-3 border-b border-slate-200 dark:border-[#222630] flex items-center gap-2 bg-slate-50/70 dark:bg-[#0E1015]">
+              <button
+                type="button"
+                onClick={handleCreateNewSession}
+                className="flex-1 min-h-[40px] px-3 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <Plus className="w-4 h-4" />새 채팅 시작
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  handleBranchSessionAt(
+                    messages.length - 1,
+                    `${activeSession.name} (복제본)`
+                  )
+                }
+                className="flex-1 min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center justify-center gap-1.5"
+              >
+                <GitBranch className="w-4 h-4 text-[#3B9EFF]" />
+                현재 대화 복제
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+              {charSessions.map((sess) => {
+                const isCurr = sess.id === activeSession?.id;
+                const lastPreview =
+                  sess.messages[sess.messages.length - 1]?.content
+                    ?.replace(/<[^>]+>/g, '')
+                    .slice(0, 70) || '(메시지 없음)';
+                return (
+                  <div
+                    key={sess.id}
+                    onClick={() => {
+                      onSelectSession(activeChar.id, sess.id);
+                      setSessionsModalOpen(false);
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        onSelectSession(activeChar.id, sess.id);
+                        setSessionsModalOpen(false);
+                      }
+                    }}
+                    className={`p-3.5 rounded-xl border cursor-pointer transition-colors flex items-start justify-between gap-3 ${
+                      isCurr
+                        ? 'bg-[#3B9EFF]/10 border-[#3B9EFF]'
+                        : 'bg-slate-50/70 dark:bg-[#161920] border-slate-200 dark:border-[#232732] hover:border-[#3B9EFF]/50'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {sess.name}
+                        </p>
+                        <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                          {sess.messages.length}턴
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-1">
+                        {lastPreview}
+                      </p>
+                      <p className="text-[10px] font-mono text-slate-400 mt-1">
+                        최근 수정: {sess.updatedAt}
+                      </p>
+                    </div>
+                    {charSessions.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteSession(sess.id);
+                        }}
+                        className="p-2 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 shrink-0"
+                        aria-label="채팅방 삭제"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* RisuP Preset & CharX Module Engine Modal */}
       {presetModalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-xs p-0 sm:p-4">
-          <div className="w-full sm:max-w-2xl max-h-[88dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#12141A] border border-slate-200 dark:border-[#262B36] overflow-hidden shadow-2xl">
+          <div className="w-full sm:max-w-2xl max-h-[88%] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#12141A] border border-slate-200 dark:border-[#262B36] overflow-hidden shadow-2xl">
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-[#222630]">
               <div>
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                   프리셋 & CharX 모듈 엔진
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  RisuAI 프리셋 (.risup / .risupreset / .json) · CharX 로어북 & 정규식 자동 저장
+                  RisuAI 프리셋 (.risup / .risupreset / .json) · CharX 커스텀 모듈 토글
                 </p>
               </div>
               <button
@@ -1673,7 +2314,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               </button>
             </div>
 
-            {/* Preset & CharX Import Selectors */}
             <div className="px-5 py-4 space-y-3 border-b border-slate-200 dark:border-[#222630] bg-slate-50/70 dark:bg-[#0E1015]">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 w-16 shrink-0">
@@ -1736,12 +2376,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   className="h-10 px-3.5 rounded-lg border border-slate-200 dark:border-[#2A303D] bg-white dark:bg-[#171A21] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  .charx 병합
+                  .risum/.charx 병합
                 </button>
               </div>
             </div>
 
-            {/* Sub Tabs */}
             <div className="flex items-center gap-1 px-5 pt-3 border-b border-slate-200 dark:border-[#222630] overflow-x-auto">
               {[
                 {
@@ -1780,7 +2419,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               ))}
             </div>
 
-            {/* Body */}
             <div className="flex-1 overflow-y-auto p-5 space-y-3">
               {presetTab !== 'compiled' && (
                 <input
@@ -1798,61 +2436,57 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               {presetTab === 'module' &&
                 renderToggleControlList(activeChar?.moduleToggles || [], true)}
 
-              {presetTab === 'regex' && (
-                <>
-                  <div className="p-3 rounded-xl bg-slate-100 dark:bg-[#161920] border border-slate-200 dark:border-[#252A35] text-xs text-slate-600 dark:text-slate-400 font-mono">
-                    엔벨로프 가드 활성: editoutput 단계에서 &lt;send_image&gt;, &lt;reply&gt;, &lt;dream_state&gt; 태그는 자동 보호됩니다.
-                  </div>
-                  {allRegexScripts
-                    .filter(
-                      (r) =>
-                        !presetFilter ||
-                        `${r.name} ${r.pattern}`
-                          .toLowerCase()
-                          .includes(presetFilter.toLowerCase())
-                    )
-                    .map((script) => {
-                      const isCharScript = Boolean(
-                        activeChar?.regexScripts.some((cr) => cr.id === script.id)
-                      );
-                      return (
-                        <div
-                          key={script.id}
-                          className="flex items-center justify-between gap-4 p-3.5 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/50 dark:bg-[#161920]"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                              {script.name}
-                            </p>
-                            <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                              [{script.phase}] /{script.pattern}/{script.flags}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={script.enabled}
-                            onClick={() => toggleRegexScript(script.id, isCharScript)}
-                            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                              script.enabled ? 'bg-[#3B9EFF]' : 'bg-slate-300 dark:bg-[#2C313E]'
-                            }`}
-                          >
-                            <span
-                              className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                                script.enabled ? 'translate-x-6' : 'translate-x-1'
-                              }`}
-                            />
-                          </button>
+              {presetTab === 'regex' &&
+                allRegexScripts
+                  .filter(
+                    (r) =>
+                      !presetFilter ||
+                      `${r.name} ${r.pattern}`
+                        .toLowerCase()
+                        .includes(presetFilter.toLowerCase())
+                  )
+                  .map((script) => {
+                    const isCharScript = Boolean(
+                      activeChar?.regexScripts.some((cr) => cr.id === script.id)
+                    );
+                    return (
+                      <div
+                        key={script.id}
+                        className="flex items-center justify-between gap-4 p-3.5 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/50 dark:bg-[#161920]"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                            {script.name}
+                          </p>
+                          <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            [{script.phase}] /{script.pattern}/{script.flags}
+                          </p>
                         </div>
-                      );
-                    })}
-                </>
-              )}
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={script.enabled}
+                          onClick={() => toggleRegexScript(script.id, isCharScript)}
+                          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                            script.enabled
+                              ? 'bg-[#3B9EFF]'
+                              : 'bg-slate-300 dark:bg-[#2C313E]'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                              script.enabled ? 'translate-x-6' : 'translate-x-1'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    );
+                  })}
 
               {presetTab === 'compiled' && (
                 <div className="space-y-2">
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    현재 캐릭터 카드 + 활성화된 RisuP 토글 + 로컬 RAG 로어북이 결합되어 LLM에 전달되는 최종 시스템 프롬프트입니다.
+                    현재 캐릭터 카드 + 활성화된 RisuP 토글 + 로어북/장기기억이 결합되어 LLM에 전달되는 최종 시스템 프롬프트입니다.
                   </p>
                   <pre className="p-4 rounded-xl bg-slate-100 dark:bg-[#0B0C0F] border border-slate-200 dark:border-[#222630] text-xs font-mono text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed max-h-[380px] overflow-y-auto">
                     {compiledSystemPrompt}
@@ -1864,443 +2498,38 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Character Card & RisuAI-style Collapsible Settings + Full Lorebook Editor Modal */}
-      {charConfigOpen && activeChar && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-xs p-0 sm:p-4">
-          <div className="w-full sm:max-w-2xl max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-[#F6F7F9] dark:bg-[#0E1015] border border-slate-200 dark:border-[#262B36] overflow-hidden shadow-2xl">
-            <div className="flex items-center justify-between gap-2 px-5 py-4 border-b border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A]">
-              <div className="min-w-0">
-                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
-                  {activeChar.name} · 캐릭터 설정
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  로어북 {activeChar.lorebook.length}개 · 정규식 {activeChar.regexScripts.length}개 · 에셋 {activeChar.assets.length}개
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const allOpen = Object.values(charConfigBlocks).every(Boolean);
-                    const next = !allOpen;
-                    setCharConfigBlocks({
-                      session: next,
-                      profile: next,
-                      prompts: next,
-                      lorebook: next,
-                    });
-                  }}
-                  className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap"
-                >
-                  {Object.values(charConfigBlocks).every(Boolean) ? (
-                    <>
-                      <ChevronsDownUp className="w-3.5 h-3.5" />
-                      모두 접기
-                    </>
-                  ) : (
-                    <>
-                      <ChevronsUpDown className="w-3.5 h-3.5" />
-                      모두 펼치기
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCharConfigOpen(false)}
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#1C2029]"
-                  aria-label="닫기"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3.5">
-              {/* Block 1: Session & Risu UI */}
-              <CollapsibleBlock
-                title="세션 · 리수 UI · 응답 언어"
-                subtitle={`${activeChar.responseLang} · 리수 UI ${settings.renderRisuCustomUi ? 'ON' : 'OFF'}`}
-                open={charConfigBlocks.session}
-                onOpenChange={(v) =>
-                  setCharConfigBlocks((p) => ({ ...p, session: v }))
-                }
-              >
-                <div className="space-y-4 pt-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                        리수 커스텀 UI · 에셋 렌더링
-                      </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        에셋 {activeChar.assets.length}개 ·{' '}
-                        {activeChar.backgroundHTML ? '전용 CSS 포함' : '기본 스타일'}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={settings.renderRisuCustomUi}
-                      onClick={() =>
-                        onUpdateSettings({
-                          renderRisuCustomUi: !settings.renderRisuCustomUi,
-                        })
-                      }
-                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                        settings.renderRisuCustomUi
-                          ? 'bg-[#3B9EFF]'
-                          : 'bg-slate-300 dark:bg-[#2C313E]'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                          settings.renderRisuCustomUi ? 'translate-x-6' : 'translate-x-1'
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  <div>
-                    <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-2">
-                      응답 언어
-                    </p>
-                    <div className="grid grid-cols-4 gap-2">
-                      {(['한국어', 'English', '日本語', '简体中文'] as const).map((lang) => (
-                        <button
-                          key={lang}
-                          type="button"
-                          onClick={() =>
-                            onUpdateCharacter({ ...activeChar, responseLang: lang })
-                          }
-                          className={`h-10 rounded-lg text-xs font-medium border transition-colors ${
-                            activeChar.responseLang === lang
-                              ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
-                              : 'border-slate-200 dark:border-[#262B36] text-slate-700 dark:text-slate-300'
-                          }`}
-                        >
-                          {lang}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </CollapsibleBlock>
-
-              {/* Block 2: Character Description / Personality / Scenario */}
-              <CollapsibleBlock
-                title="캐릭터 설명 · 성격 · 시나리오"
-                subtitle={activeChar.name}
-                open={charConfigBlocks.profile}
-                onOpenChange={(v) =>
-                  setCharConfigBlocks((p) => ({ ...p, profile: v }))
-                }
-              >
-                <div className="space-y-3 pt-2">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      캐릭터 설명 (Description)
-                    </label>
-                    <textarea
-                      value={activeChar.description}
-                      onChange={(e) =>
-                        onUpdateCharacter({ ...activeChar, description: e.target.value })
-                      }
-                      rows={5}
-                      className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs text-slate-900 dark:text-slate-100 leading-relaxed"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      성격 (Personality)
-                    </label>
-                    <textarea
-                      value={activeChar.personality}
-                      onChange={(e) =>
-                        onUpdateCharacter({ ...activeChar, personality: e.target.value })
-                      }
-                      rows={2}
-                      className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs text-slate-900 dark:text-slate-100"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      시나리오 (Scenario)
-                    </label>
-                    <textarea
-                      value={activeChar.scenario}
-                      onChange={(e) =>
-                        onUpdateCharacter({ ...activeChar, scenario: e.target.value })
-                      }
-                      rows={3}
-                      className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs text-slate-900 dark:text-slate-100"
-                    />
-                  </div>
-                </div>
-              </CollapsibleBlock>
-
-              {/* Block 3: System Prompt & Post-History */}
-              <CollapsibleBlock
-                title="시스템 프롬프트 · 후처리 지시문"
-                subtitle={
-                  activeChar.systemPrompt
-                    ? `${activeChar.systemPrompt.length}자`
-                    : '비어 있음'
-                }
-                open={charConfigBlocks.prompts}
-                onOpenChange={(v) =>
-                  setCharConfigBlocks((p) => ({ ...p, prompts: v }))
-                }
-              >
-                <div className="space-y-3 pt-2">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      시스템 프롬프트 (System Prompt)
-                    </label>
-                    <textarea
-                      value={activeChar.systemPrompt}
-                      onChange={(e) =>
-                        onUpdateCharacter({ ...activeChar, systemPrompt: e.target.value })
-                      }
-                      rows={4}
-                      className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      대화 후 지시문 (Post-History Instructions)
-                    </label>
-                    <textarea
-                      value={activeChar.postHistoryInstructions}
-                      onChange={(e) =>
-                        onUpdateCharacter({
-                          ...activeChar,
-                          postHistoryInstructions: e.target.value,
-                        })
-                      }
-                      rows={3}
-                      className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
-                    />
-                  </div>
-                </div>
-              </CollapsibleBlock>
-
-              {/* Block 4: Full RisuAI-style Lorebook Viewer & Editor */}
-              <CollapsibleBlock
-                title={`로어북 관리 (${activeChar.lorebook.filter((l) => l.enabled).length}/${activeChar.lorebook.length})`}
-                subtitle="항목을 눌러 본문·키워드를 펼쳐보고 바로 수정할 수 있습니다"
-                open={charConfigBlocks.lorebook}
-                onOpenChange={(v) =>
-                  setCharConfigBlocks((p) => ({ ...p, lorebook: v }))
-                }
-                headerRight={
-                  <button
-                    type="button"
-                    onClick={handleAddLorebookEntry}
-                    className="min-h-[34px] px-2.5 rounded-lg bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    추가
-                  </button>
-                }
-              >
-                <div className="space-y-2.5 pt-2">
-                  {activeChar.lorebook.length > 0 && (
-                    <input
-                      type="text"
-                      value={loreSearch}
-                      onChange={(e) => setLoreSearch(e.target.value)}
-                      placeholder="로어북 이름, 키워드, 본문으로 검색..."
-                      className="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
-                    />
-                  )}
-
-                  {activeChar.lorebook.length === 0 ? (
-                    <div className="p-5 text-center rounded-xl border border-dashed border-slate-200 dark:border-[#262B36] text-xs text-slate-500 dark:text-slate-400">
-                      등록된 로어북 항목이 없습니다. 우측 상단 [+ 추가] 또는 .charx 카드 불러오기로 추가하세요.
-                    </div>
-                  ) : (
-                    activeChar.lorebook
-                      .filter((entry) => {
-                        const q = loreSearch.trim().toLowerCase();
-                        if (!q) return true;
-                        return `${entry.name} ${entry.keys.join(' ')} ${entry.content}`
-                          .toLowerCase()
-                          .includes(q);
-                      })
-                      .map((entry) => {
-                        const expanded = Boolean(expandedLoreIds[entry.id]);
-                        return (
-                          <div
-                            key={entry.id}
-                            className="rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] overflow-hidden"
-                          >
-                            <div className="flex items-center justify-between gap-2 px-3 py-2.5">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedLoreIds((prev) => ({
-                                    ...prev,
-                                    [entry.id]: !prev[entry.id],
-                                  }))
-                                }
-                                className="flex-1 min-w-0 flex items-center gap-2 text-left"
-                              >
-                                <ChevronDown
-                                  className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
-                                    expanded ? 'rotate-180' : ''
-                                  }`}
-                                />
-                                <div className="min-w-0">
-                                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                                    {entry.name || '(제목 없음)'}
-                                  </p>
-                                  <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                                    {entry.alwaysActive || entry.constant || entry.keys.length === 0
-                                      ? '상시 활성'
-                                      : `키워드: ${entry.keys.join(', ')}`}{' '}
-                                    · 순서 {entry.insertionOrder}
-                                  </p>
-                                </div>
-                              </button>
-
-                              <button
-                                type="button"
-                                role="switch"
-                                aria-checked={entry.enabled}
-                                aria-label={`${entry.name} 활성화 전환`}
-                                onClick={() =>
-                                  handleUpdateLorebookEntry(entry.id, {
-                                    enabled: !entry.enabled,
-                                  })
-                                }
-                                className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
-                                  entry.enabled
-                                    ? 'bg-[#3B9EFF]'
-                                    : 'bg-slate-300 dark:bg-[#2C313E]'
-                                }`}
-                              >
-                                <span
-                                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                                    entry.enabled ? 'translate-x-5' : 'translate-x-1'
-                                  }`}
-                                />
-                              </button>
-                            </div>
-
-                            {expanded && (
-                              <div className="px-3 pb-3 pt-2 border-t border-slate-200/80 dark:border-[#232732] space-y-2.5 bg-white dark:bg-[#111318]">
-                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                                  <div className="sm:col-span-2">
-                                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                                      항목 이름
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={entry.name}
-                                      onChange={(e) =>
-                                        handleUpdateLorebookEntry(entry.id, {
-                                          name: e.target.value,
-                                        })
-                                      }
-                                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                                      삽입 순서
-                                    </label>
-                                    <input
-                                      type="number"
-                                      value={entry.insertionOrder}
-                                      onChange={(e) =>
-                                        handleUpdateLorebookEntry(entry.id, {
-                                          insertionOrder: Number(e.target.value) || 0,
-                                        })
-                                      }
-                                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100"
-                                    />
-                                  </div>
-                                </div>
-
-                                <div className="space-y-1.5">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                                      트리거 키워드 (쉼표로 구분)
-                                    </label>
-                                    <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
-                                      <input
-                                        type="checkbox"
-                                        checked={Boolean(entry.alwaysActive || entry.constant)}
-                                        onChange={(e) =>
-                                          handleUpdateLorebookEntry(entry.id, {
-                                            constant: e.target.checked,
-                                            alwaysActive: e.target.checked,
-                                          })
-                                        }
-                                        className="accent-[#3B9EFF]"
-                                      />
-                                      상시 활성
-                                    </label>
-                                  </div>
-                                  <input
-                                    type="text"
-                                    value={entry.keys.join(', ')}
-                                    onChange={(e) =>
-                                      handleUpdateLorebookEntry(entry.id, {
-                                        keys: e.target.value
-                                          .split(',')
-                                          .map((k) => k.trim())
-                                          .filter(Boolean),
-                                      })
-                                    }
-                                    placeholder="예: 호그와트, 맥고나걸, 대연회장"
-                                    className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
-                                  />
-                                </div>
-
-                                <div>
-                                  <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                                    로어북 본문 내용
-                                  </label>
-                                  <textarea
-                                    rows={6}
-                                    value={entry.content}
-                                    onChange={(e) =>
-                                      handleUpdateLorebookEntry(entry.id, {
-                                        content: e.target.value,
-                                      })
-                                    }
-                                    placeholder="키워드가 대화에 등장할 때 프롬프트에 주입할 세계관·설정 내용을 입력하세요..."
-                                    className="w-full rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-2.5 text-xs text-slate-900 dark:text-slate-100 leading-relaxed"
-                                  />
-                                </div>
-
-                                <div className="flex justify-end">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteLorebookEntry(entry.id)}
-                                    className="min-h-[32px] px-2.5 rounded-lg text-xs text-rose-500 hover:bg-rose-500/10 flex items-center gap-1"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                    이 로어북 삭제
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })
-                  )}
-                </div>
-              </CollapsibleBlock>
-            </div>
-          </div>
-        </div>
+      {/* Full PocketRisu Character & Chat Settings Modal */}
+      {activeChar && activeSession && (
+        <CharacterConfigModal
+          isOpen={charConfigOpen}
+          onClose={() => setCharConfigOpen(false)}
+          card={activeChar}
+          onUpdateCharacter={onUpdateCharacter}
+          session={activeSession}
+          onUpdateSession={updateActiveSession}
+          onSyncFirstGreetingToChat={() => {
+            if (messages.length === 0) return;
+            const next = [...messages];
+            next[0] = {
+              ...next[0],
+              content: activeChar.firstMessage,
+              greetingIndex: 0,
+            };
+            updateMessagesInActiveSession(next);
+            setImportNotice('첫 인사말 변경사항을 현재 대화에 반영했습니다.');
+            setTimeout(() => setImportNotice(null), 3000);
+          }}
+          onSummarizeMemory={handleSummarizeMemory}
+          isSummarizing={isSummarizing}
+          settings={settings}
+          onUpdateSettings={onUpdateSettings}
+        />
       )}
 
-      {/* Multi-Persona Picker & Editor Modal (Name + Memo shown in list; Memo NEVER sent to LLM) */}
+      {/* Multi-Persona Picker & Editor Modal */}
       {personaModalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-xs p-0 sm:p-4">
-          <div className="w-full sm:max-w-xl max-h-[88dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#12141A] border border-slate-200 dark:border-[#262B36] overflow-hidden shadow-2xl">
+          <div className="w-full sm:max-w-xl max-h-[88%] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#12141A] border border-slate-200 dark:border-[#262B36] overflow-hidden shadow-2xl">
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-[#222630]">
               <div>
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -2404,8 +2633,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       onClick={openNewPersonaForm}
                       className="h-9 px-3 rounded-lg bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      새 페르소나 추가
+                      <Plus className="w-3.5 h-3.5" />새 페르소나 추가
                     </button>
                   </div>
 
@@ -2435,19 +2663,27 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2 text-xs">
                                 <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                                   {p.name}
                                 </p>
                                 {p.memo && (
-                                  <span className="text-xs text-[#3B9EFF] bg-[#3B9EFF]/10 px-2 py-0.5 rounded-md">
-                                    {p.memo}
-                                  </span>
+                                  <>
+                                    <span aria-hidden="true" className="text-slate-400">
+                                      ·
+                                    </span>
+                                    <span className="text-[#3B9EFF]">{p.memo}</span>
+                                  </>
                                 )}
                                 {selected && (
-                                  <span className="text-[10px] font-semibold text-emerald-500 flex items-center gap-0.5">
-                                    <Check className="w-3 h-3" /> 사용 중
-                                  </span>
+                                  <>
+                                    <span aria-hidden="true" className="text-slate-400">
+                                      ·
+                                    </span>
+                                    <span className="text-emerald-500 font-semibold flex items-center gap-0.5">
+                                      <Check className="w-3 h-3" /> 사용 중
+                                    </span>
+                                  </>
                                 )}
                               </div>
                               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 line-clamp-2">
@@ -2492,10 +2728,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Embedded CharX / PNG / risum Asset Preview Gallery Modal + Lightbox */}
+      {/* Embedded CharX / PNG / risum Asset Preview Gallery Modal */}
       {assetsModalOpen && activeChar && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-xs p-0 sm:p-4">
-          <div className="w-full sm:max-w-3xl max-h-[88dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#12141A] border border-slate-200 dark:border-[#262B36] overflow-hidden shadow-2xl">
+          <div className="w-full sm:max-w-3xl max-h-[88%] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#12141A] border border-slate-200 dark:border-[#262B36] overflow-hidden shadow-2xl">
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-[#222630]">
               <div className="min-w-0">
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
@@ -2593,7 +2829,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           onClick={() => setPreviewAsset(null)}
         >
           <div
-            className="max-w-3xl w-full max-h-[90dvh] flex flex-col items-center gap-3"
+            className="max-w-3xl w-full max-h-[90%] flex flex-col items-center gap-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="w-full flex items-center justify-between gap-2 text-white">
@@ -2608,7 +2844,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => setPreviewAsset(null)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-white shrink-0"
+                className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-white shrink-0"
                 aria-label="미리보기 닫기"
               >
                 <X className="w-5 h-5" />
@@ -2618,7 +2854,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               src={previewAsset.dataUrl}
               alt={previewAsset.alias || previewAsset.name}
               referrerPolicy="no-referrer"
-              className="max-h-[76dvh] max-w-full rounded-xl object-contain bg-black/40"
+              className="max-h-[76%] max-w-full rounded-xl object-contain bg-black/40"
             />
           </div>
         </div>

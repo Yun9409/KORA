@@ -45,6 +45,31 @@ export type ImageBaseArch =
 
 export type LocalLlmEngine = 'llama.cpp' | 'litert';
 
+export type KvCacheQuantType =
+  | 'f16'
+  | 'bf16'
+  | 'q8_0'
+  | 'q5_1'
+  | 'q5_0'
+  | 'q4_1'
+  | 'q4_0'
+  | 'iq4_nl'
+  | 'f32';
+
+export type ChatTemplatePreset =
+  | 'auto'
+  | 'chatml'
+  | 'llama3'
+  | 'gemma'
+  | 'deepseek3'
+  | 'mistral-v3'
+  | 'command-r'
+  | 'phi3'
+  | 'phi4'
+  | 'zephyr'
+  | 'vicuna'
+  | 'custom';
+
 export interface LocalModel {
   id: string;
   name: string;
@@ -87,6 +112,16 @@ export interface LorebookEntry {
   secondaryKeys?: string[];
   constant?: boolean;
   alwaysActive?: boolean;
+  useRegex?: boolean;
+  activationPercent?: number;
+  folder?: string;
+}
+
+export interface LorebookSettings {
+  scanDepth: number;
+  tokenBudget: number;
+  recursiveScanning: boolean;
+  fullWordMatching: boolean;
 }
 
 export interface UserPersona {
@@ -145,8 +180,10 @@ export interface CharacterCard {
   id: string;
   spec: 'charx' | 'chara_card_v3' | 'chara_card_v2' | 'risum';
   name: string;
+  nickname?: string;
   subtitle: string;
   creator: string;
+  creatorNotes?: string;
   version: string;
   avatar: string;
   description: string;
@@ -157,8 +194,16 @@ export interface CharacterCard {
   mesExample: string;
   systemPrompt: string;
   postHistoryInstructions: string;
+  replaceGlobalNote?: string;
+  additionalText?: string;
+  depthPrompt?: {
+    depth: number;
+    prompt: string;
+  };
+  defaultVariables?: string;
   tags: string[];
   lorebook: LorebookEntry[];
+  loreSettings?: LorebookSettings;
   regexScripts: RegexScript[];
   assets: CharxAsset[];
   backgroundHTML?: string;
@@ -167,7 +212,11 @@ export interface CharacterCard {
   customModuleToggleSpec?: string;
   moduleToggles?: PresetToggle[];
   moduleToggleValues?: Record<string, string>;
-  responseLang: '한국어' | 'English' | '日本語' | '简体中文';
+  largePortrait?: boolean;
+  removedQuotes?: boolean;
+  hideAllImages?: boolean;
+  maxHistoryMessages?: number;
+  responseLang: '한국어' | 'English' | '日本語' | '简体中文' | '자동 (원문 유지)';
   auxStatusMode: 'aux' | 'main' | 'off';
 }
 
@@ -207,6 +256,8 @@ export interface ChatMessage {
   modelUsed?: string;
   greetingIndex?: number;
   attachedImage?: string;
+  /** PocketRisu per-message context exclusion (still shown in UI, skipped from LLM prompt) */
+  disabled?: boolean;
   statusCard?: {
     location: string;
     time: string;
@@ -214,6 +265,28 @@ export interface ChatMessage {
     note: string;
     affinity: number;
   };
+}
+
+/**
+ * PocketRisu-compatible per-character Chat Session (`character.chats[]`)
+ */
+export interface ChatSession {
+  id: string;
+  name: string;
+  updatedAt: string;
+  messages: ChatMessage[];
+  /** Author's Note (`chat.note` in PocketRisu) */
+  authorNote: string;
+  /** Depth from end of chat where Author's Note is injected (0 = right after last message) */
+  authorNoteDepth: number;
+  /** Long-term memory / HypaMemory summary block */
+  memorySummary: string;
+  /** Exclude first greeting from prompt context while keeping it visible in UI */
+  firstMessageDisabled?: boolean;
+  /** Per-chat CBS variable state (`chat.scriptstate` in PocketRisu) */
+  scriptState?: Record<string, string>;
+  bindedPersonaId?: string;
+  bindedPresetId?: string;
 }
 
 export type ActiveLlmRuntime = 'api' | 'llama_native' | 'litert_native';
@@ -239,16 +312,59 @@ export interface EngineSettings {
   userPersonaName: string;
   renderRisuCustomUi: boolean;
 
-  // Sampling & Context Parameters
+  // On-Device llama.cpp / LiteRT-LM Loader & Memory Architecture (Layla / LM Studio / Unsloth)
   contextSize: number;
+  /** -1 means unlimited (no artificial output token limit) */
   maxTokens: number;
   nThreads: number;
+  nThreadsBatch: number;
+  batchSize: number;
+  ubatchSize: number;
+  /** -1 = auto/all layers, 0 = CPU only, N = offload N layers */
+  nGpuLayers: number;
+  kvCacheTypeK: KvCacheQuantType;
+  kvCacheTypeV: KvCacheQuantType;
+  flashAttn: 'auto' | 'on' | 'off';
+  useMmap: boolean;
+  useMlock: boolean;
+  contextShift: boolean;
+  cachePrompt: boolean;
+  ropeFreqBase: number;
+  ropeFreqScale: number;
+
+  // Chat Template & Reasoning / Thinking Controls (Unsloth / LM Studio)
+  useJinja: boolean;
+  chatTemplateMode: ChatTemplatePreset;
+  customChatTemplate: string;
+  systemRoleMode: 'system' | 'developer' | 'merge_user';
+  enableThinking: boolean;
+  reasoningEffort: 'auto' | 'none' | 'low' | 'medium' | 'high';
+  keepThinking: boolean;
+
+  // Full Sampling Suite (Unsloth / LM Studio / Layla / SillyTavern)
   temperature: number;
+  dynatempRange: number;
+  dynatempExponent: number;
   topP: number;
   topK: number;
   minP: number;
+  typicalP: number;
+  topNSigma: number;
   repeatPenalty: number;
   repeatPenaltyRange: number;
-  keepThinking: boolean;
+  frequencyPenalty: number;
+  presencePenalty: number;
+  dryMultiplier: number;
+  dryBase: number;
+  dryAllowedLength: number;
+  dryPenaltyLastN: number;
+  xtcProbability: number;
+  xtcThreshold: number;
+  mirostat: 0 | 1 | 2;
+  mirostatTau: number;
+  mirostatEta: number;
+  seed: number;
+  samplersOrder: string;
+  autoStopRoleTurns: boolean;
   stopStrings: string;
 }

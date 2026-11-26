@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import type { EngineSettings } from '../types/studio';
 
 export interface OnDeviceEngineStatus {
   hasLlamaBinary: boolean;
@@ -40,6 +41,21 @@ export interface StartLlamaParams {
   port?: number;
   contextSize?: number;
   threads?: number;
+  threadsBatch?: number;
+  batchSize?: number;
+  ubatchSize?: number;
+  nGpuLayers?: number;
+  kvCacheTypeK?: string;
+  kvCacheTypeV?: string;
+  flashAttn?: 'auto' | 'on' | 'off';
+  useMmap?: boolean;
+  useMlock?: boolean;
+  contextShift?: boolean;
+  useJinja?: boolean;
+  chatTemplateMode?: string;
+  customChatTemplate?: string;
+  ropeFreqBase?: number;
+  ropeFreqScale?: number;
 }
 
 export interface StartLlamaResult {
@@ -71,6 +87,7 @@ export interface ChatLiteRtParams {
   temperature?: number;
   topP?: number;
   topK?: number;
+  seed?: number;
 }
 
 export interface ChatLiteRtResult {
@@ -105,4 +122,35 @@ export function isNativeAndroidApp(): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Builds complete StartLlamaParams from EngineSettings so Home, LocalModels, ChatWorkspace,
+ * and EngineSettings all launch llama-server with identical KV cache, Flash Attention, and Chat Template flags.
+ */
+export function buildStartLlamaParams(
+  modelPath: string,
+  settings: EngineSettings
+): StartLlamaParams {
+  return {
+    modelPath,
+    port: 8080,
+    contextSize: settings.contextSize,
+    threads: settings.nThreads,
+    threadsBatch: settings.nThreadsBatch,
+    batchSize: settings.batchSize,
+    ubatchSize: settings.ubatchSize,
+    nGpuLayers: settings.nGpuLayers,
+    kvCacheTypeK: settings.kvCacheTypeK,
+    kvCacheTypeV: settings.kvCacheTypeV,
+    flashAttn: settings.flashAttn,
+    useMmap: settings.useMmap,
+    useMlock: settings.useMlock,
+    contextShift: settings.contextShift,
+    useJinja: settings.useJinja,
+    chatTemplateMode: settings.chatTemplateMode,
+    customChatTemplate: settings.customChatTemplate,
+    ropeFreqBase: settings.ropeFreqBase,
+    ropeFreqScale: settings.ropeFreqScale,
+  };
 }
