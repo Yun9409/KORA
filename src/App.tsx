@@ -267,6 +267,12 @@ export default function App() {
       rememberTokens: remember,
       llmAccessToken: syncTokens?.llmAccessToken || '',
       imageAccessToken: syncTokens?.imageAccessToken || '',
+      novelAiAccessToken: syncTokens?.novelAiAccessToken || '',
+      forgeAccessToken: syncTokens?.forgeAccessToken || '',
+      comfyAccessToken: syncTokens?.comfyAccessToken || '',
+      customImageAccessToken: syncTokens?.customImageAccessToken || '',
+      hfToken: syncTokens?.hfToken || '',
+      civitaiToken: syncTokens?.civitaiToken || '',
     };
   });
   const [vaultReady, setVaultReady] = useState(false);
@@ -300,11 +306,18 @@ export default function App() {
     (async () => {
       if (settings.rememberTokens) {
         const stored = await loadTokensFromDevice();
-        if (active && (stored?.llmAccessToken || stored?.imageAccessToken)) {
+        if (active && stored) {
           setSettings((prev) => ({
             ...prev,
             llmAccessToken: prev.llmAccessToken || stored.llmAccessToken || '',
             imageAccessToken: prev.imageAccessToken || stored.imageAccessToken || '',
+            novelAiAccessToken: prev.novelAiAccessToken || stored.novelAiAccessToken || '',
+            forgeAccessToken: prev.forgeAccessToken || stored.forgeAccessToken || '',
+            comfyAccessToken: prev.comfyAccessToken || stored.comfyAccessToken || '',
+            customImageAccessToken:
+              prev.customImageAccessToken || stored.customImageAccessToken || '',
+            hfToken: prev.hfToken || stored.hfToken || '',
+            civitaiToken: prev.civitaiToken || stored.civitaiToken || '',
           }));
         }
       }
@@ -323,15 +336,28 @@ export default function App() {
       void saveTokensToDevice({
         llmAccessToken: settings.llmAccessToken,
         imageAccessToken: settings.imageAccessToken,
-        forgeAccessToken: '',
-        comfyAccessToken: '',
-        hfToken: '',
-        civitaiToken: '',
+        novelAiAccessToken: settings.novelAiAccessToken,
+        forgeAccessToken: settings.forgeAccessToken,
+        comfyAccessToken: settings.comfyAccessToken,
+        customImageAccessToken: settings.customImageAccessToken,
+        hfToken: settings.hfToken,
+        civitaiToken: settings.civitaiToken,
       });
     } else {
       void clearTokensFromDevice();
     }
-  }, [vaultReady, settings.rememberTokens, settings.llmAccessToken, settings.imageAccessToken]);
+  }, [
+    vaultReady,
+    settings.rememberTokens,
+    settings.llmAccessToken,
+    settings.imageAccessToken,
+    settings.novelAiAccessToken,
+    settings.forgeAccessToken,
+    settings.comfyAccessToken,
+    settings.customImageAccessToken,
+    settings.hfToken,
+    settings.civitaiToken,
+  ]);
 
   // Sync theme class on <html>
   useEffect(() => {
@@ -350,6 +376,12 @@ export default function App() {
         ...settings,
         llmAccessToken: '',
         imageAccessToken: '',
+        novelAiAccessToken: '',
+        forgeAccessToken: '',
+        comfyAccessToken: '',
+        customImageAccessToken: '',
+        hfToken: '',
+        civitaiToken: '',
       };
       const compactCharacters = characters.map((c) => ({
         ...c,
@@ -411,6 +443,12 @@ export default function App() {
       ...settings,
       llmAccessToken: '',
       imageAccessToken: '',
+      novelAiAccessToken: '',
+      forgeAccessToken: '',
+      comfyAccessToken: '',
+      customImageAccessToken: '',
+      hfToken: '',
+      civitaiToken: '',
     };
     const blob = new Blob(
       [
@@ -478,6 +516,12 @@ export default function App() {
           ...data.settings,
           llmAccessToken: prev.llmAccessToken,
           imageAccessToken: prev.imageAccessToken,
+          novelAiAccessToken: prev.novelAiAccessToken,
+          forgeAccessToken: prev.forgeAccessToken,
+          comfyAccessToken: prev.comfyAccessToken,
+          customImageAccessToken: prev.customImageAccessToken,
+          hfToken: prev.hfToken,
+          civitaiToken: prev.civitaiToken,
         }));
       }
     } catch {
@@ -724,6 +768,8 @@ export default function App() {
               );
             }}
             onOpenModelsApp={() => navigateToTab('models')}
+            onOpenSettingsApp={() => navigateToTab('settings')}
+            onAddModel={(m) => setModels((prev) => [m, ...prev])}
           />
         )}
 
@@ -757,7 +803,16 @@ export default function App() {
             }}
             onClearSavedTokens={() => {
               void clearTokensFromDevice();
-              updateSettings({ llmAccessToken: '', imageAccessToken: '' });
+              updateSettings({
+                llmAccessToken: '',
+                imageAccessToken: '',
+                novelAiAccessToken: '',
+                forgeAccessToken: '',
+                comfyAccessToken: '',
+                customImageAccessToken: '',
+                hfToken: '',
+                civitaiToken: '',
+              });
             }}
             messageCount={totalMessages}
             modelCount={models.length}

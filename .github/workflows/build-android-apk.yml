@@ -114,13 +114,19 @@ jobs:
             -DSD_SERVER_BUILD_FRONTEND=OFF \
             -DSD_WEBP=ON \
             -DSD_WEBM=OFF
-          cmake --build /tmp/native-build/sdcpp/build --target sd-server -j"$(nproc)"
+          cmake --build /tmp/native-build/sdcpp/build --target sd-server sd-cli -j"$(nproc)"
           SD_BIN=$(find /tmp/native-build/sdcpp/build -maxdepth 4 -type f -name "sd-server" | head -n 1)
+          SD_CLI_BIN=$(find /tmp/native-build/sdcpp/build -maxdepth 4 -type f -name "sd-cli" | head -n 1)
           echo "Built sd-server binary: $SD_BIN"
+          echo "Built sd-cli binary: $SD_CLI_BIN"
           cp "$SD_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_server.so
+          cp "$SD_CLI_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so
           STRIP_BIN=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-strip | head -n 1)
-          if [ -n "$STRIP_BIN" ]; then "$STRIP_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_server.so || true; fi
-          ls -lh android/app/src/main/jniLibs/arm64-v8a/libsd_server.so
+          if [ -n "$STRIP_BIN" ]; then
+            "$STRIP_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_server.so || true
+            "$STRIP_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so || true
+          fi
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/libsd_server.so android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so
           rm -rf /tmp/native-build/sdcpp
 
       - name: Install dependencies
@@ -186,10 +192,26 @@ jobs:
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
-      - name: Build Debug APK (with latest compatible LiteRT-LM)
+      - name: Build Signed APK (Persistent Keystore & Latest Compatible LiteRT-LM)
         working-directory: android
+        env:
+          KORA_KEYSTORE_BASE64: ${{ secrets.KORA_KEYSTORE_BASE64 }}
+          KORA_KEYSTORE_PASSWORD: ${{ secrets.KORA_KEYSTORE_PASSWORD }}
+          KORA_KEY_ALIAS: ${{ secrets.KORA_KEY_ALIAS }}
+          KORA_KEY_PASSWORD: ${{ secrets.KORA_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
+          SIGN_ARGS=""
+          if [ -n "$KORA_KEYSTORE_BASE64" ]; then
+            echo "$KORA_KEYSTORE_BASE64" | base64 --decode > /tmp/kora-release.p12
+            export KORA_KEYSTORE_FILE="/tmp/kora-release.p12"
+            echo "Persistent signing keystore enabled (alias: $KORA_KEY_ALIAS)"
+          else
+            echo "WARNING: KORA_KEYSTORE_BASE64 secret not set; falling back to ephemeral debug keystore"
+          fi
+          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          echo "Building Kora Studio v${VERSION_NAME} (versionCode=${VERSION_CODE})"
           LATEST_LITERT=$(python3 - << 'PYEOF'
           import urllib.request, xml.etree.ElementTree as ET, zipfile, io, struct
           base = "https://dl.google.com/dl/android/maven2/com/google/ai/edge/litertlm/litertlm-android"
@@ -219,13 +241,22 @@ jobs:
           PYEOF
           )
           echo "Resolved latest Java-21-compatible litertlm-android release: $LATEST_LITERT"
-          ./gradlew assembleDebug -PliteRtLmVersion="$LATEST_LITERT"
+          ./gradlew assembleDebug \
+            -PliteRtLmVersion="$LATEST_LITERT" \
+            -PkoraVersionCode="$VERSION_CODE" \
+            -PkoraVersionName="$VERSION_NAME"
+          rm -f /tmp/kora-release.p12
 
-      - name: Verify embedded ARM64 native LLM & SD engines & RisuAI inside APK
+      - name: Verify embedded ARM64 native LLM & SD engines, signature & RisuAI inside APK
         run: |
-          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "libllama_server\.so|libsd_server\.so|litert|assets/public/risu/index\.html|assets/public/risu/kora-risu-bridge\.js|assets/public/risu/kora-risu-meta\.json"
+          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "libllama_server\.so|libsd_server\.so|libsd_cli\.so|litert|assets/public/risu/index\.html|assets/public/risu/kora-risu-bridge\.js|assets/public/risu/kora-risu-meta\.json"
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libsd_server.so") -ge 1
+          test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libsd_cli.so") -ge 1
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libllama_server.so") -ge 1
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk | head -n 6
+          fi
           ls -lh android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload Kora Studio APK artifact

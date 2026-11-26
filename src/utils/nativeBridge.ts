@@ -5,6 +5,7 @@ export interface OnDeviceEngineStatus {
   hasLlamaBinary: boolean;
   hasLiteRtEngine: boolean;
   hasSdBinary?: boolean;
+  hasSdCliBinary?: boolean;
   llamaBinaryPath: string;
   nativeLibDir: string;
   hasAllFilesAccess: boolean;
@@ -80,12 +81,51 @@ export interface StartSdParams {
   llmPath?: string;
   t5xxlPath?: string;
   clipLPath?: string;
+  clipGPath?: string;
+  tokenizerPath?: string;
   loraDir?: string;
   threads?: number;
   flashAttn?: 'auto' | 'on' | 'off';
+  flowShift?: number;
   vaeTiling?: boolean;
   offloadToCpu?: boolean;
+  clipOnCpu?: boolean;
+  vaeOnCpu?: boolean;
+  diffusionFlashAttn?: boolean;
+  weightType?: 'auto' | 'q8_0' | 'q5_k' | 'q4_k' | 'q4_0' | 'f16';
+  loraApplyMode?: 'auto' | 'immediately' | 'at_runtime';
   useMmap?: boolean;
+}
+
+export interface NativeDownloadStatus {
+  active: boolean;
+  downloadId: string;
+  fileName: string;
+  targetPath: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  status: 'idle' | 'downloading' | 'completed' | 'error' | 'cancelled';
+  error?: string;
+}
+
+export interface ConvertGgufParams {
+  sourcePath: string;
+  quantType: 'q4_k' | 'q4_0' | 'q5_k' | 'q6_k' | 'q8_0' | 'f16';
+  vaePath?: string;
+  tensorTypeRules?: string;
+  outputFileName?: string;
+}
+
+export interface NativeConvertStatus {
+  active: boolean;
+  status: 'idle' | 'converting' | 'completed' | 'error' | 'cancelled';
+  outputPath: string;
+  outputName: string;
+  quantType: string;
+  outputBytes: number;
+  error?: string;
+  logTail?: string;
 }
 
 export interface StartSdResult {
@@ -161,6 +201,21 @@ export interface KoraOnDevicePlugin {
   stopLlamaServer(): Promise<{ ok: boolean }>;
   startSdServer(options: StartSdParams): Promise<StartSdResult>;
   stopSdServer(): Promise<{ ok: boolean }>;
+  downloadModelFile(options: {
+    url: string;
+    fileName: string;
+    subdir?: string;
+    authToken?: string;
+  }): Promise<{ ok: boolean; downloadId: string; targetPath: string }>;
+  getDownloadStatus(): Promise<NativeDownloadStatus>;
+  cancelDownload(): Promise<{ ok: boolean }>;
+  convertModelToGguf(options: ConvertGgufParams): Promise<{
+    ok: boolean;
+    outputPath: string;
+    outputName: string;
+  }>;
+  getConvertStatus(): Promise<NativeConvertStatus>;
+  cancelConvert(): Promise<{ ok: boolean }>;
   loadLiteRtModel(options: LoadLiteRtParams): Promise<LoadLiteRtResult>;
   unloadLiteRtModel(): Promise<{ ok: boolean }>;
   chatLiteRt(options: ChatLiteRtParams): Promise<ChatLiteRtResult>;

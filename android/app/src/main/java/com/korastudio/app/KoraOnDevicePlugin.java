@@ -97,6 +97,28 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile int sdPort = 8081;
     private final Deque<String> sdLogRing = new ArrayDeque<>();
 
+    // Native on-device Model / LoRA / Companion file downloader state
+    private volatile boolean dlActive = false;
+    private volatile boolean dlCancelRequested = false;
+    private volatile String dlId = "";
+    private volatile String dlFileName = "";
+    private volatile String dlTargetPath = "";
+    private volatile long dlDownloadedBytes = 0L;
+    private volatile long dlTotalBytes = 0L;
+    private volatile String dlStatus = "idle";
+    private volatile String dlError = "";
+
+    // Native on-device GGUF quantizer/converter (libsd_cli.so -M convert) state
+    private volatile Process convertProcess = null;
+    private volatile boolean convertActive = false;
+    private volatile String convertStatus = "idle";
+    private volatile String convertOutputPath = "";
+    private volatile String convertOutputName = "";
+    private volatile String convertQuantType = "";
+    private volatile String convertError = "";
+    private volatile long convertOutputBytes = 0L;
+    private final Deque<String> convertLogRing = new ArrayDeque<>();
+
     private File getNativeBinary(String fileName) {
         String libDir = getContext().getApplicationInfo().nativeLibraryDir;
         return new File(libDir, fileName);
@@ -131,6 +153,7 @@ public class KoraOnDevicePlugin extends Plugin {
     public void getEngineStatus(PluginCall call) {
         File llamaBin = getNativeBinary("libllama_server.so");
         File sdBin = getNativeBinary("libsd_server.so");
+        File sdCliBin = getNativeBinary("libsd_cli.so");
 
         double freeGB = 0;
         double totalGB = 0;
@@ -164,6 +187,7 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("hasLlamaBinary", llamaBin.exists() && llamaBin.canExecute());
         ret.put("hasLiteRtEngine", true);
         ret.put("hasSdBinary", sdBin.exists() && sdBin.canExecute());
+        ret.put("hasSdCliBinary", sdCliBin.exists() && sdCliBin.canExecute());
         ret.put("llamaBinaryPath", llamaBin.getAbsolutePath());
         ret.put("nativeLibDir", getContext().getApplicationInfo().nativeLibraryDir);
         ret.put("hasAllFilesAccess", hasAllFilesAccess());
@@ -280,14 +304,21 @@ public class KoraOnDevicePlugin extends Plugin {
             return "vae";
         }
         if (lowerName.contains("t5xxl") || lowerName.contains("umt5") || lowerName.contains("clip_l") ||
-            lowerName.contains("clip_g") || lowerName.contains("clip-l") || lowerName.contains("mmproj") ||
-            lowerName.contains("qwen2vl")) {
+            lowerName.contains("clip_g") || lowerName.contains("clip-l") || lowerName.contains("clip-g") ||
+            lowerName.contains("mmproj") || lowerName.contains("qwen2vl") ||
+            lowerName.contains("text_encoder") || lowerName.contains("qwen_3") ||
+            lowerName.contains("qwen3_4b") || lowerName.contains("qwen3.5") || lowerName.contains("qwen-3")) {
             return "encoder";
         }
         if (lowerName.endsWith(".safetensors") || lowerName.endsWith(".ckpt")) {
             return "image";
         }
-        if (lowerName.contains("flux") ||
+        if (lowerName.contains("moss") ||
+            lowerName.contains("anima") ||
+            lowerName.contains("krea") ||
+            lowerName.contains("ideogram") ||
+            lowerName.contains("minimax") ||
+            lowerName.contains("flux") ||
             lowerName.contains("sdxl") ||
             lowerName.contains("illustrious") ||
             lowerName.contains("pony") ||
@@ -767,13 +798,21 @@ public class KoraOnDevicePlugin extends Plugin {
         String llmPath = call.getString("llmPath", "");
         String t5xxlPath = call.getString("t5xxlPath", "");
         String clipLPath = call.getString("clipLPath", "");
+        String clipGPath = call.getString("clipGPath", "");
+        String tokenizerPath = call.getString("tokenizerPath", "");
         String loraDir = call.getString("loraDir", "");
         int defaultThreads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() / 2));
         int threads = safeInt(call, "threads", defaultThreads);
         String flashAttn = call.getString("flashAttn", "auto");
+        double flowShift = safeDouble(call, "flowShift", 0.0);
         boolean vaeTiling = safeBool(call, "vaeTiling", true);
         boolean offloadToCpu = safeBool(call, "offloadToCpu", false);
         boolean useMmap = safeBool(call, "useMmap", true);
+        String weightType = call.getString("weightType", "auto");
+        String loraApplyMode = call.getString("loraApplyMode", "auto");
+        boolean clipOnCpu = safeBool(call, "clipOnCpu", false);
+        boolean vaeOnCpu = safeBool(call, "vaeOnCpu", false);
+        boolean diffusionFlashAttn = safeBool(call, "diffusionFlashAttn", true);
 
         if (modelPath == null || modelPath.trim().isEmpty()) {
             call.reject("실행할 이미지 생성 모델 파일(.safetensors / .gguf / .ckpt)을 먼저 선택해 주세요.");
@@ -801,8 +840,19 @@ public class KoraOnDevicePlugin extends Plugin {
                     sdLogRing.clear();
                 }
 
-                boolean autoDiffusionFlag = useDiffusionModelFlag || (
-                    (vaePath != null && !vaePath.trim().isEmpty()) ||
+                String lowerFile = modelFile.getName().toLowerCase(Locale.ROOT);
+                boolean looksStandaloneDit =
+                    lowerFile.contains("moss") ||
+                    lowerFile.contains("anima") ||
+                    lowerFile.contains("flux") ||
+                    lowerFile.contains("z-image") ||
+                    lowerFile.contains("z_image") ||
+                    lowerFile.contains("qwen-image") ||
+                    lowerFile.contains("qwen_image") ||
+                    lowerFile.contains("chroma") ||
+                    lowerFile.contains("krea");
+
+                boolean autoDiffusionFlag = useDiffusionModelFlag || looksStandaloneDit || (
                     (llmPath != null && !llmPath.trim().isEmpty()) ||
                     (t5xxlPath != null && !t5xxlPath.trim().isEmpty())
                 );
@@ -851,6 +901,20 @@ public class KoraOnDevicePlugin extends Plugin {
                         cmd.add(cf.getAbsolutePath());
                     }
                 }
+                if (clipGPath != null && !clipGPath.trim().isEmpty()) {
+                    File cg = new File(clipGPath.trim());
+                    if (cg.isFile() && cg.canRead()) {
+                        cmd.add("--clip_g");
+                        cmd.add(cg.getAbsolutePath());
+                    }
+                }
+                if (tokenizerPath != null && !tokenizerPath.trim().isEmpty()) {
+                    File tkf = new File(tokenizerPath.trim());
+                    if (tkf.isFile() && tkf.canRead()) {
+                        cmd.add("--tokenizer");
+                        cmd.add(tkf.getAbsolutePath());
+                    }
+                }
                 if (loraDir != null && !loraDir.trim().isEmpty()) {
                     File ld = new File(loraDir.trim());
                     if (ld.isDirectory() && ld.canRead()) {
@@ -875,6 +939,27 @@ public class KoraOnDevicePlugin extends Plugin {
                 cmd.add("--flash-attn");
                 cmd.add(faMode);
 
+                if (flowShift > 0.0) {
+                    cmd.add("--flow-shift");
+                    cmd.add(String.valueOf(flowShift));
+                }
+                if (weightType != null && !weightType.trim().isEmpty() && !"auto".equalsIgnoreCase(weightType.trim())) {
+                    cmd.add("--type");
+                    cmd.add(weightType.trim().toLowerCase(Locale.ROOT));
+                }
+                if (loraApplyMode != null && ("immediately".equalsIgnoreCase(loraApplyMode) || "at_runtime".equalsIgnoreCase(loraApplyMode))) {
+                    cmd.add("--lora-apply-mode");
+                    cmd.add(loraApplyMode.trim().toLowerCase(Locale.ROOT));
+                }
+                if (diffusionFlashAttn && !"off".equalsIgnoreCase(flashAttn)) {
+                    cmd.add("--diffusion-fa");
+                }
+                if (clipOnCpu) {
+                    cmd.add("--clip-on-cpu");
+                }
+                if (vaeOnCpu) {
+                    cmd.add("--vae-on-cpu");
+                }
                 if (vaeTiling) {
                     cmd.add("--vae-tiling");
                 }
@@ -987,6 +1072,373 @@ public class KoraOnDevicePlugin extends Plugin {
             String full = sb.toString();
             return full.length() > 360 ? full.substring(full.length() - 360) : full;
         }
+    }
+
+    // ==================== 1C. Native On-Device Model / LoRA / Companion Downloader ====================
+
+    @PluginMethod
+    public void downloadModelFile(PluginCall call) {
+        String rawUrl = call.getString("url", "");
+        String rawName = call.getString("fileName", "");
+        String rawSubdir = call.getString("subdir", "Models");
+        String authToken = call.getString("authToken", "");
+
+        if (rawUrl == null || (!rawUrl.startsWith("https://") && !rawUrl.startsWith("http://"))) {
+            call.reject("유효한 http/https 다운로드 URL이 필요합니다.");
+            return;
+        }
+        if (dlActive) {
+            call.reject("이미 다른 모델 다운로드가 진행 중입니다: " + dlFileName);
+            return;
+        }
+
+        String safeName = (rawName != null && !rawName.trim().isEmpty())
+            ? rawName.trim().replaceAll("[^a-zA-Z0-9._가-힣-]", "_")
+            : ("model_" + System.currentTimeMillis() + ".safetensors");
+        String safeSubdir = (rawSubdir != null && !rawSubdir.trim().isEmpty())
+            ? rawSubdir.trim().replaceAll("[^a-zA-Z0-9_-]", "")
+            : "Models";
+
+        File baseDir;
+        if (hasAllFilesAccess()) {
+            File extRoot = Environment.getExternalStorageDirectory();
+            baseDir = new File(new File(extRoot, "Download/KoraStudio"), safeSubdir);
+        } else {
+            File appExt = getContext().getExternalFilesDir(null);
+            baseDir = new File(appExt != null ? appExt : getContext().getFilesDir(), safeSubdir);
+        }
+        if (!baseDir.exists()) {
+            baseDir.mkdirs();
+        }
+        File targetFile = new File(baseDir, safeName);
+        File partFile = new File(baseDir, safeName + ".part");
+
+        String newId = "dl-" + System.currentTimeMillis();
+        dlId = newId;
+        dlFileName = safeName;
+        dlTargetPath = targetFile.getAbsolutePath();
+        dlDownloadedBytes = 0L;
+        dlTotalBytes = 0L;
+        dlError = "";
+        dlCancelRequested = false;
+        dlStatus = "downloading";
+        dlActive = true;
+
+        JSObject immediate = new JSObject();
+        immediate.put("ok", true);
+        immediate.put("downloadId", newId);
+        immediate.put("targetPath", targetFile.getAbsolutePath());
+        call.resolve(immediate);
+
+        IO_EXECUTOR.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                String currentUrl = rawUrl.trim();
+                for (int hops = 0; hops < 8; hops++) {
+                    conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(25000);
+                    conn.setReadTimeout(60000);
+                    conn.setRequestProperty("User-Agent", "KoraStudio/1.0 (Android)");
+                    if (authToken != null && !authToken.trim().isEmpty()) {
+                        String tok = authToken.trim();
+                        if (currentUrl.contains("huggingface.co") || currentUrl.contains("civitai.com")) {
+                            conn.setRequestProperty("Authorization", "Bearer " + tok);
+                        }
+                    }
+                    int code = conn.getResponseCode();
+                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        if (loc == null || loc.isEmpty()) {
+                            throw new IOException("리다이렉트 위치가 비어 있습니다 (HTTP " + code + ")");
+                        }
+                        if (loc.startsWith("/")) {
+                            URL base = new URL(currentUrl);
+                            loc = base.getProtocol() + "://" + base.getHost() + loc;
+                        }
+                        currentUrl = loc;
+                        continue;
+                    }
+                    if (code < 200 || code >= 300) {
+                        throw new IOException("다운로드 실패 (HTTP " + code + ") — 비공개 모델이면 설정에서 HF/CivitAI 토큰을 입력해 주세요.");
+                    }
+                    break;
+                }
+                if (conn == null) throw new IOException("연결 초기화 실패");
+
+                long contentLen = conn.getContentLengthLong();
+                if (contentLen > 0) dlTotalBytes = contentLen;
+
+                try (
+                    InputStream in = new BufferedInputStream(conn.getInputStream(), 65536);
+                    FileOutputStream out = new FileOutputStream(partFile, false)
+                ) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        if (dlCancelRequested) {
+                            throw new IOException("CANCELLED_BY_USER");
+                        }
+                        out.write(buf, 0, n);
+                        dlDownloadedBytes += n;
+                    }
+                    out.flush();
+                }
+
+                if (targetFile.exists()) targetFile.delete();
+                if (!partFile.renameTo(targetFile)) {
+                    throw new IOException("다운로드 임시 파일 이름 변경 실패");
+                }
+                dlTotalBytes = Math.max(dlTotalBytes, targetFile.length());
+                dlDownloadedBytes = targetFile.length();
+                dlStatus = "completed";
+            } catch (Exception e) {
+                if (partFile.exists()) partFile.delete();
+                if ("CANCELLED_BY_USER".equals(e.getMessage()) || dlCancelRequested) {
+                    dlStatus = "cancelled";
+                    dlError = "사용자가 다운로드를 취소했습니다.";
+                } else {
+                    dlStatus = "error";
+                    dlError = e.getMessage() != null ? e.getMessage() : "다운로드 오류";
+                }
+            } finally {
+                if (conn != null) conn.disconnect();
+                dlActive = false;
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getDownloadStatus(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("active", dlActive);
+        ret.put("downloadId", dlId);
+        ret.put("fileName", dlFileName);
+        ret.put("targetPath", dlTargetPath);
+        ret.put("downloadedBytes", dlDownloadedBytes);
+        ret.put("totalBytes", dlTotalBytes);
+        int pct = (dlTotalBytes > 0)
+            ? (int) Math.min(100L, Math.round((dlDownloadedBytes * 100.0) / dlTotalBytes))
+            : (dlStatus.equals("completed") ? 100 : 0);
+        ret.put("percent", pct);
+        ret.put("status", dlStatus);
+        ret.put("error", dlError);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void cancelDownload(PluginCall call) {
+        dlCancelRequested = true;
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    // ==================== 1D. Native On-Device GGUF Model Converter / Quantizer (libsd_cli.so -M convert) ====================
+
+    private void pushConvertLog(String line) {
+        synchronized (convertLogRing) {
+            if (convertLogRing.size() >= 40) convertLogRing.removeFirst();
+            convertLogRing.addLast(line);
+        }
+    }
+
+    private String getConvertLogTail() {
+        synchronized (convertLogRing) {
+            StringBuilder sb = new StringBuilder();
+            for (String s : convertLogRing) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append(s);
+            }
+            return sb.toString();
+        }
+    }
+
+    @PluginMethod
+    public void convertModelToGguf(PluginCall call) {
+        String sourcePath = call.getString("sourcePath", "");
+        String quantType = call.getString("quantType", "q8_0");
+        String vaePath = call.getString("vaePath", "");
+        String tensorTypeRules = call.getString("tensorTypeRules", "");
+        String outputFileName = call.getString("outputFileName", "");
+
+        if (sourcePath == null || sourcePath.trim().isEmpty()) {
+            call.reject("변환할 원본 모델 파일(.safetensors / .ckpt)을 선택해 주세요.");
+            return;
+        }
+        if (convertActive) {
+            call.reject("이미 GGUF 변환 작업이 진행 중입니다: " + convertOutputName);
+            return;
+        }
+        File srcFile = new File(sourcePath.trim());
+        if (!srcFile.exists() || !srcFile.canRead()) {
+            call.reject("원본 파일에 접근할 수 없습니다: " + sourcePath);
+            return;
+        }
+        File sdCliBin = getNativeBinary("libsd_cli.so");
+        if (!sdCliBin.exists() || !sdCliBin.canExecute()) {
+            call.reject("내장 GGUF 변환 바이너리(libsd_cli.so)가 APK에 포함되어 있지 않습니다.");
+            return;
+        }
+
+        String safeQuant = (quantType != null && !quantType.trim().isEmpty())
+            ? quantType.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_]", "")
+            : "q8_0";
+
+        String baseName = srcFile.getName().replaceAll("\\.(safetensors|ckpt|gguf)$", "");
+        String finalName = (outputFileName != null && !outputFileName.trim().isEmpty())
+            ? outputFileName.trim().replaceAll("[^a-zA-Z0-9._가-힣-]", "_")
+            : (baseName + "-" + safeQuant.toUpperCase(Locale.ROOT) + ".gguf");
+        if (!finalName.toLowerCase(Locale.ROOT).endsWith(".gguf")) {
+            finalName = finalName + ".gguf";
+        }
+
+        File outDir;
+        if (hasAllFilesAccess()) {
+            outDir = new File(Environment.getExternalStorageDirectory(), "Download/KoraStudio/converted");
+        } else {
+            File appExt = getContext().getExternalFilesDir(null);
+            outDir = new File(appExt != null ? appExt : getContext().getFilesDir(), "converted");
+        }
+        if (!outDir.exists()) outDir.mkdirs();
+        File outFile = new File(outDir, finalName);
+
+        convertActive = true;
+        convertStatus = "converting";
+        convertOutputPath = outFile.getAbsolutePath();
+        convertOutputName = finalName;
+        convertQuantType = safeQuant;
+        convertError = "";
+        convertOutputBytes = 0L;
+        synchronized (convertLogRing) {
+            convertLogRing.clear();
+        }
+        pushConvertLog("변환 시작: " + srcFile.getName() + " → " + finalName + " (" + safeQuant.toUpperCase(Locale.ROOT) + ")");
+
+        JSObject immediate = new JSObject();
+        immediate.put("ok", true);
+        immediate.put("outputPath", outFile.getAbsolutePath());
+        immediate.put("outputName", finalName);
+        call.resolve(immediate);
+
+        IO_EXECUTOR.execute(() -> {
+            try {
+                // Free RAM by stopping running servers before heavy quantization
+                stopSdInternal();
+
+                List<String> cmd = new ArrayList<>();
+                cmd.add(sdCliBin.getAbsolutePath());
+                cmd.add("-M");
+                cmd.add("convert");
+                cmd.add("-m");
+                cmd.add(srcFile.getAbsolutePath());
+                cmd.add("-o");
+                cmd.add(outFile.getAbsolutePath());
+                cmd.add("--type");
+                cmd.add(safeQuant);
+                if (vaePath != null && !vaePath.trim().isEmpty()) {
+                    File vf = new File(vaePath.trim());
+                    if (vf.isFile() && vf.canRead()) {
+                        cmd.add("--vae");
+                        cmd.add(vf.getAbsolutePath());
+                    }
+                }
+                if (tensorTypeRules != null && !tensorTypeRules.trim().isEmpty()) {
+                    cmd.add("--tensor-type-rules");
+                    cmd.add(tensorTypeRules.trim());
+                }
+                cmd.add("-v");
+
+                ProcessBuilder pb = new ProcessBuilder(cmd);
+                pb.redirectErrorStream(true);
+                pb.directory(getContext().getCacheDir());
+                Process proc = pb.start();
+                convertProcess = proc;
+
+                try (InputStream is = proc.getInputStream()) {
+                    byte[] buf = new byte[4096];
+                    StringBuilder lineBuf = new StringBuilder();
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        String chunk = new String(buf, 0, n, StandardCharsets.UTF_8);
+                        for (int i = 0; i < chunk.length(); i++) {
+                            char c = chunk.charAt(i);
+                            if (c == '\n' || c == '\r') {
+                                if (lineBuf.length() > 0) {
+                                    pushConvertLog(lineBuf.toString());
+                                    lineBuf.setLength(0);
+                                }
+                            } else {
+                                lineBuf.append(c);
+                            }
+                        }
+                        if (outFile.exists()) {
+                            convertOutputBytes = outFile.length();
+                        }
+                    }
+                    if (lineBuf.length() > 0) {
+                        pushConvertLog(lineBuf.toString());
+                    }
+                }
+
+                int exitCode = proc.waitFor();
+                if (exitCode == 0 && outFile.exists() && outFile.length() > 1024L) {
+                    convertOutputBytes = outFile.length();
+                    convertStatus = "completed";
+                    pushConvertLog("변환 완료 (" + Math.round(outFile.length() / (1024.0 * 1024.0)) + " MB)");
+                } else {
+                    if (outFile.exists()) outFile.delete();
+                    if ("cancelled".equals(convertStatus)) {
+                        convertError = "사용자가 변환을 취소했습니다.";
+                    } else {
+                        convertStatus = "error";
+                        convertError = "GGUF 변환 실패 (exit " + exitCode + "). 메모리가 부족하면 다른 앱을 닫고 Q4_K로 시도해 주세요.";
+                    }
+                }
+            } catch (Exception e) {
+                if (!"cancelled".equals(convertStatus)) {
+                    convertStatus = "error";
+                    convertError = e.getMessage() != null ? e.getMessage() : "변환 오류";
+                }
+            } finally {
+                convertProcess = null;
+                convertActive = false;
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getConvertStatus(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("active", convertActive);
+        ret.put("status", convertStatus);
+        ret.put("outputPath", convertOutputPath);
+        ret.put("outputName", convertOutputName);
+        ret.put("quantType", convertQuantType);
+        ret.put("outputBytes", convertOutputBytes);
+        ret.put("error", convertError);
+        ret.put("logTail", getConvertLogTail());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void cancelConvert(PluginCall call) {
+        convertStatus = "cancelled";
+        Process p = convertProcess;
+        if (p != null) {
+            try {
+                p.destroy();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && p.isAlive()) {
+                    p.destroyForcibly();
+                }
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
     }
 
     // ==================== 2. Embedded Google AI Edge LiteRT-LM Engine (.litertlm / .task) ====================

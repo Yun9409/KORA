@@ -58,6 +58,8 @@ function inferQuantFromName(name: string): QuantType {
 
 function inferImageArchFromName(name: string): ImageBaseArch {
   const lower = name.toLowerCase();
+  if (lower.includes('moss')) return 'MOSS';
+  if (lower.includes('krea')) return 'Krea 2';
   if (lower.includes('flux-2') || lower.includes('flux2') || lower.includes('klein')) {
     if (lower.includes('4b')) return 'Flux 2 Klein 4B';
     if (lower.includes('9b')) return 'Flux 2 Klein 9B';
@@ -102,6 +104,11 @@ function inferCategoryFromFile(
     lower.includes('t5xxl') ||
     lower.includes('clip_l') ||
     lower.includes('clip-l') ||
+    lower.includes('clip_g') ||
+    lower.includes('text_encoder') ||
+    lower.includes('qwen3.5') ||
+    lower.includes('qwen3_4b') ||
+    lower.includes('qwen_3') ||
     lower.includes('umt5')
   ) {
     return 'encoder';
@@ -110,6 +117,9 @@ function inferCategoryFromFile(
     return 'image';
   }
   if (
+    lower.includes('moss') ||
+    lower.includes('anima') ||
+    lower.includes('krea') ||
     lower.includes('flux') ||
     lower.includes('sdxl') ||
     lower.includes('sd3') ||
@@ -420,6 +430,9 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
         const lowerName = model.fileName.toLowerCase();
         const autoUseDiffusionFlag =
           settings.sdNativeUseStandaloneDiffusion ||
+          lowerName.includes('moss') ||
+          lowerName.includes('anima') ||
+          lowerName.includes('krea') ||
           lowerName.includes('flux') ||
           lowerName.includes('chroma') ||
           lowerName.includes('z-image') ||
@@ -432,6 +445,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
         const llmPath = models.find((m) => m.id === settings.sdNativeLlmEncoderId)?.filePath;
         const t5xxlPath = models.find((m) => m.id === settings.sdNativeT5xxlId)?.filePath;
         const clipLPath = models.find((m) => m.id === settings.sdNativeClipLId)?.filePath;
+        const clipGPath = models.find((m) => m.id === settings.sdNativeClipGId)?.filePath;
         const firstLoraPath = models.find((m) => m.category === 'lora' && m.filePath)?.filePath;
         const loraDir =
           firstLoraPath && firstLoraPath.includes('/')
@@ -446,11 +460,19 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           llmPath,
           t5xxlPath,
           clipLPath,
+          clipGPath,
+          tokenizerPath: settings.sdNativeTokenizerPath || undefined,
+          flowShift: settings.sdNativeFlowShift > 0 ? settings.sdNativeFlowShift : undefined,
           loraDir,
           threads: settings.sdNativeThreads || settings.nThreads,
           flashAttn: settings.sdNativeFlashAttn,
+          diffusionFlashAttn: settings.sdNativeDiffusionFa,
           vaeTiling: settings.sdNativeVaeTiling,
           offloadToCpu: settings.sdNativeOffloadCpu,
+          clipOnCpu: settings.sdNativeClipOnCpu,
+          vaeOnCpu: settings.sdNativeVaeOnCpu,
+          weightType: settings.sdNativeWeightType,
+          loraApplyMode: settings.sdNativeLoraApplyMode,
           useMmap: settings.useMmap,
         });
         onUpdateSettings({

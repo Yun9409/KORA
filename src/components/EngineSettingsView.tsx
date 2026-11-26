@@ -27,6 +27,10 @@ import {
   testLocalLlmConnection,
 } from '../utils/localBackends';
 import {
+  CUSTOM_IMAGE_API_TEMPLATES,
+  testImageBackendConnection,
+} from '../utils/imageBackends';
+import {
   buildStartLlamaParams,
   isNativeAndroidApp,
   KoraOnDevice,
@@ -100,6 +104,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const isNative = isNativeAndroidApp();
   const [openBlocks, setOpenBlocks] = useState({
     api: true,
+    imageApi: true,
     loader: true,
     template: false,
     samplingBasic: true,
@@ -107,7 +112,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     backup: false,
   });
   const [showToken, setShowToken] = useState(false);
+  const [showImageTokens, setShowImageTokens] = useState(false);
   const [testingApi, setTestingApi] = useState(false);
+  const [testingImageApi, setTestingImageApi] = useState(false);
+  const [imageApiNotice, setImageApiNotice] = useState<string | null>(null);
+  const [imageApiError, setImageApiError] = useState<string | null>(null);
   const [reloadingLocal, setReloadingLocal] = useState(false);
   const [apiNotice, setApiNotice] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -128,6 +137,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     const next = !allOpen;
     setOpenBlocks({
       api: next,
+      imageApi: next,
       loader: next,
       template: next,
       samplingBasic: next,
@@ -707,6 +717,263 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
               />
             </div>
+          </div>
+        </CollapsibleBlock>
+
+        {/* Block 1B: Centralized Image Generation API & Model Hub Tokens */}
+        <CollapsibleBlock
+          title="이미지 생성 API · 허브 다운로드 키 관리 (중앙 저장)"
+          subtitle={
+            [
+              settings.novelAiAccessToken ? 'NovelAI' : '',
+              settings.imageAccessToken ? 'OpenRouter이미지' : '',
+              settings.customImageAccessToken ? '기타API' : '',
+              settings.hfToken ? 'HF' : '',
+              settings.civitaiToken ? 'CivitAI' : '',
+            ]
+              .filter(Boolean)
+              .join(' · ') || '이미지 생성 · 모델 허브에서 선택만 하면 자동 적용됩니다'
+          }
+          open={openBlocks.imageApi}
+          onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, imageApi: v }))}
+        >
+          <div className="space-y-4 pt-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                모든 API 키는 이곳에서만 입력·저장하며, 대화창과 이미지 생성 화면에서는 선택만으로 바로 사용할 수 있습니다.
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowImageTokens((v) => !v)}
+                className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                {showImageTokens ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                {showImageTokens ? '키 숨기기' : '키 보기'}
+              </button>
+            </div>
+
+            {/* OpenRouter Image Override + NovelAI V5 */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  OpenRouter 이미지 전용 키 (비워두면 위 LLM 키 공유)
+                </label>
+                <input
+                  type={showImageTokens ? 'text' : 'password'}
+                  value={settings.imageAccessToken}
+                  onChange={(e) => onUpdateSettings({ imageAccessToken: e.target.value })}
+                  onInput={(e) => onUpdateSettings({ imageAccessToken: e.currentTarget.value })}
+                  placeholder={settings.llmAccessToken ? '위 OpenRouter LLM 키 자동 공유 중' : 'sk-or-v1-...'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  NovelAI V5 / V4.5 Persistent API 토큰
+                </label>
+                <input
+                  type={showImageTokens ? 'text' : 'password'}
+                  value={settings.novelAiAccessToken}
+                  onChange={(e) => onUpdateSettings({ novelAiAccessToken: e.target.value })}
+                  onInput={(e) => onUpdateSettings({ novelAiAccessToken: e.currentTarget.value })}
+                  placeholder="pst-..."
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={numInputClass}
+                />
+              </div>
+            </div>
+
+            {/* PC WebUI Forge & ComfyUI Addresses + Optional Auth Tokens */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  WebUI Forge / A1111 주소 · 인증 토큰 (선택)
+                </label>
+                <input
+                  type="url"
+                  value={settings.forgeBaseUrl}
+                  onChange={(e) => onUpdateSettings({ forgeBaseUrl: e.target.value })}
+                  placeholder="http://192.168.0.10:7860"
+                  className={numInputClass}
+                />
+                <input
+                  type={showImageTokens ? 'text' : 'password'}
+                  value={settings.forgeAccessToken}
+                  onChange={(e) => onUpdateSettings({ forgeAccessToken: e.target.value })}
+                  onInput={(e) => onUpdateSettings({ forgeAccessToken: e.currentTarget.value })}
+                  placeholder="Forge Bearer / 터널 인증 키 (선택)"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  PC ComfyUI 서버 주소 · 인증 토큰 (선택)
+                </label>
+                <input
+                  type="url"
+                  value={settings.comfyBaseUrl}
+                  onChange={(e) => onUpdateSettings({ comfyBaseUrl: e.target.value })}
+                  placeholder="http://192.168.0.10:8188"
+                  className={numInputClass}
+                />
+                <input
+                  type={showImageTokens ? 'text' : 'password'}
+                  value={settings.comfyAccessToken}
+                  onChange={(e) => onUpdateSettings({ comfyAccessToken: e.target.value })}
+                  onInput={(e) => onUpdateSettings({ comfyAccessToken: e.currentTarget.value })}
+                  placeholder="ComfyUI 인증 키 (선택)"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={numInputClass}
+                />
+              </div>
+            </div>
+
+            {/* Custom ("기타") Image API */}
+            <div className="p-3.5 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50/70 dark:bg-[#151820] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  기타 커스텀 이미지 API (OpenAI · Together · Gemini REST · 사설 서버)
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {CUSTOM_IMAGE_API_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.label}
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        customImageApiUrl: tpl.url,
+                        customImageApiProtocol: tpl.protocol,
+                        ...(tpl.sampleModel ? { customImageApiModel: tpl.sampleModel } : {}),
+                      })
+                    }
+                    className="min-h-[30px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF]"
+                  >
+                    {tpl.label}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="url"
+                  value={settings.customImageApiUrl}
+                  onChange={(e) => onUpdateSettings({ customImageApiUrl: e.target.value })}
+                  placeholder="커스텀 이미지 API 주소 (예: https://api.openai.com/v1/images/generations)"
+                  className={numInputClass}
+                />
+                <input
+                  type={showImageTokens ? 'text' : 'password'}
+                  value={settings.customImageAccessToken}
+                  onChange={(e) => onUpdateSettings({ customImageAccessToken: e.target.value })}
+                  onInput={(e) => onUpdateSettings({ customImageAccessToken: e.currentTarget.value })}
+                  placeholder="커스텀 이미지 API 키 (Bearer / Gemini 키)"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={numInputClass}
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <select
+                  value={settings.customImageApiProtocol}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      customImageApiProtocol: e.target.value as EngineSettings['customImageApiProtocol'],
+                    })
+                  }
+                  className={numInputClass}
+                >
+                  <option value="openai_images">OpenAI Images 호환 (/v1/images/generations)</option>
+                  <option value="chat_multimodal">Chat 멀티모달 (/v1/chat/completions)</option>
+                  <option value="gemini_rest">Google Gemini / Imagen REST</option>
+                  <option value="sdapi">원격 SD WebUI (/sdapi/v1/txt2img)</option>
+                </select>
+                <input
+                  type="text"
+                  value={settings.customImageApiModel}
+                  onChange={(e) => onUpdateSettings({ customImageApiModel: e.target.value })}
+                  placeholder="기본 모델 ID (예: gpt-image-2.6-sunburst)"
+                  className={numInputClass}
+                />
+              </div>
+            </div>
+
+            {/* Hugging Face & CivitAI Download Tokens */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Hugging Face 토큰 (비공개/게이트 모델 다운로드용 · 선택)
+                </label>
+                <input
+                  type={showImageTokens ? 'text' : 'password'}
+                  value={settings.hfToken}
+                  onChange={(e) => onUpdateSettings({ hfToken: e.target.value })}
+                  onInput={(e) => onUpdateSettings({ hfToken: e.currentTarget.value })}
+                  placeholder="hf_..."
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={numInputClass}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  CivitAI API 토큰 (모델 · LoRA 허브 다운로드용 · 선택)
+                </label>
+                <input
+                  type={showImageTokens ? 'text' : 'password'}
+                  value={settings.civitaiToken}
+                  onChange={(e) => onUpdateSettings({ civitaiToken: e.target.value })}
+                  onInput={(e) => onUpdateSettings({ civitaiToken: e.currentTarget.value })}
+                  placeholder="CivitAI Account Settings → API Keys"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={numInputClass}
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={testingImageApi}
+              onClick={async () => {
+                setTestingImageApi(true);
+                setImageApiNotice(null);
+                setImageApiError(null);
+                try {
+                  const res = await testImageBackendConnection(settings);
+                  if (res.ok) setImageApiNotice(`${res.message} (${res.latencyMs}ms)`);
+                  else setImageApiError(res.message);
+                } finally {
+                  setTestingImageApi(false);
+                }
+              }}
+              className="w-full min-h-[42px] px-4 rounded-xl border border-[#3B9EFF] bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${testingImageApi ? 'animate-spin' : ''}`} />
+              {testingImageApi
+                ? '이미지 API 연결 확인 중...'
+                : `현재 선택된 이미지 엔진(${settings.imageBackend}) 연결 확인`}
+            </button>
+
+            {imageApiNotice && (
+              <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                <Check className="w-4 h-4 shrink-0" />
+                <span>{imageApiNotice}</span>
+              </div>
+            )}
+            {imageApiError && (
+              <div className="px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{imageApiError}</span>
+              </div>
+            )}
           </div>
         </CollapsibleBlock>
 

@@ -21,10 +21,7 @@
   body {
     margin: 0;
     height: 100%;
-    padding-top: var(--safe-top);
-    padding-bottom: var(--safe-bottom);
-    padding-left: var(--safe-left);
-    padding-right: var(--safe-right);
+    padding: 0;
     letter-spacing: -0.01em;
     word-break: keep-all;
     overflow-wrap: break-word;

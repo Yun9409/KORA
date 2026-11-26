@@ -1,5 +1,6 @@
 import { unzipSync } from 'fflate';
 import type {
+  ActiveLoraItem,
   CustomImageApiProtocol,
   EngineSettings,
   ImageBackendMode,
@@ -35,6 +36,194 @@ export interface ImageBackendProbeResult {
   message: string;
   models?: string[];
   samplers?: string[];
+  schedulers?: string[];
+}
+
+export interface SamplerOption {
+  value: string;
+  label: string;
+  sdcpp?: string;
+  forge?: string;
+  comfy?: string;
+  nai?: string;
+}
+
+export interface SchedulerOption {
+  value: string;
+  label: string;
+  sdcpp?: string;
+  forge?: string;
+  comfy?: string;
+  nai?: string;
+}
+
+/**
+ * Full 2026 verified sampler suite (stable-diffusion.cpp options.h + Forge + ComfyUI + NovelAI V5)
+ */
+export const ALL_IMAGE_SAMPLERS: SamplerOption[] = [
+  { value: 'euler_a', label: 'Euler a (범용 · 애니메이션 권장)', sdcpp: 'euler_a', forge: 'Euler a', comfy: 'euler_ancestral', nai: 'k_euler_ancestral' },
+  { value: 'euler', label: 'Euler (MOSS · Flux 2 · Z-Image · Qwen 권장)', sdcpp: 'euler', forge: 'Euler', comfy: 'euler', nai: 'k_euler' },
+  { value: 'heun', label: 'Heun', sdcpp: 'heun', forge: 'Heun', comfy: 'heun', nai: 'k_euler' },
+  { value: 'dpm2', label: 'DPM2', sdcpp: 'dpm2', forge: 'DPM2', comfy: 'dpm_2', nai: 'k_dpm_2' },
+  { value: 'dpm++2s_a', label: 'DPM++ 2S Ancestral', sdcpp: 'dpm++2s_a', forge: 'DPM++ 2S a', comfy: 'dpmpp_2s_ancestral', nai: 'k_dpmpp_2s_ancestral' },
+  { value: 'dpm++2m', label: 'DPM++ 2M', sdcpp: 'dpm++2m', forge: 'DPM++ 2M', comfy: 'dpmpp_2m', nai: 'k_dpmpp_2m' },
+  { value: 'dpm++2mv2', label: 'DPM++ 2M v2 (SD.cpp)', sdcpp: 'dpm++2mv2', forge: 'DPM++ 2M', comfy: 'dpmpp_2m', nai: 'k_dpmpp_2m' },
+  { value: 'dpm++2m_sde', label: 'DPM++ 2M SDE', sdcpp: 'dpm++2m_sde', forge: 'DPM++ 2M SDE', comfy: 'dpmpp_2m_sde', nai: 'k_dpmpp_2m_sde' },
+  { value: 'dpm++2m_sde_bt', label: 'DPM++ 2M SDE Brownian (SD.cpp)', sdcpp: 'dpm++2m_sde_bt', forge: 'DPM++ 2M SDE Heun', comfy: 'dpmpp_2m_sde_gpu', nai: 'k_dpmpp_2m_sde' },
+  { value: 'dpm++3m_sde', label: 'DPM++ 3M SDE', sdcpp: 'dpm++2m_sde', forge: 'DPM++ 3M SDE', comfy: 'dpmpp_3m_sde', nai: 'k_dpmpp_2m_sde' },
+  { value: 'dpm++_sde', label: 'DPM++ SDE', sdcpp: 'dpm++2s_a', forge: 'DPM++ SDE', comfy: 'dpmpp_sde', nai: 'k_dpmpp_sde' },
+  { value: 'res_multistep', label: 'RES Multistep (DiT / Flux 2 / MOSS)', sdcpp: 'res_multistep', forge: 'Restart', comfy: 'res_multistep', nai: 'k_euler' },
+  { value: 'res_2s', label: 'RES 2S (고정밀 DiT)', sdcpp: 'res_2s', forge: 'Restart', comfy: 'res_2s', nai: 'k_euler' },
+  { value: 'er_sde', label: 'ER-SDE (Anima / 최신 Flow)', sdcpp: 'er_sde', forge: 'DPM++ 2M SDE', comfy: 'er_sde', nai: 'k_dpmpp_2m_sde' },
+  { value: 'euler_cfg_pp', label: 'Euler CFG++', sdcpp: 'euler_cfg_pp', forge: 'Euler', comfy: 'euler_cfg_pp', nai: 'k_euler' },
+  { value: 'euler_a_cfg_pp', label: 'Euler a CFG++', sdcpp: 'euler_a_cfg_pp', forge: 'Euler a', comfy: 'euler_ancestral_cfg_pp', nai: 'k_euler_ancestral' },
+  { value: 'euler_ge', label: 'Euler GE (SD.cpp)', sdcpp: 'euler_ge', forge: 'Euler', comfy: 'euler', nai: 'k_euler' },
+  { value: 'ipndm', label: 'iPNDM', sdcpp: 'ipndm', forge: 'PLMS', comfy: 'ipndm', nai: 'k_euler' },
+  { value: 'ipndm_v', label: 'iPNDM-v', sdcpp: 'ipndm_v', forge: 'PLMS', comfy: 'ipndm_v', nai: 'k_euler' },
+  { value: 'lcm', label: 'LCM (4~8 스텝 고속)', sdcpp: 'lcm', forge: 'LCM', comfy: 'lcm', nai: 'k_euler' },
+  { value: 'tcd', label: 'TCD (고속 증류 모델)', sdcpp: 'tcd', forge: 'TCD', comfy: 'tcd', nai: 'k_euler' },
+  { value: 'ddim_trailing', label: 'DDIM Trailing', sdcpp: 'ddim_trailing', forge: 'DDIM', comfy: 'ddim', nai: 'ddim_v3' },
+  { value: 'ddim', label: 'DDIM', sdcpp: 'ddim_trailing', forge: 'DDIM', comfy: 'ddim', nai: 'ddim_v3' },
+  { value: 'lms', label: 'LMS', sdcpp: 'lms', forge: 'LMS', comfy: 'lms', nai: 'k_euler' },
+  { value: 'uni_pc', label: 'UniPC', sdcpp: 'euler', forge: 'UniPC', comfy: 'uni_pc', nai: 'k_euler' },
+  { value: 'uni_pc_bh2', label: 'UniPC BH2', sdcpp: 'euler', forge: 'UniPC', comfy: 'uni_pc_bh2', nai: 'k_euler' },
+];
+
+/**
+ * Full 2026 verified scheduler suite (stable-diffusion.cpp options.h + Forge + ComfyUI + NovelAI V5)
+ */
+export const ALL_IMAGE_SCHEDULERS: SchedulerOption[] = [
+  { value: 'default', label: 'Default / Automatic (모델 권장 자동)', sdcpp: 'default', forge: 'Automatic', comfy: 'normal', nai: 'karras' },
+  { value: 'karras', label: 'Karras (SDXL / Illustrious / NAI 권장)', sdcpp: 'karras', forge: 'Karras', comfy: 'karras', nai: 'karras' },
+  { value: 'simple', label: 'Simple (FLUX / Z-Image / MOSS 권장)', sdcpp: 'simple', forge: 'Simple', comfy: 'simple', nai: 'native' },
+  { value: 'beta', label: 'Beta (DiT / 세부 묘사 강화)', sdcpp: 'beta', forge: 'Beta', comfy: 'beta', nai: 'karras' },
+  { value: 'sgm_uniform', label: 'SGM Uniform (Turbo / Lightning)', sdcpp: 'sgm_uniform', forge: 'SGM Uniform', comfy: 'sgm_uniform', nai: 'native' },
+  { value: 'discrete', label: 'Discrete / Normal', sdcpp: 'discrete', forge: 'Normal', comfy: 'normal', nai: 'native' },
+  { value: 'exponential', label: 'Exponential', sdcpp: 'exponential', forge: 'Exponential', comfy: 'exponential', nai: 'exponential' },
+  { value: 'polyexponential', label: 'Polyexponential (NovelAI / Forge)', sdcpp: 'exponential', forge: 'Polyexponential', comfy: 'exponential', nai: 'polyexponential' },
+  { value: 'ays', label: 'AYS (Align Your Steps · 저스텝 고품질)', sdcpp: 'ays', forge: 'Align Your Steps', comfy: 'ays', nai: 'karras' },
+  { value: 'gits', label: 'GITS (SD.cpp)', sdcpp: 'gits', forge: 'Karras', comfy: 'gits', nai: 'karras' },
+  { value: 'kl_optimal', label: 'KL Optimal', sdcpp: 'kl_optimal', forge: 'KL Optimal', comfy: 'kl_optimal', nai: 'karras' },
+  { value: 'bong_tangent', label: 'Bong Tangent (Anima / 최신 DiT)', sdcpp: 'bong_tangent', forge: 'Beta', comfy: 'bong_tangent', nai: 'karras' },
+  { value: 'smoothstep', label: 'Smoothstep', sdcpp: 'smoothstep', forge: 'Normal', comfy: 'normal', nai: 'native' },
+  { value: 'lcm', label: 'LCM', sdcpp: 'lcm', forge: 'Simple', comfy: 'simple', nai: 'native' },
+  { value: 'flux', label: 'Flux (SD.cpp)', sdcpp: 'flux', forge: 'Simple', comfy: 'simple', nai: 'native' },
+  { value: 'flux2', label: 'Flux 2 (SD.cpp)', sdcpp: 'flux2', forge: 'Simple', comfy: 'simple', nai: 'native' },
+  { value: 'logit_normal', label: 'Logit Normal (Flow Matching)', sdcpp: 'logit_normal', forge: 'Simple', comfy: 'simple', nai: 'native' },
+  { value: 'ddim_uniform', label: 'DDIM Uniform', sdcpp: 'discrete', forge: 'DDIM', comfy: 'ddim_uniform', nai: 'native' },
+  { value: 'ltx2', label: 'LTX-2 (SD.cpp)', sdcpp: 'ltx2', forge: 'Simple', comfy: 'simple', nai: 'native' },
+  { value: 'llada_image', label: 'LLaDA Image (SD.cpp)', sdcpp: 'llada_image', forge: 'Simple', comfy: 'simple', nai: 'native' },
+  { value: 'native', label: 'Native (NovelAI V5 기본)', sdcpp: 'default', forge: 'Automatic', comfy: 'normal', nai: 'native' },
+];
+
+export function mapSamplerForBackend(rawSampler: string, backend: ImageBackendMode): string {
+  const clean = (rawSampler || 'euler_a').trim();
+  const found = ALL_IMAGE_SAMPLERS.find(
+    (s) =>
+      s.value.toLowerCase() === clean.toLowerCase() ||
+      s.sdcpp?.toLowerCase() === clean.toLowerCase() ||
+      s.forge?.toLowerCase() === clean.toLowerCase() ||
+      s.comfy?.toLowerCase() === clean.toLowerCase() ||
+      s.nai?.toLowerCase() === clean.toLowerCase()
+  );
+  if (!found) return clean;
+  if (backend === 'sd_native') return found.sdcpp || clean;
+  if (backend === 'forge') return found.forge || clean;
+  if (backend === 'comfyui') return found.comfy || clean;
+  if (backend === 'novelai') return found.nai || 'k_euler_ancestral';
+  return clean;
+}
+
+export function mapSchedulerForBackend(rawScheduler: string, backend: ImageBackendMode): string {
+  const clean = (rawScheduler || 'default').trim();
+  if (clean === 'automatic' && backend === 'sd_native') return 'default';
+  const found = ALL_IMAGE_SCHEDULERS.find(
+    (s) =>
+      s.value.toLowerCase() === clean.toLowerCase() ||
+      s.sdcpp?.toLowerCase() === clean.toLowerCase() ||
+      s.forge?.toLowerCase() === clean.toLowerCase() ||
+      s.comfy?.toLowerCase() === clean.toLowerCase() ||
+      s.nai?.toLowerCase() === clean.toLowerCase()
+  );
+  if (!found) return clean;
+  if (backend === 'sd_native') return found.sdcpp || 'default';
+  if (backend === 'forge') return found.forge || 'Automatic';
+  if (backend === 'comfyui') return found.comfy || 'normal';
+  if (backend === 'novelai') return found.nai || 'karras';
+  return clean;
+}
+
+/**
+ * Detects standalone DiT / Flow checkpoints that require external Text Encoder + VAE files
+ */
+export function isStandaloneDitModelName(fileName: string): boolean {
+  const lower = (fileName || '').toLowerCase();
+  return (
+    lower.includes('moss') ||
+    lower.includes('anima') ||
+    lower.includes('flux') ||
+    lower.includes('chroma') ||
+    lower.includes('z-image') ||
+    lower.includes('z_image') ||
+    lower.includes('qwen-image') ||
+    lower.includes('qwen_image') ||
+    lower.includes('krea') ||
+    lower.includes('sd3') ||
+    lower.includes('sd-3')
+  );
+}
+
+/**
+ * Centralized API token resolver — all API keys are edited ONLY in API · 설정
+ */
+export function getEffectiveImageToken(
+  settings: EngineSettings,
+  backend: ImageBackendMode = settings.imageBackend
+): string {
+  switch (backend) {
+    case 'openrouter':
+      return (
+        sanitizeBearerToken(settings.imageAccessToken) ||
+        sanitizeBearerToken(settings.llmAccessToken)
+      );
+    case 'novelai':
+      return (
+        sanitizeBearerToken(settings.novelAiAccessToken) ||
+        sanitizeBearerToken(settings.imageAccessToken)
+      );
+    case 'forge':
+      return sanitizeBearerToken(settings.forgeAccessToken);
+    case 'comfyui':
+      return sanitizeBearerToken(settings.comfyAccessToken);
+    case 'custom_api':
+      return (
+        sanitizeBearerToken(settings.customImageAccessToken) ||
+        sanitizeBearerToken(settings.imageAccessToken) ||
+        sanitizeBearerToken(settings.llmAccessToken)
+      );
+    case 'sd_native':
+    default:
+      return '';
+  }
+}
+
+export function appendActiveLorasToPrompt(
+  basePrompt: string,
+  activeLoras: ActiveLoraItem[] = []
+): string {
+  let out = basePrompt.trim();
+  for (const lora of activeLoras) {
+    const cleanName = lora.name
+      .replace(/\.(safetensors|ckpt|pt|gguf)$/i, '')
+      .trim();
+    if (!cleanName || lora.weight === 0) continue;
+    const tagPattern = new RegExp(`<lora:${cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:`, 'i');
+    if (!tagPattern.test(out)) {
+      const weightStr = Number(lora.weight).toFixed(2).replace(/\.?0+$/, '');
+      out = `${out}${out ? ', ' : ''}<lora:${cleanName}:${weightStr}>`;
+    }
+  }
+  return out;
 }
 
 /**
@@ -152,7 +341,7 @@ async function imageFetch(
     void _ignored;
     return new Promise<Response>((resolve, reject) => {
       const timer = setTimeout(
-        () => reject(new Error(`이미지 생성 시간 초과 (${Math.round(timeoutMs / 1000)}초)`)),
+        () => reject(new Error(`요청 시간 초과 (${Math.round(timeoutMs / 1000)}초)`)),
         timeoutMs
       );
       const onAbort = () => {
@@ -193,7 +382,7 @@ async function imageFetch(
   }
 }
 
-function uint8ToBase64(bytes: Uint8Array): string {
+export function uint8ToBase64(bytes: Uint8Array): string {
   let binary = '';
   const chunkSize = 0x8000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -213,7 +402,7 @@ function base64ToUint8(b64: string): Uint8Array {
   return out;
 }
 
-function detectImageMime(bytes: Uint8Array): string {
+export function detectImageMime(bytes: Uint8Array): string {
   if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e) {
     return 'image/png';
   }
@@ -242,7 +431,7 @@ function ensureDataUrl(rawBase64OrUrl: string, fallbackMime = 'image/png'): stri
   return `data:${fallbackMime};base64,${trimmed}`;
 }
 
-async function resolveRemoteOrJsonCall(options: {
+export async function resolveRemoteOrJsonCall(options: {
   targetUrl: string;
   method?: 'GET' | 'POST';
   token?: string;
@@ -294,7 +483,7 @@ async function resolveRemoteOrJsonCall(options: {
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      throw new Error(`HTTP ${res.status}${errText ? `: ${errText.slice(0, 220)}` : ''}`);
+      throw new Error(`HTTP ${res.status}${errText ? `: ${errText.slice(0, 260)}` : ''}`);
     }
 
     const ct = res.headers.get('content-type') || '';
@@ -308,8 +497,12 @@ async function resolveRemoteOrJsonCall(options: {
       return { isBinary: true, contentType: ct, bytes: buf };
     }
 
-    const json = await res.json();
-    return { isBinary: false, contentType: ct, data: json };
+    const text = await res.text();
+    try {
+      return { isBinary: false, contentType: ct, data: text ? JSON.parse(text) : {} };
+    } catch {
+      return { isBinary: false, contentType: ct, data: text };
+    }
   }
 
   // Web preview remote HTTPS via /api/image/proxy
@@ -372,9 +565,6 @@ function resolveSeed(seed: number): number {
   return Math.floor(Math.random() * 2147483647);
 }
 
-/**
- * Extracts an image URL or base64 data URL from an OpenRouter / multimodal chat completion response
- */
 async function extractImageFromChatMultimodalResponse(
   rawData: unknown,
   signal?: AbortSignal
@@ -476,16 +666,20 @@ async function generateViaSdApi(
   }
 
   const usedSeed = resolveSeed(settings.imgSeed);
+  const promptWithLoras = appendActiveLorasToPrompt(params.prompt, settings.activeLoras);
+  const samplerName = mapSamplerForBackend(settings.imgSampler, backendTag);
+  const schedulerName = mapSchedulerForBackend(settings.imgScheduler, backendTag);
+
   const payload: Record<string, unknown> = {
-    prompt: params.prompt.trim(),
+    prompt: promptWithLoras,
     negative_prompt: (params.negativePrompt ?? settings.imgNegativePrompt).trim(),
     width: Math.max(256, Math.round(settings.imgWidth / 8) * 8),
     height: Math.max(256, Math.round(settings.imgHeight / 8) * 8),
     steps: Math.max(1, settings.imgSteps),
     cfg_scale: settings.imgCfgScale,
     distilled_cfg_scale: settings.imgDistilledCfg,
-    sampler_name: settings.imgSampler || 'Euler a',
-    scheduler: settings.imgScheduler || 'automatic',
+    sampler_name: samplerName,
+    scheduler: schedulerName,
     seed: usedSeed,
     batch_size: 1,
   };
@@ -501,15 +695,29 @@ async function generateViaSdApi(
     payload.denoising_strength = settings.imgDenoisingStrength;
   }
 
-  const res = await resolveRemoteOrJsonCall({
-    targetUrl,
-    method: 'POST',
-    token,
-    extraHeaders,
-    payload,
-    timeoutMs: 300000,
-    signal: params.signal,
-  });
+  let res: { isBinary: boolean; contentType: string; data?: unknown; bytes?: Uint8Array };
+  try {
+    res = await resolveRemoteOrJsonCall({
+      targetUrl,
+      method: 'POST',
+      token,
+      extraHeaders,
+      payload,
+      timeoutMs: 360000,
+      signal: params.signal,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (
+      backendTag === 'sd_native' &&
+      /cannot load component|load_text_encoder|failed to load/i.test(msg)
+    ) {
+      throw new Error(
+        `단독 DiT 모델(MOSS-Image · Anima · FLUX.2 · Z-Image · Qwen-Image)은 체크포인트 안에 텍스트 인코더와 VAE가 들어있지 않습니다. [온디바이스 SD.cpp 컴포넌트] 또는 [노드 그래프]에서 Text Encoder(--llm / --t5xxl / --clip_l)와 VAE(--vae) 파일을 각각 지정한 뒤 [SD 서버 재시작]을 눌러주세요. (원본: ${msg.slice(0, 140)})`
+      );
+    }
+    throw err;
+  }
 
   const data = res.data as {
     images?: string[];
@@ -562,7 +770,7 @@ async function generateViaChatMultimodal(
   const cleanToken = sanitizeBearerToken(token);
   if (!cleanToken && completionsUrl.toLowerCase().includes('openrouter.ai')) {
     throw new Error(
-      'OpenRouter API 키가 비어 있습니다. 이미지 전용 API 키를 입력하거나 [API · 설정]에 OpenRouter 키를 저장해 주세요.'
+      'OpenRouter API 키가 비어 있습니다. [API · 설정] 화면에서 OpenRouter API 키를 저장해 주세요.'
     );
   }
 
@@ -630,10 +838,10 @@ async function generateViaNovelAi(
   settings: EngineSettings,
   params: GenerateImageParams
 ): Promise<GenerateImageResult> {
-  const token = sanitizeBearerToken(settings.imageAccessToken);
+  const token = getEffectiveImageToken(settings, 'novelai');
   if (!token) {
     throw new Error(
-      'NovelAI Persistent API 토큰(pst-...)을 이미지 API 키 입력란에 입력해 주세요.'
+      'NovelAI API 토큰(pst-...)이 비어 있습니다. [API · 설정 → 이미지 생성 API · 키 관리]에서 저장해 주세요.'
     );
   }
 
@@ -648,24 +856,11 @@ async function generateViaNovelAi(
   const usedSeed = Math.floor(Math.random() * 4294967295);
   const effectiveSeed = settings.imgSeed >= 0 ? Math.floor(settings.imgSeed) : usedSeed;
 
-  // NovelAI requires multiples of 64
   const width = Math.max(512, Math.min(2048, Math.round(settings.imgWidth / 64) * 64));
   const height = Math.max(512, Math.min(2048, Math.round(settings.imgHeight / 64) * 64));
   const steps = isMedium ? 14 : Math.max(1, Math.min(50, settings.imgSteps));
-
-  const naiSamplerMap: Record<string, string> = {
-    euler_a: 'k_euler_ancestral',
-    'Euler a': 'k_euler_ancestral',
-    euler: 'k_euler',
-    Euler: 'k_euler',
-    dpmpp_2s_a: 'k_dpmpp_2s_ancestral',
-    dpmpp_2m: 'k_dpmpp_2m',
-    dpmpp_2m_sde: 'k_dpmpp_2m_sde',
-    dpmpp_sde: 'k_dpmpp_sde',
-  };
-  const sampler =
-    naiSamplerMap[settings.imgSampler] ||
-    (settings.imgSampler.startsWith('k_') ? settings.imgSampler : 'k_euler_ancestral');
+  const sampler = mapSamplerForBackend(settings.imgSampler, 'novelai');
+  const noiseSchedule = mapSchedulerForBackend(settings.imgScheduler, 'novelai');
 
   const negText = (params.negativePrompt ?? settings.imgNegativePrompt).trim();
   const promptText = params.prompt.trim();
@@ -681,12 +876,7 @@ async function generateViaNovelAi(
     ucPreset: 0,
     qualityToggle: true,
     seed: effectiveSeed,
-    noise_schedule:
-      settings.imgScheduler === 'karras' ||
-      settings.imgScheduler === 'exponential' ||
-      settings.imgScheduler === 'polyexponential'
-        ? settings.imgScheduler
-        : 'karras',
+    noise_schedule: noiseSchedule,
     negative_prompt: negText,
     v4_prompt: {
       caption: {
@@ -733,7 +923,6 @@ async function generateViaNovelAi(
     throw new Error('NovelAI 응답 데이터가 비어 있습니다.');
   }
 
-  // NovelAI returns a PK ZIP archive (`0x50 0x4B`) containing image_0.png / image_0.webp
   if (res.bytes[0] === 0x50 && res.bytes[1] === 0x4b) {
     const archive = unzipSync(res.bytes);
     const firstKey = Object.keys(archive)[0];
@@ -750,7 +939,6 @@ async function generateViaNovelAi(
     };
   }
 
-  // Direct PNG/WebP response (some reverse proxies unwrap the zip automatically)
   const mime = detectImageMime(res.bytes);
   return {
     dataUrl: `data:${mime};base64,${uint8ToBase64(res.bytes)}`,
@@ -761,7 +949,7 @@ async function generateViaNovelAi(
 }
 
 /**
- * 4. OpenAI Images Compatible (`/v1/images/generations` — OpenAI GPT Image 2.6, Together FLUX.2 / Qwen-Image 2.1 / Z-Image, xAI, Custom)
+ * 4. OpenAI Images Compatible (`/v1/images/generations`)
  */
 async function generateViaOpenAiImages(
   rawUrl: string,
@@ -774,7 +962,7 @@ async function generateViaOpenAiImages(
 ): Promise<GenerateImageResult> {
   const clean = normalizeUrl(rawUrl);
   if (!clean) {
-    throw new Error('이미지 생성 엔드포인트 URL을 입력해 주세요.');
+    throw new Error('[API · 설정]에서 커스텀 이미지 생성 엔드포인트 URL을 입력해 주세요.');
   }
   const targetUrl = /\/images\/(generations|edits)$/i.test(clean)
     ? clean
@@ -795,7 +983,6 @@ async function generateViaOpenAiImages(
   };
 
   if (!isOfficialOpenAi) {
-    // Open-weight & Together / SiliconFlow / sd.cpp / LocalAI extensions
     payload.width = width;
     payload.height = height;
     payload.steps = settings.imgSteps;
@@ -846,7 +1033,7 @@ async function generateViaOpenAiImages(
 }
 
 /**
- * 5. Google Gemini / Imagen Native REST (`/v1beta/models/{model}:generateContent` or `:predict`)
+ * 5. Google Gemini / Imagen Native REST
  */
 async function generateViaGeminiRest(
   rawBaseUrl: string,
@@ -858,7 +1045,7 @@ async function generateViaGeminiRest(
 ): Promise<GenerateImageResult> {
   const cleanKey = sanitizeBearerToken(token);
   if (!cleanKey) {
-    throw new Error('Google Gemini / Imagen API 키를 이미지 API 키 입력란에 입력해 주세요.');
+    throw new Error('[API · 설정]에서 Google Gemini / Imagen API 키를 저장해 주세요.');
   }
   const base = normalizeUrl(
     rawBaseUrl || 'https://generativelanguage.googleapis.com/v1beta'
@@ -962,7 +1149,7 @@ async function generateViaGeminiRest(
 }
 
 /**
- * 6. ComfyUI (`/prompt` + `/history/{id}` + `/view` — supports standard Checkpoint workflow & Custom API JSON)
+ * 6. ComfyUI (`/prompt` + `/history/{id}` + `/view`)
  */
 async function generateViaComfyUi(
   settings: EngineSettings,
@@ -970,7 +1157,7 @@ async function generateViaComfyUi(
 ): Promise<GenerateImageResult> {
   const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
   const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
-  const token = sanitizeBearerToken(settings.imageAccessToken);
+  const token = getEffectiveImageToken(settings, 'comfyui');
   const usedSeed = resolveSeed(settings.imgSeed);
   const width = Math.max(256, Math.round(settings.imgWidth / 8) * 8);
   const height = Math.max(256, Math.round(settings.imgHeight / 8) * 8);
@@ -996,44 +1183,15 @@ async function generateViaComfyUi(
         ckptName = probe.models[0];
       } else {
         throw new Error(
-          'ComfyUI 체크포인트 모델을 선택하거나 [연결 확인 · 모델 불러오기]를 먼저 실행해 주세요.'
+          'ComfyUI 체크포인트 모델을 선택하거나 [API · 설정] 또는 [ComfyUI PC] 탭에서 연결을 먼저 확인해 주세요.'
         );
       }
     }
 
-    const comfySamplerMap: Record<string, string> = {
-      'Euler a': 'euler_ancestral',
-      euler_a: 'euler_ancestral',
-      Euler: 'euler',
-      euler: 'euler',
-      dpmpp_2m: 'dpmpp_2m',
-      dpmpp_2m_sde: 'dpmpp_2m_sde',
-      dpmpp_sde: 'dpmpp_sde',
-      ddim: 'ddim',
-      uni_pc: 'uni_pc',
-    };
-    const samplerName = comfySamplerMap[settings.imgSampler] || 'euler_ancestral';
-    const scheduler =
-      settings.imgScheduler && settings.imgScheduler !== 'automatic'
-        ? settings.imgScheduler
-        : 'normal';
+    const samplerName = mapSamplerForBackend(settings.imgSampler, 'comfyui');
+    const scheduler = mapSchedulerForBackend(settings.imgScheduler, 'comfyui');
 
-    promptGraph = {
-      '3': {
-        inputs: {
-          seed: usedSeed,
-          steps: Math.max(1, settings.imgSteps),
-          cfg: settings.imgCfgScale,
-          sampler_name: samplerName,
-          scheduler,
-          denoise: 1,
-          model: ['4', 0],
-          positive: ['6', 0],
-          negative: ['7', 0],
-          latent_image: ['5', 0],
-        },
-        class_type: 'KSampler',
-      },
+    const graph: Record<string, unknown> = {
       '4': {
         inputs: { ckpt_name: ckptName },
         class_type: 'CheckpointLoaderSimple',
@@ -1042,23 +1200,65 @@ async function generateViaComfyUi(
         inputs: { width, height, batch_size: 1 },
         class_type: 'EmptyLatentImage',
       },
-      '6': {
-        inputs: { text: params.prompt.trim(), clip: ['4', 1] },
-        class_type: 'CLIPTextEncode',
-      },
-      '7': {
-        inputs: { text: negText, clip: ['4', 1] },
-        class_type: 'CLIPTextEncode',
-      },
-      '8': {
-        inputs: { samples: ['3', 0], vae: ['4', 2] },
-        class_type: 'VAEDecode',
-      },
-      '9': {
-        inputs: { filename_prefix: 'KoraStudio', images: ['8', 0] },
-        class_type: 'SaveImage',
-      },
     };
+
+    // Chain active LoRAs if any
+    let modelRef: [string, number] = ['4', 0];
+    let clipRef: [string, number] = ['4', 1];
+    const activeLoras = (settings.activeLoras || []).filter(
+      (l) => l.name.trim() && l.weight !== 0
+    );
+    activeLoras.forEach((lora, idx) => {
+      const nodeId = String(20 + idx);
+      graph[nodeId] = {
+        inputs: {
+          lora_name: lora.name.endsWith('.safetensors')
+            ? lora.name
+            : `${lora.name}.safetensors`,
+          strength_model: lora.weight,
+          strength_clip: lora.weight,
+          model: modelRef,
+          clip: clipRef,
+        },
+        class_type: 'LoraLoader',
+      };
+      modelRef = [nodeId, 0];
+      clipRef = [nodeId, 1];
+    });
+
+    graph['6'] = {
+      inputs: { text: params.prompt.trim(), clip: clipRef },
+      class_type: 'CLIPTextEncode',
+    };
+    graph['7'] = {
+      inputs: { text: negText, clip: clipRef },
+      class_type: 'CLIPTextEncode',
+    };
+    graph['3'] = {
+      inputs: {
+        seed: usedSeed,
+        steps: Math.max(1, settings.imgSteps),
+        cfg: settings.imgCfgScale,
+        sampler_name: samplerName,
+        scheduler,
+        denoise: 1,
+        model: modelRef,
+        positive: ['6', 0],
+        negative: ['7', 0],
+        latent_image: ['5', 0],
+      },
+      class_type: 'KSampler',
+    };
+    graph['8'] = {
+      inputs: { samples: ['3', 0], vae: ['4', 2] },
+      class_type: 'VAEDecode',
+    };
+    graph['9'] = {
+      inputs: { filename_prefix: 'KoraStudio', images: ['8', 0] },
+      class_type: 'SaveImage',
+    };
+
+    promptGraph = graph;
   }
 
   const submitRes = await resolveRemoteOrJsonCall({
@@ -1166,9 +1366,7 @@ export async function generateStudioImage(
       );
 
     case 'openrouter': {
-      const effectiveToken =
-        sanitizeBearerToken(settings.imageAccessToken) ||
-        sanitizeBearerToken(settings.llmAccessToken);
+      const effectiveToken = getEffectiveImageToken(settings, 'openrouter');
       return generateViaChatMultimodal(
         settings.openRouterImageBaseUrl || 'https://openrouter.ai/api/v1',
         settings.openRouterImageModel || 'google/gemini-nano-banana-2.1',
@@ -1189,7 +1387,7 @@ export async function generateStudioImage(
         settings,
         params,
         'forge',
-        settings.imageAccessToken,
+        getEffectiveImageToken(settings, 'forge'),
         extraHeaders
       );
 
@@ -1197,9 +1395,7 @@ export async function generateStudioImage(
       return generateViaComfyUi(settings, params);
 
     case 'custom_api': {
-      const effectiveToken =
-        sanitizeBearerToken(settings.imageAccessToken) ||
-        sanitizeBearerToken(settings.llmAccessToken);
+      const effectiveToken = getEffectiveImageToken(settings, 'custom_api');
       const proto = settings.customImageApiProtocol || 'openai_images';
       if (proto === 'chat_multimodal') {
         return generateViaChatMultimodal(
@@ -1246,41 +1442,54 @@ export async function generateStudioImage(
 }
 
 /**
- * Probes the active image backend and fetches available live models / checkpoints / samplers
+ * Probes the active image backend and fetches available live models / checkpoints / samplers / schedulers
  */
 export async function testImageBackendConnection(
-  settings: EngineSettings
+  settings: EngineSettings,
+  overrideBackend?: ImageBackendMode
 ): Promise<ImageBackendProbeResult> {
   const start = performance.now();
+  const backend = overrideBackend || settings.imageBackend;
   const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
 
   try {
-    if (settings.imageBackend === 'sd_native') {
-      const res = await resolveRemoteOrJsonCall({
-        targetUrl: 'http://127.0.0.1:8081/sdapi/v1/samplers',
-        method: 'GET',
-        timeoutMs: 8000,
-      });
-      const samplers = Array.isArray(res.data)
-        ? (res.data as Array<{ name?: string }>)
+    if (backend === 'sd_native') {
+      const [samplersRes, schedulersRes] = await Promise.all([
+        resolveRemoteOrJsonCall({
+          targetUrl: 'http://127.0.0.1:8081/sdapi/v1/samplers',
+          method: 'GET',
+          timeoutMs: 8000,
+        }),
+        resolveRemoteOrJsonCall({
+          targetUrl: 'http://127.0.0.1:8081/sdapi/v1/schedulers',
+          method: 'GET',
+          timeoutMs: 6000,
+        }).catch(() => null),
+      ]);
+      const samplers = Array.isArray(samplersRes.data)
+        ? (samplersRes.data as Array<{ name?: string }>)
             .map((s) => s.name || '')
+            .filter(Boolean)
+        : [];
+      const schedulers = Array.isArray(schedulersRes?.data)
+        ? (schedulersRes?.data as Array<{ name?: string; label?: string }>)
+            .map((s) => s.name || s.label || '')
             .filter(Boolean)
         : [];
       return {
         ok: true,
         latencyMs: Math.round(performance.now() - start),
-        message: `온디바이스 stable-diffusion.cpp 연결됨 (127.0.0.1:8081 · 샘플러 ${samplers.length}개)`,
+        message: `온디바이스 stable-diffusion.cpp 연결됨 (127.0.0.1:8081 · 샘플러 ${samplers.length}개 · 스케줄러 ${schedulers.length}개)`,
         samplers,
+        schedulers,
       };
     }
 
-    if (settings.imageBackend === 'openrouter') {
+    if (backend === 'openrouter') {
       const modelsUrl = deriveModelsUrl(
         settings.openRouterImageBaseUrl || 'https://openrouter.ai/api/v1'
       );
-      const token =
-        sanitizeBearerToken(settings.imageAccessToken) ||
-        sanitizeBearerToken(settings.llmAccessToken);
+      const token = getEffectiveImageToken(settings, 'openrouter');
       const res = await resolveRemoteOrJsonCall({
         targetUrl: modelsUrl,
         method: 'GET',
@@ -1307,19 +1516,19 @@ export async function testImageBackendConnection(
         ok: Boolean(token),
         latencyMs: Math.round(performance.now() - start),
         message: token
-          ? `연결 확인됨 · 실시간 이미지 생성 모델 ${list.length}개 조회 완료`
-          : `실시간 이미지 모델 ${list.length}개 조회됨 — 생성하려면 API 키(sk-or-v1-...)를 입력해 주세요.`,
+          ? `OpenRouter 연결 확인됨 · 실시간 이미지 모델 ${list.length}개 조회 완료`
+          : `실시간 이미지 모델 ${list.length}개 조회됨 — [API · 설정]에서 OpenRouter 키를 저장해 주세요.`,
         models: list,
       };
     }
 
-    if (settings.imageBackend === 'novelai') {
-      const token = sanitizeBearerToken(settings.imageAccessToken);
+    if (backend === 'novelai') {
+      const token = getEffectiveImageToken(settings, 'novelai');
       if (!token) {
         return {
           ok: false,
           latencyMs: 0,
-          message: 'NovelAI Persistent API 토큰(pst-...)을 입력해 주세요.',
+          message: '[API · 설정]에서 NovelAI Persistent API 토큰(pst-...)을 저장해 주세요.',
           models: LATEST_NOVELAI_MODELS.map((m) => m.id),
         };
       }
@@ -1331,37 +1540,67 @@ export async function testImageBackendConnection(
       };
     }
 
-    if (settings.imageBackend === 'forge') {
+    if (backend === 'forge') {
       const base = normalizeUrl(settings.forgeBaseUrl || 'http://127.0.0.1:7860').replace(
         /\/sdapi\/v1.*$/i,
         ''
       );
-      const res = await resolveRemoteOrJsonCall({
-        targetUrl: `${base}/sdapi/v1/sd-models`,
-        method: 'GET',
-        token: settings.imageAccessToken,
-        extraHeaders,
-        timeoutMs: 10000,
-      });
-      const models = Array.isArray(res.data)
-        ? (res.data as Array<{ title?: string; model_name?: string }>)
+      const token = getEffectiveImageToken(settings, 'forge');
+      const [modelsRes, samplersRes, schedulersRes] = await Promise.all([
+        resolveRemoteOrJsonCall({
+          targetUrl: `${base}/sdapi/v1/sd-models`,
+          method: 'GET',
+          token,
+          extraHeaders,
+          timeoutMs: 10000,
+        }),
+        resolveRemoteOrJsonCall({
+          targetUrl: `${base}/sdapi/v1/samplers`,
+          method: 'GET',
+          token,
+          extraHeaders,
+          timeoutMs: 8000,
+        }).catch(() => null),
+        resolveRemoteOrJsonCall({
+          targetUrl: `${base}/sdapi/v1/schedulers`,
+          method: 'GET',
+          token,
+          extraHeaders,
+          timeoutMs: 8000,
+        }).catch(() => null),
+      ]);
+      const models = Array.isArray(modelsRes.data)
+        ? (modelsRes.data as Array<{ title?: string; model_name?: string }>)
             .map((m) => m.title || m.model_name || '')
+            .filter(Boolean)
+        : [];
+      const samplers = Array.isArray(samplersRes?.data)
+        ? (samplersRes?.data as Array<{ name?: string }>)
+            .map((s) => s.name || '')
+            .filter(Boolean)
+        : [];
+      const schedulers = Array.isArray(schedulersRes?.data)
+        ? (schedulersRes?.data as Array<{ name?: string; label?: string }>)
+            .map((s) => s.name || s.label || '')
             .filter(Boolean)
         : [];
       return {
         ok: true,
         latencyMs: Math.round(performance.now() - start),
-        message: `SD WebUI / Forge 연결 성공 · 체크포인트 ${models.length}개 조회됨`,
+        message: `SD WebUI / Forge 연결 성공 · 체크포인트 ${models.length}개 · 샘플러 ${samplers.length}개`,
         models,
+        samplers,
+        schedulers,
       };
     }
 
-    if (settings.imageBackend === 'comfyui') {
+    if (backend === 'comfyui') {
       const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
+      const token = getEffectiveImageToken(settings, 'comfyui');
       const res = await resolveRemoteOrJsonCall({
         targetUrl: `${base}/object_info/CheckpointLoaderSimple`,
         method: 'GET',
-        token: settings.imageAccessToken,
+        token,
         extraHeaders,
         timeoutMs: 10000,
       });
@@ -1386,12 +1625,10 @@ export async function testImageBackendConnection(
       return {
         ok: false,
         latencyMs: 0,
-        message: '커스텀 API 엔드포인트 URL을 입력해 주세요.',
+        message: '[API · 설정]에서 커스텀 API 엔드포인트 URL을 입력해 주세요.',
       };
     }
-    const token =
-      sanitizeBearerToken(settings.imageAccessToken) ||
-      sanitizeBearerToken(settings.llmAccessToken);
+    const token = getEffectiveImageToken(settings, 'custom_api');
 
     if (settings.customImageApiProtocol === 'sdapi') {
       const root = customUrl.replace(/\/sdapi\/v1.*$/i, '');
@@ -1467,8 +1704,7 @@ export async function testImageBackendConnection(
 }
 
 /**
- * Uses the user's active shared LLM (OpenRouter / Custom API / On-Device llama.cpp / LiteRT-LM)
- * to convert Korean natural prompts into English Danbooru tags or natural diffusion prompts.
+ * Uses the user's active shared LLM to convert Korean natural prompts into English tags or descriptions
  */
 export async function enhanceImagePromptWithLlm(
   settings: EngineSettings,
@@ -1477,8 +1713,8 @@ export async function enhanceImagePromptWithLlm(
 ): Promise<string> {
   const systemInstruction =
     style === 'danbooru'
-      ? 'You are an expert anime/illustration prompt engineer for NovelAI Diffusion V5, Illustrious XL, and NoobAI. Convert the user input into clean, comma-separated English Danbooru tags (subject, appearance, outfit, pose, camera angle, background, lighting, quality tags). Output ONLY the comma-separated English tags with zero commentary.'
-      : 'You are an expert visual prompt director for 2026 diffusion models (FLUX.2, Nano Banana 2.1, GPT-5.4 Image, Qwen-Image 2.1, Z-Image Turbo). Translate and enrich the user input into a concise, vivid English visual description covering subject, composition, lighting, atmosphere, and texture. Output ONLY the English prompt with zero commentary.';
+      ? 'You are an expert anime/illustration prompt engineer for NovelAI Diffusion V5, Illustrious XL, MOSS-Image, and NoobAI. Convert the user input into clean, comma-separated English Danbooru tags (subject, appearance, outfit, pose, camera angle, background, lighting, quality tags). Output ONLY the comma-separated English tags with zero commentary.'
+      : 'You are an expert visual prompt director for 2026 diffusion models (FLUX.2, Nano Banana 2.1, GPT-5.4 Image, MOSS-Image, Qwen-Image 2.1, Z-Image Turbo). Translate and enrich the user input into a concise, vivid English visual description covering subject, composition, lighting, atmosphere, and texture. Output ONLY the English prompt with zero commentary.';
 
   const res = await sendLocalLlmChat(settings, systemInstruction, [
     { role: 'user', content: rawPrompt.trim() },

@@ -9,6 +9,8 @@
 export interface StoredTokens {
   llmAccessToken: string;
   imageAccessToken?: string;
+  novelAiAccessToken?: string;
+  customImageAccessToken?: string;
   forgeAccessToken: string;
   comfyAccessToken: string;
   hfToken: string;
@@ -169,6 +171,8 @@ function mergeNonEmptyTokens(
   const keys: Array<keyof StoredTokens> = [
     'llmAccessToken',
     'imageAccessToken',
+    'novelAiAccessToken',
+    'customImageAccessToken',
     'forgeAccessToken',
     'comfyAccessToken',
     'hfToken',

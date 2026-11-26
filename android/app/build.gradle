@@ -7,8 +7,8 @@ android {
         applicationId "com.korastudio.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode((project.findProperty('koraVersionCode') ?: '100').toInteger())
+        versionName(project.findProperty('koraVersionName') ?: '1.0.0')
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,8 +16,29 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    def koraKeystorePath = project.findProperty('koraKeystoreFile') ?: System.getenv('KORA_KEYSTORE_FILE')
+    def hasKoraKeystore = koraKeystorePath != null && file(koraKeystorePath).exists()
+    signingConfigs {
+        if (hasKoraKeystore) {
+            koraStable {
+                storeFile file(koraKeystorePath)
+                storeType 'PKCS12'
+                storePassword(project.findProperty('koraKeystorePassword') ?: System.getenv('KORA_KEYSTORE_PASSWORD') ?: '')
+                keyAlias(project.findProperty('koraKeyAlias') ?: System.getenv('KORA_KEY_ALIAS') ?: 'korastudio')
+                keyPassword(project.findProperty('koraKeyPassword') ?: System.getenv('KORA_KEY_PASSWORD') ?: '')
+            }
+        }
+    }
     buildTypes {
+        debug {
+            if (hasKoraKeystore) {
+                signingConfig signingConfigs.koraStable
+            }
+        }
         release {
+            if (hasKoraKeystore) {
+                signingConfig signingConfigs.koraStable
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

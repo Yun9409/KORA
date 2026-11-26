@@ -98,6 +98,13 @@ export interface CustomApiEndpointPreset {
   extraHeadersJson?: string;
 }
 
+export interface ActiveLoraItem {
+  id: string;
+  name: string;
+  weight: number;
+  filePath?: string;
+}
+
 export interface GeneratedImageItem {
   id: string;
   dataUrl: string;
@@ -354,7 +361,7 @@ export interface EngineSettings {
   rememberTokens: boolean;
   useBuiltInFreeChat: boolean;
 
-  // Image Generation Studio (2026 Multi-Backend + Custom API)
+  // Image Generation Studio (2026 Multi-Backend + Custom API + Nightmare Node Graph)
   imageBackend: ImageBackendMode;
   activeLocalImageModelId: string;
   sdNativeUseStandaloneDiffusion: boolean;
@@ -362,10 +369,19 @@ export interface EngineSettings {
   sdNativeLlmEncoderId: string;
   sdNativeT5xxlId: string;
   sdNativeClipLId: string;
+  sdNativeClipGId: string;
+  sdNativeTokenizerPath: string;
+  sdNativeFlowShift: number;
   sdNativeVaeTiling: boolean;
   sdNativeOffloadCpu: boolean;
+  sdNativeClipOnCpu: boolean;
+  sdNativeVaeOnCpu: boolean;
+  sdNativeDiffusionFa: boolean;
   sdNativeFlashAttn: 'auto' | 'on' | 'off';
+  sdNativeWeightType: 'auto' | 'q8_0' | 'q5_k' | 'q4_k' | 'q4_0' | 'f16';
+  sdNativeLoraApplyMode: 'auto' | 'immediately' | 'at_runtime';
   sdNativeThreads: number;
+  activeLoras: ActiveLoraItem[];
 
   openRouterImageBaseUrl: string;
   openRouterImageModel: string;
@@ -383,7 +399,14 @@ export interface EngineSettings {
   customImageApiProtocol: CustomImageApiProtocol;
   customImageExtraHeadersJson: string;
   customImageApiPresets: CustomApiEndpointPreset[];
+  /** Centralized API keys managed exclusively in API · 설정 */
   imageAccessToken: string;
+  novelAiAccessToken: string;
+  forgeAccessToken: string;
+  comfyAccessToken: string;
+  customImageAccessToken: string;
+  hfToken: string;
+  civitaiToken: string;
 
   imgWidth: number;
   imgHeight: number;
