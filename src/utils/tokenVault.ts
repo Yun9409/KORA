@@ -8,6 +8,7 @@
 
 export interface StoredTokens {
   llmAccessToken: string;
+  imageAccessToken?: string;
   forgeAccessToken: string;
   comfyAccessToken: string;
   hfToken: string;
@@ -167,6 +168,7 @@ function mergeNonEmptyTokens(
 ): Partial<StoredTokens> {
   const keys: Array<keyof StoredTokens> = [
     'llmAccessToken',
+    'imageAccessToken',
     'forgeAccessToken',
     'comfyAccessToken',
     'hfToken',

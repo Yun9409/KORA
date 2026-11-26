@@ -10,7 +10,7 @@ export const GENERATED_ASSETS = {
 };
 
 /**
- * Starts strictly empty — ONLY real LLM files scanned or picked from the user's device appear in "로컬 모델".
+ * Starts strictly empty — ONLY real LLM / Image model files scanned or picked from the user's device appear in "로컬 모델".
  */
 export const INITIAL_MODELS: LocalModel[] = [];
 
@@ -114,8 +114,53 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   llmModelName: '',
   llmAccessToken: '',
   llmFetchedModels: [],
+  llmExtraHeadersJson: '',
+  customLlmApiPresets: [],
   rememberTokens: true,
   useBuiltInFreeChat: false,
+
+  // Image Generation Studio (2026-11 Latest Defaults)
+  imageBackend: 'openrouter',
+  activeLocalImageModelId: '',
+  sdNativeUseStandaloneDiffusion: false,
+  sdNativeVaeModelId: '',
+  sdNativeLlmEncoderId: '',
+  sdNativeT5xxlId: '',
+  sdNativeClipLId: '',
+  sdNativeVaeTiling: true,
+  sdNativeOffloadCpu: false,
+  sdNativeFlashAttn: 'auto',
+  sdNativeThreads: 4,
+
+  openRouterImageBaseUrl: 'https://openrouter.ai/api/v1',
+  openRouterImageModel: 'google/gemini-nano-banana-2.1',
+  novelAiBaseUrl: 'https://image.novelai.net',
+  novelAiModel: 'nai-diffusion-5-full',
+  forgeBaseUrl: 'http://127.0.0.1:7860',
+  forgeModelName: '',
+  comfyBaseUrl: 'http://127.0.0.1:8188',
+  comfyModelName: '',
+  comfyModelLoader: 'checkpoint',
+  comfyCustomWorkflowJson: '',
+
+  customImageApiUrl: '',
+  customImageApiModel: '',
+  customImageApiProtocol: 'openai_images',
+  customImageExtraHeadersJson: '',
+  customImageApiPresets: [],
+  imageAccessToken: '',
+
+  imgWidth: 1024,
+  imgHeight: 1024,
+  imgSteps: 28,
+  imgCfgScale: 6.5,
+  imgDistilledCfg: 3.5,
+  imgSampler: 'euler_a',
+  imgScheduler: 'karras',
+  imgSeed: -1,
+  imgNegativePrompt:
+    'lowres, worst quality, low quality, bad anatomy, deformed hands, extra digits, blurry, watermark',
+  imgDenoisingStrength: 0.65,
 
   userPersonaName: '사용자',
   renderRisuCustomUi: true,

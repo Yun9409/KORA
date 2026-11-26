@@ -88,6 +88,41 @@ jobs:
           ls -lh android/app/src/main/jniLibs/arm64-v8a/libllama_server.so
           rm -rf /tmp/native-build/llamacpp
 
+      - name: Cross-compile ARM64 stable-diffusion.cpp (libsd_server.so)
+        run: |
+          mkdir -p /tmp/native-build android/app/src/main/jniLibs/arm64-v8a
+          git clone --depth 1 https://github.com/leejet/stable-diffusion.cpp.git /tmp/native-build/sdcpp
+          git -C /tmp/native-build/sdcpp submodule update --init --depth 1 ggml thirdparty/libwebp
+          echo "Latest stable-diffusion.cpp HEAD: $(git -C /tmp/native-build/sdcpp log -1 --oneline)"
+          cmake -S /tmp/native-build/sdcpp -B /tmp/native-build/sdcpp/build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
+            -DCMAKE_CXX_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DSD_BUILD_SHARED_LIBS=OFF \
+            -DSD_BUILD_SHARED_GGML_LIB=OFF \
+            -DGGML_STATIC=ON \
+            -DGGML_OPENMP=OFF \
+            -DGGML_NATIVE=OFF \
+            -DSD_BUILD_TESTS=OFF \
+            -DSD_BUILD_EXAMPLES=ON \
+            -DSD_BUILD_SERVER=ON \
+            -DSD_SERVER_BUILD_FRONTEND=OFF \
+            -DSD_WEBP=ON \
+            -DSD_WEBM=OFF
+          cmake --build /tmp/native-build/sdcpp/build --target sd-server -j"$(nproc)"
+          SD_BIN=$(find /tmp/native-build/sdcpp/build -maxdepth 4 -type f -name "sd-server" | head -n 1)
+          echo "Built sd-server binary: $SD_BIN"
+          cp "$SD_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_server.so
+          STRIP_BIN=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-strip | head -n 1)
+          if [ -n "$STRIP_BIN" ]; then "$STRIP_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_server.so || true; fi
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/libsd_server.so
+          rm -rf /tmp/native-build/sdcpp
+
       - name: Install dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
@@ -186,9 +221,11 @@ jobs:
           echo "Resolved latest Java-21-compatible litertlm-android release: $LATEST_LITERT"
           ./gradlew assembleDebug -PliteRtLmVersion="$LATEST_LITERT"
 
-      - name: Verify embedded ARM64 native LLM engines & RisuAI inside APK
+      - name: Verify embedded ARM64 native LLM & SD engines & RisuAI inside APK
         run: |
-          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "libllama_server\.so|litert|assets/public/risu/index\.html|assets/public/risu/kora-risu-bridge\.js|assets/public/risu/kora-risu-meta\.json"
+          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "libllama_server\.so|libsd_server\.so|litert|assets/public/risu/index\.html|assets/public/risu/kora-risu-bridge\.js|assets/public/risu/kora-risu-meta\.json"
+          test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libsd_server.so") -ge 1
+          test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libllama_server.so") -ge 1
           ls -lh android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload Kora Studio APK artifact

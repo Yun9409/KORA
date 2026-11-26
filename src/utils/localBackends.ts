@@ -136,9 +136,28 @@ export function sanitizeBearerToken(raw?: string): string {
     .trim();
 }
 
+export function parseExtraHeadersJson(rawJson?: string): Record<string, string> {
+  if (!rawJson || !rawJson.trim()) return {};
+  try {
+    const parsed = JSON.parse(rawJson.trim()) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const cleanK = k.trim();
+      if (cleanK && (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')) {
+        out[cleanK] = String(v);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 function buildDirectRemoteHeaders(
   endpointUrl: string,
-  token?: string
+  token?: string,
+  extraHeadersJson?: string
 ): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -152,12 +171,14 @@ function buildDirectRemoteHeaders(
     headers['HTTP-Referer'] = 'https://kora-studio.local';
     headers['X-Title'] = 'Kora Studio';
   }
+  Object.assign(headers, parseExtraHeadersJson(extraHeadersJson));
   return headers;
 }
 
 export async function testLocalLlmConnection(
   baseUrl: string,
-  accessToken?: string
+  accessToken?: string,
+  extraHeadersJson?: string
 ): Promise<BackendConnectionResult> {
   const cleanBase = normalizeUrl(baseUrl);
   if (!cleanBase) {
@@ -176,7 +197,7 @@ export async function testLocalLlmConnection(
     let models: string[] = [];
 
     if (directMode) {
-      const headers = buildDirectRemoteHeaders(modelsUrl, accessToken);
+      const headers = buildDirectRemoteHeaders(modelsUrl, accessToken, extraHeadersJson);
       const res = await safeFetch(modelsUrl, { method: 'GET', headers }, 15000);
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
@@ -200,6 +221,7 @@ export async function testLocalLlmConnection(
           body: JSON.stringify({
             modelsUrl,
             token: accessToken?.trim() || '',
+            extraHeaders: parseExtraHeadersJson(extraHeadersJson),
           }),
         },
         15000
@@ -486,7 +508,8 @@ export async function sendLocalLlmChat(
 
     const headers = buildDirectRemoteHeaders(
       completionsUrl,
-      cleanToken || undefined
+      cleanToken || undefined,
+      settings.llmExtraHeadersJson
     );
     const res = await safeFetch(
       completionsUrl,
@@ -539,6 +562,7 @@ export async function sendLocalLlmChat(
       body: JSON.stringify({
         completionsUrl,
         token: settings.llmAccessToken?.trim() || '',
+        extraHeaders: parseExtraHeadersJson(settings.llmExtraHeadersJson),
         payload: body,
       }),
     },

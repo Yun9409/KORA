@@ -35,6 +35,7 @@ interface RisuMeta {
 }
 
 const LOCAL_OPENAI_ENDPOINT = 'http://127.0.0.1:8080/v1/chat/completions';
+const LOCAL_SD_WEBUI_ENDPOINT = 'http://127.0.0.1:8081';
 const DEFAULT_OTA_MANIFEST_URL =
   'https://github.com/Yun9409/KORA/releases/download/risu-latest/risu-version.json';
 
@@ -50,7 +51,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
     isNative ? 'ready' : 'checking'
   );
   const [barExpanded, setBarExpanded] = useState(false);
-  const [copiedTarget, setCopiedTarget] = useState<'url' | 'model' | null>(null);
+  const [copiedTarget, setCopiedTarget] = useState<'url' | 'sd_url' | 'model' | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
 
@@ -305,7 +306,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
         ? engineStatus.liteRtLoadedModel
         : activeLocalModel?.fileName || settings.llmModelName || 'local-model';
 
-  const copyText = async (value: string, target: 'url' | 'model') => {
+  const copyText = async (value: string, target: 'url' | 'sd_url' | 'model') => {
     try {
       await navigator.clipboard.writeText(value);
       setCopiedTarget(target);
@@ -428,7 +429,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
         {barExpanded && (
           <div className="mt-2 pt-2 border-t border-slate-100 dark:border-[#1E222B] space-y-2.5 text-[11px] text-slate-500 dark:text-slate-400">
             <p className="leading-relaxed">
-              RisuAI 설정 → 봇/모델 → <strong className="text-slate-700 dark:text-slate-200">Reverse Proxy (OpenAI 호환)</strong>에 아래 로컬 주소를 입력하면 기기 내 <span className="font-mono">llama.cpp (.gguf)</span>와 <span className="font-mono">LiteRT-LM (.litertlm)</span> 모델을 그대로 사용할 수 있습니다.
+              RisuAI 설정 → 봇/모델 → <strong className="text-slate-700 dark:text-slate-200">Reverse Proxy (커스텀 OpenAI 호환 주소)</strong>에 아래 로컬 주소를 넣으면 기기 내 <span className="font-mono">llama.cpp (.gguf)</span> · <span className="font-mono">LiteRT-LM (.litertlm)</span> 또는 원하는 외부 API 주소를 자유롭게 연결할 수 있습니다.
             </p>
             <div className="flex flex-wrap items-center gap-1.5">
               <code className="px-2 py-1 rounded bg-slate-100 dark:bg-[#171A21] text-slate-800 dark:text-slate-200 font-mono text-[11px] select-all">
@@ -437,7 +438,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
               <button
                 type="button"
                 onClick={() => void copyText(activeModelName, 'model')}
-                className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1"
+                className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap"
               >
                 {copiedTarget === 'model' ? (
                   <Check className="w-3 h-3 text-emerald-500" />
@@ -449,7 +450,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
               <button
                 type="button"
                 onClick={() => setReloadNonce((n) => n + 1)}
-                className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1"
+                className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap"
               >
                 <RefreshCw className="w-3 h-3" />
                 새로고침
@@ -457,10 +458,38 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
               <button
                 type="button"
                 onClick={onOpenLiteChat}
-                className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF]"
+                className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] whitespace-nowrap"
               >
                 Kora 라이트 채팅
               </button>
+            </div>
+
+            {/* Local SD.cpp WebUI Image Generation Bridge */}
+            <div className="pt-2 border-t border-slate-100 dark:border-[#1E222B] flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                RisuAI 이미지 생성 (SD WebUI 주소
+                {engineStatus?.sdRunning && engineStatus.sdLoadedModel
+                  ? ` · 실행 중: ${engineStatus.sdLoadedModel}`
+                  : ''}
+                ):
+              </span>
+              <div className="flex items-center gap-1.5">
+                <code className="px-2 py-1 rounded bg-slate-100 dark:bg-[#171A21] text-slate-800 dark:text-slate-200 font-mono text-[11px] select-all">
+                  {LOCAL_SD_WEBUI_ENDPOINT}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => void copyText(LOCAL_SD_WEBUI_ENDPOINT, 'sd_url')}
+                  className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap"
+                >
+                  {copiedTarget === 'sd_url' ? (
+                    <Check className="w-3 h-3 text-emerald-500" />
+                  ) : (
+                    <Copy className="w-3 h-3 text-[#3B9EFF]" />
+                  )}
+                  {copiedTarget === 'sd_url' ? '복사됨' : 'SD 주소 복사'}
+                </button>
+              </div>
             </div>
 
             {/* RisuAI Same-Origin Auto-Update Section */}

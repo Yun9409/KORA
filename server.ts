@@ -384,7 +384,25 @@ function validatePublicHttpsUrl(rawUrl: string): URL {
   return parsed;
 }
 
-function buildRemoteHeaders(parsedUrl: URL, token?: string): Record<string, string> {
+function sanitizeSafeExtraHeaders(raw?: Record<string, unknown>): Record<string, string> {
+  if (!raw || typeof raw !== 'object') return {};
+  const blocked = new Set(['host', 'content-length', 'connection', 'transfer-encoding']);
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const cleanK = k.trim();
+    if (!cleanK || blocked.has(cleanK.toLowerCase())) continue;
+    if (typeof v === 'string' && !/[\r\n]/.test(v)) {
+      out[cleanK] = v;
+    }
+  }
+  return out;
+}
+
+function buildRemoteHeaders(
+  parsedUrl: URL,
+  token?: string,
+  extraHeaders?: Record<string, unknown>
+): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'Content-Type': 'application/json',
@@ -400,20 +418,25 @@ function buildRemoteHeaders(parsedUrl: URL, token?: string): Record<string, stri
     headers['HTTP-Referer'] = process.env.APP_URL || 'https://kora-studio.local';
     headers['X-Title'] = 'Kora Studio';
   }
+  Object.assign(headers, sanitizeSafeExtraHeaders(extraHeaders));
   return headers;
 }
 
 // Remote OpenAI-compatible / OpenRouter model list fetcher
 app.post('/api/llm/models', async (req, res) => {
   try {
-    const { modelsUrl, token } = req.body as { modelsUrl?: string; token?: string };
+    const { modelsUrl, token, extraHeaders } = req.body as {
+      modelsUrl?: string;
+      token?: string;
+      extraHeaders?: Record<string, unknown>;
+    };
     if (!modelsUrl || typeof modelsUrl !== 'string') {
       return res.status(400).json({ error: '모델 목록 조회 URL이 필요합니다.' });
     }
     const parsed = validatePublicHttpsUrl(modelsUrl);
     const response = await fetch(parsed.toString(), {
       method: 'GET',
-      headers: buildRemoteHeaders(parsed, token),
+      headers: buildRemoteHeaders(parsed, token, extraHeaders),
       redirect: 'error',
       signal: AbortSignal.timeout(12000),
     });
@@ -423,9 +446,15 @@ app.post('/api/llm/models', async (req, res) => {
         error: `원격 API 오류 (${response.status}): ${errText.slice(0, 180)}`,
       });
     }
-    const data = (await response.json()) as { data?: Array<{ id?: string; name?: string }> };
+    const data = (await response.json()) as {
+      data?: Array<{
+        id?: string;
+        name?: string;
+        architecture?: { output_modalities?: string[] };
+      }>;
+    };
     const models = (data.data || []).map((m) => m.id || '').filter(Boolean);
-    res.json({ models });
+    res.json({ models, rawData: data.data || [] });
   } catch (err) {
     const message = err instanceof Error ? err.message : '원격 모델 목록 조회에 실패했습니다.';
     res.status(502).json({ error: message });
@@ -435,9 +464,10 @@ app.post('/api/llm/models', async (req, res) => {
 // Remote OpenAI-compatible / OpenRouter chat completions proxy
 app.post('/api/llm/chat', async (req, res) => {
   try {
-    const { completionsUrl, token, payload } = req.body as {
+    const { completionsUrl, token, extraHeaders, payload } = req.body as {
       completionsUrl?: string;
       token?: string;
+      extraHeaders?: Record<string, unknown>;
       payload?: Record<string, unknown>;
     };
     if (!completionsUrl || typeof completionsUrl !== 'string' || !payload) {
@@ -446,10 +476,10 @@ app.post('/api/llm/chat', async (req, res) => {
     const parsed = validatePublicHttpsUrl(completionsUrl);
     const response = await fetch(parsed.toString(), {
       method: 'POST',
-      headers: buildRemoteHeaders(parsed, token),
+      headers: buildRemoteHeaders(parsed, token, extraHeaders),
       body: JSON.stringify(payload),
       redirect: 'error',
-      signal: AbortSignal.timeout(45000),
+      signal: AbortSignal.timeout(60000),
     });
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
@@ -467,6 +497,70 @@ app.post('/api/llm/chat', async (req, res) => {
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : '원격 채팅 호출 중 오류가 발생했습니다.';
+    res.status(502).json({ error: message });
+  }
+});
+
+// Remote HTTPS Image Generation Proxy (supports OpenRouter, NovelAI V5/V4.5 binary ZIP, OpenAI Images, Gemini REST, Custom HTTPS APIs)
+app.post('/api/image/proxy', async (req, res) => {
+  try {
+    const {
+      targetUrl,
+      method = 'POST',
+      token,
+      extraHeaders,
+      payload,
+      expectBinary,
+    } = req.body as {
+      targetUrl?: string;
+      method?: 'GET' | 'POST';
+      token?: string;
+      extraHeaders?: Record<string, unknown>;
+      payload?: Record<string, unknown>;
+      expectBinary?: boolean;
+    };
+    if (!targetUrl || typeof targetUrl !== 'string') {
+      return res.status(400).json({ error: '이미지 API 엔드포인트 URL이 필요합니다.' });
+    }
+    const parsed = validatePublicHttpsUrl(targetUrl);
+    const headers = buildRemoteHeaders(parsed, token, extraHeaders);
+    if (expectBinary) {
+      headers.Accept = '*/*';
+    }
+    const upperMethod = method === 'GET' ? 'GET' : 'POST';
+    const response = await fetch(parsed.toString(), {
+      method: upperMethod,
+      headers,
+      body: upperMethod === 'POST' && payload ? JSON.stringify(payload) : undefined,
+      redirect: 'follow',
+      signal: AbortSignal.timeout(120000),
+    });
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      return res.status(response.status).json({
+        error: `이미지 API 오류 (HTTP ${response.status}): ${errText.slice(0, 240)}`,
+      });
+    }
+    const contentType = response.headers.get('content-type') || '';
+    if (
+      expectBinary ||
+      contentType.includes('zip') ||
+      contentType.includes('octet-stream') ||
+      contentType.startsWith('image/')
+    ) {
+      const arrayBuf = await response.arrayBuffer();
+      const base64 = Buffer.from(arrayBuf).toString('base64');
+      return res.json({
+        isBinary: true,
+        contentType,
+        base64,
+      });
+    }
+    const jsonData = await response.json();
+    res.json({ isBinary: false, contentType, data: jsonData });
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : '원격 이미지 API 호출 중 오류가 발생했습니다.';
     res.status(502).json({ error: message });
   }
 });

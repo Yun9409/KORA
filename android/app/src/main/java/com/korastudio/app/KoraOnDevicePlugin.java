@@ -90,6 +90,13 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile ServerSocket liteRtHttpServer = null;
     private volatile int liteRtHttpPort = 8080;
 
+    // Embedded stable-diffusion.cpp server state (.safetensors / .gguf / .ckpt on port 8081)
+    private volatile Process sdProcess = null;
+    private volatile String sdLoadedModel = "";
+    private volatile String sdLoadedPath = "";
+    private volatile int sdPort = 8081;
+    private final Deque<String> sdLogRing = new ArrayDeque<>();
+
     private File getNativeBinary(String fileName) {
         String libDir = getContext().getApplicationInfo().nativeLibraryDir;
         return new File(libDir, fileName);
@@ -123,6 +130,7 @@ public class KoraOnDevicePlugin extends Plugin {
     @PluginMethod
     public void getEngineStatus(PluginCall call) {
         File llamaBin = getNativeBinary("libllama_server.so");
+        File sdBin = getNativeBinary("libsd_server.so");
 
         double freeGB = 0;
         double totalGB = 0;
@@ -150,10 +158,12 @@ public class KoraOnDevicePlugin extends Plugin {
 
         boolean llamaAlive = llamaProcess != null && llamaProcess.isAlive();
         boolean liteRtReady = liteRtEngine != null;
+        boolean sdAlive = sdProcess != null && sdProcess.isAlive();
 
         JSObject ret = new JSObject();
         ret.put("hasLlamaBinary", llamaBin.exists() && llamaBin.canExecute());
         ret.put("hasLiteRtEngine", true);
+        ret.put("hasSdBinary", sdBin.exists() && sdBin.canExecute());
         ret.put("llamaBinaryPath", llamaBin.getAbsolutePath());
         ret.put("nativeLibDir", getContext().getApplicationInfo().nativeLibraryDir);
         ret.put("hasAllFilesAccess", hasAllFilesAccess());
@@ -165,6 +175,10 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("liteRtLoadedModel", liteRtReady ? liteRtLoadedModel : "");
         ret.put("liteRtLoadedPath", liteRtReady ? liteRtLoadedPath : "");
         ret.put("liteRtBackend", liteRtReady ? liteRtActiveBackend : "");
+        ret.put("sdRunning", sdAlive);
+        ret.put("sdLoadedModel", sdAlive ? sdLoadedModel : "");
+        ret.put("sdLoadedPath", sdAlive ? sdLoadedPath : "");
+        ret.put("sdBaseUrl", "http://127.0.0.1:" + sdPort);
         ret.put("freeStorageGB", freeGB);
         ret.put("totalStorageGB", totalGB);
         ret.put("freeRamGB", freeRamGB);
@@ -225,6 +239,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     roots.add(new File(extRoot, "KoraStudio"));
                     roots.add(new File(extRoot, "Models"));
                     roots.add(new File(extRoot, "models"));
+                    roots.add(new File(extRoot, "StableDiffusion"));
+                    roots.add(new File(extRoot, "SD"));
                 }
                 File appExt = getContext().getExternalFilesDir(null);
                 if (appExt != null && appExt.exists()) {
@@ -248,33 +264,49 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("hasAllFilesAccess", hasAllFilesAccess());
                 call.resolve(ret);
             } catch (Exception e) {
-                call.reject("로컬 LLM 모델 스캔 중 오류: " + e.getMessage());
+                call.reject("로컬 모델 스캔 중 오류: " + e.getMessage());
             }
         });
     }
 
-    private boolean isLikelyNonLlmFile(String lowerName) {
+    private String classifyModelCategory(String lowerName) {
         if (lowerName.endsWith(".litertlm") || lowerName.endsWith(".task")) {
-            return false;
+            return "llm";
         }
-        return lowerName.contains("flux") ||
+        if (lowerName.contains("lora")) {
+            return "lora";
+        }
+        if (lowerName.contains("vae") || lowerName.contains("taesd") || lowerName.equals("ae.safetensors") || lowerName.equals("ae.gguf")) {
+            return "vae";
+        }
+        if (lowerName.contains("t5xxl") || lowerName.contains("umt5") || lowerName.contains("clip_l") ||
+            lowerName.contains("clip_g") || lowerName.contains("clip-l") || lowerName.contains("mmproj") ||
+            lowerName.contains("qwen2vl")) {
+            return "encoder";
+        }
+        if (lowerName.endsWith(".safetensors") || lowerName.endsWith(".ckpt")) {
+            return "image";
+        }
+        if (lowerName.contains("flux") ||
             lowerName.contains("sdxl") ||
+            lowerName.contains("illustrious") ||
+            lowerName.contains("pony") ||
+            lowerName.contains("noobai") ||
             lowerName.contains("sd15") ||
+            lowerName.contains("sd_xl") ||
             lowerName.contains("sd3") ||
-            lowerName.contains("moss") ||
+            lowerName.contains("chroma") ||
+            lowerName.contains("z-image") ||
+            lowerName.contains("z_image") ||
+            lowerName.contains("qwen-image") ||
+            lowerName.contains("qwen_image") ||
             lowerName.contains("wan2") ||
             lowerName.contains("wan_2") ||
-            lowerName.contains("vae") ||
-            lowerName.contains("lora") ||
-            lowerName.contains("controlnet") ||
-            lowerName.contains("mmproj") ||
-            lowerName.contains("clip_") ||
-            lowerName.contains("t5xxl") ||
-            lowerName.contains("umt5") ||
-            lowerName.contains("esrgan") ||
-            lowerName.contains("z-image") ||
-            lowerName.contains("qwen-image") ||
-            lowerName.contains("qwen_image");
+            lowerName.contains("ovis-image") ||
+            lowerName.contains("hidream")) {
+            return "image";
+        }
+        return "llm";
     }
 
     private void scanRecursive(File dir, int depth, int maxDepth, Set<String> seen, JSArray out) {
@@ -288,13 +320,15 @@ public class KoraOnDevicePlugin extends Plugin {
             if (f.isDirectory()) {
                 if (name.equalsIgnoreCase("Android") && depth == 0) continue;
                 scanRecursive(f, depth + 1, maxDepth, seen, out);
-            } else if (f.isFile() && f.length() >= 10L * 1024L * 1024L) {
+            } else if (f.isFile() && f.length() >= 8L * 1024L * 1024L) {
                 String lower = name.toLowerCase(Locale.ROOT);
-                boolean isSupportedLlmExt =
+                boolean isSupportedModelExt =
                     lower.endsWith(".gguf") ||
                     lower.endsWith(".litertlm") ||
-                    lower.endsWith(".task");
-                if (isSupportedLlmExt && !isLikelyNonLlmFile(lower)) {
+                    lower.endsWith(".task") ||
+                    lower.endsWith(".safetensors") ||
+                    lower.endsWith(".ckpt");
+                if (isSupportedModelExt) {
                     String path;
                     try {
                         path = f.getCanonicalPath();
@@ -302,11 +336,13 @@ public class KoraOnDevicePlugin extends Plugin {
                         path = f.getAbsolutePath();
                     }
                     if (!seen.add(path)) continue;
+                    String category = classifyModelCategory(lower);
                     JSObject obj = new JSObject();
                     obj.put("path", path);
                     obj.put("name", name);
                     obj.put("sizeBytes", f.length());
                     obj.put("folder", f.getParent() != null ? f.getParent() : "");
+                    obj.put("category", category);
                     out.put(obj);
                 }
             }
@@ -717,6 +753,239 @@ public class KoraOnDevicePlugin extends Plugin {
             return false;
         } finally {
             if (conn != null) conn.disconnect();
+        }
+    }
+
+    // ==================== 1B. Embedded stable-diffusion.cpp Engine (.safetensors / .gguf / .ckpt) ====================
+
+    @PluginMethod
+    public void startSdServer(PluginCall call) {
+        String modelPath = call.getString("modelPath", "");
+        int port = safeInt(call, "port", 8081);
+        boolean useDiffusionModelFlag = safeBool(call, "useDiffusionModelFlag", false);
+        String vaePath = call.getString("vaePath", "");
+        String llmPath = call.getString("llmPath", "");
+        String t5xxlPath = call.getString("t5xxlPath", "");
+        String clipLPath = call.getString("clipLPath", "");
+        String loraDir = call.getString("loraDir", "");
+        int defaultThreads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() / 2));
+        int threads = safeInt(call, "threads", defaultThreads);
+        String flashAttn = call.getString("flashAttn", "auto");
+        boolean vaeTiling = safeBool(call, "vaeTiling", true);
+        boolean offloadToCpu = safeBool(call, "offloadToCpu", false);
+        boolean useMmap = safeBool(call, "useMmap", true);
+
+        if (modelPath == null || modelPath.trim().isEmpty()) {
+            call.reject("실행할 이미지 생성 모델 파일(.safetensors / .gguf / .ckpt)을 먼저 선택해 주세요.");
+            return;
+        }
+        File modelFile = new File(modelPath.trim());
+        if (!modelFile.exists() || !modelFile.canRead()) {
+            call.reject("모델 파일에 접근할 수 없습니다: " + modelPath + " (모든 파일 접근 권한을 확인해 주세요)");
+            return;
+        }
+        File sdBin = getNativeBinary("libsd_server.so");
+        if (!sdBin.exists() || !sdBin.canExecute()) {
+            call.reject("내장 stable-diffusion.cpp 바이너리(libsd_server.so)가 APK에 포함되어 있지 않습니다.");
+            return;
+        }
+
+        IO_EXECUTOR.execute(() -> {
+            try {
+                stopSdInternal();
+
+                sdPort = port;
+                sdLoadedModel = modelFile.getName();
+                sdLoadedPath = modelFile.getAbsolutePath();
+                synchronized (sdLogRing) {
+                    sdLogRing.clear();
+                }
+
+                boolean autoDiffusionFlag = useDiffusionModelFlag || (
+                    (vaePath != null && !vaePath.trim().isEmpty()) ||
+                    (llmPath != null && !llmPath.trim().isEmpty()) ||
+                    (t5xxlPath != null && !t5xxlPath.trim().isEmpty())
+                );
+
+                List<String> cmd = new ArrayList<>();
+                cmd.add(sdBin.getAbsolutePath());
+                cmd.add("--listen-ip");
+                cmd.add("127.0.0.1");
+                cmd.add("--listen-port");
+                cmd.add(String.valueOf(port));
+                cmd.add("--cors-origins");
+                cmd.add("http://localhost,https://localhost,capacitor://localhost,http://127.0.0.1:3000,http://localhost:3000");
+
+                if (autoDiffusionFlag) {
+                    cmd.add("--diffusion-model");
+                } else {
+                    cmd.add("-m");
+                }
+                cmd.add(modelFile.getAbsolutePath());
+
+                if (vaePath != null && !vaePath.trim().isEmpty()) {
+                    File vf = new File(vaePath.trim());
+                    if (vf.isFile() && vf.canRead()) {
+                        cmd.add("--vae");
+                        cmd.add(vf.getAbsolutePath());
+                    }
+                }
+                if (llmPath != null && !llmPath.trim().isEmpty()) {
+                    File lf = new File(llmPath.trim());
+                    if (lf.isFile() && lf.canRead()) {
+                        cmd.add("--llm");
+                        cmd.add(lf.getAbsolutePath());
+                    }
+                }
+                if (t5xxlPath != null && !t5xxlPath.trim().isEmpty()) {
+                    File tf = new File(t5xxlPath.trim());
+                    if (tf.isFile() && tf.canRead()) {
+                        cmd.add("--t5xxl");
+                        cmd.add(tf.getAbsolutePath());
+                    }
+                }
+                if (clipLPath != null && !clipLPath.trim().isEmpty()) {
+                    File cf = new File(clipLPath.trim());
+                    if (cf.isFile() && cf.canRead()) {
+                        cmd.add("--clip_l");
+                        cmd.add(cf.getAbsolutePath());
+                    }
+                }
+                if (loraDir != null && !loraDir.trim().isEmpty()) {
+                    File ld = new File(loraDir.trim());
+                    if (ld.isDirectory() && ld.canRead()) {
+                        cmd.add("--lora-model-dir");
+                        cmd.add(ld.getAbsolutePath());
+                    }
+                } else if (modelFile.getParentFile() != null && modelFile.getParentFile().canRead()) {
+                    cmd.add("--lora-model-dir");
+                    cmd.add(modelFile.getParentFile().getAbsolutePath());
+                }
+
+                cmd.add("-t");
+                cmd.add(String.valueOf(Math.max(1, threads)));
+                cmd.add("--conv-direct");
+                cmd.add("auto");
+                cmd.add("--auto-fit");
+                cmd.add("on");
+
+                String faMode = "auto";
+                if ("on".equalsIgnoreCase(flashAttn)) faMode = "on";
+                else if ("off".equalsIgnoreCase(flashAttn)) faMode = "off";
+                cmd.add("--flash-attn");
+                cmd.add(faMode);
+
+                if (vaeTiling) {
+                    cmd.add("--vae-tiling");
+                }
+                if (offloadToCpu) {
+                    cmd.add("--offload-to-cpu");
+                }
+                if (useMmap) {
+                    cmd.add("--mmap");
+                }
+
+                ProcessBuilder pb = new ProcessBuilder(cmd);
+                pb.redirectErrorStream(true);
+                pb.directory(getContext().getCacheDir());
+                Process proc = pb.start();
+                sdProcess = proc;
+
+                IO_EXECUTOR.execute(() -> {
+                    try (InputStream is = proc.getInputStream()) {
+                        byte[] buf = new byte[4096];
+                        StringBuilder lineBuf = new StringBuilder();
+                        int n;
+                        while ((n = is.read(buf)) != -1) {
+                            String chunk = new String(buf, 0, n);
+                            for (int i = 0; i < chunk.length(); i++) {
+                                char c = chunk.charAt(i);
+                                if (c == '\n' || c == '\r') {
+                                    if (lineBuf.length() > 0) {
+                                        pushSdLog(lineBuf.toString());
+                                        lineBuf.setLength(0);
+                                    }
+                                } else {
+                                    lineBuf.append(c);
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        // stream closed on shutdown
+                    }
+                });
+
+                long deadline = System.currentTimeMillis() + 120_000L;
+                while (System.currentTimeMillis() < deadline) {
+                    if (!proc.isAlive()) {
+                        String tail = getSdLogTail();
+                        sdLoadedModel = "";
+                        sdLoadedPath = "";
+                        call.reject("내장 stable-diffusion.cpp 서버가 종료되었습니다 (exit " + proc.exitValue() + "): " + tail);
+                        return;
+                    }
+                    if (checkLocalHttpOk("http://127.0.0.1:" + port + "/sdapi/v1/samplers") ||
+                        checkLocalHttpOk("http://127.0.0.1:" + port + "/")) {
+                        JSObject ret = new JSObject();
+                        ret.put("ok", true);
+                        ret.put("baseUrl", "http://127.0.0.1:" + port);
+                        ret.put("modelName", modelFile.getName());
+                        ret.put("modelPath", modelFile.getAbsolutePath());
+                        ret.put("port", port);
+                        call.resolve(ret);
+                        return;
+                    }
+                    Thread.sleep(500);
+                }
+
+                call.reject("내장 stable-diffusion.cpp 모델 로딩 시간 초과 (120초). 로그: " + getSdLogTail());
+            } catch (Exception e) {
+                call.reject("내장 stable-diffusion.cpp 실행 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void stopSdServer(PluginCall call) {
+        stopSdInternal();
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    private void stopSdInternal() {
+        Process p = sdProcess;
+        sdProcess = null;
+        sdLoadedModel = "";
+        sdLoadedPath = "";
+        if (p != null) {
+            try {
+                p.destroy();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && p.isAlive()) {
+                    p.destroyForcibly();
+                }
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+    }
+
+    private void pushSdLog(String line) {
+        synchronized (sdLogRing) {
+            if (sdLogRing.size() >= 30) sdLogRing.removeFirst();
+            sdLogRing.addLast(line);
+        }
+    }
+
+    private String getSdLogTail() {
+        synchronized (sdLogRing) {
+            StringBuilder sb = new StringBuilder();
+            for (String s : sdLogRing) {
+                if (sb.length() > 0) sb.append(" | ");
+                sb.append(s);
+            }
+            String full = sb.toString();
+            return full.length() > 360 ? full.substring(full.length() - 360) : full;
         }
     }
 
@@ -1623,6 +1892,7 @@ public class KoraOnDevicePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         stopLlamaInternal();
+        stopSdInternal();
         synchronized (liteRtLock) {
             unloadLiteRtInternal();
         }

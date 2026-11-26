@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  BookmarkPlus,
   Check,
   ChevronsDownUp,
   ChevronsUpDown,
@@ -11,6 +12,7 @@ import {
   RotateCcw,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type {
   ChatTemplatePreset,
@@ -46,9 +48,15 @@ interface EngineSettingsViewProps {
 
 const API_PRESETS = [
   { label: 'OpenRouter', url: 'https://openrouter.ai/api/v1' },
+  { label: 'OpenAI', url: 'https://api.openai.com/v1' },
+  { label: 'DeepSeek', url: 'https://api.deepseek.com/v1' },
+  { label: 'Groq', url: 'https://api.groq.com/openai/v1' },
+  { label: 'Together AI', url: 'https://api.together.xyz/v1' },
+  { label: 'xAI (Grok)', url: 'https://api.x.ai/v1' },
   { label: '로컬 llama.cpp', url: 'http://127.0.0.1:8080/v1' },
   { label: 'Ollama', url: 'http://127.0.0.1:11434/v1' },
   { label: 'LM Studio', url: 'http://127.0.0.1:1234/v1' },
+  { label: '기타 (직접 입력)', url: '' },
 ];
 
 const KV_CACHE_TYPES: Array<{ value: KvCacheQuantType; label: string }> = [
@@ -106,6 +114,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [loaderNotice, setLoaderNotice] = useState<string | null>(null);
   const [loaderError, setLoaderError] = useState<string | null>(null);
   const [modelSearch, setModelSearch] = useState('');
+  const [customPresetName, setCustomPresetName] = useState('');
+  const [showCustomHeaders, setShowCustomHeaders] = useState(false);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
   const backupInputRef = useRef<HTMLInputElement>(null);
@@ -175,7 +185,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     setApiNotice(null);
     setApiError(null);
     try {
-      const res = await testLocalLlmConnection(effectiveUrl, effectiveToken);
+      const res = await testLocalLlmConnection(
+        effectiveUrl,
+        effectiveToken,
+        settings.llmExtraHeadersJson
+      );
       if (res.ok) {
         const fetched = res.models || [];
         onUpdateSettings({
@@ -374,26 +388,91 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         >
           <div className="space-y-4 pt-2">
             <div className="flex flex-wrap gap-1.5">
-              {API_PRESETS.map((preset) => (
-                <button
-                  key={preset.label}
-                  type="button"
-                  onClick={() => onUpdateSettings({ llmBaseUrl: preset.url })}
-                  className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
-                    settings.llmBaseUrl.trim().replace(/\/+$/, '') === preset.url
-                      ? 'border-[#3B9EFF] bg-[#3B9EFF]/12 text-[#3B9EFF]'
-                      : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF]/60'
-                  }`}
-                >
-                  {preset.label}
-                </button>
-              ))}
+              {API_PRESETS.map((preset) => {
+                const normalizedCurrent = settings.llmBaseUrl.trim().replace(/\/+$/, '');
+                const isKnownPreset = API_PRESETS.some(
+                  (p) => p.url && p.url === normalizedCurrent
+                );
+                const isSelected = preset.url
+                  ? normalizedCurrent === preset.url
+                  : Boolean(normalizedCurrent) && !isKnownPreset;
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      if (preset.url) {
+                        onUpdateSettings({ llmBaseUrl: preset.url });
+                      } else {
+                        onUpdateSettings({ llmBaseUrl: '' });
+                        setTimeout(() => baseUrlInputRef.current?.focus(), 0);
+                      }
+                    }}
+                    className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                      isSelected
+                        ? 'border-[#3B9EFF] bg-[#3B9EFF]/12 text-[#3B9EFF]'
+                        : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF]/60'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
             </div>
 
+            {(settings.customLlmApiPresets || []).length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {settings.customLlmApiPresets.map((cp) => (
+                  <div
+                    key={cp.id}
+                    className="inline-flex items-center rounded-lg border border-[#3B9EFF]/40 bg-[#3B9EFF]/10 overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({
+                          llmBaseUrl: cp.baseUrl,
+                          ...(cp.modelName ? { llmModelName: cp.modelName } : {}),
+                          llmExtraHeadersJson: cp.extraHeadersJson || '',
+                          activeLlmRuntime: 'api',
+                        })
+                      }
+                      className="min-h-[32px] px-2.5 text-[11px] font-semibold text-[#3B9EFF] whitespace-nowrap"
+                    >
+                      {cp.name}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({
+                          customLlmApiPresets: (
+                            settings.customLlmApiPresets || []
+                          ).filter((x) => x.id !== cp.id),
+                        })
+                      }
+                      className="min-h-[32px] px-1.5 text-slate-400 hover:text-rose-500"
+                      aria-label="커스텀 API 프리셋 삭제"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                API 엔드포인트 URL
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  API 엔드포인트 URL (모든 OpenAI 호환 / 리버스 프록시 / 자체 서버 주소 입력 가능)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowCustomHeaders((v) => !v)}
+                  className="text-[11px] font-medium text-[#3B9EFF] hover:underline whitespace-nowrap"
+                >
+                  {showCustomHeaders ? '추가 헤더 닫기' : '커스텀 헤더 / 프리셋 저장'}
+                </button>
+              </div>
               <input
                 ref={baseUrlInputRef}
                 type="url"
@@ -402,7 +481,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 onInput={(e) =>
                   onUpdateSettings({ llmBaseUrl: e.currentTarget.value })
                 }
-                placeholder="https://openrouter.ai/api/v1"
+                placeholder="https://openrouter.ai/api/v1 또는 기타 커스텀 API 주소"
                 autoComplete="off"
                 autoCorrect="off"
                 autoCapitalize="none"
@@ -410,6 +489,72 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
               />
             </div>
+
+            {(showCustomHeaders || Boolean(settings.llmExtraHeadersJson?.trim())) && (
+              <div className="p-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50/70 dark:bg-[#151820] space-y-2.5">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                    추가 커스텀 HTTP 헤더 JSON (선택 · 특수 게이트웨이/프록시용)
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.llmExtraHeadersJson || ''}
+                    onChange={(e) =>
+                      onUpdateSettings({ llmExtraHeadersJson: e.target.value })
+                    }
+                    placeholder='{"X-Custom-Header": "value"}'
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={customPresetName}
+                    onChange={(e) => setCustomPresetName(e.target.value)}
+                    placeholder="현재 주소·모델을 내 프리셋 버튼으로 저장 (별칭 입력)"
+                    className="flex-1 h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cleanUrl = (
+                        baseUrlInputRef.current?.value ?? settings.llmBaseUrl
+                      ).trim();
+                      if (!cleanUrl) {
+                        setApiError('저장할 엔드포인트 URL을 먼저 입력해 주세요.');
+                        return;
+                      }
+                      const name =
+                        customPresetName.trim() ||
+                        cleanUrl.replace(/^https?:\/\//, '').split('/')[0] ||
+                        '커스텀 API';
+                      onUpdateSettings({
+                        customLlmApiPresets: [
+                          {
+                            id: `cllm-${Date.now()}`,
+                            name,
+                            baseUrl: cleanUrl,
+                            modelName: settings.llmModelName.trim(),
+                            extraHeadersJson: (
+                              settings.llmExtraHeadersJson || ''
+                            ).trim(),
+                          },
+                          ...(settings.customLlmApiPresets || []),
+                        ],
+                      });
+                      setCustomPresetName('');
+                      setApiNotice(`내 커스텀 API 프리셋 '${name}' 저장 완료`);
+                    }}
+                    className="min-h-[36px] px-3 rounded-lg bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                    프리셋 저장
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
@@ -558,7 +703,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     activeLlmRuntime: 'api',
                   })
                 }
-                placeholder="또는 모델 ID 직접 입력 (예: google/gemini-2.5-flash)"
+                placeholder="또는 모델 ID 직접 입력 (예: google/gemini-3.1-pro-preview, anthropic/claude-sonnet-4.5, deepseek/deepseek-v3.2)"
                 className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
               />
             </div>

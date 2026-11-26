@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Cpu,
   HardDrive,
+  ImagePlus,
   Layers,
   MessageSquare,
   RefreshCw,
@@ -66,10 +67,46 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
     [models]
   );
 
+  const realLocalImageModels = useMemo(
+    () =>
+      models.filter(
+        (m) =>
+          m.category !== 'llm' &&
+          Boolean(m.filePath) &&
+          /\.(gguf|safetensors|ckpt)$/i.test(m.fileName)
+      ),
+    [models]
+  );
+
   const activeLocalModel = useMemo(
     () => realLocalLlms.find((m) => m.id === settings.activeLocalModelId) || null,
     [realLocalLlms, settings.activeLocalModelId]
   );
+
+  const activeImageBackendLabel = useMemo(() => {
+    switch (settings.imageBackend) {
+      case 'openrouter':
+        return `OpenRouter · ${settings.openRouterImageModel || 'google/gemini-nano-banana-2.1'}`;
+      case 'novelai':
+        return `NovelAI V5 · ${settings.novelAiModel || 'nai-diffusion-5-full'}`;
+      case 'sd_native':
+        return engineStatus?.sdRunning && engineStatus.sdLoadedModel
+          ? `온디바이스 SD.cpp · ${engineStatus.sdLoadedModel}`
+          : '온디바이스 SD.cpp (127.0.0.1:8081)';
+      case 'forge':
+        return `WebUI Forge · ${settings.forgeBaseUrl}`;
+      case 'comfyui':
+        return `ComfyUI · ${settings.comfyBaseUrl}`;
+      case 'custom_api': {
+        const host = settings.customImageApiUrl
+          ? settings.customImageApiUrl.replace(/^https?:\/\//, '').split('/')[0]
+          : '직접 입력';
+        return `기타 API (${host}) · ${settings.customImageApiModel || '커스텀'}`;
+      }
+      default:
+        return 'OpenRouter · NovelAI V5 · SD.cpp · 기타 API';
+    }
+  }, [settings, engineStatus]);
 
   const refreshEngineStatus = async () => {
     if (!isNative) return;
@@ -314,16 +351,16 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               미니앱
             </h2>
             <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              4개 설치됨
+              5개 설치됨
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-2 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
             {/* Mini-App 1: Official Full RisuAI */}
             <button
               type="button"
               onClick={() => onOpenApp('risu')}
-              className="group text-left rounded-2xl border border-[#3B9EFF]/40 dark:border-[#3B9EFF]/45 bg-white dark:bg-[#12141A] hover:border-[#3B9EFF] p-5 transition-colors flex flex-col justify-between min-h-[164px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
+              className="group text-left rounded-2xl border border-[#3B9EFF]/40 dark:border-[#3B9EFF]/45 bg-white dark:bg-[#12141A] hover:border-[#3B9EFF] p-5 transition-colors flex flex-col justify-between min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="w-12 h-12 rounded-2xl bg-[#3B9EFF]/15 text-[#3B9EFF] flex items-center justify-center shrink-0">
@@ -340,16 +377,42 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                   Lua 스크립트 · risu-btn · .charx · .risum · .risup · 모듈 100% 원본 구동 + 로컬 엔진 브리지
                 </p>
                 <p className="text-xs font-mono text-[#3B9EFF] pt-1.5 truncate">
-                  내장 로컬 브리지 · 127.0.0.1:8080/v1
+                  내장 브리지 · LLM 8080 / SD 8081
                 </p>
               </div>
             </button>
 
-            {/* Mini-App 2: Kora Lite Chat */}
+            {/* Mini-App 2: Image Generation Studio */}
+            <button
+              type="button"
+              onClick={() => onOpenApp('image')}
+              className="group text-left rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] hover:border-[#3B9EFF] p-5 transition-colors flex flex-col justify-between min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="w-12 h-12 rounded-2xl bg-sky-500/12 text-[#3B9EFF] flex items-center justify-center shrink-0">
+                  <ImagePlus className="w-6 h-6" />
+                </div>
+                <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#3B9EFF] group-hover:translate-x-0.5 transition-transform mt-1" />
+              </div>
+
+              <div className="mt-4 space-y-1">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  이미지 생성
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  OpenRouter · NovelAI V5 · 온디바이스 SD.cpp · Forge · ComfyUI · 기타 커스텀 API
+                </p>
+                <p className="text-xs font-mono text-slate-500 dark:text-slate-400 pt-1.5 truncate">
+                  {activeImageBackendLabel}
+                </p>
+              </div>
+            </button>
+
+            {/* Mini-App 3: Kora Lite Chat */}
             <button
               type="button"
               onClick={() => onOpenApp('chat')}
-              className="group text-left rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] hover:border-[#3B9EFF] p-5 transition-colors flex flex-col justify-between min-h-[164px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
+              className="group text-left rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] hover:border-[#3B9EFF] p-5 transition-colors flex flex-col justify-between min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="w-12 h-12 rounded-2xl bg-slate-500/12 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
@@ -371,11 +434,11 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               </div>
             </button>
 
-            {/* Mini-App 2: Local Models Loader */}
+            {/* Mini-App 4: Local Models Loader */}
             <button
               type="button"
               onClick={() => onOpenApp('models')}
-              className="group text-left rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] hover:border-[#3B9EFF] p-5 transition-colors flex flex-col justify-between min-h-[164px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
+              className="group text-left rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] hover:border-[#3B9EFF] p-5 transition-colors flex flex-col justify-between min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="w-12 h-12 rounded-2xl bg-emerald-500/12 text-emerald-500 flex items-center justify-center shrink-0">
@@ -389,19 +452,19 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                   로컬 모델
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  내 기기의 .gguf (llama.cpp) · .litertlm (LiteRT GPU/CPU) 스캔 및 실행
+                  내 기기의 .gguf · .litertlm (LLM) 및 .safetensors (SD.cpp 이미지) 스캔·실행
                 </p>
                 <p className="text-xs font-mono text-slate-500 dark:text-slate-400 pt-1.5 truncate tabular-nums">
-                  등록된 모델 {realLocalLlms.length}개
+                  LLM {realLocalLlms.length}개 · 이미지/보조 {realLocalImageModels.length}개
                 </p>
               </div>
             </button>
 
-            {/* Mini-App 3: API & Engine Settings */}
+            {/* Mini-App 5: API & Engine Settings */}
             <button
               type="button"
               onClick={() => onOpenApp('settings')}
-              className="group text-left rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] hover:border-[#3B9EFF] p-5 transition-colors flex flex-col justify-between min-h-[164px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
+              className="group text-left rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] hover:border-[#3B9EFF] p-5 transition-colors flex flex-col justify-between min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="w-12 h-12 rounded-2xl bg-slate-500/12 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
@@ -415,7 +478,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                   API · 설정
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  OpenRouter / 커스텀 API 키, 추론 파라미터, 데이터 백업
+                  OpenRouter · 기타 커스텀 API 직접 입력, 추론 파라미터, 데이터 백업
                 </p>
                 <p className="text-xs font-mono text-slate-500 dark:text-slate-400 pt-1.5 truncate">
                   API: {apiHostLabel} · 온도 {settings.temperature}
@@ -465,6 +528,9 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                 <p className="text-xs font-mono text-slate-800 dark:text-slate-100 mt-0.5">
                   LiteRT-LM (.litertlm): {engineStatus.hasLiteRtEngine ? '준비됨' : '미포함'}
                 </p>
+                <p className="text-xs font-mono text-slate-800 dark:text-slate-100 mt-0.5">
+                  SD.cpp (이미지 생성): {engineStatus.hasSdBinary ? '준비됨' : '미포함'}
+                </p>
               </div>
 
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200/80 dark:border-[#232732]">
@@ -495,13 +561,13 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             </div>
           ) : (
             <p className="text-xs text-slate-500 dark:text-slate-400 pt-2 leading-relaxed">
-              Android APK에서 실행하면 내장 llama.cpp (.gguf) 및 Google AI Edge LiteRT-LM (.litertlm GPU/CPU) 엔진과 기기 실시간 메모리·저장공간 정보가 표시됩니다.
+              Android APK에서 실행하면 내장 llama.cpp (.gguf), Google AI Edge LiteRT-LM (.litertlm), stable-diffusion.cpp (.safetensors / .gguf) 엔진과 기기 실시간 메모리·저장공간 정보가 표시됩니다.
             </p>
           )}
         </CollapsibleBlock>
 
         <p className="text-xs text-slate-400 dark:text-slate-500 text-center pt-1">
-          추후 이미지 생성·양자화 등의 기능은 이 홈 런처에 개별 미니앱으로 확장됩니다.
+          모든 LLM 및 이미지 생성 미니앱에서 공식 프리셋 외 [기타 (직접 입력)] 커스텀 API 주소를 자유롭게 추가해 사용할 수 있습니다.
         </p>
       </div>
     </div>

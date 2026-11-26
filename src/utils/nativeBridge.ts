@@ -4,6 +4,7 @@ import type { EngineSettings } from '../types/studio';
 export interface OnDeviceEngineStatus {
   hasLlamaBinary: boolean;
   hasLiteRtEngine: boolean;
+  hasSdBinary?: boolean;
   llamaBinaryPath: string;
   nativeLibDir: string;
   hasAllFilesAccess: boolean;
@@ -15,6 +16,10 @@ export interface OnDeviceEngineStatus {
   liteRtLoadedModel: string;
   liteRtLoadedPath: string;
   liteRtBackend: string;
+  sdRunning?: boolean;
+  sdLoadedModel?: string;
+  sdLoadedPath?: string;
+  sdBaseUrl?: string;
   freeStorageGB: number;
   totalStorageGB: number;
   freeRamGB: number;
@@ -27,6 +32,7 @@ export interface ScannedLocalFile {
   name: string;
   sizeBytes: number;
   folder: string;
+  category?: 'llm' | 'image' | 'lora' | 'vae' | 'encoder';
 }
 
 export interface PickedLocalFile {
@@ -59,6 +65,30 @@ export interface StartLlamaParams {
 }
 
 export interface StartLlamaResult {
+  ok: boolean;
+  baseUrl: string;
+  modelName: string;
+  modelPath: string;
+  port: number;
+}
+
+export interface StartSdParams {
+  modelPath: string;
+  port?: number;
+  useDiffusionModelFlag?: boolean;
+  vaePath?: string;
+  llmPath?: string;
+  t5xxlPath?: string;
+  clipLPath?: string;
+  loraDir?: string;
+  threads?: number;
+  flashAttn?: 'auto' | 'on' | 'off';
+  vaeTiling?: boolean;
+  offloadToCpu?: boolean;
+  useMmap?: boolean;
+}
+
+export interface StartSdResult {
   ok: boolean;
   baseUrl: string;
   modelName: string;
@@ -129,6 +159,8 @@ export interface KoraOnDevicePlugin {
   pickModelFile(): Promise<PickedLocalFile>;
   startLlamaServer(options: StartLlamaParams): Promise<StartLlamaResult>;
   stopLlamaServer(): Promise<{ ok: boolean }>;
+  startSdServer(options: StartSdParams): Promise<StartSdResult>;
+  stopSdServer(): Promise<{ ok: boolean }>;
   loadLiteRtModel(options: LoadLiteRtParams): Promise<LoadLiteRtResult>;
   unloadLiteRtModel(): Promise<{ ok: boolean }>;
   chatLiteRt(options: ChatLiteRtParams): Promise<ChatLiteRtResult>;

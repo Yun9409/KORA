@@ -1,4 +1,4 @@
-export type AppTab = 'home' | 'risu' | 'chat' | 'models' | 'settings';
+export type AppTab = 'home' | 'risu' | 'chat' | 'image' | 'models' | 'settings';
 
 export type ModelFormat =
   | 'GGUF'
@@ -25,23 +25,28 @@ export type QuantType =
 
 export type ImageBaseArch =
   | 'LLM'
+  | 'Flux 2 Pro / Dev'
   | 'Flux 2 Klein 4B'
   | 'Flux 2 Klein 9B'
   | 'Flux 1 Dev/Schnell'
-  | 'Krea 2'
-  | 'MOSS'
-  | 'Qwen Image'
+  | 'Chroma / Radiance'
   | 'Qwen Image 2.1'
+  | 'Qwen Image'
   | 'Z-Image Turbo'
   | 'SDXL / Illustrious'
+  | 'SD 3.5'
   | 'SDXL'
   | 'SD 1.5'
   | 'SD1.5'
   | 'Wan 2.2 Turbo'
   | 'Wan 2.2 14B'
+  | 'LTX-2.5'
   | 'LTX-2'
-  | 'Neodragon'
-  | 'MiniMax H3';
+  | 'Ovis / HiDream'
+  | 'Krea 2'
+  | 'MOSS'
+  | 'MiniMax H3'
+  | 'Neodragon';
 
 export type LocalLlmEngine = 'llama.cpp' | 'litert';
 
@@ -70,13 +75,52 @@ export type ChatTemplatePreset =
   | 'vicuna'
   | 'custom';
 
+export type ImageBackendMode =
+  | 'sd_native'
+  | 'openrouter'
+  | 'novelai'
+  | 'forge'
+  | 'comfyui'
+  | 'custom_api';
+
+export type CustomImageApiProtocol =
+  | 'openai_images'
+  | 'chat_multimodal'
+  | 'sdapi'
+  | 'gemini_rest';
+
+export interface CustomApiEndpointPreset {
+  id: string;
+  name: string;
+  baseUrl: string;
+  modelName: string;
+  protocol?: CustomImageApiProtocol;
+  extraHeadersJson?: string;
+}
+
+export interface GeneratedImageItem {
+  id: string;
+  dataUrl: string;
+  prompt: string;
+  negativePrompt: string;
+  width: number;
+  height: number;
+  steps: number;
+  cfgScale: number;
+  sampler: string;
+  seed: number;
+  model: string;
+  backend: ImageBackendMode;
+  createdAt: string;
+}
+
 export interface LocalModel {
   id: string;
   name: string;
   fileName: string;
   /** Real Android filesystem path (e.g. /storage/emulated/0/Download/gemma-4-E2B-it-gpu.litertlm) */
   filePath?: string;
-  category: 'llm' | 'image' | 'video' | 'lora';
+  category: 'llm' | 'image' | 'video' | 'lora' | 'vae' | 'encoder';
   format: ModelFormat;
   engine: 'llama.cpp' | 'litert' | 'sd.cpp' | 'qnn' | 'forge' | 'comfyui';
   baseArch: ImageBaseArch;
@@ -300,13 +344,57 @@ export interface EngineSettings {
   /** Preferred LiteRT-LM accelerator backend */
   liteRtBackend: 'gpu' | 'cpu';
 
-  // OpenRouter / Custom OpenAI-compatible API
+  // OpenRouter / Custom OpenAI-compatible LLM API
   llmBaseUrl: string;
   llmModelName: string;
   llmAccessToken: string;
   llmFetchedModels: string[];
+  llmExtraHeadersJson: string;
+  customLlmApiPresets: CustomApiEndpointPreset[];
   rememberTokens: boolean;
   useBuiltInFreeChat: boolean;
+
+  // Image Generation Studio (2026 Multi-Backend + Custom API)
+  imageBackend: ImageBackendMode;
+  activeLocalImageModelId: string;
+  sdNativeUseStandaloneDiffusion: boolean;
+  sdNativeVaeModelId: string;
+  sdNativeLlmEncoderId: string;
+  sdNativeT5xxlId: string;
+  sdNativeClipLId: string;
+  sdNativeVaeTiling: boolean;
+  sdNativeOffloadCpu: boolean;
+  sdNativeFlashAttn: 'auto' | 'on' | 'off';
+  sdNativeThreads: number;
+
+  openRouterImageBaseUrl: string;
+  openRouterImageModel: string;
+  novelAiBaseUrl: string;
+  novelAiModel: string;
+  forgeBaseUrl: string;
+  forgeModelName: string;
+  comfyBaseUrl: string;
+  comfyModelName: string;
+  comfyModelLoader: 'checkpoint' | 'unet';
+  comfyCustomWorkflowJson: string;
+
+  customImageApiUrl: string;
+  customImageApiModel: string;
+  customImageApiProtocol: CustomImageApiProtocol;
+  customImageExtraHeadersJson: string;
+  customImageApiPresets: CustomApiEndpointPreset[];
+  imageAccessToken: string;
+
+  imgWidth: number;
+  imgHeight: number;
+  imgSteps: number;
+  imgCfgScale: number;
+  imgDistilledCfg: number;
+  imgSampler: string;
+  imgScheduler: string;
+  imgSeed: number;
+  imgNegativePrompt: string;
+  imgDenoisingStrength: number;
 
   // RisuAI Chat Display, Persona & Auto-Update
   userPersonaName: string;

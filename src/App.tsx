@@ -19,6 +19,7 @@ import {
 import { HomeLauncher } from './components/HomeLauncher';
 import { RisuFullMiniApp } from './components/RisuFullMiniApp';
 import { ChatWorkspace } from './components/ChatWorkspace';
+import { ImageStudioView } from './components/ImageStudioView';
 import { LocalModelsView } from './components/LocalModelsView';
 import { EngineSettingsView } from './components/EngineSettingsView';
 import {
@@ -63,10 +64,8 @@ function sanitizeLoadedModels(raw: unknown): LocalModel[] {
       Boolean(m) &&
       typeof m.filePath === 'string' &&
       m.filePath.trim().length > 0 &&
-      m.category === 'llm' &&
-      (m.format === 'GGUF' ||
-        m.format === 'LITERT' ||
-        /\.(gguf|litertlm|task)$/i.test(m.fileName || ''))
+      ['llm', 'image', 'lora', 'vae', 'encoder'].includes(m.category) &&
+      /\.(gguf|litertlm|task|safetensors|ckpt)$/i.test(m.fileName || '')
   );
 }
 
@@ -111,6 +110,7 @@ const APP_TITLES: Record<AppTab, string> = {
   home: '코라 스튜디오',
   risu: 'RisuAI',
   chat: 'Kora 라이트 채팅',
+  image: '이미지 생성',
   models: '로컬 모델',
   settings: 'API · 설정',
 };
@@ -266,6 +266,7 @@ export default function App() {
       llmModelName,
       rememberTokens: remember,
       llmAccessToken: syncTokens?.llmAccessToken || '',
+      imageAccessToken: syncTokens?.imageAccessToken || '',
     };
   });
   const [vaultReady, setVaultReady] = useState(false);
@@ -299,10 +300,11 @@ export default function App() {
     (async () => {
       if (settings.rememberTokens) {
         const stored = await loadTokensFromDevice();
-        if (active && stored?.llmAccessToken) {
+        if (active && (stored?.llmAccessToken || stored?.imageAccessToken)) {
           setSettings((prev) => ({
             ...prev,
             llmAccessToken: prev.llmAccessToken || stored.llmAccessToken || '',
+            imageAccessToken: prev.imageAccessToken || stored.imageAccessToken || '',
           }));
         }
       }
@@ -320,6 +322,7 @@ export default function App() {
     if (settings.rememberTokens) {
       void saveTokensToDevice({
         llmAccessToken: settings.llmAccessToken,
+        imageAccessToken: settings.imageAccessToken,
         forgeAccessToken: '',
         comfyAccessToken: '',
         hfToken: '',
@@ -328,7 +331,7 @@ export default function App() {
     } else {
       void clearTokensFromDevice();
     }
-  }, [vaultReady, settings.rememberTokens, settings.llmAccessToken]);
+  }, [vaultReady, settings.rememberTokens, settings.llmAccessToken, settings.imageAccessToken]);
 
   // Sync theme class on <html>
   useEffect(() => {
@@ -346,6 +349,7 @@ export default function App() {
       const sanitizedSettings: EngineSettings = {
         ...settings,
         llmAccessToken: '',
+        imageAccessToken: '',
       };
       const compactCharacters = characters.map((c) => ({
         ...c,
@@ -406,6 +410,7 @@ export default function App() {
     const safeSettings: EngineSettings = {
       ...settings,
       llmAccessToken: '',
+      imageAccessToken: '',
     };
     const blob = new Blob(
       [
@@ -472,6 +477,7 @@ export default function App() {
           ...prev,
           ...data.settings,
           llmAccessToken: prev.llmAccessToken,
+          imageAccessToken: prev.imageAccessToken,
         }));
       }
     } catch {
@@ -488,6 +494,7 @@ export default function App() {
   const navItems: Array<{ id: AppTab; label: string }> = [
     { id: 'home', label: '홈' },
     { id: 'risu', label: 'RisuAI' },
+    { id: 'image', label: '이미지 생성' },
     { id: 'chat', label: '라이트 채팅' },
     { id: 'models', label: '로컬 모델' },
     { id: 'settings', label: 'API · 설정' },
@@ -521,7 +528,7 @@ export default function App() {
         </div>
 
         {/* Zone 2: Desktop Single-Line Navigation Links */}
-        <nav className="hidden md:flex items-center gap-6">
+        <nav className="hidden md:flex items-center gap-5">
           {navItems.map((item) => {
             const active = activeTab === item.id;
             return (
@@ -676,16 +683,64 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'image' && (
+          <ImageStudioView
+            settings={settings}
+            models={models}
+            characters={characters}
+            activeCharId={activeCharId}
+            onUpdateSettings={updateSettings}
+            onSetCharacterAvatar={(charId, dataUrl) => {
+              setCharacters((prev) =>
+                prev.map((c) => {
+                  if (c.id !== charId) return c;
+                  const updated = { ...c, avatar: dataUrl };
+                  void saveCharAssetsToIdb(c.id, updated.assets, updated.avatar);
+                  return updated;
+                })
+              );
+            }}
+            onAddCharacterAsset={(charId, assetName, dataUrl) => {
+              setCharacters((prev) =>
+                prev.map((c) => {
+                  if (c.id !== charId) return c;
+                  const newAsset = {
+                    id: `asset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    name: assetName,
+                    type: 'emotion' as const,
+                    ext: 'png',
+                    dataUrl,
+                  };
+                  const nextAssets = [
+                    ...c.assets.filter(
+                      (a) => a.name.toLowerCase() !== assetName.toLowerCase()
+                    ),
+                    newAsset,
+                  ];
+                  const updated = { ...c, assets: nextAssets };
+                  void saveCharAssetsToIdb(c.id, updated.assets, updated.avatar);
+                  return updated;
+                })
+              );
+            }}
+            onOpenModelsApp={() => navigateToTab('models')}
+          />
+        )}
+
         {activeTab === 'models' && (
           <LocalModelsView
             models={models}
             onAddModel={(m) => setModels((prev) => [m, ...prev])}
+            onUpdateModel={(m) =>
+              setModels((prev) => prev.map((x) => (x.id === m.id ? m : x)))
+            }
             onDeleteModel={(id) =>
               setModels((prev) => prev.filter((x) => x.id !== id))
             }
             settings={settings}
             onUpdateSettings={updateSettings}
             onOpenChat={() => navigateToTab('chat')}
+            onOpenImageStudio={() => navigateToTab('image')}
           />
         )}
 
@@ -702,7 +757,7 @@ export default function App() {
             }}
             onClearSavedTokens={() => {
               void clearTokensFromDevice();
-              updateSettings({ llmAccessToken: '' });
+              updateSettings({ llmAccessToken: '', imageAccessToken: '' });
             }}
             messageCount={totalMessages}
             modelCount={models.length}

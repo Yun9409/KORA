@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeftRight,
   Check,
   Cpu,
   FolderOpen,
   HardDrive,
+  ImagePlus,
   MessageSquare,
   Play,
   RefreshCw,
@@ -13,7 +15,13 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
-import type { EngineSettings, LocalModel, QuantType } from '../types/studio';
+import type {
+  EngineSettings,
+  ImageBaseArch,
+  LocalModel,
+  ModelFormat,
+  QuantType,
+} from '../types/studio';
 import {
   buildStartLlamaParams,
   isNativeAndroidApp,
@@ -25,11 +33,15 @@ import { CollapsibleBlock } from './CollapsibleBlock';
 interface LocalModelsViewProps {
   models: LocalModel[];
   onAddModel: (model: LocalModel) => void;
+  onUpdateModel?: (model: LocalModel) => void;
   onDeleteModel: (id: string) => void;
   settings: EngineSettings;
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onOpenChat: () => void;
+  onOpenImageStudio: () => void;
 }
+
+type ModelFilterTab = 'all' | 'llm' | 'image';
 
 function inferQuantFromName(name: string): QuantType {
   const upper = name.toUpperCase();
@@ -44,6 +56,87 @@ function inferQuantFromName(name: string): QuantType {
   return 'INT4';
 }
 
+function inferImageArchFromName(name: string): ImageBaseArch {
+  const lower = name.toLowerCase();
+  if (lower.includes('flux-2') || lower.includes('flux2') || lower.includes('klein')) {
+    if (lower.includes('4b')) return 'Flux 2 Klein 4B';
+    if (lower.includes('9b')) return 'Flux 2 Klein 9B';
+    return 'Flux 2 Pro / Dev';
+  }
+  if (lower.includes('flux')) return 'Flux 1 Dev/Schnell';
+  if (lower.includes('chroma') || lower.includes('radiance')) return 'Chroma / Radiance';
+  if (lower.includes('z-image') || lower.includes('z_image')) return 'Z-Image Turbo';
+  if (lower.includes('qwen-image') || lower.includes('qwen_image')) return 'Qwen Image 2.1';
+  if (
+    lower.includes('illustrious') ||
+    lower.includes('noob') ||
+    lower.includes('sdxl') ||
+    lower.includes('pony') ||
+    lower.includes('animagine')
+  ) {
+    return 'SDXL / Illustrious';
+  }
+  if (lower.includes('sd3') || lower.includes('sd-3')) return 'SD 3.5';
+  return 'SDXL / Illustrious';
+}
+
+function inferCategoryFromFile(
+  fileName: string,
+  filePath: string,
+  sizeBytes: number,
+  nativeCategory?: LocalModel['category']
+): LocalModel['category'] {
+  if (
+    nativeCategory &&
+    ['llm', 'image', 'lora', 'vae', 'encoder'].includes(nativeCategory)
+  ) {
+    return nativeCategory;
+  }
+  const lower = `${filePath} ${fileName}`.toLowerCase();
+  if (lower.endsWith('.litertlm') || lower.endsWith('.task')) return 'llm';
+  if (lower.includes('vae') && sizeBytes < 1_200_000_000) return 'vae';
+  if (lower.includes('lora') || (lower.endsWith('.safetensors') && sizeBytes < 450_000_000)) {
+    return 'lora';
+  }
+  if (
+    lower.includes('t5xxl') ||
+    lower.includes('clip_l') ||
+    lower.includes('clip-l') ||
+    lower.includes('umt5')
+  ) {
+    return 'encoder';
+  }
+  if (lower.endsWith('.safetensors') || lower.endsWith('.ckpt')) {
+    return 'image';
+  }
+  if (
+    lower.includes('flux') ||
+    lower.includes('sdxl') ||
+    lower.includes('sd3') ||
+    lower.includes('illustrious') ||
+    lower.includes('noobai') ||
+    lower.includes('pony') ||
+    lower.includes('animagine') ||
+    lower.includes('chroma') ||
+    lower.includes('z-image') ||
+    lower.includes('z_image') ||
+    lower.includes('qwen-image') ||
+    lower.includes('qwen_image') ||
+    lower.includes('stable-diffusion')
+  ) {
+    return 'image';
+  }
+  return 'llm';
+}
+
+function inferFormatFromFile(fileName: string): ModelFormat {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.litertlm') || lower.endsWith('.task')) return 'LITERT';
+  if (lower.endsWith('.safetensors')) return 'SAFETENSORS';
+  if (lower.endsWith('.ckpt')) return 'CKPT';
+  return 'GGUF';
+}
+
 function formatSize(sizeMB: number): string {
   if (sizeMB >= 1024) {
     return `${(sizeMB / 1024).toFixed(2)} GB`;
@@ -51,16 +144,28 @@ function formatSize(sizeMB: number): string {
   return `${Math.max(1, Math.round(sizeMB))} MB`;
 }
 
+const CATEGORY_LABELS: Record<LocalModel['category'], string> = {
+  llm: 'LLM 채팅',
+  image: '이미지 생성 (SD.cpp)',
+  lora: 'LoRA 어댑터',
+  vae: 'VAE 디코더',
+  encoder: '텍스트 인코더 (T5/CLIP)',
+  video: '비디오 모델',
+};
+
 export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
   models,
   onAddModel,
+  onUpdateModel,
   onDeleteModel,
   settings,
   onUpdateSettings,
   onOpenChat,
+  onOpenImageStudio,
 }) => {
   const isNative = isNativeAndroidApp();
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
+  const [filterTab, setFilterTab] = useState<ModelFilterTab>('all');
   const [scanning, setScanning] = useState(false);
   const [picking, setPicking] = useState(false);
   const [loadingModelId, setLoadingModelId] = useState<string | null>(null);
@@ -69,17 +174,34 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const webFileInputRef = useRef<HTMLInputElement>(null);
 
-  const llmModels = useMemo(
+  const validModels = useMemo(
     () =>
       models.filter(
         (m) =>
-          m.category === 'llm' &&
-          (m.format === 'GGUF' ||
-            m.format === 'LITERT' ||
-            /\.(gguf|litertlm|task)$/i.test(m.fileName))
+          Boolean(m.filePath) &&
+          /\.(gguf|litertlm|task|safetensors|ckpt)$/i.test(m.fileName)
       ),
     [models]
   );
+
+  const llmCount = useMemo(
+    () => validModels.filter((m) => m.category === 'llm').length,
+    [validModels]
+  );
+  const imageAssetCount = useMemo(
+    () => validModels.filter((m) => m.category !== 'llm').length,
+    [validModels]
+  );
+
+  const filteredModels = useMemo(() => {
+    if (filterTab === 'llm') {
+      return validModels.filter((m) => m.category === 'llm');
+    }
+    if (filterTab === 'image') {
+      return validModels.filter((m) => m.category !== 'llm');
+    }
+    return validModels;
+  }, [validModels, filterTab]);
 
   const refreshStatus = async () => {
     if (!isNative) return;
@@ -96,11 +218,15 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const registerLocalFile = (fileName: string, filePath: string, sizeBytes: number): boolean => {
+  const registerLocalFile = (
+    fileName: string,
+    filePath: string,
+    sizeBytes: number,
+    nativeCategory?: LocalModel['category']
+  ): boolean => {
     const lower = fileName.toLowerCase();
-    const isLiteRt = lower.endsWith('.litertlm') || lower.endsWith('.task');
-    const isGguf = lower.endsWith('.gguf');
-    if (!isLiteRt && !isGguf) return false;
+    const supported = /\.(gguf|litertlm|task|safetensors|ckpt)$/i.test(lower);
+    if (!supported) return false;
 
     const alreadyExists = models.some(
       (m) =>
@@ -109,16 +235,20 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     );
     if (alreadyExists) return false;
 
-    const cleanName = fileName.replace(/\.(gguf|litertlm|task)$/i, '');
+    const category = inferCategoryFromFile(fileName, filePath, sizeBytes, nativeCategory);
+    const format = inferFormatFromFile(fileName);
+    const isLiteRt = format === 'LITERT';
+    const cleanName = fileName.replace(/\.(gguf|litertlm|task|safetensors|ckpt)$/i, '');
+
     const model: LocalModel = {
       id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       name: cleanName,
       fileName,
       filePath,
-      category: 'llm',
-      format: isLiteRt ? 'LITERT' : 'GGUF',
-      engine: isLiteRt ? 'litert' : 'llama.cpp',
-      baseArch: 'LLM',
+      category,
+      format,
+      engine: category === 'llm' ? (isLiteRt ? 'litert' : 'llama.cpp') : 'sd.cpp',
+      baseArch: category === 'llm' ? 'LLM' : inferImageArchFromName(fileName),
       quantization: inferQuantFromName(fileName),
       sizeMB: Math.max(1, Math.round(sizeBytes / (1024 * 1024))),
       addedAt: new Date().toISOString().slice(0, 10),
@@ -126,6 +256,23 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     };
     onAddModel(model);
     return true;
+  };
+
+  const handleToggleCategory = (model: LocalModel) => {
+    if (!onUpdateModel) return;
+    const isLiteRt = /\.(litertlm|task)$/i.test(model.fileName);
+    if (isLiteRt) return;
+    const nextCategory: LocalModel['category'] =
+      model.category === 'llm' ? 'image' : 'llm';
+    onUpdateModel({
+      ...model,
+      category: nextCategory,
+      engine: nextCategory === 'llm' ? 'llama.cpp' : 'sd.cpp',
+      baseArch: nextCategory === 'llm' ? 'LLM' : inferImageArchFromName(model.fileName),
+    });
+    setNotice(
+      `${model.fileName} 용도를 [${CATEGORY_LABELS[nextCategory]}](으)로 전환했습니다.`
+    );
   };
 
   const handleRequestPermission = async () => {
@@ -156,19 +303,19 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       const res = await KoraOnDevice.scanLocalModels();
       let added = 0;
       for (const f of res.files || []) {
-        if (registerLocalFile(f.name, f.path, f.sizeBytes)) {
+        if (registerLocalFile(f.name, f.path, f.sizeBytes, f.category)) {
           added++;
         }
       }
       if ((res.files || []).length === 0) {
         setNotice(
           res.hasAllFilesAccess
-            ? 'Download / Documents / Models 폴더에서 .gguf 또는 .litertlm LLM 파일을 찾지 못했습니다. [파일 직접 선택]을 사용해 보세요.'
+            ? 'Download / Documents / Models 폴더에서 모델 파일(.gguf, .litertlm, .safetensors)을 찾지 못했습니다. [파일 직접 선택]을 사용해 보세요.'
             : '스캔된 파일이 없습니다. [모든 파일 접근 권한]을 허용하거나 [파일 직접 선택]을 사용해 주세요.'
         );
       } else {
         setNotice(
-          `총 ${res.files.length}개 LLM 파일 발견 · 새로 ${added}개 등록되었습니다.`
+          `총 ${res.files.length}개 로컬 모델 발견 · 새로 ${added}개 등록되었습니다.`
         );
       }
       await refreshStatus();
@@ -190,13 +337,9 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     try {
       const picked = await KoraOnDevice.pickModelFile();
       const lower = picked.name.toLowerCase();
-      if (
-        !lower.endsWith('.gguf') &&
-        !lower.endsWith('.litertlm') &&
-        !lower.endsWith('.task')
-      ) {
+      if (!/\.(gguf|litertlm|task|safetensors|ckpt)$/i.test(lower)) {
         setError(
-          `지원하지 않는 확장자입니다 (${picked.name}). .gguf, .litertlm, .task LLM 파일을 선택해 주세요.`
+          `지원하지 않는 확장자입니다 (${picked.name}). .gguf, .litertlm, .task, .safetensors, .ckpt 파일을 선택해 주세요.`
         );
         return;
       }
@@ -222,12 +365,8 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     e.target.value = '';
     if (!file) return;
     const lower = file.name.toLowerCase();
-    if (
-      !lower.endsWith('.gguf') &&
-      !lower.endsWith('.litertlm') &&
-      !lower.endsWith('.task')
-    ) {
-      setError('.gguf, .litertlm 또는 .task LLM 파일만 등록할 수 있습니다.');
+    if (!/\.(gguf|litertlm|task|safetensors|ckpt)$/i.test(lower)) {
+      setError('.gguf, .litertlm, .task, .safetensors, .ckpt 모델 파일만 등록할 수 있습니다.');
       return;
     }
     const added = registerLocalFile(file.name, file.name, file.size);
@@ -243,45 +382,118 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       setError('실제 기기 파일 경로가 없는 모델입니다.');
       return;
     }
+
+    if (model.category === 'vae') {
+      onUpdateSettings({ sdNativeVaeModelId: model.id });
+      setNotice(`SD.cpp 보조 VAE 모델로 지정됨: ${model.fileName}`);
+      return;
+    }
+    if (model.category === 'encoder') {
+      const lower = model.fileName.toLowerCase();
+      if (lower.includes('clip')) {
+        onUpdateSettings({ sdNativeClipLId: model.id });
+      } else if (lower.includes('qwen')) {
+        onUpdateSettings({ sdNativeLlmEncoderId: model.id });
+      } else {
+        onUpdateSettings({ sdNativeT5xxlId: model.id });
+      }
+      setNotice(`SD.cpp 텍스트 인코더로 지정됨: ${model.fileName}`);
+      return;
+    }
+    if (model.category === 'lora') {
+      setNotice(
+        `LoRA 어댑터 등록됨 · 이미지 생성 프롬프트에 <lora:${model.name}:0.8> 태그를 넣어 사용할 수 있습니다.`
+      );
+      return;
+    }
+
     if (!isNative) {
       setError('온디바이스 모델 로드는 Android APK에서 실행됩니다.');
       return;
     }
+
     setLoadingModelId(model.id);
     setError(null);
     setNotice(null);
     try {
-      const isLiteRt =
-        model.format === 'LITERT' || /\.(litertlm|task)$/i.test(model.fileName);
-      if (isLiteRt) {
-        const res = await KoraOnDevice.loadLiteRtModel({
+      if (model.category === 'image') {
+        const lowerName = model.fileName.toLowerCase();
+        const autoUseDiffusionFlag =
+          settings.sdNativeUseStandaloneDiffusion ||
+          lowerName.includes('flux') ||
+          lowerName.includes('chroma') ||
+          lowerName.includes('z-image') ||
+          lowerName.includes('z_image') ||
+          lowerName.includes('qwen-image') ||
+          lowerName.includes('qwen_image') ||
+          lowerName.includes('sd3');
+
+        const vaePath = models.find((m) => m.id === settings.sdNativeVaeModelId)?.filePath;
+        const llmPath = models.find((m) => m.id === settings.sdNativeLlmEncoderId)?.filePath;
+        const t5xxlPath = models.find((m) => m.id === settings.sdNativeT5xxlId)?.filePath;
+        const clipLPath = models.find((m) => m.id === settings.sdNativeClipLId)?.filePath;
+        const firstLoraPath = models.find((m) => m.category === 'lora' && m.filePath)?.filePath;
+        const loraDir =
+          firstLoraPath && firstLoraPath.includes('/')
+            ? firstLoraPath.slice(0, firstLoraPath.lastIndexOf('/'))
+            : undefined;
+
+        const res = await KoraOnDevice.startSdServer({
           modelPath: model.filePath,
-          backend: settings.liteRtBackend,
-          maxTokens: settings.contextSize,
-          threads: settings.nThreads,
+          port: 8081,
+          useDiffusionModelFlag: autoUseDiffusionFlag,
+          vaePath,
+          llmPath,
+          t5xxlPath,
+          clipLPath,
+          loraDir,
+          threads: settings.sdNativeThreads || settings.nThreads,
+          flashAttn: settings.sdNativeFlashAttn,
+          vaeTiling: settings.sdNativeVaeTiling,
+          offloadToCpu: settings.sdNativeOffloadCpu,
+          useMmap: settings.useMmap,
         });
         onUpdateSettings({
-          activeLlmRuntime: 'litert_native',
-          activeLocalModelId: model.id,
-          llmModelName: res.modelName,
-          useBuiltInFreeChat: false,
+          imageBackend: 'sd_native',
+          activeLocalImageModelId: model.id,
+          sdNativeUseStandaloneDiffusion: autoUseDiffusionFlag,
         });
         setNotice(
-          `LiteRT-LM 로드 완료: ${res.modelName} (${res.backend})${
-            res.fallbackNote ? ` · ${res.fallbackNote}` : ''
-          }`
+          `stable-diffusion.cpp 실행 완료: ${res.modelName} (127.0.0.1:${res.port})`
         );
       } else {
-        const res = await KoraOnDevice.startLlamaServer(
-          buildStartLlamaParams(model.filePath, settings)
-        );
-        onUpdateSettings({
-          activeLlmRuntime: 'llama_native',
-          activeLocalModelId: model.id,
-          llmModelName: res.modelName,
-          useBuiltInFreeChat: false,
-        });
-        setNotice(`llama.cpp 실행 완료: ${res.modelName} (127.0.0.1:${res.port})`);
+        const isLiteRt =
+          model.format === 'LITERT' || /\.(litertlm|task)$/i.test(model.fileName);
+        if (isLiteRt) {
+          const res = await KoraOnDevice.loadLiteRtModel({
+            modelPath: model.filePath,
+            backend: settings.liteRtBackend,
+            maxTokens: settings.contextSize,
+            threads: settings.nThreads,
+          });
+          onUpdateSettings({
+            activeLlmRuntime: 'litert_native',
+            activeLocalModelId: model.id,
+            llmModelName: res.modelName,
+            useBuiltInFreeChat: false,
+          });
+          setNotice(
+            `LiteRT-LM 로드 완료: ${res.modelName} (${res.backend})${
+              res.fallbackNote ? ` · ${res.fallbackNote}` : ''
+            }`
+          );
+        } else {
+          const res = await KoraOnDevice.startLlamaServer(
+            buildStartLlamaParams(model.filePath, settings)
+          );
+          onUpdateSettings({
+            activeLlmRuntime: 'llama_native',
+            activeLocalModelId: model.id,
+            llmModelName: res.modelName,
+            useBuiltInFreeChat: false,
+          });
+          setNotice(`llama.cpp 실행 완료: ${res.modelName} (127.0.0.1:${res.port})`);
+        }
       }
       await refreshStatus();
     } catch (err) {
@@ -298,6 +510,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     try {
       await KoraOnDevice.stopLlamaServer().catch(() => undefined);
       await KoraOnDevice.unloadLiteRtModel().catch(() => undefined);
+      await KoraOnDevice.stopSdServer().catch(() => undefined);
       if (
         settings.activeLlmRuntime === 'llama_native' ||
         settings.activeLlmRuntime === 'litert_native'
@@ -307,7 +520,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           activeLocalModelId: '',
         });
       }
-      setNotice('실행 중인 로컬 LLM 모델을 언로드하고 메모리를 해제했습니다.');
+      setNotice('실행 중인 로컬 엔진(LLM · SD.cpp)을 언로드하고 메모리를 해제했습니다.');
       await refreshStatus();
     } catch (err) {
       setError(err instanceof Error ? err.message : '언로드 실패');
@@ -330,8 +543,17 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     ) {
       return true;
     }
+    if (engineStatus?.sdRunning && engineStatus.sdLoadedPath === model.filePath) {
+      return true;
+    }
     return false;
   };
+
+  const anyEngineRunning = Boolean(
+    engineStatus?.llamaRunning ||
+      engineStatus?.liteRtLoaded ||
+      engineStatus?.sdRunning
+  );
 
   return (
     <div className="flex-1 overflow-y-auto bg-[#F6F7F9] dark:bg-[#0B0C0F]">
@@ -348,22 +570,34 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                내 기기 로컬 LLM
+                내 기기 로컬 모델 (LLM · 이미지 생성)
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                지원 포맷: .gguf (내장 llama.cpp) · .litertlm / .task (내장 LiteRT-LM GPU/CPU)
+                지원 포맷: .gguf (llama.cpp / SD.cpp) · .litertlm (LiteRT-LM) · .safetensors / .ckpt (stable-diffusion.cpp)
               </p>
             </div>
-            {(engineStatus?.llamaRunning || engineStatus?.liteRtLoaded) && (
-              <button
-                type="button"
-                onClick={onOpenChat}
-                className="min-h-[40px] px-3.5 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <MessageSquare className="w-3.5 h-3.5" />
-                RisuAI 채팅 열기
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {(engineStatus?.llamaRunning || engineStatus?.liteRtLoaded) && (
+                <button
+                  type="button"
+                  onClick={onOpenChat}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  채팅 열기
+                </button>
+              )}
+              {engineStatus?.sdRunning && (
+                <button
+                  type="button"
+                  onClick={onOpenImageStudio}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  이미지 생성 열기
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -371,27 +605,27 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               type="button"
               disabled={scanning}
               onClick={() => void handleScanDevice()}
-              className="min-h-[44px] px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-2 disabled:opacity-50 whitespace-nowrap"
+              className="min-h-[44px] px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-2 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Search className={`w-4 h-4 ${scanning ? 'animate-spin' : ''}`} />
-              {scanning ? '스캔 중...' : '기기 LLM 자동 스캔'}
+              {scanning ? '스캔 중...' : '기기 모델 자동 스캔'}
             </button>
 
             <button
               type="button"
               disabled={picking}
               onClick={() => void handlePickFile()}
-              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#2A303D] bg-slate-50 dark:bg-[#171A21] text-slate-800 dark:text-slate-100 hover:border-[#3B9EFF] text-xs font-semibold flex items-center gap-2 disabled:opacity-50 whitespace-nowrap"
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#2A303D] bg-slate-50 dark:bg-[#171A21] text-slate-800 dark:text-slate-100 hover:border-[#3B9EFF] text-xs font-semibold flex items-center gap-2 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <FolderOpen className="w-4 h-4 text-[#3B9EFF]" />
-              {picking ? '선택 중...' : '파일 직접 선택 (.gguf / .litertlm)'}
+              {picking ? '선택 중...' : '파일 직접 선택 (.gguf / .safetensors)'}
             </button>
 
             {isNative && engineStatus && !engineStatus.hasAllFilesAccess && (
               <button
                 type="button"
                 onClick={() => void handleRequestPermission()}
-                className="min-h-[44px] px-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[44px] px-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <ShieldCheck className="w-4 h-4" />
                 모든 파일 접근 권한
@@ -414,7 +648,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setError(null)}
-                className="text-rose-500 hover:underline shrink-0"
+                className="text-rose-500 hover:underline shrink-0 whitespace-nowrap"
               >
                 닫기
               </button>
@@ -451,7 +685,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200/80 dark:border-[#232732] space-y-1">
                 <p className="font-sans font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                   <Cpu className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                  내장 LLM 엔진
+                  내장 온디바이스 엔진
                 </p>
                 <p className="text-slate-600 dark:text-slate-300">
                   llama.cpp (.gguf):{' '}
@@ -466,6 +700,14 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                   {engineStatus.hasLiteRtEngine
                     ? engineStatus.liteRtLoaded
                       ? `로드됨 (${engineStatus.liteRtLoadedModel} · ${engineStatus.liteRtBackend})`
+                      : '대기 중'
+                    : '미포함'}
+                </p>
+                <p className="text-slate-600 dark:text-slate-300">
+                  stable-diffusion.cpp (8081):{' '}
+                  {engineStatus.hasSdBinary
+                    ? engineStatus.sdRunning
+                      ? `실행 중 (${engineStatus.sdLoadedModel})`
                       : '대기 중'
                     : '미포함'}
                 </p>
@@ -485,47 +727,94 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
             </div>
           ) : (
             <p className="text-xs text-slate-500 dark:text-slate-400 pt-2">
-              Android 기기에서 실행하면 실시간 RAM·저장공간 및 내장 llama.cpp / LiteRT-LM 엔진 상태가 표시됩니다.
+              Android 기기에서 실행하면 실시간 RAM·저장공간 및 내장 llama.cpp / LiteRT-LM / stable-diffusion.cpp 엔진 상태가 표시됩니다.
             </p>
           )}
         </CollapsibleBlock>
 
-        {/* Registered Real Local LLM Models */}
+        {/* Registered Local Models List + Segmented Filter */}
         <section className="space-y-3">
-          <div className="flex items-center justify-between px-1">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              등록된 로컬 LLM ({llmModels.length}개)
-            </h2>
-            {(engineStatus?.llamaRunning || engineStatus?.liteRtLoaded) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-[#161922]">
+              <button
+                type="button"
+                onClick={() => setFilterTab('all')}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                  filterTab === 'all'
+                    ? 'bg-white dark:bg-[#232834] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                전체 ({validModels.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterTab('llm')}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                  filterTab === 'llm'
+                    ? 'bg-white dark:bg-[#232834] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                LLM 채팅 ({llmCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterTab('image')}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                  filterTab === 'image'
+                    ? 'bg-white dark:bg-[#232834] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                이미지 · SD.cpp ({imageAssetCount})
+              </button>
+            </div>
+
+            {anyEngineRunning && (
               <button
                 type="button"
                 disabled={unloading}
                 onClick={() => void handleUnloadAll()}
-                className="text-xs font-medium text-rose-500 hover:underline flex items-center gap-1"
+                className="min-h-[36px] px-2.5 text-xs font-medium text-rose-500 hover:underline flex items-center gap-1 whitespace-nowrap shrink-0"
               >
                 <Square className="w-3 h-3" />
-                {unloading ? '언로드 중...' : '현재 모델 언로드'}
+                {unloading ? '언로드 중...' : '실행 중 엔진 모두 언로드'}
               </button>
             )}
           </div>
 
-          {llmModels.length === 0 ? (
+          {filteredModels.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 dark:border-[#2A303D] bg-white/60 dark:bg-[#12141A]/60 p-8 text-center space-y-2">
               <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
                 등록된 로컬 모델이 없습니다
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-                가짜 카탈로그 항목은 표시하지 않습니다. 상단의 [기기 LLM 자동 스캔] 또는 [파일 직접 선택]을 눌러 기기에 저장된 .gguf / .litertlm 파일을 등록해 주세요.
+                상단의 [기기 모델 자동 스캔] 또는 [파일 직접 선택]을 눌러 기기에 저장된 .gguf / .litertlm (채팅) 또는 .safetensors / .gguf (SD.cpp 이미지 생성) 파일을 등록해 주세요.
               </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              {llmModels.map((model) => {
+              {filteredModels.map((model) => {
                 const isLiteRt =
                   model.format === 'LITERT' ||
                   /\.(litertlm|task)$/i.test(model.fileName);
+                const isImageCategory = model.category === 'image';
+                const isAuxAsset =
+                  model.category === 'vae' ||
+                  model.category === 'lora' ||
+                  model.category === 'encoder';
                 const running = isModelRunning(model);
                 const isLoading = loadingModelId === model.id;
+
+                const engineLabel =
+                  model.category === 'llm'
+                    ? isLiteRt
+                      ? 'LiteRT-LM (GPU/CPU)'
+                      : 'llama.cpp (GGUF)'
+                    : model.category === 'image'
+                      ? `stable-diffusion.cpp · ${model.baseArch}`
+                      : CATEGORY_LABELS[model.category];
 
                 return (
                   <div
@@ -547,8 +836,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                       </div>
 
                       <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
-                        {isLiteRt ? 'LiteRT-LM (GPU/CPU)' : 'llama.cpp (GGUF)'} ·{' '}
-                        {model.quantization}
+                        {engineLabel} · {model.quantization}
                         {running ? ' · 실행 중' : ''}
                       </p>
 
@@ -564,17 +852,26 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                         <>
                           <button
                             type="button"
-                            onClick={onOpenChat}
-                            className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+                            onClick={isImageCategory ? onOpenImageStudio : onOpenChat}
+                            className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
                           >
-                            <MessageSquare className="w-3.5 h-3.5" />
-                            채팅에서 사용 중
+                            {isImageCategory ? (
+                              <>
+                                <ImagePlus className="w-3.5 h-3.5" />
+                                이미지 생성에서 사용 중
+                              </>
+                            ) : (
+                              <>
+                                <MessageSquare className="w-3.5 h-3.5" />
+                                채팅에서 사용 중
+                              </>
+                            )}
                           </button>
                           <button
                             type="button"
                             disabled={unloading}
                             onClick={() => void handleUnloadAll()}
-                            className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-rose-500 hover:text-rose-500"
+                            className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-rose-500 hover:text-rose-500 whitespace-nowrap shrink-0"
                           >
                             언로드
                           </button>
@@ -584,7 +881,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                           type="button"
                           disabled={isLoading || loadingModelId !== null}
                           onClick={() => void handleLoadModel(model)}
-                          className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                          className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
                         >
                           {isLoading ? (
                             <>
@@ -594,16 +891,32 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                           ) : (
                             <>
                               <Play className="w-3.5 h-3.5" />
-                              모델 로드
+                              {isImageCategory
+                                ? 'SD.cpp 서버 로드 (8081)'
+                                : isAuxAsset
+                                  ? '보조 경로로 지정'
+                                  : 'LLM 모델 로드'}
                             </>
                           )}
+                        </button>
+                      )}
+
+                      {!isLiteRt && onUpdateModel && (model.category === 'llm' || model.category === 'image') && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleCategory(model)}
+                          className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#2A303D] text-slate-500 hover:text-[#3B9EFF] hover:border-[#3B9EFF]/60 transition-colors shrink-0"
+                          aria-label="LLM / 이미지 모델 용도 전환"
+                          title="LLM ↔ 이미지 생성(SD.cpp) 용도 전환"
+                        >
+                          <ArrowLeftRight className="w-4 h-4" />
                         </button>
                       )}
 
                       <button
                         type="button"
                         onClick={() => onDeleteModel(model.id)}
-                        className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#2A303D] text-slate-400 hover:text-rose-500 hover:border-rose-500/50 transition-colors"
+                        className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#2A303D] text-slate-400 hover:text-rose-500 hover:border-rose-500/50 transition-colors shrink-0"
                         aria-label="모델 목록에서 제거"
                         title="목록에서 제거 (원본 파일은 삭제되지 않음)"
                       >
