@@ -36,24 +36,34 @@
     '/manifest.json',
   ];
 
-  // Disable RisuAI's own Service Worker inside the embedded mini-app iframe
+  // Hide Service Worker inside the embedded mini-app iframe so RisuAI always uses
+  // direct IndexedDB -> Blob URL asset rendering instead of broken /sw/img/* routes.
   try {
-    if (navigator.serviceWorker && typeof navigator.serviceWorker.register === 'function') {
-      navigator.serviceWorker.register = function () {
-        return Promise.resolve({
-          active: null,
-          installing: null,
-          waiting: null,
-          scope: RISU_PREFIX + '/',
-          unregister: function () { return Promise.resolve(true); },
-          update: function () { return Promise.resolve(); },
-          addEventListener: function () {},
-          removeEventListener: function () {},
-        });
-      };
-    }
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      get: function () {
+        return undefined;
+      },
+    });
   } catch (e) {
-    // Ignore read-only serviceWorker in restricted contexts
+    try {
+      if (navigator.serviceWorker && typeof navigator.serviceWorker.register === 'function') {
+        navigator.serviceWorker.register = function () {
+          return Promise.resolve({
+            active: null,
+            installing: null,
+            waiting: null,
+            scope: RISU_PREFIX + '/',
+            unregister: function () { return Promise.resolve(true); },
+            update: function () { return Promise.resolve(); },
+            addEventListener: function () {},
+            removeEventListener: function () {},
+          });
+        };
+      }
+    } catch (e2) {
+      // Ignore
+    }
   }
 
   function rewriteRisuStaticUrl(input) {

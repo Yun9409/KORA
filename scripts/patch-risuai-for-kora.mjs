@@ -57,12 +57,103 @@ viteCfg = viteCfg.replace(/sourcemap:\s*[^,\n}]+/g, 'sourcemap: false');
 fs.writeFileSync(viteCfgPath, viteCfg, 'utf8');
 console.log('[patch-risuai] Patched vite.config.ts (base: /risu/, sourcemap: false)');
 
-// 5. Patch src/ts/globalApi.svelte.ts so window.userScriptFetch handles ALL cloud & 127.0.0.1 local requests
+// 5. Patch src/ts/bootstrap.ts so Service Worker image mode (/sw/img/...) is NEVER enabled
+const bootstrapPath = path.join(risuDir, 'src', 'ts', 'bootstrap.ts');
+if (fs.existsSync(bootstrapPath)) {
+  let bootstrapCode = fs.readFileSync(bootstrapPath, 'utf8');
+  const swInitRegex = /if\s*\(\s*navigator\.serviceWorker\s*\)\s*\{\s*setUsingSw\(true\)\s*await\s+registerSw\(\)\s*\}\s*else\s*\{\s*setUsingSw\(false\)\s*\}/;
+  if (swInitRegex.test(bootstrapCode)) {
+    bootstrapCode = bootstrapCode.replace(swInitRegex, 'setUsingSw(false)');
+    fs.writeFileSync(bootstrapPath, bootstrapCode, 'utf8');
+    console.log('[patch-risuai] Patched src/ts/bootstrap.ts (disabled /sw/img/ mode -> direct IndexedDB Blob URLs)');
+  }
+}
+
+// 6. Patch src/ts/globalApi.svelte.ts for:
+//    - Direct IndexedDB -> Blob Object URL asset loading (fixes broken CharX/PNG/WebP/GIF/Audio/Video assets!)
+//    - window.userScriptFetch routing for ALL cloud & 127.0.0.1 local requests
 const globalApiPath = path.join(risuDir, 'src', 'ts', 'globalApi.svelte.ts');
 let globalApi = fs.readFileSync(globalApiPath, 'utf8');
 let patchCount = 0;
 
-// 5a. Allow localhost / 127.0.0.1 / LAN requests when window.userScriptFetch is present
+// 6a. Force setUsingSw to always remain false inside embedded mini-app
+const setUsingSwRegex = /export\s+function\s+setUsingSw\s*\(\s*value:\s*boolean\s*\)\s*\{\s*usingSw\s*=\s*value;?\s*\}/;
+if (setUsingSwRegex.test(globalApi)) {
+  globalApi = globalApi.replace(
+    setUsingSwRegex,
+    `export function setUsingSw(_value: boolean) {\n    usingSw = false;\n}`
+  );
+  patchCount++;
+}
+
+// 6b. Upgrade getFileSrc IndexedDB branch to use fast cached Blob Object URLs with accurate MIME detection
+const getFileSrcElseRegex = /else\s*\{\s*let\s+ind\s*=\s*fileCache\.origin\.indexOf\(loc\)\s*if\s*\(\s*ind\s*===\s*-1\s*\)\s*\{\s*ind\s*=\s*fileCache\.origin\.length\s*fileCache\.origin\.push\(loc\)\s*fileCache\.res\.push\('loading'\)\s*const\s+f:\s*Uint8Array\s*=\s*await\s+forageStorage\.getItem\(loc\)\s+as\s+unknown\s+as\s+Uint8Array\s*fileCache\.res\[ind\]\s*=\s*f\s*return\s+`data:image\/png;base64,\$\{Buffer\.from\(f\)\.toString\('base64'\)\}`\s*\}\s*else\s*\{\s*const\s+f\s*=\s*fileCache\.res\[ind\]\s*if\s*\(\s*f\s*===\s*'loading'\s*\)\s*\{\s*while\s*\(\s*fileCache\.res\[ind\]\s*===\s*'loading'\s*\)\s*\{\s*await\s+sleep\(10\)\s*\}\s*return\s+`data:image\/png;base64,\$\{Buffer\.from\(fileCache\.res\[ind\]\)\.toString\('base64'\)\}`\s*\}\s*return\s+`data:image\/png;base64,\$\{Buffer\.from\(f\)\.toString\('base64'\)\}`\s*\}\s*\}/;
+
+const blobCacheReplacement = `else {
+            const koraBlobMap: Record<string, string> = ((window as any).__koraAssetBlobUrls ||= {});
+            if (koraBlobMap[loc]) {
+                return koraBlobMap[loc];
+            }
+            let ind = fileCache.origin.indexOf(loc);
+            if (ind === -1) {
+                ind = fileCache.origin.length;
+                fileCache.origin.push(loc);
+                fileCache.res.push('loading');
+                try {
+                    const raw: any = await forageStorage.getItem(loc);
+                    if (!raw) {
+                        fileCache.res[ind] = 'done';
+                        return '';
+                    }
+                    const bytes: Uint8Array = raw instanceof Uint8Array
+                        ? raw
+                        : (raw instanceof ArrayBuffer
+                            ? new Uint8Array(raw)
+                            : (ArrayBuffer.isView(raw)
+                                ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+                                : (raw instanceof Blob
+                                    ? new Uint8Array(await raw.arrayBuffer())
+                                    : new Uint8Array(Buffer.from(raw)))));
+                    let mime = 'image/png';
+                    const lower = loc.toLowerCase();
+                    if (bytes.length >= 4) {
+                        if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) mime = 'image/jpeg';
+                        else if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) mime = 'image/png';
+                        else if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) mime = 'image/gif';
+                        else if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) mime = 'image/webp';
+                        else if (lower.endsWith('.svg')) mime = 'image/svg+xml';
+                        else if (lower.endsWith('.avif')) mime = 'image/avif';
+                        else if (lower.endsWith('.mp3')) mime = 'audio/mpeg';
+                        else if (lower.endsWith('.wav')) mime = 'audio/wav';
+                        else if (lower.endsWith('.ogg')) mime = 'audio/ogg';
+                        else if (lower.endsWith('.mp4')) mime = 'video/mp4';
+                        else if (lower.endsWith('.webm')) mime = 'video/webm';
+                    }
+                    const blobUrl = URL.createObjectURL(new Blob([bytes as any], { type: mime }));
+                    koraBlobMap[loc] = blobUrl;
+                    fileCache.res[ind] = 'done';
+                    return blobUrl;
+                } catch (err) {
+                    fileCache.res[ind] = 'done';
+                    console.error('[kora-risu] getFileSrc error:', err);
+                    return '';
+                }
+            } else {
+                if (fileCache.res[ind] === 'loading') {
+                    while (fileCache.res[ind] === 'loading') {
+                        await sleep(10);
+                    }
+                }
+                return koraBlobMap[loc] || '';
+            }
+        }`;
+
+if (getFileSrcElseRegex.test(globalApi)) {
+  globalApi = globalApi.replace(getFileSrcElseRegex, blobCacheReplacement);
+  patchCount++;
+}
+
+// 6c. Allow localhost / 127.0.0.1 / LAN requests when window.userScriptFetch is present
 const localNetBlockRegex = /if\s*\(\s*useLocalNetworkRoute\s*&&\s*!isTauri\s*&&\s*!isNodeServer\s*\)/g;
 if (localNetBlockRegex.test(globalApi)) {
   globalApi = globalApi.replace(
@@ -81,7 +172,7 @@ if (knownHostBlockRegex.test(globalApi)) {
   patchCount++;
 }
 
-// 5b. In globalFetch: prefer window.userScriptFetch BEFORE forcePlainFetch and useLocalNetworkRoute
+// 6d. In globalFetch: prefer window.userScriptFetch BEFORE forcePlainFetch and useLocalNetworkRoute
 const globalFetchOrderPattern = /if\s*\(\s*useLocalNetworkRoute\s*\)\s*\{\s*if\s*\(\s*isTauri\s*\)\s*\{\s*return await fetchWithTauri\(url,\s*requestArg\);\s*\}\s*return await fetchWithProxy\(url,\s*requestArg\);\s*\}\s*if\s*\(\s*forcePlainFetch\s*\)\s*\{\s*return await fetchWithPlainFetch\(url,\s*requestArg\);\s*\}/;
 if (globalFetchOrderPattern.test(globalApi)) {
   globalApi = globalApi.replace(
@@ -102,7 +193,7 @@ if (globalFetchOrderPattern.test(globalApi)) {
   patchCount++;
 }
 
-// 5c. In fetchNative: never force throughProxy when window.userScriptFetch is provided by Kora Studio
+// 6e. In fetchNative: never force throughProxy when window.userScriptFetch is provided by Kora Studio
 const throughProxyRegex = /let\s+throughProxy\s*=\s*\(!isTauri\)\s*&&\s*\(!isNodeServer\)\s*&&\s*\(!db\.usePlainFetch\)/;
 if (throughProxyRegex.test(globalApi)) {
   globalApi = globalApi.replace(
@@ -112,7 +203,7 @@ if (throughProxyRegex.test(globalApi)) {
   patchCount++;
 }
 
-// 5d. Make fetchWithUSFetch resilient when APIs return non-JSON text errors (e.g. 401/502 HTML/plain text)
+// 6f. Make fetchWithUSFetch resilient when APIs return non-JSON text errors (e.g. 401/502 HTML/plain text)
 const usFetchJsonRegex = /const data = arg\.rawResponse \? new Uint8Array\(await response\.arrayBuffer\(\)\) : await response\.json\(\);/;
 if (usFetchJsonRegex.test(globalApi)) {
   globalApi = globalApi.replace(
@@ -131,6 +222,6 @@ if (usFetchJsonRegex.test(globalApi)) {
 fs.writeFileSync(globalApiPath, globalApi, 'utf8');
 console.log(`[patch-risuai] Patched src/ts/globalApi.svelte.ts (${patchCount} patches applied)`);
 
-if (patchCount < 3) {
-  console.warn('[patch-risuai] Warning: fewer than 3 patches matched globalApi.svelte.ts; upstream layout may have changed.');
+if (patchCount < 5) {
+  console.warn('[patch-risuai] Warning: fewer than 5 patches matched globalApi.svelte.ts; upstream layout may have changed.');
 }

@@ -41,19 +41,36 @@ public class MainActivity extends BridgeActivity {
                 Insets sysBars = windowInsets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
                 );
-                Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
-                int bottomInset = Math.max(sysBars.bottom, ime.bottom);
-                v.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomInset);
-                return WindowInsetsCompat.CONSUMED;
+                boolean imeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime());
+                // Modern Android Chromium WebView + adjustResize already resizes the WebView
+                // viewport by Type.ime(). Applying ime.bottom here as well subtracts the
+                // keyboard height twice and crushes the viewport to the top of the screen.
+                v.setPadding(
+                    sysBars.left,
+                    sysBars.top,
+                    sysBars.right,
+                    imeVisible ? 0 : sysBars.bottom
+                );
+                return windowInsets;
             });
             ViewCompat.requestApplyInsets(contentRoot);
         }
 
-        // Same-origin OTA asset interceptor for embedded RisuAI (/risu/*):
-        // When an OTA RisuAI bundle is installed in filesDir/risu_ota/, serve it transparently
-        // on http://localhost/risu/* so RisuAI's IndexedDB/localStorage data is 100% preserved.
+        // Same-origin OTA asset interceptor for embedded RisuAI (/risu/*) + prevent parent CoordinatorLayout double insets:
         Bridge bridge = getBridge();
         if (bridge != null) {
+            WebView bridgeWebView = bridge.getWebView();
+            if (bridgeWebView != null) {
+                bridgeWebView.post(() -> {
+                    if (bridgeWebView.getParent() instanceof View) {
+                        View webParent = (View) bridgeWebView.getParent();
+                        ViewCompat.setOnApplyWindowInsetsListener(webParent, (v, insets) -> {
+                            v.setPadding(0, 0, 0, 0);
+                            return insets;
+                        });
+                    }
+                });
+            }
             bridge.setWebViewClient(new BridgeWebViewClient(bridge) {
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
