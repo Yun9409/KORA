@@ -31,10 +31,16 @@ import com.google.ai.edge.litertlm.Engine;
 import com.google.ai.edge.litertlm.EngineConfig;
 import com.google.ai.edge.litertlm.Message;
 import com.google.ai.edge.litertlm.SamplerConfig;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
@@ -77,6 +83,8 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String liteRtLoadedModel = "";
     private volatile String liteRtLoadedPath = "";
     private volatile String liteRtActiveBackend = "";
+    private volatile ServerSocket liteRtHttpServer = null;
+    private volatile int liteRtHttpPort = 8080;
 
     private File getNativeBinary(String fileName) {
         String libDir = getContext().getApplicationInfo().nativeLibraryDir;
@@ -784,11 +792,15 @@ public class KoraOnDevicePlugin extends Plugin {
                     liteRtLoadedPath = modelFile.getAbsolutePath();
                     liteRtActiveBackend = actualBackend;
 
+                    // Expose OpenAI-compatible local endpoint at 127.0.0.1:8080/v1 so embedded official RisuAI can use LiteRT-LM directly!
+                    startLiteRtHttpBridge(8080);
+
                     JSObject ret = new JSObject();
                     ret.put("ok", true);
                     ret.put("modelName", liteRtLoadedModel);
                     ret.put("modelPath", liteRtLoadedPath);
                     ret.put("backend", actualBackend);
+                    ret.put("baseUrl", "http://127.0.0.1:" + liteRtHttpPort + "/v1");
                     if (gpuError != null) {
                         ret.put("fallbackNote", gpuError);
                     }
@@ -814,6 +826,7 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private void unloadLiteRtInternal() {
+        stopLiteRtHttpBridge();
         Engine eng = liteRtEngine;
         liteRtEngine = null;
         liteRtLoadedModel = "";
@@ -824,6 +837,323 @@ public class KoraOnDevicePlugin extends Plugin {
                 eng.close();
             } catch (Throwable ignored) {
                 // ignore
+            }
+        }
+    }
+
+    private void stopLiteRtHttpBridge() {
+        ServerSocket srv = liteRtHttpServer;
+        liteRtHttpServer = null;
+        if (srv != null) {
+            try {
+                srv.close();
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+    }
+
+    private void startLiteRtHttpBridge(int port) {
+        stopLiteRtHttpBridge();
+        try {
+            ServerSocket server = new ServerSocket(port, 16, InetAddress.getByName("127.0.0.1"));
+            liteRtHttpServer = server;
+            liteRtHttpPort = port;
+            IO_EXECUTOR.execute(() -> {
+                while (liteRtHttpServer == server && !server.isClosed()) {
+                    try {
+                        Socket client = server.accept();
+                        IO_EXECUTOR.execute(() -> handleLiteRtHttpClient(client));
+                    } catch (Exception ignored) {
+                        break;
+                    }
+                }
+            });
+        } catch (Exception ignored) {
+            // If port is busy, direct Capacitor plugin chatLiteRt still works
+        }
+    }
+
+    private void handleLiteRtHttpClient(Socket socket) {
+        try (Socket s = socket) {
+            s.setSoTimeout(120_000);
+            BufferedInputStream in = new BufferedInputStream(s.getInputStream());
+            OutputStream out = s.getOutputStream();
+
+            ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
+            int prev3 = -1, prev2 = -1, prev1 = -1, cur;
+            while ((cur = in.read()) != -1) {
+                headerBuf.write(cur);
+                if (prev3 == '\r' && prev2 == '\n' && prev1 == '\r' && cur == '\n') break;
+                if (headerBuf.size() > 65536) break;
+                prev3 = prev2;
+                prev2 = prev1;
+                prev1 = cur;
+            }
+            String headerText = headerBuf.toString(StandardCharsets.UTF_8.name());
+            if (headerText.trim().isEmpty()) return;
+
+            String[] lines = headerText.split("\r\n");
+            String[] reqLine = lines[0].split(" ");
+            if (reqLine.length < 2) return;
+            String method = reqLine[0].toUpperCase(Locale.ROOT);
+            String path = reqLine[1].split("\\?")[0];
+
+            int contentLength = 0;
+            for (int i = 1; i < lines.length; i++) {
+                int colon = lines[i].indexOf(':');
+                if (colon > 0) {
+                    String k = lines[i].substring(0, colon).trim().toLowerCase(Locale.ROOT);
+                    if ("content-length".equals(k)) {
+                        try {
+                            contentLength = Integer.parseInt(lines[i].substring(colon + 1).trim());
+                        } catch (Exception ignored) {
+                            contentLength = 0;
+                        }
+                    }
+                }
+            }
+
+            String bodyStr = "";
+            if (contentLength > 0 && contentLength <= 8 * 1024 * 1024) {
+                byte[] bodyBytes = new byte[contentLength];
+                int readTotal = 0;
+                while (readTotal < contentLength) {
+                    int n = in.read(bodyBytes, readTotal, contentLength - readTotal);
+                    if (n == -1) break;
+                    readTotal += n;
+                }
+                bodyStr = new String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8);
+            }
+
+            if ("OPTIONS".equals(method)) {
+                writeHttpResponse(out, 204, "No Content", "text/plain", new byte[0]);
+                return;
+            }
+
+            if ("/health".equals(path)) {
+                JSONObject okObj = new JSONObject();
+                okObj.put("status", liteRtEngine != null ? "ok" : "unavailable");
+                okObj.put("engine", "litertlm");
+                okObj.put("model", liteRtLoadedModel);
+                writeHttpResponse(out, 200, "OK", "application/json", okObj.toString().getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
+            if ("/v1/models".equals(path) || "/models".equals(path)) {
+                JSONObject item = new JSONObject();
+                item.put("id", liteRtLoadedModel.isEmpty() ? "litert-local" : liteRtLoadedModel);
+                item.put("object", "model");
+                JSONArray arr = new JSONArray();
+                arr.put(item);
+                JSONObject resp = new JSONObject();
+                resp.put("object", "list");
+                resp.put("data", arr);
+                writeHttpResponse(out, 200, "OK", "application/json", resp.toString().getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
+            if ("POST".equals(method) && (path.endsWith("/chat/completions") || "/chat/completions".equals(path))) {
+                JSONObject reqJson = new JSONObject(bodyStr.isEmpty() ? "{}" : bodyStr);
+                JSONArray msgs = reqJson.optJSONArray("messages");
+                double temp = Math.max(0.0, Math.min(2.0, reqJson.optDouble("temperature", 0.8)));
+                double topP = Math.max(0.05, Math.min(1.0, reqJson.optDouble("top_p", 0.95)));
+                int topK = Math.max(1, reqJson.optInt("top_k", 40));
+                int seed = reqJson.optInt("seed", -1);
+                boolean wantStream = reqJson.optBoolean("stream", false);
+
+                StringBuilder sysBuilder = new StringBuilder();
+                JSONArray chatMsgs = new JSONArray();
+                if (msgs != null) {
+                    for (int i = 0; i < msgs.length(); i++) {
+                        JSONObject m = msgs.optJSONObject(i);
+                        if (m == null) continue;
+                        String role = m.optString("role", "user").toLowerCase(Locale.ROOT);
+                        String content = extractOpenAiMessageText(m.opt("content"));
+                        if ("system".equals(role) || "developer".equals(role)) {
+                            if (sysBuilder.length() > 0) sysBuilder.append("\n\n");
+                            sysBuilder.append(content);
+                        } else {
+                            JSONObject cleanM = new JSONObject();
+                            cleanM.put("role", role);
+                            cleanM.put("content", content);
+                            chatMsgs.put(cleanM);
+                        }
+                    }
+                }
+
+                String replyText = runLiteRtInferenceBlocking(sysBuilder.toString(), chatMsgs, temp, topP, topK, seed);
+                String modelId = liteRtLoadedModel.isEmpty() ? "litert-local" : liteRtLoadedModel;
+                long created = System.currentTimeMillis() / 1000L;
+                String id = "chatcmpl-litert-" + created;
+
+                if (wantStream) {
+                    JSONObject delta1 = new JSONObject();
+                    delta1.put("role", "assistant");
+                    delta1.put("content", replyText);
+                    JSONObject choice1 = new JSONObject();
+                    choice1.put("index", 0);
+                    choice1.put("delta", delta1);
+                    choice1.put("finish_reason", JSONObject.NULL);
+                    JSONObject chunk1 = new JSONObject();
+                    chunk1.put("id", id);
+                    chunk1.put("object", "chat.completion.chunk");
+                    chunk1.put("created", created);
+                    chunk1.put("model", modelId);
+                    chunk1.put("choices", new JSONArray().put(choice1));
+
+                    JSONObject choice2 = new JSONObject();
+                    choice2.put("index", 0);
+                    choice2.put("delta", new JSONObject());
+                    choice2.put("finish_reason", "stop");
+                    JSONObject chunk2 = new JSONObject();
+                    chunk2.put("id", id);
+                    chunk2.put("object", "chat.completion.chunk");
+                    chunk2.put("created", created);
+                    chunk2.put("model", modelId);
+                    chunk2.put("choices", new JSONArray().put(choice2));
+
+                    String sse = "data: " + chunk1.toString() + "\n\n"
+                        + "data: " + chunk2.toString() + "\n\n"
+                        + "data: [DONE]\n\n";
+                    writeHttpResponse(out, 200, "OK", "text/event-stream; charset=utf-8", sse.getBytes(StandardCharsets.UTF_8));
+                } else {
+                    JSONObject msgObj = new JSONObject();
+                    msgObj.put("role", "assistant");
+                    msgObj.put("content", replyText);
+                    JSONObject choice = new JSONObject();
+                    choice.put("index", 0);
+                    choice.put("message", msgObj);
+                    choice.put("finish_reason", "stop");
+                    JSONObject resp = new JSONObject();
+                    resp.put("id", id);
+                    resp.put("object", "chat.completion");
+                    resp.put("created", created);
+                    resp.put("model", modelId);
+                    resp.put("choices", new JSONArray().put(choice));
+                    writeHttpResponse(out, 200, "OK", "application/json", resp.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                return;
+            }
+
+            JSONObject notFound = new JSONObject();
+            notFound.put("error", "Not found: " + path);
+            writeHttpResponse(out, 404, "Not Found", "application/json", notFound.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable e) {
+            try {
+                OutputStream out = socket.getOutputStream();
+                JSONObject errObj = new JSONObject();
+                JSONObject inner = new JSONObject();
+                inner.put("message", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+                errObj.put("error", inner);
+                writeHttpResponse(out, 500, "Internal Server Error", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8));
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+    }
+
+    private String extractOpenAiMessageText(Object rawContent) {
+        if (rawContent == null || rawContent == JSONObject.NULL) return "";
+        if (rawContent instanceof String) return (String) rawContent;
+        if (rawContent instanceof JSONArray) {
+            JSONArray arr = (JSONArray) rawContent;
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject part = arr.optJSONObject(i);
+                if (part != null && part.has("text")) {
+                    if (sb.length() > 0) sb.append("\n");
+                    sb.append(part.optString("text", ""));
+                }
+            }
+            return sb.toString();
+        }
+        return String.valueOf(rawContent);
+    }
+
+    private void writeHttpResponse(OutputStream out, int code, String reason, String contentType, byte[] body) throws Exception {
+        String headers = "HTTP/1.1 " + code + " " + reason + "\r\n"
+            + "Content-Type: " + contentType + "\r\n"
+            + "Content-Length: " + body.length + "\r\n"
+            + "Access-Control-Allow-Origin: *\r\n"
+            + "Access-Control-Allow-Headers: *\r\n"
+            + "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+            + "Connection: close\r\n\r\n";
+        out.write(headers.getBytes(StandardCharsets.UTF_8));
+        if (body.length > 0) out.write(body);
+        out.flush();
+    }
+
+    private String runLiteRtInferenceBlocking(
+        String systemInstruction,
+        JSONArray rawList,
+        double temperature,
+        double topP,
+        int topK,
+        int seed
+    ) throws Exception {
+        synchronized (liteRtLock) {
+            Engine eng = liteRtEngine;
+            if (eng == null || !eng.isInitialized()) {
+                throw new IllegalStateException("로드된 LiteRT-LM 모델이 없습니다. 먼저 .litertlm 모델을 선택해 실행하세요.");
+            }
+            List<Message> initialMessages = new ArrayList<>();
+            String lastUserText = "";
+            int count = rawList != null ? rawList.length() : 0;
+
+            int lastUserIdx = -1;
+            for (int i = count - 1; i >= 0; i--) {
+                JSONObject obj = rawList.optJSONObject(i);
+                if (obj != null && "user".equalsIgnoreCase(obj.optString("role", ""))) {
+                    lastUserIdx = i;
+                    lastUserText = obj.optString("content", "").trim();
+                    break;
+                }
+            }
+
+            int startIdx = Math.max(0, count - 16);
+            for (int i = startIdx; i < count; i++) {
+                if (i == lastUserIdx) continue;
+                JSONObject obj = rawList.optJSONObject(i);
+                if (obj == null) continue;
+                String role = obj.optString("role", "user").toLowerCase(Locale.ROOT);
+                String content = obj.optString("content", "").trim();
+                if (content.isEmpty()) continue;
+
+                if ("assistant".equals(role) || "model".equals(role)) {
+                    initialMessages.add(Message.Companion.model(content));
+                } else if ("system".equals(role)) {
+                    initialMessages.add(Message.Companion.system(content));
+                } else {
+                    initialMessages.add(Message.Companion.user(content));
+                }
+            }
+
+            if (lastUserText.isEmpty()) {
+                lastUserText = "계속 이어서 대답해 주세요.";
+            }
+
+            Contents sysContents = (systemInstruction != null && !systemInstruction.trim().isEmpty())
+                ? Contents.Companion.of(systemInstruction.trim())
+                : null;
+
+            int resolvedSeed = seed >= 0 ? seed : (int) (System.currentTimeMillis() & 0x7fffffff);
+            SamplerConfig sampler = new SamplerConfig(topK, topP, temperature, resolvedSeed);
+            ConversationConfig convConfig = new ConversationConfig(
+                sysContents,
+                initialMessages,
+                Collections.emptyList(),
+                sampler
+            );
+
+            try (Conversation conv = eng.createConversation(convConfig)) {
+                activeLiteRtConversation = conv;
+                try {
+                    Message reply = conv.sendMessage(lastUserText);
+                    return reply != null ? reply.toString().trim() : "";
+                } finally {
+                    activeLiteRtConversation = null;
+                }
             }
         }
     }
@@ -939,6 +1269,49 @@ public class KoraOnDevicePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void clearAppCache(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            long freed = 0L;
+            try {
+                File internalCache = getContext().getCacheDir();
+                if (internalCache != null && internalCache.exists()) {
+                    freed += deleteDirContents(internalCache);
+                }
+                File extCache = getContext().getExternalCacheDir();
+                if (extCache != null && extCache.exists()) {
+                    freed += deleteDirContents(extCache);
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("freedBytes", freed);
+                ret.put("freedMB", Math.round((freed / (1024.0 * 1024.0)) * 100.0) / 100.0);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("캐시 삭제 중 오류: " + e.getMessage());
+            }
+        });
+    }
+
+    private long deleteDirContents(File dir) {
+        long freed = 0L;
+        if (dir == null || !dir.exists()) return 0L;
+        File[] children = dir.listFiles();
+        if (children == null) return 0L;
+        for (File child : children) {
+            if (child.isDirectory()) {
+                freed += deleteDirContents(child);
+                child.delete();
+            } else {
+                long len = child.length();
+                if (child.delete()) {
+                    freed += len;
+                }
+            }
+        }
+        return freed;
     }
 
     @Override

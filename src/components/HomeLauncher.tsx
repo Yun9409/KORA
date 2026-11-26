@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Cpu,
   HardDrive,
+  Layers,
   MessageSquare,
   RefreshCw,
   Settings,
@@ -313,19 +314,45 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               미니앱
             </h2>
             <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              3개 설치됨
+              4개 설치됨
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            {/* Mini-App 1: RisuAI Character Chat */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-2 gap-3.5">
+            {/* Mini-App 1: Official Full RisuAI */}
+            <button
+              type="button"
+              onClick={() => onOpenApp('risu')}
+              className="group text-left rounded-2xl border border-[#3B9EFF]/40 dark:border-[#3B9EFF]/45 bg-white dark:bg-[#12141A] hover:border-[#3B9EFF] p-5 transition-colors flex flex-col justify-between min-h-[164px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="w-12 h-12 rounded-2xl bg-[#3B9EFF]/15 text-[#3B9EFF] flex items-center justify-center shrink-0">
+                  <Layers className="w-6 h-6" />
+                </div>
+                <ArrowRight className="w-4 h-4 text-[#3B9EFF] group-hover:translate-x-0.5 transition-transform mt-1" />
+              </div>
+
+              <div className="mt-4 space-y-1">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  RisuAI (공식 풀버전)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Lua 스크립트 · risu-btn · .charx · .risum · .risup · 모듈 100% 원본 구동 + 로컬 엔진 브리지
+                </p>
+                <p className="text-xs font-mono text-[#3B9EFF] pt-1.5 truncate">
+                  내장 로컬 브리지 · 127.0.0.1:8080/v1
+                </p>
+              </div>
+            </button>
+
+            {/* Mini-App 2: Kora Lite Chat */}
             <button
               type="button"
               onClick={() => onOpenApp('chat')}
               className="group text-left rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] hover:border-[#3B9EFF] p-5 transition-colors flex flex-col justify-between min-h-[164px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
             >
               <div className="flex items-start justify-between gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-[#3B9EFF]/12 text-[#3B9EFF] flex items-center justify-center shrink-0">
+                <div className="w-12 h-12 rounded-2xl bg-slate-500/12 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
                   <MessageSquare className="w-6 h-6" />
                 </div>
                 <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#3B9EFF] group-hover:translate-x-0.5 transition-transform mt-1" />
@@ -333,10 +360,10 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
 
               <div className="mt-4 space-y-1">
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  RisuAI 채팅
+                  Kora 라이트 채팅
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  .charx · .risup · .risum 캐릭터 카드, 로어북 편집, 에셋 미리보기
+                  빠른 경량 캐릭터 채팅 · 로어북 편집 · 에셋 미리보기
                 </p>
                 <p className="text-xs font-mono text-slate-500 dark:text-slate-400 pt-1.5 truncate">
                   캐릭터 {characters.length}개 · 최근: {activeChar?.name || '없음'}

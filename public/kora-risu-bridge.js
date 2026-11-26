@@ -1,0 +1,269 @@
+/*
+ * Kora Studio <-> Official RisuAI Mini-App Runtime Bridge
+ * Loaded first in /risu/index.html inside Kora Studio's Android Capacitor WebView.
+ *
+ * 1) Rewrites RisuAI root-relative static fetches (/lua/, /token/, /icon/, etc.) to /risu/...
+ * 2) Provides window.userScriptFetch backed by Kora Studio's native CapacitorHttp / fetch,
+ *    bypassing risuai.xyz/proxy2 and browser CORS limits for OpenRouter, OpenAI, Anthropic,
+ *    Google Gemini, Ollama, LM Studio, and Kora's embedded llama.cpp + LiteRT-LM (127.0.0.1:8080/v1).
+ * 3) Neutralizes RisuAI Service Worker registration so it never conflicts with Kora Studio.
+ */
+(function () {
+  if (window.__KORA_RISU_BRIDGE_INSTALLED__) return;
+  window.__KORA_RISU_BRIDGE_INSTALLED__ = true;
+
+  var RISU_PREFIX = '/risu';
+  var STATIC_ROOT_PATHS = [
+    '/lua/',
+    '/token/',
+    '/icon/',
+    '/sample/',
+    '/welcome/',
+    '/functions/',
+    '/none.webp',
+    '/bg.webp',
+    '/birthday.png',
+    '/santa.png',
+    '/sun.webp',
+    '/ss2.webp',
+    '/ss3.webp',
+    '/ss4.webp',
+    '/colors.txt',
+    '/favicon.png',
+    '/logo_',
+    '/logo2.png',
+    '/discord-mark-white.svg',
+    '/manifest.json',
+  ];
+
+  // Disable RisuAI's own Service Worker inside the embedded mini-app iframe
+  try {
+    if (navigator.serviceWorker && typeof navigator.serviceWorker.register === 'function') {
+      navigator.serviceWorker.register = function () {
+        return Promise.resolve({
+          active: null,
+          installing: null,
+          waiting: null,
+          scope: RISU_PREFIX + '/',
+          unregister: function () { return Promise.resolve(true); },
+          update: function () { return Promise.resolve(); },
+          addEventListener: function () {},
+          removeEventListener: function () {},
+        });
+      };
+    }
+  } catch (e) {
+    // Ignore read-only serviceWorker in restricted contexts
+  }
+
+  function rewriteRisuStaticUrl(input) {
+    try {
+      var raw = typeof input === 'string' ? input : (input instanceof URL ? input.href : (input && input.url ? input.url : ''));
+      if (!raw) return input;
+
+      // Relative root path starting with "/" (but not "//" and not already "/risu/")
+      if (raw.charAt(0) === '/' && raw.charAt(1) !== '/' && raw.indexOf(RISU_PREFIX + '/') !== 0) {
+        for (var i = 0; i < STATIC_ROOT_PATHS.length; i++) {
+          if (raw.indexOf(STATIC_ROOT_PATHS[i]) === 0) {
+            return RISU_PREFIX + raw;
+          }
+        }
+      }
+
+      // Same-origin absolute URL like http://localhost/lua/wasmoon.wasm
+      if (raw.indexOf(window.location.origin + '/') === 0) {
+        var pathPart = raw.slice(window.location.origin.length);
+        if (pathPart.indexOf(RISU_PREFIX + '/') !== 0) {
+          for (var j = 0; j < STATIC_ROOT_PATHS.length; j++) {
+            if (pathPart.indexOf(STATIC_ROOT_PATHS[j]) === 0) {
+              return window.location.origin + RISU_PREFIX + pathPart;
+            }
+          }
+        }
+      }
+    } catch (e) {
+      // Fall through to original input
+    }
+    return input;
+  }
+
+  var originalWindowFetch = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    var rewritten = rewriteRisuStaticUrl(input);
+    if (typeof rewritten === 'string' && input instanceof Request && rewritten !== input.url) {
+      return originalWindowFetch(new Request(rewritten, input), init);
+    }
+    return originalWindowFetch(rewritten, init);
+  };
+
+  function getHostNativeFetch() {
+    try {
+      if (window.parent && window.parent !== window && typeof window.parent.fetch === 'function') {
+        return window.parent.fetch.bind(window.parent);
+      }
+    } catch (e) {
+      // Same-origin parent check failed
+    }
+    return originalWindowFetch;
+  }
+
+  function isNativeCapacitorHost() {
+    try {
+      var cap = (window.parent && window.parent.Capacitor) || window.Capacitor;
+      return Boolean(cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform());
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function normalizeHeaders(rawHeaders) {
+    var out = {};
+    if (!rawHeaders) return out;
+    if (typeof Headers !== 'undefined' && rawHeaders instanceof Headers) {
+      rawHeaders.forEach(function (v, k) {
+        out[k] = v;
+      });
+      return out;
+    }
+    if (Array.isArray(rawHeaders)) {
+      for (var i = 0; i < rawHeaders.length; i++) {
+        if (rawHeaders[i] && rawHeaders[i].length >= 2) {
+          out[String(rawHeaders[i][0])] = String(rawHeaders[i][1]);
+        }
+      }
+      return out;
+    }
+    var keys = Object.keys(rawHeaders);
+    for (var j = 0; j < keys.length; j++) {
+      var k = keys[j];
+      if (rawHeaders[k] !== undefined && rawHeaders[k] !== null) {
+        out[k] = String(rawHeaders[k]);
+      }
+    }
+    return out;
+  }
+
+  function normalizeBodyForCapacitor(body, headers) {
+    if (body === undefined || body === null) return undefined;
+    if (typeof body === 'string') return body;
+    // RisuAI fetchNative passes Uint8Array(TextEncoder.encode(json)).
+    // CapacitorHttp native fetch requires a UTF-8 string for JSON/text payloads!
+    if (body instanceof Uint8Array || body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+      var ct = '';
+      var keys = Object.keys(headers);
+      for (var i = 0; i < keys.length; i++) {
+        if (keys[i].toLowerCase() === 'content-type') {
+          ct = String(headers[keys[i]]).toLowerCase();
+          break;
+        }
+      }
+      var isBinary = ct.indexOf('octet-stream') !== -1 || ct.indexOf('image/') === 0 || ct.indexOf('audio/') === 0;
+      if (!isBinary) {
+        try {
+          var view = body instanceof ArrayBuffer ? new Uint8Array(body) : new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+          return new TextDecoder('utf-8').decode(view);
+        } catch (e) {
+          // Fallback to raw body
+        }
+      }
+    }
+    return body;
+  }
+
+  /**
+   * Standard RisuAI hook: globalFetch() & fetchNative() route here automatically
+   * when patched by scripts/patch-risuai-for-kora.mjs.
+   */
+  window.userScriptFetch = async function (url, init) {
+    var opts = init || {};
+    var targetUrl = String(url);
+    var method = (opts.method || 'GET').toUpperCase();
+    var headers = normalizeHeaders(opts.headers);
+    var signal = opts.signal;
+
+    if (signal && signal.aborted) {
+      var abortErr = new Error('Request aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+
+    var body = (method === 'GET' || method === 'HEAD')
+      ? undefined
+      : normalizeBodyForCapacitor(opts.body, headers);
+
+    var hostFetch = getHostNativeFetch();
+    var nativeAndroid = isNativeCapacitorHost();
+
+    // On Android APK, CapacitorHttp's patched fetch rejects AbortSignal.timeout / AbortSignal in some versions,
+    // so we omit `signal` from init and race against the signal's abort event cleanly.
+    var fetchInit = {
+      method: method,
+      headers: headers,
+    };
+    if (body !== undefined) {
+      fetchInit.body = body;
+    }
+    if (!nativeAndroid && signal) {
+      fetchInit.signal = signal;
+    }
+
+    var res;
+    if (nativeAndroid && signal) {
+      res = await new Promise(function (resolve, reject) {
+        var settled = false;
+        var onAbort = function () {
+          if (settled) return;
+          settled = true;
+          var err = new Error('Request aborted');
+          err.name = 'AbortError';
+          reject(err);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        hostFetch(targetUrl, fetchInit).then(
+          function (r) {
+            if (settled) return;
+            settled = true;
+            signal.removeEventListener('abort', onAbort);
+            resolve(r);
+          },
+          function (err) {
+            if (settled) return;
+            settled = true;
+            signal.removeEventListener('abort', onAbort);
+            reject(err);
+          }
+        );
+      });
+    } else {
+      res = await hostFetch(targetUrl, fetchInit);
+    }
+
+    // Ensure res.body is always a ReadableStream (CapacitorHttp polyfill Response sometimes exposes null body)
+    if (res && !res.body && typeof res.arrayBuffer === 'function') {
+      try {
+        var buf = await res.arrayBuffer();
+        var rebuiltHeaders = new Headers();
+        if (res.headers && typeof res.headers.forEach === 'function') {
+          res.headers.forEach(function (v, k) {
+            try { rebuiltHeaders.set(k, v); } catch (e) {}
+          });
+        }
+        return new Response(buf, {
+          status: res.status || 200,
+          statusText: res.statusText || '',
+          headers: rebuiltHeaders,
+        });
+      } catch (e) {
+        return res;
+      }
+    }
+
+    return res;
+  };
+
+  // Expose lightweight runtime status for parent Kora Studio
+  window.__koraRisuBridge = {
+    version: '1.0.0',
+    localOpenAiUrl: 'http://127.0.0.1:8080/v1/chat/completions',
+  };
+})();

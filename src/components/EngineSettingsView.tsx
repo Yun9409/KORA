@@ -104,6 +104,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [loaderError, setLoaderError] = useState<string | null>(null);
   const [modelSearch, setModelSearch] = useState('');
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const [clearingCache, setClearingCache] = useState(false);
   const backupInputRef = useRef<HTMLInputElement>(null);
 
   const allOpen = Object.values(openBlocks).every(Boolean);
@@ -247,6 +248,41 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       setTimeout(() => setBackupNotice(null), 4000);
     } catch {
       setBackupNotice('백업 파일을 읽지 못했습니다.');
+    }
+  };
+
+  const handleClearAppCache = async () => {
+    if (clearingCache) return;
+    setClearingCache(true);
+    setBackupNotice(null);
+    try {
+      let clearedCaches = 0;
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        const keys = await window.caches.keys();
+        await Promise.all(keys.map((k) => window.caches.delete(k)));
+        clearedCaches = keys.length;
+      }
+      if (isNative) {
+        const res = await KoraOnDevice.clearAppCache();
+        setBackupNotice(
+          `앱 캐시를 삭제했습니다 (${res.freedMB.toFixed(2)} MB 확보${
+            clearedCaches > 0 ? ` · 웹 캐시 ${clearedCaches}개 정리` : ''
+          } · 대화 기록과 API 키는 유지됨).`
+        );
+      } else {
+        setBackupNotice(
+          `웹 캐시를 삭제했습니다${
+            clearedCaches > 0 ? ` (${clearedCaches}개 정리)` : ''
+          } · 대화 기록과 API 키는 유지됩니다.`
+        );
+      }
+      setTimeout(() => setBackupNotice(null), 5000);
+    } catch (err) {
+      setBackupNotice(
+        err instanceof Error ? err.message : '캐시 삭제 중 오류가 발생했습니다.'
+      );
+    } finally {
+      setClearingCache(false);
     }
   };
 
@@ -1464,6 +1500,19 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 전체 대화 기록 초기화
+              </button>
+              <button
+                type="button"
+                disabled={clearingCache}
+                onClick={() => void handleClearAppCache()}
+                className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-700 dark:text-slate-200 text-xs font-medium hover:border-[#3B9EFF] disabled:opacity-50 flex items-center gap-1.5"
+              >
+                <RotateCcw
+                  className={`w-3.5 h-3.5 text-[#3B9EFF] ${
+                    clearingCache ? 'animate-spin' : ''
+                  }`}
+                />
+                {clearingCache ? '캐시 삭제 중...' : '캐시 삭제'}
               </button>
               <button
                 type="button"

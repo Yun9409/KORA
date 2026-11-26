@@ -1,11 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { sanitizeRisuHtml } from '../utils/risuRenderer';
 
+export interface RisuCardButtonEvent {
+  trigger: string;
+  label: string;
+  btnAttr: string;
+}
+
 interface RisuMessageViewProps {
   html: string;
   backgroundHTML?: string;
   theme: 'dark' | 'light';
   largePortrait?: boolean;
+  onCardButtonClick?: (ev: RisuCardButtonEvent) => void;
 }
 
 /**
@@ -19,8 +26,11 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = ({
   backgroundHTML,
   theme,
   largePortrait = false,
+  onCardButtonClick,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const onCardButtonClickRef = useRef(onCardButtonClick);
+  onCardButtonClickRef.current = onCardButtonClick;
   const [height, setHeight] = useState<number>(48);
 
   // Extract sanitized <style> blocks from card backgroundHTML and neutralize viewport-filling `100vh` rules
@@ -283,6 +293,28 @@ ${cardStyles}
             subtree: true,
           });
         }
+        const handleClick = (e: MouseEvent) => {
+          const target = e.target as HTMLElement | null;
+          if (!target) return;
+          const btn = target.closest(
+            '[risu-btn], [risu-trigger], [data-risu-trigger], button, [role="button"]'
+          ) as HTMLElement | null;
+          if (!btn) return;
+          const btnAttr = btn.getAttribute('risu-btn') || '';
+          const trigger =
+            btn.getAttribute('risu-trigger') ||
+            btn.getAttribute('data-risu-trigger') ||
+            btnAttr ||
+            '';
+          const label = (btn.textContent || '').trim();
+          if (trigger || label) {
+            onCardButtonClickRef.current?.({ trigger, label, btnAttr });
+          }
+          scheduleSync();
+        };
+        root.addEventListener('click', handleClick);
+        (root as HTMLElement & { __koraClick?: (e: MouseEvent) => void }).__koraClick =
+          handleClick;
       } catch {
         // Ignore
       }

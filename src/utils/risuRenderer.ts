@@ -733,6 +733,11 @@ function resolveLeafMacro(innerRaw: string, ctx: Required<Pick<CbsEvalContext, '
       }
       return `<img class="kora-asset-img" src="${found.dataUrl}" alt="${escapeHtml(found.alias || found.name)}" />`;
     }
+    case 'button': {
+      const label = (args[0] || '').trim() || '버튼';
+      const trigger = args.slice(1).join('::').trim();
+      return `<button type="button" class="kora-risu-btn" risu-trigger="${escapeHtml(trigger)}">${escapeHtml(label)}</button>`;
+    }
     default:
       return `{{${innerRaw}}}`;
   }

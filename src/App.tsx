@@ -17,6 +17,7 @@ import {
   INITIAL_PRESETS,
 } from './data/defaults';
 import { HomeLauncher } from './components/HomeLauncher';
+import { RisuFullMiniApp } from './components/RisuFullMiniApp';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { LocalModelsView } from './components/LocalModelsView';
 import { EngineSettingsView } from './components/EngineSettingsView';
@@ -108,7 +109,8 @@ function buildInitialSessionsMap(
 
 const APP_TITLES: Record<AppTab, string> = {
   home: '코라 스튜디오',
-  chat: 'RisuAI 채팅',
+  risu: 'RisuAI',
+  chat: 'Kora 라이트 채팅',
   models: '로컬 모델',
   settings: 'API · 설정',
 };
@@ -485,7 +487,8 @@ export default function App() {
 
   const navItems: Array<{ id: AppTab; label: string }> = [
     { id: 'home', label: '홈' },
-    { id: 'chat', label: 'RisuAI 채팅' },
+    { id: 'risu', label: 'RisuAI' },
+    { id: 'chat', label: '라이트 채팅' },
     { id: 'models', label: '로컬 모델' },
     { id: 'settings', label: 'API · 설정' },
   ];
@@ -576,6 +579,15 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'risu' && (
+          <RisuFullMiniApp
+            settings={settings}
+            models={models}
+            onOpenModelsApp={() => navigateToTab('models')}
+            onOpenLiteChat={() => navigateToTab('chat')}
+          />
+        )}
+
         {activeTab === 'chat' && (
           <ChatWorkspace
             characters={characters}
@@ -659,6 +671,7 @@ export default function App() {
             onUpdateSettings={updateSettings}
             onOpenModelsApp={() => navigateToTab('models')}
             onOpenSettingsApp={() => navigateToTab('settings')}
+            onOpenFullRisu={() => navigateToTab('risu')}
           />
         )}
 

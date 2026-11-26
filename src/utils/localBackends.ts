@@ -125,6 +125,15 @@ async function safeFetch(
   }
 }
 
+export function sanitizeBearerToken(raw?: string): string {
+  if (!raw) return '';
+  return raw
+    .trim()
+    .replace(/^bearer\s+/i, '')
+    .replace(/[\r\n\t]+/g, '')
+    .trim();
+}
+
 function buildDirectRemoteHeaders(
   endpointUrl: string,
   token?: string
@@ -133,8 +142,9 @@ function buildDirectRemoteHeaders(
     Accept: 'application/json',
     'Content-Type': 'application/json',
   };
-  if (token?.trim()) {
-    headers.Authorization = `Bearer ${token.trim()}`;
+  const cleanToken = sanitizeBearerToken(token);
+  if (cleanToken) {
+    headers.Authorization = `Bearer ${cleanToken}`;
   }
   if (endpointUrl.toLowerCase().includes('openrouter.ai')) {
     headers['HTTP-Referer'] = 'https://kora-studio.local';
@@ -197,6 +207,44 @@ export async function testLocalLlmConnection(
         throw new Error(data.error || `HTTP ${res.status}`);
       }
       models = data.models || [];
+    }
+
+    const cleanToken = sanitizeBearerToken(accessToken);
+    const isOpenRouter = modelsUrl.toLowerCase().includes('openrouter.ai');
+
+    if (isOpenRouter) {
+      if (!cleanToken) {
+        return {
+          ok: false,
+          latencyMs: Math.round(performance.now() - start),
+          message:
+            'OpenRouter 모델 목록은 조회되었으나 API 키가 비어 있습니다. OpenRouter API 키(sk-or-v1-...)를 입력해야 채팅을 보낼 수 있습니다.',
+          models,
+        };
+      }
+      if (directMode) {
+        try {
+          const authRes = await safeFetch(
+            'https://openrouter.ai/api/v1/auth/key',
+            {
+              method: 'GET',
+              headers: buildDirectRemoteHeaders('https://openrouter.ai/api/v1/auth/key', cleanToken),
+            },
+            10000
+          );
+          if (authRes.status === 401 || authRes.status === 403) {
+            return {
+              ok: false,
+              latencyMs: Math.round(performance.now() - start),
+              message:
+                'OpenRouter API 키 인증 실패 (HTTP 401). 키가 올바른지(sk-or-v1-...) 또는 만료되지 않았는지 확인해 주세요.',
+              models,
+            };
+          }
+        } catch {
+          // Ignore transient auth-check timeout if models fetch succeeded
+        }
+      }
     }
 
     return {
@@ -418,9 +466,25 @@ export async function sendLocalLlmChat(
   }
 
   if (directMode) {
+    const cleanToken =
+      settings.activeLlmRuntime === 'llama_native'
+        ? ''
+        : sanitizeBearerToken(settings.llmAccessToken);
+
+    if (
+      settings.activeLlmRuntime !== 'llama_native' &&
+      !isLocal &&
+      /openrouter\.ai|api\.openai\.com|api\.anthropic\.com/i.test(completionsUrl) &&
+      !cleanToken
+    ) {
+      throw new Error(
+        'API 키가 설정되어 있지 않습니다. [API · 설정] 메뉴에서 OpenRouter/API 키를 입력하고 저장해 주세요.'
+      );
+    }
+
     const headers = buildDirectRemoteHeaders(
       completionsUrl,
-      settings.activeLlmRuntime === 'llama_native' ? undefined : settings.llmAccessToken
+      cleanToken || undefined
     );
     const res = await safeFetch(
       completionsUrl,
@@ -434,6 +498,11 @@ export async function sendLocalLlmChat(
     );
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
+      if (res.status === 401) {
+        throw new Error(
+          `API 인증 실패 (HTTP 401) — [API · 설정]에서 API 키(OpenRouter는 sk-or-v1-...)가 정상 저장되었는지 확인해 주세요. (${errText.slice(0, 140)})`
+        );
+      }
       throw new Error(`HTTP ${res.status}: ${errText.slice(0, 220)}`);
     }
     const data = (await res.json()) as {

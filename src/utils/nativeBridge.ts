@@ -112,6 +112,7 @@ export interface KoraOnDevicePlugin {
   unloadLiteRtModel(): Promise<{ ok: boolean }>;
   chatLiteRt(options: ChatLiteRtParams): Promise<ChatLiteRtResult>;
   cancelLiteRtChat(): Promise<{ ok: boolean }>;
+  clearAppCache(): Promise<{ ok: boolean; freedBytes: number; freedMB: number }>;
 }
 
 export const KoraOnDevice = registerPlugin<KoraOnDevicePlugin>('KoraOnDevice');

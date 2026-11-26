@@ -1,4 +1,4 @@
-export type AppTab = 'home' | 'chat' | 'models' | 'settings';
+export type AppTab = 'home' | 'risu' | 'chat' | 'models' | 'settings';
 
 export type ModelFormat =
   | 'GGUF'

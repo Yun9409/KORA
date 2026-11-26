@@ -60,7 +60,7 @@ import {
   KoraOnDevice,
 } from '../utils/nativeBridge';
 import { useOverlayBackHandler } from '../utils/backNavigation';
-import { RisuMessageView } from './RisuMessageView';
+import { RisuMessageView, type RisuCardButtonEvent } from './RisuMessageView';
 import { CharacterConfigModal } from './CharacterConfigModal';
 
 interface ChatWorkspaceProps {
@@ -95,6 +95,7 @@ interface ChatWorkspaceProps {
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onOpenModelsApp: () => void;
   onOpenSettingsApp: () => void;
+  onOpenFullRisu?: () => void;
 }
 
 function isImageAsset(asset: CharxAsset): boolean {
@@ -143,6 +144,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onUpdateSettings,
   onOpenModelsApp,
   onOpenSettingsApp,
+  onOpenFullRisu,
 }) => {
   const activeChar =
     characters.find((c) => c.id === activeCharId) || characters[0];
@@ -653,6 +655,49 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       greetingIndex: nextIdx,
     };
     updateMessagesInActiveSession(updated);
+  };
+
+  const handleCardButtonClick = (ev: RisuCardButtonEvent) => {
+    const raw = (ev.trigger || ev.btnAttr || '').trim();
+    const label = ev.label.trim();
+
+    // Check if trigger sets a variable directly (e.g. "key=val" or "setvar::k::v")
+    const varMatch = raw.match(/^(?:setvar::)?([a-zA-Z0-9_.\-]+)\s*(?:::|=)\s*(.+)$/);
+    if (varMatch && !raw.includes(' ')) {
+      updateActiveSession({
+        scriptState: {
+          ...(activeSession?.scriptState || {}),
+          [varMatch[1]]: varMatch[2].trim(),
+        },
+      });
+      return;
+    }
+
+    // Check if trigger selects a greeting index (e.g. "start_2", "greeting_1", "firstmsg_3", or integer)
+    const idxMatch = raw.match(/(?:greeting|firstmsg|prologue|scene|start|select)[_\-:]?(\d+)$/i);
+    if (idxMatch && totalGreetingsCount > 1 && messages.length > 0) {
+      const targetIdx = Math.max(0, Math.min(totalGreetingsCount - 1, Number(idxMatch[1])));
+      const allExplicitGreetings = activeChar
+        ? [activeChar.firstMessage, ...activeChar.alternateGreetings]
+        : [];
+      const nextContent =
+        targetIdx < allExplicitGreetings.length && allExplicitGreetings[targetIdx]
+          ? allExplicitGreetings[targetIdx]
+          : activeChar?.firstMessage || messages[0].content;
+      const updated = [...messages];
+      updated[0] = {
+        ...messages[0],
+        content: nextContent,
+        greetingIndex: targetIdx,
+      };
+      updateMessagesInActiveSession(updated);
+      return;
+    }
+
+    // Complex RisuAI Lua trigger button (e.g. Hogwarts -IF- "이 메시지로 시작하기")
+    setImportNotice(
+      `이 버튼("${label || raw}")은 RisuAI Lua 트리거 스크립트(${raw || 'risu-btn'})를 사용합니다. 홈의 [RisuAI (공식 풀버전)] 미니앱에서 100% 정상 작동합니다.`
+    );
   };
 
   const handleCreateNewSession = () => {
@@ -1593,7 +1638,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
           <div className="flex flex-wrap items-center justify-end gap-1.5 w-full sm:w-auto shrink-0">
             {/* Unified Active Model Selector */}
-            <div className="flex items-center gap-1 min-w-0 flex-1 sm:flex-none">
+            <div className="flex items-center gap-1 min-w-[155px] flex-1 sm:flex-none">
               <select
                 value={
                   (settings.activeLlmRuntime === 'llama_native' ||
@@ -1631,7 +1676,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 }}
                 disabled={startingLocalLlm}
                 aria-label="활성 채팅 모델 선택"
-                className="h-9 flex-1 sm:flex-none min-w-0 max-w-full sm:max-w-[200px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#161920] font-mono text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+                className="h-9 flex-1 sm:flex-none min-w-[110px] max-w-full sm:max-w-[210px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#161920] font-mono text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
               >
                 {localLlms.length === 0 &&
                   (!settings.llmBaseUrl.trim() ||
@@ -1779,9 +1824,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
         {/* Notices */}
         {importNotice && (
-          <div className="mx-4 mt-3 px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
-            <Check className="w-4 h-4 shrink-0" />
-            <span>{importNotice}</span>
+          <div className="mx-4 mt-3 px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Check className="w-4 h-4 shrink-0" />
+              <span>{importNotice}</span>
+            </div>
+            {onOpenFullRisu && importNotice.includes('Lua') && (
+              <button
+                type="button"
+                onClick={onOpenFullRisu}
+                className="px-2.5 py-1 rounded-lg bg-[#3B9EFF] text-white text-[11px] font-semibold whitespace-nowrap shrink-0"
+              >
+                RisuAI 풀버전 열기
+              </button>
+            )}
           </div>
         )}
         {chatError && (
@@ -1949,6 +2005,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             backgroundHTML={processed.backgroundHtml}
                             theme={settings.theme}
                             largePortrait={activeChar?.largePortrait}
+                            onCardButtonClick={handleCardButtonClick}
                           />
                         ) : (
                           <div className="whitespace-pre-wrap">
