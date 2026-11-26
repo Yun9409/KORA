@@ -366,19 +366,76 @@ export interface EngineSettings {
   activeLocalImageModelId: string;
   sdNativeUseStandaloneDiffusion: boolean;
   sdNativeVaeModelId: string;
+  sdNativeTaesdPath: string;
   sdNativeLlmEncoderId: string;
   sdNativeT5xxlId: string;
   sdNativeClipLId: string;
   sdNativeClipGId: string;
   sdNativeTokenizerPath: string;
+  sdNativeControlNetPath: string;
+  sdNativeEmbdDir: string;
   sdNativeFlowShift: number;
+  sdNativeClipSkip: number;
+  sdNativeEta: number;
+  sdNativeCustomSigmas: string;
   sdNativeVaeTiling: boolean;
+  sdNativeVaeTileOverlap: number;
   sdNativeOffloadCpu: boolean;
   sdNativeClipOnCpu: boolean;
   sdNativeVaeOnCpu: boolean;
   sdNativeDiffusionFa: boolean;
+  sdNativeDiffusionConvDirect: boolean;
+  sdNativeVaeConvDirect: boolean;
   sdNativeFlashAttn: 'auto' | 'on' | 'off';
-  sdNativeWeightType: 'auto' | 'q8_0' | 'q5_k' | 'q4_k' | 'q4_0' | 'f16';
+  sdNativeWeightType:
+    | 'auto'
+    | 'f32'
+    | 'f16'
+    | 'bf16'
+    | 'q8_0'
+    | 'q6_k'
+    | 'q5_k'
+    | 'q5_0'
+    | 'q5_1'
+    | 'q4_k'
+    | 'q4_0'
+    | 'q4_1'
+    | 'q3_k'
+    | 'q2_k'
+    | 'iq4_nl'
+    | 'iq4_xs'
+    | 'f8_e4m3'
+    | 'f8_e5m2';
+  sdNativeTensorTypeRules: string;
+  sdNativePrediction:
+    | 'auto'
+    | 'eps'
+    | 'v'
+    | 'edm_v'
+    | 'sd3_flow'
+    | 'flux_flow'
+    | 'sefi_flow'
+    | 'minit2i_flow'
+    | 'sensenova_u1_flow';
+  sdNativeRng: 'auto' | 'std_default' | 'cuda' | 'cpu';
+  sdNativeSamplerRng: 'auto' | 'std_default' | 'cuda' | 'cpu';
+  sdNativeStepCacheMode:
+    | 'default'
+    | 'disabled'
+    | 'easycache'
+    | 'ucache'
+    | 'dbcache'
+    | 'taylorseer'
+    | 'cache_dit'
+    | 'spectrum';
+  sdNativeStepCacheThreshold: number;
+  sdNativeStepCacheStart: number;
+  sdNativeStepCacheEnd: number;
+  sdNativeSlgLayers: string;
+  sdNativeSlgScale: number;
+  sdNativeSlgStart: number;
+  sdNativeSlgEnd: number;
+  sdNativeExtraModelArgs: string;
   sdNativeLoraApplyMode: 'auto' | 'immediately' | 'at_runtime';
   sdNativeThreads: number;
   activeLoras: ActiveLoraItem[];
@@ -416,6 +473,8 @@ export interface EngineSettings {
   imgSampler: string;
   imgScheduler: string;
   imgSeed: number;
+  imgPromptPrefix: string;
+  imgPositivePrompt: string;
   imgNegativePrompt: string;
   imgDenoisingStrength: number;
 

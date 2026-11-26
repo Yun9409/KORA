@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Copy,
   Database,
+  Download,
   Edit3,
   Eye,
   EyeOff,
@@ -25,6 +26,7 @@ import {
   Trash2,
   Upload,
   User,
+  Wand2,
   X,
 } from 'lucide-react';
 import type {
@@ -46,6 +48,17 @@ import {
 import { retrieveLocalContext } from '../utils/localRag';
 import { sendLocalLlmChat, testLocalLlmConnection } from '../utils/localBackends';
 import {
+  buildScenePromptFromChat,
+  combineImagePrompt,
+  generateStudioImage,
+} from '../utils/imageBackends';
+import { saveGalleryImageToIdb } from '../utils/imageGalleryIdb';
+import {
+  ensureLocalLlmLoaded,
+  runWithOnDeviceSdLifecycle,
+  unloadAllLocalLlm,
+} from '../utils/onDeviceLifecycle';
+import {
   detectMaxFirstMsgIndex,
   evaluateRisuCbs,
   processRisuDisplayContent,
@@ -54,11 +67,7 @@ import {
   parseMultiSelectIndices,
   toggleMultiSelectIndex,
 } from '../utils/risupCodec';
-import {
-  buildStartLlamaParams,
-  isNativeAndroidApp,
-  KoraOnDevice,
-} from '../utils/nativeBridge';
+import { isNativeAndroidApp } from '../utils/nativeBridge';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { RisuMessageView, type RisuCardButtonEvent } from './RisuMessageView';
 import { CharacterConfigModal } from './CharacterConfigModal';
@@ -95,6 +104,7 @@ interface ChatWorkspaceProps {
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onOpenModelsApp: () => void;
   onOpenSettingsApp: () => void;
+  onOpenImageStudio?: () => void;
   onOpenFullRisu?: () => void;
 }
 
@@ -144,6 +154,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onUpdateSettings,
   onOpenModelsApp,
   onOpenSettingsApp,
+  onOpenImageStudio,
   onOpenFullRisu,
 }) => {
   const activeChar =
@@ -270,11 +281,30 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [charxEnabled, setCharxEnabled] = useState(true);
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const [refreshingModels, setRefreshingModels] = useState(false);
+  const [llmStatusMsg, setLlmStatusMsg] = useState<string | null>(null);
+
+  // Chat Scene Image Generation ("현재 대화 이미지 생성")
+  const [generatingSceneMsgId, setGeneratingSceneMsgId] = useState<string | null>(null);
+  const [sceneGenStatus, setSceneGenStatus] = useState<string | null>(null);
+  const [previewChatImage, setPreviewChatImage] = useState<{
+    msgId: string;
+    dataUrl: string;
+    prompt?: string;
+  } | null>(null);
+  const sceneAbortRef = useRef<AbortController | null>(null);
 
   // Inline message editor state
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingMsgDraft, setEditingMsgDraft] = useState('');
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+
+  // Automatically unload resident local LLM when leaving the Chat workspace to free RAM
+  useEffect(() => {
+    return () => {
+      sceneAbortRef.current?.abort();
+      void unloadAllLocalLlm();
+    };
+  }, []);
 
   // Register overlays on LIFO Android Back stack (deeper modals close before parent modals!)
   useOverlayBackHandler(charDrawerOpen, () => setCharDrawerOpen(false));
@@ -286,6 +316,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   });
   useOverlayBackHandler(assetsModalOpen, () => setAssetsModalOpen(false));
   useOverlayBackHandler(Boolean(previewAsset), () => setPreviewAsset(null));
+  useOverlayBackHandler(Boolean(previewChatImage), () => setPreviewChatImage(null));
   useOverlayBackHandler(Boolean(editingMsgId), () => {
     setEditingMsgId(null);
     setEditingMsgDraft('');
@@ -758,6 +789,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setIsSummarizing(true);
     setChatError(null);
     try {
+      await ensureLocalLlmLoaded(settings, models, (msg) => setLlmStatusMsg(msg));
+      setLlmStatusMsg(null);
+
       const transcript = messages
         .filter((m) => !m.disabled)
         .slice(-24)
@@ -789,6 +823,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         err instanceof Error ? err.message : '대화 요약 생성에 실패했습니다.'
       );
     } finally {
+      setLlmStatusMsg(null);
       setIsSummarizing(false);
     }
   };
@@ -818,6 +853,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setIsSending(true);
 
     try {
+      await ensureLocalLlmLoaded(settings, models, (msg) => setLlmStatusMsg(msg));
+      if (runId !== generationRunIdRef.current || controller.signal.aborted) {
+        return;
+      }
+      setLlmStatusMsg(null);
+
       const apiMessages = buildApiMessagesForCompletion(historyToSend);
 
       if (options?.appendToLastAssistant) {
@@ -914,6 +955,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       if (runId === generationRunIdRef.current) {
         abortControllerRef.current = null;
         sendingLockRef.current = false;
+        setLlmStatusMsg(null);
         setIsSending(false);
       }
     }
@@ -1010,50 +1052,146 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const handleLoadLocalModel = async (model: LocalModel) => {
     if (!model.filePath || startingLocalLlm) return;
-    if (!isNative) {
-      setChatError('온디바이스 로컬 모델(.gguf / .litertlm)은 Android APK에서 실행됩니다.');
-      return;
-    }
     setStartingLocalLlm(true);
     setChatError(null);
     try {
       const isLiteRt =
         model.format === 'LITERT' || /\.(litertlm|task)$/i.test(model.fileName);
-      if (isLiteRt) {
-        const res = await KoraOnDevice.loadLiteRtModel({
-          modelPath: model.filePath,
-          backend: settings.liteRtBackend,
-          maxTokens: settings.contextSize,
-          threads: settings.nThreads,
-        });
-        onUpdateSettings({
-          activeLlmRuntime: 'litert_native',
-          activeLocalModelId: model.id,
-          llmModelName: res.modelName,
-          useBuiltInFreeChat: false,
-        });
-        setImportNotice(
-          `LiteRT-LM 로드 완료: ${res.modelName} (${res.backend})${
-            res.fallbackNote ? ` · ${res.fallbackNote}` : ''
-          }`
-        );
-      } else {
-        const res = await KoraOnDevice.startLlamaServer(
-          buildStartLlamaParams(model.filePath, settings)
-        );
-        onUpdateSettings({
-          activeLlmRuntime: 'llama_native',
-          activeLocalModelId: model.id,
-          llmModelName: res.modelName,
-          useBuiltInFreeChat: false,
-        });
-        setImportNotice(`내장 llama.cpp 실행 완료: ${res.modelName} (127.0.0.1:${res.port})`);
+      // Lightweight selection: never blocks the UI with a manual Load wait;
+      // the selected model auto-loads seamlessly when sending a message and auto-unloads when leaving Chat.
+      if (isNative) {
+        void unloadAllLocalLlm();
       }
+      onUpdateSettings({
+        activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
+        activeLocalModelId: model.id,
+        llmModelName: model.fileName,
+        useBuiltInFreeChat: false,
+      });
+      setImportNotice(
+        `${model.fileName} 선택됨 — 메시지를 보내면 자동 로드되며 채팅을 나가면 메모리에서 자동 해제됩니다.`
+      );
       setTimeout(() => setImportNotice(null), 4000);
-    } catch (err) {
-      setChatError(err instanceof Error ? err.message : '로컬 모델 로드 실패');
     } finally {
       setStartingLocalLlm(false);
+    }
+  };
+
+  const handleGenerateSceneImage = async (targetMessageId?: string) => {
+    if (!activeChar || generatingSceneMsgId || messages.length === 0) return;
+
+    const targetIdx = targetMessageId
+      ? messages.findIndex((m) => m.id === targetMessageId)
+      : (() => {
+          for (let i = messages.length - 1; i >= 0; i--) {
+            if (!messages[i].disabled) return i;
+          }
+          return messages.length - 1;
+        })();
+
+    if (targetIdx < 0 || !messages[targetIdx]) return;
+    const targetMsg = messages[targetIdx];
+
+    const controller = new AbortController();
+    sceneAbortRef.current = controller;
+    setGeneratingSceneMsgId(targetMsg.id);
+    setSceneGenStatus('현재 대화 장면 프롬프트 추출 중...');
+    setChatError(null);
+
+    try {
+      const recentSlice = messages
+        .slice(Math.max(0, targetIdx - 3), targetIdx + 1)
+        .filter((m) => !m.disabled)
+        .map((m) => {
+          const cleanText = m.content.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+          return `${m.role === 'user' ? effectiveUserName : effectiveCharName}: ${cleanText.slice(0, 420)}`;
+        })
+        .join('\n');
+
+      // Ensure local LLM is loaded if prompt extraction will use local LLM
+      if (
+        settings.activeLlmRuntime === 'llama_native' ||
+        settings.activeLlmRuntime === 'litert_native'
+      ) {
+        await ensureLocalLlmLoaded(settings, models, (msg) =>
+          setSceneGenStatus(msg)
+        ).catch(() => {});
+      }
+
+      const scenePrompt = await buildScenePromptFromChat(settings, {
+        charName: effectiveCharName,
+        charAppearance: [activeChar.description, activeChar.personality]
+          .filter(Boolean)
+          .join('\n'),
+        recentDialogue: recentSlice || targetMsg.content.slice(0, 400),
+      });
+
+      if (controller.signal.aborted) return;
+
+      // Always remember the extracted Positive Prompt in Image Studio settings
+      onUpdateSettings({ imgPositivePrompt: scenePrompt });
+      const finalPrompt = combineImagePrompt(settings.imgPromptPrefix || '', scenePrompt);
+
+      setSceneGenStatus(
+        settings.imageBackend === 'sd_native' && isNative
+          ? '이미지 모델 자동 로드 중...'
+          : '장면 이미지 생성 중...'
+      );
+
+      // For sd_native, runWithOnDeviceSdLifecycle automatically unloads local LLM -> loads SD.cpp -> generates -> unloads SD.cpp
+      const res = await runWithOnDeviceSdLifecycle(
+        settings,
+        models,
+        () =>
+          generateStudioImage(settings, {
+            prompt: finalPrompt,
+            negativePrompt: settings.imgNegativePrompt,
+            signal: controller.signal,
+          }),
+        {
+          onStatus: (msg) => setSceneGenStatus(msg),
+          keepLoaded: false,
+        }
+      );
+
+      if (controller.signal.aborted) return;
+
+      const updatedMsgs = messages.map((m) =>
+        m.id === targetMsg.id ? { ...m, attachedImage: res.dataUrl } : m
+      );
+      updateMessagesInActiveSession(updatedMsgs);
+
+      void saveGalleryImageToIdb({
+        id: `chat-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        dataUrl: res.dataUrl,
+        prompt: finalPrompt,
+        negativePrompt: settings.imgNegativePrompt,
+        width: settings.imgWidth,
+        height: settings.imgHeight,
+        steps: settings.imgSteps,
+        cfgScale: settings.imgCfgScale,
+        sampler: settings.imgSampler,
+        seed: res.seed,
+        model: res.model,
+        backend: res.backend,
+        createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+      });
+
+      setImportNotice('현재 대화 장면 이미지를 생성하고 이미지 스튜디오 갤러리에도 저장했습니다.');
+      setTimeout(() => setImportNotice(null), 4000);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        setImportNotice('장면 이미지 생성이 취소되었습니다.');
+        setTimeout(() => setImportNotice(null), 2500);
+      } else {
+        setChatError(
+          err instanceof Error ? err.message : '대화 장면 이미지 생성에 실패했습니다.'
+        );
+      }
+    } finally {
+      sceneAbortRef.current = null;
+      setGeneratingSceneMsgId(null);
+      setSceneGenStatus(null);
     }
   };
 
@@ -1841,18 +1979,32 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           </div>
         )}
         {chatError && (
-          <div className="mx-4 mt-3 px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{chatError}</span>
+          <div className="mx-4 mt-3 px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-start justify-between gap-2 overflow-hidden">
+            <div className="flex items-start gap-2 min-w-0 flex-1">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span className="min-w-0 break-words [overflow-wrap:anywhere]">{chatError}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setChatError(null)}
-              className="text-rose-500 hover:underline shrink-0"
-            >
-              닫기
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {onOpenImageStudio &&
+                /vae|이미지|sd\.cpp|dit|프롬프트|openrouter|novelai|comfy|forge/i.test(
+                  chatError
+                ) && (
+                  <button
+                    type="button"
+                    onClick={onOpenImageStudio}
+                    className="text-[#3B9EFF] font-semibold hover:underline whitespace-nowrap"
+                  >
+                    이미지 스튜디오
+                  </button>
+                )}
+              <button
+                type="button"
+                onClick={() => setChatError(null)}
+                className="text-rose-500 hover:underline whitespace-nowrap"
+              >
+                닫기
+              </button>
+            </div>
           </div>
         )}
 
@@ -2012,6 +2164,28 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             {isUser ? msg.content : processed.plainText}
                           </div>
                         )}
+                        {msg.attachedImage && (
+                          <div className="mt-3 pt-2.5 border-t border-slate-200/70 dark:border-[#242834]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewChatImage({
+                                  msgId: msg.id,
+                                  dataUrl: msg.attachedImage!,
+                                  prompt: settings.imgPositivePrompt,
+                                })
+                              }
+                              className="block w-full overflow-hidden rounded-xl border border-slate-200 dark:border-[#2A303D] bg-black/5 dark:bg-black/30 hover:opacity-95 transition-opacity"
+                            >
+                              <img
+                                src={msg.attachedImage}
+                                alt="대화 장면 이미지"
+                                referrerPolicy="no-referrer"
+                                className="w-full max-h-[420px] object-contain mx-auto"
+                              />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -2068,6 +2242,23 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           >
                             <FastForward className="w-3.5 h-3.5" />
                             이어서 작성
+                          </button>
+                        )}
+
+                        {!isUser && (
+                          <button
+                            type="button"
+                            disabled={isSending || Boolean(generatingSceneMsgId)}
+                            onClick={() => void handleGenerateSceneImage(msg.id)}
+                            className="min-h-[32px] text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center gap-1 disabled:opacity-40"
+                            title="이 대화 장면을 이미지로 생성"
+                          >
+                            <Wand2
+                              className={`w-3.5 h-3.5 ${
+                                generatingSceneMsgId === msg.id ? 'animate-spin text-[#3B9EFF]' : ''
+                              }`}
+                            />
+                            {msg.attachedImage ? '이미지 다시 생성' : '장면 이미지'}
                           </button>
                         )}
 
@@ -2170,21 +2361,30 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               );
             })}
 
-            {isSending && (
+            {(isSending || generatingSceneMsgId) && (
               <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#14161C] text-xs text-slate-600 dark:text-slate-300">
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <RefreshCw className="w-3.5 h-3.5 text-[#3B9EFF] animate-spin shrink-0" />
-                  <span>
-                    {settings.activeLlmRuntime === 'litert_native'
-                      ? 'LiteRT-LM 온디바이스 응답 생성 중...'
-                      : settings.activeLlmRuntime === 'llama_native'
-                        ? 'llama.cpp 로컬 응답 생성 중...'
-                        : '응답 생성 중...'}
+                  <span className="truncate">
+                    {generatingSceneMsgId
+                      ? sceneGenStatus || '현재 대화 장면 이미지 생성 중...'
+                      : llmStatusMsg ||
+                        (settings.activeLlmRuntime === 'litert_native'
+                          ? 'LiteRT-LM 온디바이스 응답 생성 중...'
+                          : settings.activeLlmRuntime === 'llama_native'
+                            ? 'llama.cpp 로컬 응답 생성 중...'
+                            : '응답 생성 중...')}
                   </span>
                 </div>
                 <button
                   type="button"
-                  onClick={handleStopGeneration}
+                  onClick={() => {
+                    if (generatingSceneMsgId) {
+                      sceneAbortRef.current?.abort();
+                    } else {
+                      handleStopGeneration();
+                    }
+                  }}
                   className="min-h-[34px] px-3 rounded-lg bg-rose-500/12 text-rose-600 dark:text-rose-400 font-semibold hover:bg-rose-500/20 flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
                   <Square className="w-3 h-3 fill-current" />
@@ -2198,6 +2398,23 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         {/* Bottom Composer */}
         <div className="p-3 sm:p-4 border-t border-slate-200 dark:border-[#1E222B] bg-white dark:bg-[#111318]">
           <div className="max-w-3xl mx-auto flex items-end gap-2">
+            <button
+              type="button"
+              disabled={isSending || Boolean(generatingSceneMsgId) || messages.length === 0}
+              onClick={() => void handleGenerateSceneImage()}
+              className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] hover:text-[#3B9EFF] disabled:opacity-45 flex items-center justify-center gap-1.5 transition-colors shrink-0"
+              aria-label="현재 대화 이미지 생성"
+              title="현재 대화 내용을 바탕으로 장면 이미지 자동 생성"
+            >
+              <ImageIcon
+                className={`w-4 h-4 ${
+                  generatingSceneMsgId ? 'animate-pulse text-[#3B9EFF]' : 'text-[#3B9EFF]'
+                }`}
+              />
+              <span className="hidden sm:inline text-xs font-semibold whitespace-nowrap">
+                장면 생성
+              </span>
+            </button>
             <textarea
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
@@ -2912,6 +3129,75 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               alt={previewAsset.alias || previewAsset.name}
               referrerPolicy="no-referrer"
               className="max-h-[76%] max-w-full rounded-xl object-contain bg-black/40"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Full-Size Chat Scene Image Lightbox */}
+      {previewChatImage && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/88 backdrop-blur-xs p-4"
+          onClick={() => setPreviewChatImage(null)}
+        >
+          <div
+            className="max-w-3xl w-full max-h-[92%] flex flex-col items-center gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-full flex items-center justify-between gap-2 text-white">
+              <p className="text-sm font-semibold truncate">대화 장면 이미지</p>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <a
+                  href={previewChatImage.dataUrl}
+                  download={`kora-scene-${Date.now()}.png`}
+                  className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  저장
+                </a>
+                {onOpenImageStudio && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewChatImage(null);
+                      onOpenImageStudio();
+                    }}
+                    className="min-h-[38px] px-3 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-xs font-semibold"
+                  >
+                    이미지 스튜디오
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateMessagesInActiveSession(
+                      messages.map((m) =>
+                        m.id === previewChatImage.msgId
+                          ? { ...m, attachedImage: undefined }
+                          : m
+                      )
+                    );
+                    setPreviewChatImage(null);
+                  }}
+                  className="min-h-[38px] px-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 text-xs font-semibold"
+                >
+                  제거
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewChatImage(null)}
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-white"
+                  aria-label="닫기"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+            <img
+              src={previewChatImage.dataUrl}
+              alt="대화 장면 이미지"
+              referrerPolicy="no-referrer"
+              className="max-h-[78vh] max-w-full rounded-xl object-contain bg-black/40"
             />
           </div>
         </div>

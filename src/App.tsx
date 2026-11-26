@@ -723,6 +723,7 @@ export default function App() {
             onUpdateSettings={updateSettings}
             onOpenModelsApp={() => navigateToTab('models')}
             onOpenSettingsApp={() => navigateToTab('settings')}
+            onOpenImageStudio={() => navigateToTab('image')}
             onOpenFullRisu={() => navigateToTab('risu')}
           />
         )}

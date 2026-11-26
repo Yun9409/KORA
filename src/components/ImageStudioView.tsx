@@ -32,15 +32,20 @@ import type {
 import {
   ALL_IMAGE_SAMPLERS,
   ALL_IMAGE_SCHEDULERS,
+  combineImagePrompt,
   CUSTOM_IMAGE_API_TEMPLATES,
   enhanceImagePromptWithLlm,
   generateStudioImage,
   getEffectiveImageToken,
+  isFlux1AeVaeFileName,
+  isLlmOnlyDitModelName,
+  isMossOrFlux2ModelName,
   isStandaloneDitModelName,
   LATEST_NOVELAI_MODELS,
   LATEST_OPENROUTER_IMAGE_MODELS,
   testImageBackendConnection,
 } from '../utils/imageBackends';
+import { runWithOnDeviceSdLifecycle } from '../utils/onDeviceLifecycle';
 import {
   clearGalleryImagesInIdb,
   deleteGalleryImageFromIdb,
@@ -85,11 +90,11 @@ const BACKEND_MODES: Array<{ id: ImageBackendMode; label: string }> = [
 
 const ASPECT_PRESETS: Array<{ label: string; w: number; h: number }> = [
   { label: '1:1 (1024×1024)', w: 1024, h: 1024 },
-  { label: '3:4 세로 (896×1152)', w: 896, h: 1152 },
-  { label: '2:3 포트레이트 (832×1216)', w: 832, h: 1216 },
-  { label: '4:3 가로 (1152×896)', w: 1152, h: 896 },
-  { label: '16:9 와이드 (1344×768)', w: 1344, h: 768 },
-  { label: '9:16 모바일 (768×1344)', w: 768, h: 1344 },
+  { label: '3:4 (768×1024)', w: 768, h: 1024 },
+  { label: '4:3 (1024×768)', w: 1024, h: 768 },
+  { label: '2:3 (832×1216)', w: 832, h: 1216 },
+  { label: '9:16 (576×1024)', w: 576, h: 1024 },
+  { label: '16:9 (1024×576)', w: 1024, h: 576 },
 ];
 
 export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
@@ -106,12 +111,14 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
 }) => {
   const isNative = isNativeAndroidApp();
   const [workspaceTab, setWorkspaceTab] = useState<StudioWorkspaceTab>('simple');
-  const [prompt, setPrompt] = useState('');
+  const prompt = settings.imgPositivePrompt || '';
+  const setPrompt = (next: string) => onUpdateSettings({ imgPositivePrompt: next });
   const [initImage, setInitImage] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
+  const [lifecycleStatus, setLifecycleStatus] = useState<string | null>(null);
+  const [showLegacyEncoders, setShowLegacyEncoders] = useState(false);
   const [enhancing, setEnhancing] = useState<'natural' | 'danbooru' | null>(null);
   const [probing, setProbing] = useState(false);
-  const [startingSd, setStartingSd] = useState(false);
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [dynamicSamplers, setDynamicSamplers] = useState<string[]>([]);
   const [dynamicSchedulers, setDynamicSchedulers] = useState<string[]>([]);
@@ -133,6 +140,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   const [openBlocks, setOpenBlocks] = useState({
     backend: true,
     sdCompanions: true,
+    sdAdvanced: false,
     resolution: true,
     sampling: true,
     img2img: false,
@@ -149,6 +157,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     setOpenBlocks({
       backend: next,
       sdCompanions: next,
+      sdAdvanced: next,
       resolution: next,
       sampling: next,
       img2img: next,
@@ -184,6 +193,23 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
       activeLocalImageModel &&
       (settings.sdNativeUseStandaloneDiffusion ||
         isStandaloneDitModelName(activeLocalImageModel.fileName))
+  );
+
+  const isLlmOnlyModel = Boolean(
+    activeLocalImageModel && isLlmOnlyDitModelName(activeLocalImageModel.fileName)
+  );
+
+  const selectedVaeModel = useMemo(
+    () => allLocalFiles.find((m) => m.id === settings.sdNativeVaeModelId) || null,
+    [allLocalFiles, settings.sdNativeVaeModelId]
+  );
+
+  const hasIncompatibleMossVae = Boolean(
+    settings.imageBackend === 'sd_native' &&
+      activeLocalImageModel &&
+      isMossOrFlux2ModelName(activeLocalImageModel.fileName) &&
+      selectedVaeModel &&
+      isFlux1AeVaeFileName(selectedVaeModel.fileName)
   );
 
   const missingDitCompanion =
@@ -346,92 +372,6 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     }
   };
 
-  const handleStartOnDeviceSd = async () => {
-    if (!isNative) {
-      setErrorMsg('온디바이스 stable-diffusion.cpp 실행은 Android APK에서 지원됩니다.');
-      return;
-    }
-    const chosen = activeLocalImageModel;
-    if (!chosen?.filePath) {
-      setErrorMsg(
-        '먼저 메인 이미지 모델(.safetensors / .gguf / .ckpt)을 선택하거나 [모델 · LoRA · 변환] 탭에서 다운로드해 주세요.'
-      );
-      return;
-    }
-
-    const vaeFile = allLocalFiles.find((m) => m.id === settings.sdNativeVaeModelId)?.filePath;
-    const llmEncFile = allLocalFiles.find((m) => m.id === settings.sdNativeLlmEncoderId)?.filePath;
-    const t5File = allLocalFiles.find((m) => m.id === settings.sdNativeT5xxlId)?.filePath;
-    const clipLFile = allLocalFiles.find((m) => m.id === settings.sdNativeClipLId)?.filePath;
-    const clipGFile = allLocalFiles.find((m) => m.id === settings.sdNativeClipGId)?.filePath;
-    const firstLoraPath =
-      (settings.activeLoras || []).find((l) => l.filePath)?.filePath ||
-      allLocalFiles.find((m) => m.category === 'lora')?.filePath;
-    const loraDir =
-      firstLoraPath && firstLoraPath.includes('/')
-        ? firstLoraPath.slice(0, firstLoraPath.lastIndexOf('/'))
-        : undefined;
-
-    const autoStandalone =
-      settings.sdNativeUseStandaloneDiffusion ||
-      isStandaloneDitModelName(chosen.fileName) ||
-      Boolean(llmEncFile || t5File);
-
-    setStartingSd(true);
-    setErrorMsg(null);
-    setProbeNotice(null);
-    try {
-      const res = await KoraOnDevice.startSdServer({
-        modelPath: chosen.filePath,
-        port: 8081,
-        useDiffusionModelFlag: autoStandalone,
-        vaePath: vaeFile,
-        llmPath: llmEncFile,
-        t5xxlPath: t5File,
-        clipLPath: clipLFile,
-        clipGPath: clipGFile,
-        tokenizerPath: settings.sdNativeTokenizerPath.trim() || undefined,
-        flowShift: settings.sdNativeFlowShift > 0 ? settings.sdNativeFlowShift : undefined,
-        loraDir,
-        threads: settings.sdNativeThreads,
-        flashAttn: settings.sdNativeFlashAttn,
-        diffusionFlashAttn: settings.sdNativeDiffusionFa,
-        vaeTiling: settings.sdNativeVaeTiling,
-        offloadToCpu: settings.sdNativeOffloadCpu,
-        clipOnCpu: settings.sdNativeClipOnCpu,
-        vaeOnCpu: settings.sdNativeVaeOnCpu,
-        weightType: settings.sdNativeWeightType,
-        loraApplyMode: settings.sdNativeLoraApplyMode,
-        useMmap: settings.useMmap,
-      });
-      onUpdateSettings({
-        activeLocalImageModelId: chosen.id,
-        sdNativeUseStandaloneDiffusion: autoStandalone,
-      });
-      setProbeNotice(
-        `온디바이스 sd.cpp 로드 완료: ${res.modelName} (${res.baseUrl})`
-      );
-      await refreshNativeStatus();
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : '온디바이스 sd.cpp 서버 시작 실패'
-      );
-    } finally {
-      setStartingSd(false);
-    }
-  };
-
-  const handleStopOnDeviceSd = async () => {
-    if (!isNative) return;
-    try {
-      await KoraOnDevice.stopSdServer();
-      setProbeNotice('온디바이스 sd.cpp 서버를 중지하고 메모리를 해제했습니다.');
-      await refreshNativeStatus();
-    } catch {
-      // Ignore
-    }
-  };
-
   const handleEnhancePrompt = async (style: 'natural' | 'danbooru') => {
     if (!prompt.trim() || enhancing) return;
     setEnhancing(style);
@@ -464,28 +404,43 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   };
 
   const handleGenerate = async () => {
-    if (!prompt.trim()) {
-      setErrorMsg('생성할 장면이나 캐릭터 묘사 프롬프트를 입력해 주세요.');
+    const finalCombinedPrompt = combineImagePrompt(settings.imgPromptPrefix || '', prompt);
+    if (!finalCombinedPrompt) {
+      setErrorMsg('프리픽스 또는 생성할 장면·캐릭터 프롬프트를 입력해 주세요.');
       return;
     }
 
     const controller = new AbortController();
     abortRef.current = controller;
     setGenerating(true);
+    setLifecycleStatus(
+      settings.imageBackend === 'sd_native' && isNative
+        ? '이미지 모델 자동 로드 준비 중...'
+        : '이미지 생성 중...'
+    );
     setErrorMsg(null);
 
     try {
-      const res = await generateStudioImage(settings, {
-        prompt,
-        negativePrompt: settings.imgNegativePrompt,
-        initImageDataUrl: initImage || undefined,
-        signal: controller.signal,
-      });
+      const res = await runWithOnDeviceSdLifecycle(
+        settings,
+        models,
+        () =>
+          generateStudioImage(settings, {
+            prompt: finalCombinedPrompt,
+            negativePrompt: settings.imgNegativePrompt,
+            initImageDataUrl: initImage || undefined,
+            signal: controller.signal,
+          }),
+        {
+          onStatus: (msg) => setLifecycleStatus(msg),
+          keepLoaded: false,
+        }
+      );
 
       appendGeneratedImage({
         id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         dataUrl: res.dataUrl,
-        prompt: prompt.trim(),
+        prompt: finalCombinedPrompt,
         negativePrompt: settings.imgNegativePrompt,
         width: settings.imgWidth,
         height: settings.imgHeight,
@@ -497,6 +452,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
         backend: res.backend,
         createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
       });
+      await refreshNativeStatus();
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
         setProbeNotice('이미지 생성이 취소되었습니다.');
@@ -505,8 +461,10 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
           err instanceof Error ? err.message : '이미지 생성 중 오류가 발생했습니다.'
         );
       }
+      await refreshNativeStatus();
     } finally {
       setGenerating(false);
+      setLifecycleStatus(null);
       abortRef.current = null;
     }
   };
@@ -691,7 +649,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
             onChangePrompt={setPrompt}
             onUpdateSettings={onUpdateSettings}
             onPickSlotFile={handlePickSlotFile}
-            onStartOnDeviceSd={handleStartOnDeviceSd}
+            onOpenHub={() => setWorkspaceTab('hub')}
             onGenerate={handleGenerate}
             onSendToComfyChair={(jsonText) => {
               onUpdateSettings({ comfyCustomWorkflowJson: jsonText, imageBackend: 'comfyui' });
@@ -699,7 +657,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
               showTempNotice('노드 그래프를 ComfyUI PC 워크플로우 JSON으로 내보냈습니다.');
             }}
             generating={generating}
-            startingSd={startingSd}
+            lifecycleStatus={lifecycleStatus}
             sdRunning={Boolean(engineStatus?.sdRunning)}
           />
         )}
@@ -733,11 +691,28 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* LEFT COLUMN */}
             <div className="lg:col-span-5 space-y-4">
-              {/* Prompt Composer */}
+              {/* Prompt Composer (Prefix + Positive + Negative — ALL auto-saved) */}
               <section className="rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] p-4 sm:p-5 space-y-3.5">
+                {/* Prefix Prompt (Style / Quality — always remembered) */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      프리픽스 프롬프트 (Prefix · 공통 화풍/품질)
+                    </label>
+                    <span className="text-[11px] text-slate-400">자동 기억됨</span>
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={settings.imgPromptPrefix || ''}
+                    onChange={(e) => onUpdateSettings({ imgPromptPrefix: e.target.value })}
+                    placeholder="예: masterpiece, best quality, anime illustration, soft cinematic lighting (항상 앞부분에 자동 결합)"
+                    className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-2.5 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+                  />
+                </div>
+
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                    프롬프트 (생성할 장면 · 캐릭터 묘사)
+                    포지티브 프롬프트 (장면 · 캐릭터 묘사)
                   </label>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -790,7 +765,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       className="flex-1 min-h-[48px] px-4 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
                     >
                       <Square className="w-4 h-4" />
-                      생성 중단
+                      {lifecycleStatus || '생성 중단'}
                     </button>
                   ) : (
                     <button
@@ -820,20 +795,22 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                 {actionNotice && (
                   <div className="px-3 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
                     <Check className="w-4 h-4 shrink-0" />
-                    <span>{actionNotice}</span>
+                    <span className="min-w-0 break-words">{actionNotice}</span>
                   </div>
                 )}
 
                 {errorMsg && (
-                  <div className="px-3 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-start justify-between gap-2">
-                    <div className="flex items-start gap-2">
+                  <div className="px-3 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-start justify-between gap-2 overflow-hidden">
+                    <div className="flex items-start gap-2 min-w-0 flex-1">
                       <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span className="leading-relaxed">{errorMsg}</span>
+                      <span className="leading-relaxed min-w-0 break-words [overflow-wrap:anywhere]">
+                        {errorMsg}
+                      </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => setErrorMsg(null)}
-                      className="text-rose-500 hover:underline shrink-0"
+                      className="text-rose-500 hover:underline shrink-0 whitespace-nowrap"
                     >
                       닫기
                     </button>
@@ -975,13 +952,13 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                     </div>
                   )}
 
-                  {/* On-Device stable-diffusion.cpp */}
+                  {/* On-Device stable-diffusion.cpp (Automatic On-Demand Load → Generate → Auto-Unload) */}
                   {settings.imageBackend === 'sd_native' && (
                     <div className="space-y-3">
                       <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200 dark:border-[#252A35] text-xs space-y-1">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-semibold text-slate-800 dark:text-slate-100">
-                            온디바이스 stable-diffusion.cpp (8081)
+                            온디바이스 SD.cpp · 자동 로드/해제
                           </span>
                           <button
                             type="button"
@@ -992,13 +969,9 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                             노드 그래프 보기
                           </button>
                         </div>
-                        {isNative && engineStatus && (
-                          <p className="font-mono text-[#3B9EFF]">
-                            {engineStatus.sdRunning
-                              ? `실행 중 (${engineStatus.sdLoadedModel})`
-                              : '대기 중 — 아래 [SD 서버 시작]을 눌러 로드하세요'}
-                          </p>
-                        )}
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                          별도 서버 시작 버튼 없이 [이미지 생성]을 누르면 선택한 모델·인코더·VAE를 자동으로 로드하고, 생성 완료 즉시 메모리를 해제합니다.
+                        </p>
                       </div>
 
                       <div className="space-y-1.5">
@@ -1051,6 +1024,25 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                         </select>
                       </div>
 
+                      {hasIncompatibleMossVae && (
+                        <div className="p-3 rounded-xl border border-rose-500/45 bg-rose-500/10 text-xs text-rose-800 dark:text-rose-200 space-y-1.5">
+                          <p className="font-semibold flex items-center gap-1.5">
+                            <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                            MOSS / FLUX.2 VAE 불일치 감지 ({selectedVaeModel?.fileName})
+                          </p>
+                          <p className="leading-relaxed opacity-90">
+                            MOSS-Image · FLUX.2는 기존 FLUX.1용 <strong>ae.safetensors(16ch)</strong>가 아니라 32채널 <strong>flux2-vae.safetensors</strong>가 필요합니다.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setWorkspaceTab('hub')}
+                            className="text-xs font-semibold text-[#3B9EFF] hover:underline"
+                          >
+                            MOSS / FLUX.2 전용 VAE (flux2-vae) 바로 받기 →
+                          </button>
+                        </div>
+                      )}
+
                       {missingDitCompanion && (
                         <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 space-y-1.5">
                           <p className="font-semibold flex items-center gap-1.5">
@@ -1058,42 +1050,17 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                             MOSS / DiT 단독 모델 — Text Encoder &amp; VAE 지정 필요
                           </p>
                           <p className="leading-relaxed opacity-90">
-                            아래 <strong>[Text Encoder · VAE · 가속]</strong> 블록에서 Qwen/T5/CLIP 인코더와 VAE 파일을 선택하거나, [모델 · LoRA · GGUF 변환] 탭에서 바로 받으세요.
+                            아래 <strong>[Text Encoder · VAE · Tokenizer]</strong> 블록에서 LLM 텍스트 인코더와 전용 VAE를 선택하거나, [모델 · LoRA · GGUF 변환] 탭에서 바로 받으세요.
                           </p>
                           <button
                             type="button"
                             onClick={() => setWorkspaceTab('hub')}
                             className="text-xs font-semibold text-[#3B9EFF] hover:underline"
                           >
-                            필수 인코더 · VAE 바로 받기 →
+                            필수 인코더 · VAE · Tokenizer 바로 받기 →
                           </button>
                         </div>
                       )}
-
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={startingSd || localImageModels.length === 0}
-                          onClick={() => void handleStartOnDeviceSd()}
-                          className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
-                        >
-                          <Play className="w-3.5 h-3.5" />
-                          {startingSd
-                            ? 'sd.cpp 모델 로드 중...'
-                            : engineStatus?.sdRunning
-                              ? '온디바이스 SD 서버 재시작'
-                              : '온디바이스 SD 서버 시작'}
-                        </button>
-                        {engineStatus?.sdRunning && (
-                          <button
-                            type="button"
-                            onClick={() => void handleStopOnDeviceSd()}
-                            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-medium text-rose-500 hover:border-rose-500"
-                          >
-                            중지
-                          </button>
-                        )}
-                      </div>
                     </div>
                   )}
 
@@ -1326,7 +1293,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                     {/* External VAE (--vae) */}
                     <div className="space-y-1">
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                        외부 VAE (--vae · ae.safetensors / qwen_image_vae / sdxl_vae)
+                        외부 VAE (--vae · MOSS/FLUX.2는 flux2-vae.safetensors 필수)
                       </label>
                       <div className="flex items-center gap-1.5">
                         <select
@@ -1353,82 +1320,25 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       </div>
                     </div>
 
-                    {/* T5XXL + CLIP-L + CLIP-G */}
+                    {/* External Tokenizer (--tokenizer) & Flow Shift */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div className="space-y-1">
-                        <label className="block text-[11px] text-slate-500">
-                          T5-XXL (--t5xxl)
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          외부 Tokenizer (--tokenizer · MOSS 필수)
                         </label>
                         <div className="flex items-center gap-1">
-                          <select
-                            value={settings.sdNativeT5xxlId}
-                            onChange={(e) => onUpdateSettings({ sdNativeT5xxlId: e.target.value })}
+                          <input
+                            type="text"
+                            value={settings.sdNativeTokenizerPath}
+                            onChange={(e) =>
+                              onUpdateSettings({ sdNativeTokenizerPath: e.target.value })
+                            }
+                            placeholder="tokenizer.json 경로"
                             className={numInputClass}
-                          >
-                            <option value="">미지정</option>
-                            {allLocalFiles.map((m) => (
-                              <option key={m.id} value={m.id}>
-                                {m.fileName}
-                              </option>
-                            ))}
-                          </select>
+                          />
                           <button
                             type="button"
-                            onClick={() => void handlePickSlotFile('t5xxl')}
-                            className="min-h-[40px] px-2 rounded-xl border border-slate-200 dark:border-[#2A303D] text-[#3B9EFF] shrink-0"
-                          >
-                            <FolderOpen className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="space-y-1">
-                        <label className="block text-[11px] text-slate-500">
-                          CLIP-L (--clip_l)
-                        </label>
-                        <div className="flex items-center gap-1">
-                          <select
-                            value={settings.sdNativeClipLId}
-                            onChange={(e) => onUpdateSettings({ sdNativeClipLId: e.target.value })}
-                            className={numInputClass}
-                          >
-                            <option value="">미지정</option>
-                            {allLocalFiles.map((m) => (
-                              <option key={m.id} value={m.id}>
-                                {m.fileName}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            onClick={() => void handlePickSlotFile('clip_l')}
-                            className="min-h-[40px] px-2 rounded-xl border border-slate-200 dark:border-[#2A303D] text-[#3B9EFF] shrink-0"
-                          >
-                            <FolderOpen className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="space-y-1">
-                        <label className="block text-[11px] text-slate-500">
-                          CLIP-G (--clip_g)
-                        </label>
-                        <div className="flex items-center gap-1">
-                          <select
-                            value={settings.sdNativeClipGId}
-                            onChange={(e) => onUpdateSettings({ sdNativeClipGId: e.target.value })}
-                            className={numInputClass}
-                          >
-                            <option value="">미지정</option>
-                            {allLocalFiles.map((m) => (
-                              <option key={m.id} value={m.id}>
-                                {m.fileName}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            onClick={() => void handlePickSlotFile('clip_g')}
+                            onClick={() => void handlePickSlotFile('tokenizer')}
                             className="min-h-[40px] px-2 rounded-xl border border-slate-200 dark:border-[#2A303D] text-[#3B9EFF] shrink-0"
                           >
                             <FolderOpen className="w-3.5 h-3.5" />
@@ -1449,15 +1359,135 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                           }
                           className={numInputClass}
                         >
-                          <option value="auto">자동 (원본)</option>
-                          <option value="q8_0">Q8_0 (RAM ~50%↓)</option>
+                          <option value="auto">기본값 (모델 원본)</option>
+                          <option value="q4_0">Q4_0 (최대 압축 · 모바일 추천)</option>
+                          <option value="q4_k">Q4_K (RAM ~70%↓)</option>
+                          <option value="q4_1">Q4_1</option>
+                          <option value="iq4_xs">IQ4_XS</option>
+                          <option value="iq4_nl">IQ4_NL</option>
                           <option value="q5_k">Q5_K (RAM ~62%↓)</option>
-                          <option value="q4_k">Q4_K (RAM ~70%↓ 권장)</option>
-                          <option value="q4_0">Q4_0 (최대 압축)</option>
+                          <option value="q5_0">Q5_0</option>
+                          <option value="q5_1">Q5_1</option>
+                          <option value="q6_k">Q6_K</option>
+                          <option value="q8_0">Q8_0 (RAM ~50%↓ 고화질)</option>
+                          <option value="q3_k">Q3_K</option>
+                          <option value="q2_k">Q2_K</option>
+                          <option value="f8_e4m3">FP8 (E4M3)</option>
+                          <option value="f8_e5m2">FP8 (E5M2)</option>
+                          <option value="bf16">BF16</option>
                           <option value="f16">F16</option>
+                          <option value="f32">F32</option>
                         </select>
                       </div>
                     </div>
+
+                    {/* T5XXL + CLIP-L + CLIP-G: folded automatically for MOSS / LLM-only DiT models */}
+                    {isLlmOnlyModel && !showLegacyEncoders ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowLegacyEncoders(true)}
+                        className="w-full min-h-[36px] px-3 rounded-xl border border-dashed border-slate-300 dark:border-[#2A303D] text-[11px] text-slate-500 dark:text-slate-400 hover:border-[#3B9EFF] hover:text-[#3B9EFF] text-left"
+                      >
+                        MOSS / LLM DiT 모델은 T5-XXL · CLIP-L · CLIP-G가 필요 없습니다 (FLUX.1 / SD3.5용 슬롯 펼치기)
+                      </button>
+                    ) : (
+                      <div className="space-y-2">
+                        {isLlmOnlyModel && (
+                          <div className="flex items-center justify-between text-[11px] text-slate-500">
+                            <span>FLUX.1 · SD3.5 · SDXL 전용 보조 인코더 (MOSS는 미지정 권장)</span>
+                            <button
+                              type="button"
+                              onClick={() => setShowLegacyEncoders(false)}
+                              className="text-[#3B9EFF] hover:underline"
+                            >
+                              숨기기
+                            </button>
+                          </div>
+                        )}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div className="space-y-1">
+                            <label className="block text-[11px] text-slate-500">
+                              T5-XXL (--t5xxl)
+                            </label>
+                            <div className="flex items-center gap-1">
+                              <select
+                                value={settings.sdNativeT5xxlId}
+                                onChange={(e) => onUpdateSettings({ sdNativeT5xxlId: e.target.value })}
+                                className={numInputClass}
+                              >
+                                <option value="">미지정</option>
+                                {allLocalFiles.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.fileName}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => void handlePickSlotFile('t5xxl')}
+                                className="min-h-[40px] px-2 rounded-xl border border-slate-200 dark:border-[#2A303D] text-[#3B9EFF] shrink-0"
+                              >
+                                <FolderOpen className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="block text-[11px] text-slate-500">
+                              CLIP-L (--clip_l)
+                            </label>
+                            <div className="flex items-center gap-1">
+                              <select
+                                value={settings.sdNativeClipLId}
+                                onChange={(e) => onUpdateSettings({ sdNativeClipLId: e.target.value })}
+                                className={numInputClass}
+                              >
+                                <option value="">미지정</option>
+                                {allLocalFiles.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.fileName}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => void handlePickSlotFile('clip_l')}
+                                className="min-h-[40px] px-2 rounded-xl border border-slate-200 dark:border-[#2A303D] text-[#3B9EFF] shrink-0"
+                              >
+                                <FolderOpen className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="block text-[11px] text-slate-500">
+                              CLIP-G (--clip_g)
+                            </label>
+                            <div className="flex items-center gap-1">
+                              <select
+                                value={settings.sdNativeClipGId}
+                                onChange={(e) => onUpdateSettings({ sdNativeClipGId: e.target.value })}
+                                className={numInputClass}
+                              >
+                                <option value="">미지정</option>
+                                {allLocalFiles.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.fileName}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => void handlePickSlotFile('clip_g')}
+                                className="min-h-[40px] px-2 rounded-xl border border-slate-200 dark:border-[#2A303D] text-[#3B9EFF] shrink-0"
+                              >
+                                <FolderOpen className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
 
                     {/* Acceleration Toggles */}
                     <div className="grid grid-cols-2 gap-2 text-xs">
@@ -1497,6 +1527,404 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                           className="accent-[#3B9EFF]"
                         />
                       </label>
+                    </div>
+                  </div>
+                </CollapsibleBlock>
+              )}
+
+              {/* Block 1C: Local Dream-Grade SD.cpp Advanced Options (LoRA · Step Cache · SLG · Precision · Extra CLI) */}
+              {settings.imageBackend === 'sd_native' && (
+                <CollapsibleBlock
+                  title="고급 모델 · LoRA · Step Cache · SLG (SD.cpp)"
+                  subtitle={`LoRA ${(settings.activeLoras || []).length}개 (${settings.sdNativeLoraApplyMode}) · Cache:${settings.sdNativeStepCacheMode || 'default'}`}
+                  open={openBlocks.sdAdvanced}
+                  onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, sdAdvanced: v }))}
+                >
+                  <div className="space-y-4 pt-2">
+                    {/* LoRAs & Apply Mode */}
+                    <div className="space-y-2 p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          LoRA 어댑터 ({(settings.activeLoras || []).length}개)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handlePickSlotFile('lora')}
+                          className="min-h-[30px] px-2.5 rounded-lg border border-[#3B9EFF]/50 text-[11px] font-semibold text-[#3B9EFF] hover:bg-[#3B9EFF]/10"
+                        >
+                          + LoRA 추가
+                        </button>
+                      </div>
+
+                      {(settings.activeLoras || []).length > 0 && (
+                        <div className="space-y-2">
+                          {(settings.activeLoras || []).map((lora) => (
+                            <div
+                              key={lora.id}
+                              className="flex items-center gap-2 text-xs bg-white dark:bg-[#12141A] px-2.5 py-2 rounded-lg border border-slate-200 dark:border-[#252A35]"
+                            >
+                              <span className="font-mono truncate flex-1 text-slate-700 dark:text-slate-200">
+                                {lora.name}
+                              </span>
+                              <input
+                                type="range"
+                                min={-1}
+                                max={2}
+                                step={0.05}
+                                value={lora.weight}
+                                onChange={(e) =>
+                                  onUpdateSettings({
+                                    activeLoras: (settings.activeLoras || []).map((item) =>
+                                      item.id === lora.id
+                                        ? { ...item, weight: Number(e.target.value) }
+                                        : item
+                                    ),
+                                  })
+                                }
+                                className="w-20 accent-[#3B9EFF]"
+                              />
+                              <span className="font-mono text-[11px] w-9 text-right tabular-nums text-[#3B9EFF]">
+                                {lora.weight.toFixed(2)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateSettings({
+                                    activeLoras: (settings.activeLoras || []).filter(
+                                      (item) => item.id !== lora.id
+                                    ),
+                                  })
+                                }
+                                className="text-slate-400 hover:text-rose-500 p-0.5"
+                                aria-label="LoRA 제거"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="space-y-1 pt-1">
+                        <label className="block text-[11px] text-slate-500">
+                          LoRA Apply Mode (--lora-apply-mode)
+                        </label>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(['auto', 'immediately', 'at_runtime'] as const).map((mode) => (
+                            <button
+                              key={mode}
+                              type="button"
+                              onClick={() => onUpdateSettings({ sdNativeLoraApplyMode: mode })}
+                              className={`min-h-[32px] rounded-lg border text-[11px] font-mono transition-colors ${
+                                settings.sdNativeLoraApplyMode === mode
+                                  ? 'border-[#3B9EFF] bg-[#3B9EFF]/15 text-[#3B9EFF] font-semibold'
+                                  : 'border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#12141A] text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              {mode}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Step Cache (DiT Acceleration) */}
+                    <div className="space-y-2 p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920]">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        Step Cache 고속 추론 (--cache-mode · DiT 속도 향상)
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            'default',
+                            'disabled',
+                            'easycache',
+                            'ucache',
+                            'dbcache',
+                            'taylorseer',
+                            'cache_dit',
+                            'spectrum',
+                          ] as const
+                        ).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => onUpdateSettings({ sdNativeStepCacheMode: mode })}
+                            className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-mono transition-colors ${
+                              (settings.sdNativeStepCacheMode || 'default') === mode
+                                ? 'border-[#3B9EFF] bg-[#3B9EFF]/15 text-[#3B9EFF] font-semibold'
+                                : 'border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#12141A] text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {mode === 'default' ? '기본값' : mode}
+                          </button>
+                        ))}
+                      </div>
+                      {settings.sdNativeStepCacheMode &&
+                        settings.sdNativeStepCacheMode !== 'default' &&
+                        settings.sdNativeStepCacheMode !== 'disabled' && (
+                          <div className="grid grid-cols-3 gap-2 pt-1">
+                            <div className="space-y-1">
+                              <label className="block text-[11px] text-slate-500">Threshold</label>
+                              <NumericInput
+                                value={settings.sdNativeStepCacheThreshold ?? 0.15}
+                                allowFloat
+                                min={0.01}
+                                max={1}
+                                fallbackOnEmpty={0.15}
+                                onChange={(v) => onUpdateSettings({ sdNativeStepCacheThreshold: v })}
+                                className={numInputClass}
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label className="block text-[11px] text-slate-500">Start %</label>
+                              <NumericInput
+                                value={settings.sdNativeStepCacheStart ?? 0.15}
+                                allowFloat
+                                min={0}
+                                max={1}
+                                fallbackOnEmpty={0.15}
+                                onChange={(v) => onUpdateSettings({ sdNativeStepCacheStart: v })}
+                                className={numInputClass}
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label className="block text-[11px] text-slate-500">End %</label>
+                              <NumericInput
+                                value={settings.sdNativeStepCacheEnd ?? 0.95}
+                                allowFloat
+                                min={0}
+                                max={1}
+                                fallbackOnEmpty={0.95}
+                                onChange={(v) => onUpdateSettings({ sdNativeStepCacheEnd: v })}
+                                className={numInputClass}
+                              />
+                            </div>
+                          </div>
+                        )}
+                    </div>
+
+                    {/* Advanced Sampling (Flow Shift / CLIP Skip / Eta / Custom Sigmas) */}
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] text-slate-500">
+                          Flow Shift (0=자동)
+                        </label>
+                        <NumericInput
+                          value={settings.sdNativeFlowShift ?? 0}
+                          allowFloat
+                          min={0}
+                          max={20}
+                          fallbackOnEmpty={0}
+                          onChange={(v) => onUpdateSettings({ sdNativeFlowShift: v })}
+                          className={numInputClass}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] text-slate-500">
+                          CLIP Skip (-1=자동)
+                        </label>
+                        <NumericInput
+                          value={settings.sdNativeClipSkip ?? -1}
+                          allowMinusOne
+                          min={0}
+                          max={12}
+                          fallbackOnEmpty={-1}
+                          onChange={(v) => onUpdateSettings({ sdNativeClipSkip: v })}
+                          className={numInputClass}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] text-slate-500">
+                          Eta (-1=자동)
+                        </label>
+                        <NumericInput
+                          value={settings.sdNativeEta ?? -1}
+                          allowFloat
+                          allowMinusOne
+                          min={0}
+                          max={1}
+                          fallbackOnEmpty={-1}
+                          onChange={(v) => onUpdateSettings({ sdNativeEta: v })}
+                          className={numInputClass}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-[11px] text-slate-500">
+                        Custom Sigmas (쉼표 구분, 비우면 기본값)
+                      </label>
+                      <input
+                        type="text"
+                        value={settings.sdNativeCustomSigmas || ''}
+                        onChange={(e) => onUpdateSettings({ sdNativeCustomSigmas: e.target.value })}
+                        placeholder="예: 14.6, 8.2, 4.1, 1.5, 0.0"
+                        className={numInputClass}
+                      />
+                    </div>
+
+                    {/* Skip Layer Guidance (SLG) */}
+                    <div className="space-y-2 p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920]">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        Skip Layer Guidance (SLG · Scale &gt; 0 시 활성)
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <div className="space-y-1">
+                          <label className="block text-[11px] text-slate-500">Layers</label>
+                          <input
+                            type="text"
+                            value={settings.sdNativeSlgLayers || ''}
+                            onChange={(e) => onUpdateSettings({ sdNativeSlgLayers: e.target.value })}
+                            placeholder="7, 8, 9"
+                            className={numInputClass}
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="block text-[11px] text-slate-500">Scale</label>
+                          <NumericInput
+                            value={settings.sdNativeSlgScale ?? 0}
+                            allowFloat
+                            min={0}
+                            max={15}
+                            fallbackOnEmpty={0}
+                            onChange={(v) => onUpdateSettings({ sdNativeSlgScale: v })}
+                            className={numInputClass}
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="block text-[11px] text-slate-500">Start</label>
+                          <NumericInput
+                            value={settings.sdNativeSlgStart ?? 0.01}
+                            allowFloat
+                            min={0}
+                            max={1}
+                            fallbackOnEmpty={0.01}
+                            onChange={(v) => onUpdateSettings({ sdNativeSlgStart: v })}
+                            className={numInputClass}
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="block text-[11px] text-slate-500">End</label>
+                          <NumericInput
+                            value={settings.sdNativeSlgEnd ?? 0.2}
+                            allowFloat
+                            min={0}
+                            max={1}
+                            fallbackOnEmpty={0.2}
+                            onChange={(v) => onUpdateSettings({ sdNativeSlgEnd: v })}
+                            className={numInputClass}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Precision, Prediction, RNG & Extra Memory Toggles */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] text-slate-500">Prediction</label>
+                        <select
+                          value={settings.sdNativePrediction || 'auto'}
+                          onChange={(e) =>
+                            onUpdateSettings({
+                              sdNativePrediction: e.target.value as EngineSettings['sdNativePrediction'],
+                            })
+                          }
+                          className={numInputClass}
+                        >
+                          <option value="auto">기본값</option>
+                          <option value="eps">eps</option>
+                          <option value="v">v</option>
+                          <option value="edm_v">edm_v</option>
+                          <option value="sd3_flow">sd3_flow</option>
+                          <option value="flux_flow">flux_flow</option>
+                          <option value="sefi_flow">sefi_flow</option>
+                          <option value="minit2i_flow">minit2i_flow</option>
+                          <option value="sensenova_u1_flow">sensenova_u1_flow</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] text-slate-500">RNG</label>
+                        <select
+                          value={settings.sdNativeRng || 'auto'}
+                          onChange={(e) =>
+                            onUpdateSettings({
+                              sdNativeRng: e.target.value as EngineSettings['sdNativeRng'],
+                            })
+                          }
+                          className={numInputClass}
+                        >
+                          <option value="auto">기본값</option>
+                          <option value="std_default">std_default</option>
+                          <option value="cuda">cuda</option>
+                          <option value="cpu">cpu</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] text-slate-500">VAE Tile Overlap</label>
+                        <NumericInput
+                          value={settings.sdNativeVaeTileOverlap ?? 0.5}
+                          allowFloat
+                          min={0.05}
+                          max={0.95}
+                          fallbackOnEmpty={0.5}
+                          onChange={(v) => onUpdateSettings({ sdNativeVaeTileOverlap: v })}
+                          className={numInputClass}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <label className="flex items-center justify-between p-2.5 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#161920] cursor-pointer">
+                        <span>VAE CPU 분리</span>
+                        <input
+                          type="checkbox"
+                          checked={settings.sdNativeVaeOnCpu}
+                          onChange={(e) => onUpdateSettings({ sdNativeVaeOnCpu: e.target.checked })}
+                          className="accent-[#3B9EFF]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between p-2.5 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#161920] cursor-pointer">
+                        <span>Direct Conv (Diff)</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(settings.sdNativeDiffusionConvDirect)}
+                          onChange={(e) =>
+                            onUpdateSettings({ sdNativeDiffusionConvDirect: e.target.checked })
+                          }
+                          className="accent-[#3B9EFF]"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-[11px] text-slate-500">
+                        Tensor Type Rules (--tensor-type-rules)
+                      </label>
+                      <input
+                        type="text"
+                        value={settings.sdNativeTensorTypeRules || ''}
+                        onChange={(e) =>
+                          onUpdateSettings({ sdNativeTensorTypeRules: e.target.value })
+                        }
+                        placeholder="예: ^vae\\.=f16 (비우면 기본값)"
+                        className={numInputClass}
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-[11px] text-slate-500">
+                        추가 모델 인자 (Extra model arguments · 자유 CLI 플래그)
+                      </label>
+                      <input
+                        type="text"
+                        value={settings.sdNativeExtraModelArgs || ''}
+                        onChange={(e) =>
+                          onUpdateSettings({ sdNativeExtraModelArgs: e.target.value })
+                        }
+                        placeholder="예: --vae-conv-direct --force-sdxl-vae-conv-scale"
+                        className={numInputClass}
+                      />
                     </div>
                   </div>
                 </CollapsibleBlock>

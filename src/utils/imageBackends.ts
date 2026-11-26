@@ -61,6 +61,7 @@ export interface SchedulerOption {
  * Full 2026 verified sampler suite (stable-diffusion.cpp options.h + Forge + ComfyUI + NovelAI V5)
  */
 export const ALL_IMAGE_SAMPLERS: SamplerOption[] = [
+  { value: 'default', label: '기본값 (모델 자동 선택)', sdcpp: 'default', forge: 'Euler a', comfy: 'euler', nai: 'k_euler_ancestral' },
   { value: 'euler_a', label: 'Euler a (범용 · 애니메이션 권장)', sdcpp: 'euler_a', forge: 'Euler a', comfy: 'euler_ancestral', nai: 'k_euler_ancestral' },
   { value: 'euler', label: 'Euler (MOSS · Flux 2 · Z-Image · Qwen 권장)', sdcpp: 'euler', forge: 'Euler', comfy: 'euler', nai: 'k_euler' },
   { value: 'heun', label: 'Heun', sdcpp: 'heun', forge: 'Heun', comfy: 'heun', nai: 'k_euler' },
@@ -171,6 +172,57 @@ export function isStandaloneDitModelName(fileName: string): boolean {
     lower.includes('sd3') ||
     lower.includes('sd-3')
   );
+}
+
+/**
+ * Models that use an LLM text encoder (--llm) + VAE (+ optional tokenizer) and do NOT require T5-XXL / CLIP-L / CLIP-G
+ */
+export function isLlmOnlyDitModelName(fileName: string): boolean {
+  const lower = (fileName || '').toLowerCase();
+  return (
+    lower.includes('moss') ||
+    lower.includes('anima') ||
+    lower.includes('z-image') ||
+    lower.includes('z_image') ||
+    lower.includes('qwen-image') ||
+    lower.includes('qwen_image') ||
+    lower.includes('flux2') ||
+    lower.includes('flux-2') ||
+    lower.includes('flux_2')
+  );
+}
+
+export function isMossOrFlux2ModelName(fileName: string): boolean {
+  const lower = (fileName || '').toLowerCase();
+  return (
+    lower.includes('moss') ||
+    lower.includes('flux2') ||
+    lower.includes('flux-2') ||
+    lower.includes('flux_2')
+  );
+}
+
+export function isFlux1AeVaeFileName(fileName: string): boolean {
+  const lower = (fileName || '').toLowerCase();
+  if (lower.includes('flux2') || lower.includes('flux-2') || lower.includes('flux_2') || lower.includes('moss')) {
+    return false;
+  }
+  return (
+    lower === 'ae.safetensors' ||
+    lower.endsWith('/ae.safetensors') ||
+    lower.includes('flux1_ae') ||
+    lower.includes('flux_ae')
+  );
+}
+
+/**
+ * Cleanly combines Prefix Prompt + Positive Prompt without duplicate commas
+ */
+export function combineImagePrompt(prefix: string, positive: string): string {
+  const p = (prefix || '').trim().replace(/,\s*$/, '');
+  const m = (positive || '').trim().replace(/^,\s*/, '');
+  if (p && m) return `${p}, ${m}`;
+  return p || m;
 }
 
 /**
@@ -670,19 +722,29 @@ async function generateViaSdApi(
   const samplerName = mapSamplerForBackend(settings.imgSampler, backendTag);
   const schedulerName = mapSchedulerForBackend(settings.imgScheduler, backendTag);
 
+  const stepMultiple = backendTag === 'sd_native' ? 16 : 8;
   const payload: Record<string, unknown> = {
     prompt: promptWithLoras,
     negative_prompt: (params.negativePrompt ?? settings.imgNegativePrompt).trim(),
-    width: Math.max(256, Math.round(settings.imgWidth / 8) * 8),
-    height: Math.max(256, Math.round(settings.imgHeight / 8) * 8),
+    width: Math.max(256, Math.round(settings.imgWidth / stepMultiple) * stepMultiple),
+    height: Math.max(256, Math.round(settings.imgHeight / stepMultiple) * stepMultiple),
     steps: Math.max(1, settings.imgSteps),
     cfg_scale: settings.imgCfgScale,
     distilled_cfg_scale: settings.imgDistilledCfg,
-    sampler_name: samplerName,
-    scheduler: schedulerName,
+    ...(samplerName && samplerName !== 'default' ? { sampler_name: samplerName } : {}),
+    ...(schedulerName && schedulerName !== 'default' ? { scheduler: schedulerName } : {}),
     seed: usedSeed,
     batch_size: 1,
   };
+
+  if (backendTag === 'sd_native') {
+    if (typeof settings.sdNativeClipSkip === 'number' && settings.sdNativeClipSkip >= 0) {
+      payload.clip_skip = settings.sdNativeClipSkip;
+    }
+    if (typeof settings.sdNativeEta === 'number' && settings.sdNativeEta >= 0) {
+      payload.eta = settings.sdNativeEta;
+    }
+  }
 
   if (backendTag === 'forge' && settings.forgeModelName.trim()) {
     payload.override_settings = {
@@ -712,8 +774,19 @@ async function generateViaSdApi(
       backendTag === 'sd_native' &&
       /cannot load component|load_text_encoder|failed to load/i.test(msg)
     ) {
+      const lowerMsg = msg.toLowerCase();
+      if (lowerMsg.includes('ae.safetensors') || lowerMsg.includes('/vae/') || lowerMsg.includes('vae')) {
+        throw new Error(
+          `선택한 VAE 파일이 현재 모델 아키텍처와 호환되지 않습니다. 특히 MOSS-Image / FLUX.2 모델은 기존 FLUX.1용 ae.safetensors(16채널)가 아니라 전용 32채널 VAE(flux2-vae.safetensors)가 필요합니다. [모델 · LoRA · GGUF 변환] 탭 맨 위에서 'MOSS-Image / FLUX.2 전용 VAE'를 받아 VAE 슬롯에 지정해 주세요. (원본: ${msg.slice(0, 140)})`
+        );
+      }
+      if (lowerMsg.includes('tokenizer') || lowerMsg.includes('qwen') || lowerMsg.includes('encoder')) {
+        throw new Error(
+          `텍스트 인코더(--llm) 또는 외부 토크나이저(--tokenizer) 로드에 실패했습니다. MOSS-Image는 Qwen3.5-9B GGUF(--llm)와 전용 tokenizer.json(--tokenizer)이 함께 필요합니다. (원본: ${msg.slice(0, 140)})`
+        );
+      }
       throw new Error(
-        `단독 DiT 모델(MOSS-Image · Anima · FLUX.2 · Z-Image · Qwen-Image)은 체크포인트 안에 텍스트 인코더와 VAE가 들어있지 않습니다. [온디바이스 SD.cpp 컴포넌트] 또는 [노드 그래프]에서 Text Encoder(--llm / --t5xxl / --clip_l)와 VAE(--vae) 파일을 각각 지정한 뒤 [SD 서버 재시작]을 눌러주세요. (원본: ${msg.slice(0, 140)})`
+        `단독 DiT 모델(MOSS-Image · Anima · FLUX.2 · Z-Image · Qwen-Image)은 체크포인트 안에 텍스트 인코더와 VAE가 들어있지 않습니다. Text Encoder(--llm)와 호환 VAE(--vae) 파일을 각각 지정해 주세요. (원본: ${msg.slice(0, 140)})`
       );
     }
     throw err;
@@ -1720,4 +1793,59 @@ export async function enhanceImagePromptWithLlm(
     { role: 'user', content: rawPrompt.trim() },
   ]);
   return res.text.replace(/^["'`]+|["'`]+$/g, '').trim();
+}
+
+/**
+ * Extracts a clean visual English scene prompt from recent roleplay dialogue for 1-tap chat illustration.
+ * Uses the active LLM if connected, with an automatic non-LLM fallback so offline on-device generation still works.
+ */
+export async function buildScenePromptFromChat(
+  settings: EngineSettings,
+  options: {
+    charName: string;
+    charAppearance?: string;
+    recentDialogue: string;
+  }
+): Promise<string> {
+  const cleanDialogue = options.recentDialogue
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 1400);
+
+  const hasLlmConfigured =
+    (settings.activeLlmRuntime === 'api' && Boolean(settings.llmBaseUrl.trim() && settings.llmModelName.trim())) ||
+    ((settings.activeLlmRuntime === 'llama_native' || settings.activeLlmRuntime === 'litert_native') &&
+      Boolean(settings.activeLocalModelId));
+
+  if (hasLlmConfigured && cleanDialogue) {
+    try {
+      const sysPrompt =
+        'You are an expert visual scene prompt generator for anime/illustration diffusion models (MOSS-Image, NovelAI V5, Illustrious XL, FLUX.2). Read the character profile and latest chat scene, then output ONE concise, vivid English visual prompt describing the current moment: character appearance, facial expression, pose, clothing, lighting, camera framing, and background. Output ONLY the English visual prompt/tags with zero explanation or markdown.';
+      const userMsg = [
+        `Character: ${options.charName}`,
+        options.charAppearance
+          ? `Appearance/Traits: ${options.charAppearance.slice(0, 400)}`
+          : '',
+        `Current Scene:\n${cleanDialogue}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const res = await sendLocalLlmChat(settings, sysPrompt, [
+        { role: 'user', content: userMsg },
+      ]);
+      const cleaned = res.text
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/^["'`]+|["'`]+$/g, '')
+        .trim();
+      if (cleaned) return cleaned;
+    } catch {
+      // Fall back smoothly if LLM is busy or unreachable
+    }
+  }
+
+  // Fallback: clean direct scene prompt using character name + recent dialogue excerpt
+  const excerpt = cleanDialogue.slice(0, 260);
+  return `${options.charName}, cinematic anime illustration scene, ${excerpt}`;
 }

@@ -795,24 +795,46 @@ public class KoraOnDevicePlugin extends Plugin {
         int port = safeInt(call, "port", 8081);
         boolean useDiffusionModelFlag = safeBool(call, "useDiffusionModelFlag", false);
         String vaePath = call.getString("vaePath", "");
+        String taesdPath = call.getString("taesdPath", "");
         String llmPath = call.getString("llmPath", "");
         String t5xxlPath = call.getString("t5xxlPath", "");
         String clipLPath = call.getString("clipLPath", "");
         String clipGPath = call.getString("clipGPath", "");
         String tokenizerPath = call.getString("tokenizerPath", "");
+        String controlNetPath = call.getString("controlNetPath", "");
+        String embdDir = call.getString("embdDir", "");
         String loraDir = call.getString("loraDir", "");
         int defaultThreads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() / 2));
         int threads = safeInt(call, "threads", defaultThreads);
         String flashAttn = call.getString("flashAttn", "auto");
         double flowShift = safeDouble(call, "flowShift", 0.0);
+        int clipSkip = safeInt(call, "clipSkip", -1);
+        double eta = safeDouble(call, "eta", -1.0);
+        String customSigmas = call.getString("customSigmas", "");
         boolean vaeTiling = safeBool(call, "vaeTiling", true);
+        double vaeTileOverlap = safeDouble(call, "vaeTileOverlap", 0.5);
         boolean offloadToCpu = safeBool(call, "offloadToCpu", false);
         boolean useMmap = safeBool(call, "useMmap", true);
         String weightType = call.getString("weightType", "auto");
+        String tensorTypeRules = call.getString("tensorTypeRules", "");
+        String prediction = call.getString("prediction", "auto");
+        String rng = call.getString("rng", "auto");
+        String samplerRng = call.getString("samplerRng", "auto");
+        String stepCacheMode = call.getString("stepCacheMode", "default");
+        double stepCacheThreshold = safeDouble(call, "stepCacheThreshold", 0.15);
+        double stepCacheStart = safeDouble(call, "stepCacheStart", 0.15);
+        double stepCacheEnd = safeDouble(call, "stepCacheEnd", 0.95);
+        String slgLayers = call.getString("slgLayers", "");
+        double slgScale = safeDouble(call, "slgScale", 0.0);
+        double slgStart = safeDouble(call, "slgStart", 0.01);
+        double slgEnd = safeDouble(call, "slgEnd", 0.2);
+        String extraModelArgs = call.getString("extraModelArgs", "");
         String loraApplyMode = call.getString("loraApplyMode", "auto");
         boolean clipOnCpu = safeBool(call, "clipOnCpu", false);
         boolean vaeOnCpu = safeBool(call, "vaeOnCpu", false);
         boolean diffusionFlashAttn = safeBool(call, "diffusionFlashAttn", true);
+        boolean diffusionConvDirect = safeBool(call, "diffusionConvDirect", false);
+        boolean vaeConvDirect = safeBool(call, "vaeConvDirect", false);
 
         if (modelPath == null || modelPath.trim().isEmpty()) {
             call.reject("실행할 이미지 생성 모델 파일(.safetensors / .gguf / .ckpt)을 먼저 선택해 주세요.");
@@ -880,6 +902,13 @@ public class KoraOnDevicePlugin extends Plugin {
                         cmd.add(vf.getAbsolutePath());
                     }
                 }
+                if (taesdPath != null && !taesdPath.trim().isEmpty()) {
+                    File taf = new File(taesdPath.trim());
+                    if (taf.isFile() && taf.canRead()) {
+                        cmd.add("--taesd");
+                        cmd.add(taf.getAbsolutePath());
+                    }
+                }
                 if (llmPath != null && !llmPath.trim().isEmpty()) {
                     File lf = new File(llmPath.trim());
                     if (lf.isFile() && lf.canRead()) {
@@ -915,6 +944,20 @@ public class KoraOnDevicePlugin extends Plugin {
                         cmd.add(tkf.getAbsolutePath());
                     }
                 }
+                if (controlNetPath != null && !controlNetPath.trim().isEmpty()) {
+                    File cnf = new File(controlNetPath.trim());
+                    if (cnf.isFile() && cnf.canRead()) {
+                        cmd.add("--control-net");
+                        cmd.add(cnf.getAbsolutePath());
+                    }
+                }
+                if (embdDir != null && !embdDir.trim().isEmpty()) {
+                    File ed = new File(embdDir.trim());
+                    if (ed.isDirectory() && ed.canRead()) {
+                        cmd.add("--embd-dir");
+                        cmd.add(ed.getAbsolutePath());
+                    }
+                }
                 if (loraDir != null && !loraDir.trim().isEmpty()) {
                     File ld = new File(loraDir.trim());
                     if (ld.isDirectory() && ld.canRead()) {
@@ -943,9 +986,37 @@ public class KoraOnDevicePlugin extends Plugin {
                     cmd.add("--flow-shift");
                     cmd.add(String.valueOf(flowShift));
                 }
+                if (clipSkip >= 0) {
+                    cmd.add("--clip-skip");
+                    cmd.add(String.valueOf(clipSkip));
+                }
+                if (eta >= 0.0) {
+                    cmd.add("--eta");
+                    cmd.add(String.valueOf(eta));
+                }
+                if (customSigmas != null && !customSigmas.trim().isEmpty()) {
+                    cmd.add("--sigmas");
+                    cmd.add(customSigmas.trim());
+                }
                 if (weightType != null && !weightType.trim().isEmpty() && !"auto".equalsIgnoreCase(weightType.trim())) {
                     cmd.add("--type");
                     cmd.add(weightType.trim().toLowerCase(Locale.ROOT));
+                }
+                if (tensorTypeRules != null && !tensorTypeRules.trim().isEmpty()) {
+                    cmd.add("--tensor-type-rules");
+                    cmd.add(tensorTypeRules.trim());
+                }
+                if (prediction != null && !prediction.trim().isEmpty() && !"auto".equalsIgnoreCase(prediction.trim())) {
+                    cmd.add("--prediction");
+                    cmd.add(prediction.trim().toLowerCase(Locale.ROOT));
+                }
+                if (rng != null && !rng.trim().isEmpty() && !"auto".equalsIgnoreCase(rng.trim())) {
+                    cmd.add("--rng");
+                    cmd.add(rng.trim().toLowerCase(Locale.ROOT));
+                }
+                if (samplerRng != null && !samplerRng.trim().isEmpty() && !"auto".equalsIgnoreCase(samplerRng.trim())) {
+                    cmd.add("--sampler-rng");
+                    cmd.add(samplerRng.trim().toLowerCase(Locale.ROOT));
                 }
                 if (loraApplyMode != null && ("immediately".equalsIgnoreCase(loraApplyMode) || "at_runtime".equalsIgnoreCase(loraApplyMode))) {
                     cmd.add("--lora-apply-mode");
@@ -953,6 +1024,12 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 if (diffusionFlashAttn && !"off".equalsIgnoreCase(flashAttn)) {
                     cmd.add("--diffusion-fa");
+                }
+                if (diffusionConvDirect) {
+                    cmd.add("--diffusion-conv-direct");
+                }
+                if (vaeConvDirect) {
+                    cmd.add("--vae-conv-direct");
                 }
                 if (clipOnCpu) {
                     cmd.add("--clip-on-cpu");
@@ -962,12 +1039,47 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 if (vaeTiling) {
                     cmd.add("--vae-tiling");
+                    if (vaeTileOverlap > 0.0 && vaeTileOverlap < 1.0 && Math.abs(vaeTileOverlap - 0.5) > 0.001) {
+                        cmd.add("--vae-tile-overlap");
+                        cmd.add(String.valueOf(vaeTileOverlap));
+                    }
                 }
                 if (offloadToCpu) {
                     cmd.add("--offload-to-cpu");
                 }
                 if (useMmap) {
                     cmd.add("--mmap");
+                }
+                if (stepCacheMode != null && !stepCacheMode.trim().isEmpty()
+                        && !"default".equalsIgnoreCase(stepCacheMode.trim())
+                        && !"disabled".equalsIgnoreCase(stepCacheMode.trim())) {
+                    cmd.add("--cache-mode");
+                    cmd.add(stepCacheMode.trim().toLowerCase(Locale.ROOT));
+                    String cacheOpt = String.format(
+                        Locale.US,
+                        "threshold=%.3f,start=%.2f,end=%.2f",
+                        Math.max(0.01, stepCacheThreshold),
+                        Math.max(0.0, Math.min(1.0, stepCacheStart)),
+                        Math.max(0.0, Math.min(1.0, stepCacheEnd))
+                    );
+                    cmd.add("--cache-option");
+                    cmd.add(cacheOpt);
+                }
+                if (slgScale > 0.0 && slgLayers != null && !slgLayers.trim().isEmpty()) {
+                    cmd.add("--slg-scale");
+                    cmd.add(String.valueOf(slgScale));
+                    cmd.add("--skip-layers");
+                    cmd.add(slgLayers.trim());
+                    cmd.add("--skip-layer-start");
+                    cmd.add(String.valueOf(slgStart));
+                    cmd.add("--skip-layer-end");
+                    cmd.add(String.valueOf(slgEnd));
+                }
+                if (extraModelArgs != null && !extraModelArgs.trim().isEmpty()) {
+                    String[] tokens = extraModelArgs.trim().split("\\s+");
+                    for (String tk : tokens) {
+                        if (!tk.isEmpty()) cmd.add(tk);
+                    }
                 }
 
                 ProcessBuilder pb = new ProcessBuilder(cmd);

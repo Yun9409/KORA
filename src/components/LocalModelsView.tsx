@@ -393,6 +393,9 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       return;
     }
 
+    setError(null);
+    setNotice(null);
+
     if (model.category === 'vae') {
       onUpdateSettings({ sdNativeVaeModelId: model.id });
       setNotice(`SD.cpp 보조 VAE 모델로 지정됨: ${model.fileName}`);
@@ -402,7 +405,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       const lower = model.fileName.toLowerCase();
       if (lower.includes('clip')) {
         onUpdateSettings({ sdNativeClipLId: model.id });
-      } else if (lower.includes('qwen')) {
+      } else if (lower.includes('qwen') || lower.includes('moss') || lower.includes('llm')) {
         onUpdateSettings({ sdNativeLlmEncoderId: model.id });
       } else {
         onUpdateSettings({ sdNativeT5xxlId: model.id });
@@ -411,118 +414,60 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       return;
     }
     if (model.category === 'lora') {
+      const cleanName = model.name.replace(/\.(safetensors|ckpt|gguf)$/i, '');
+      const already = (settings.activeLoras || []).some(
+        (l) => l.name.toLowerCase() === cleanName.toLowerCase()
+      );
+      if (!already) {
+        onUpdateSettings({
+          activeLoras: [
+            ...(settings.activeLoras || []),
+            { id: `lora-${Date.now()}`, name: cleanName, weight: 0.8, filePath: model.filePath },
+          ],
+        });
+      }
+      setNotice(`LoRA 활성화됨: ${cleanName} (이미지 생성 시 자동 적용)`);
+      return;
+    }
+
+    if (model.category === 'image') {
+      const lowerName = model.fileName.toLowerCase();
+      const autoUseDiffusionFlag =
+        settings.sdNativeUseStandaloneDiffusion ||
+        lowerName.includes('moss') ||
+        lowerName.includes('anima') ||
+        lowerName.includes('krea') ||
+        lowerName.includes('flux') ||
+        lowerName.includes('chroma') ||
+        lowerName.includes('z-image') ||
+        lowerName.includes('z_image') ||
+        lowerName.includes('qwen-image') ||
+        lowerName.includes('qwen_image') ||
+        lowerName.includes('sd3');
+
+      onUpdateSettings({
+        imageBackend: 'sd_native',
+        activeLocalImageModelId: model.id,
+        sdNativeUseStandaloneDiffusion: autoUseDiffusionFlag,
+      });
       setNotice(
-        `LoRA 어댑터 등록됨 · 이미지 생성 프롬프트에 <lora:${model.name}:0.8> 태그를 넣어 사용할 수 있습니다.`
+        `이미지 모델 선택됨: ${model.fileName} — [이미지 생성] 실행 시 자동 로드되며 완료 즉시 메모리에서 해제됩니다.`
       );
       return;
     }
 
-    if (!isNative) {
-      setError('온디바이스 모델 로드는 Android APK에서 실행됩니다.');
-      return;
-    }
-
-    setLoadingModelId(model.id);
-    setError(null);
-    setNotice(null);
-    try {
-      if (model.category === 'image') {
-        const lowerName = model.fileName.toLowerCase();
-        const autoUseDiffusionFlag =
-          settings.sdNativeUseStandaloneDiffusion ||
-          lowerName.includes('moss') ||
-          lowerName.includes('anima') ||
-          lowerName.includes('krea') ||
-          lowerName.includes('flux') ||
-          lowerName.includes('chroma') ||
-          lowerName.includes('z-image') ||
-          lowerName.includes('z_image') ||
-          lowerName.includes('qwen-image') ||
-          lowerName.includes('qwen_image') ||
-          lowerName.includes('sd3');
-
-        const vaePath = models.find((m) => m.id === settings.sdNativeVaeModelId)?.filePath;
-        const llmPath = models.find((m) => m.id === settings.sdNativeLlmEncoderId)?.filePath;
-        const t5xxlPath = models.find((m) => m.id === settings.sdNativeT5xxlId)?.filePath;
-        const clipLPath = models.find((m) => m.id === settings.sdNativeClipLId)?.filePath;
-        const clipGPath = models.find((m) => m.id === settings.sdNativeClipGId)?.filePath;
-        const firstLoraPath = models.find((m) => m.category === 'lora' && m.filePath)?.filePath;
-        const loraDir =
-          firstLoraPath && firstLoraPath.includes('/')
-            ? firstLoraPath.slice(0, firstLoraPath.lastIndexOf('/'))
-            : undefined;
-
-        const res = await KoraOnDevice.startSdServer({
-          modelPath: model.filePath,
-          port: 8081,
-          useDiffusionModelFlag: autoUseDiffusionFlag,
-          vaePath,
-          llmPath,
-          t5xxlPath,
-          clipLPath,
-          clipGPath,
-          tokenizerPath: settings.sdNativeTokenizerPath || undefined,
-          flowShift: settings.sdNativeFlowShift > 0 ? settings.sdNativeFlowShift : undefined,
-          loraDir,
-          threads: settings.sdNativeThreads || settings.nThreads,
-          flashAttn: settings.sdNativeFlashAttn,
-          diffusionFlashAttn: settings.sdNativeDiffusionFa,
-          vaeTiling: settings.sdNativeVaeTiling,
-          offloadToCpu: settings.sdNativeOffloadCpu,
-          clipOnCpu: settings.sdNativeClipOnCpu,
-          vaeOnCpu: settings.sdNativeVaeOnCpu,
-          weightType: settings.sdNativeWeightType,
-          loraApplyMode: settings.sdNativeLoraApplyMode,
-          useMmap: settings.useMmap,
-        });
-        onUpdateSettings({
-          imageBackend: 'sd_native',
-          activeLocalImageModelId: model.id,
-          sdNativeUseStandaloneDiffusion: autoUseDiffusionFlag,
-        });
-        setNotice(
-          `stable-diffusion.cpp 실행 완료: ${res.modelName} (127.0.0.1:${res.port})`
-        );
-      } else {
-        const isLiteRt =
-          model.format === 'LITERT' || /\.(litertlm|task)$/i.test(model.fileName);
-        if (isLiteRt) {
-          const res = await KoraOnDevice.loadLiteRtModel({
-            modelPath: model.filePath,
-            backend: settings.liteRtBackend,
-            maxTokens: settings.contextSize,
-            threads: settings.nThreads,
-          });
-          onUpdateSettings({
-            activeLlmRuntime: 'litert_native',
-            activeLocalModelId: model.id,
-            llmModelName: res.modelName,
-            useBuiltInFreeChat: false,
-          });
-          setNotice(
-            `LiteRT-LM 로드 완료: ${res.modelName} (${res.backend})${
-              res.fallbackNote ? ` · ${res.fallbackNote}` : ''
-            }`
-          );
-        } else {
-          const res = await KoraOnDevice.startLlamaServer(
-            buildStartLlamaParams(model.filePath, settings)
-          );
-          onUpdateSettings({
-            activeLlmRuntime: 'llama_native',
-            activeLocalModelId: model.id,
-            llmModelName: res.modelName,
-            useBuiltInFreeChat: false,
-          });
-          setNotice(`llama.cpp 실행 완료: ${res.modelName} (127.0.0.1:${res.port})`);
-        }
-      }
-      await refreshStatus();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '로컬 모델 로드 실패');
-    } finally {
-      setLoadingModelId(null);
-    }
+    // LLM model selection — auto-loads when sending a chat message & auto-unloads when leaving Chat
+    const isLiteRt =
+      model.format === 'LITERT' || /\.(litertlm|task)$/i.test(model.fileName);
+    onUpdateSettings({
+      activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
+      activeLocalModelId: model.id,
+      llmModelName: model.fileName,
+      useBuiltInFreeChat: false,
+    });
+    setNotice(
+      `채팅 모델 선택됨: ${model.fileName} — 채팅에서 메시지를 보내면 자동 로드되며 채팅을 나가면 자동 해제됩니다.`
+    );
   };
 
   const handleUnloadAll = async () => {
@@ -827,6 +772,20 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                   model.category === 'lora' ||
                   model.category === 'encoder';
                 const running = isModelRunning(model);
+                const isSelected =
+                  (model.category === 'llm' &&
+                    settings.activeLocalModelId === model.id &&
+                    (settings.activeLlmRuntime === 'llama_native' ||
+                      settings.activeLlmRuntime === 'litert_native')) ||
+                  (model.category === 'image' &&
+                    settings.imageBackend === 'sd_native' &&
+                    settings.activeLocalImageModelId === model.id) ||
+                  (model.category === 'vae' && settings.sdNativeVaeModelId === model.id) ||
+                  (model.category === 'encoder' &&
+                    (settings.sdNativeLlmEncoderId === model.id ||
+                      settings.sdNativeT5xxlId === model.id ||
+                      settings.sdNativeClipLId === model.id ||
+                      settings.sdNativeClipGId === model.id));
                 const isLoading = loadingModelId === model.id;
 
                 const engineLabel =
@@ -842,7 +801,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                   <div
                     key={model.id}
                     className={`rounded-2xl border p-4 bg-white dark:bg-[#12141A] flex flex-col justify-between gap-3.5 ${
-                      running
+                      running || isSelected
                         ? 'border-[#3B9EFF]'
                         : 'border-slate-200 dark:border-[#222630]'
                     }`}
@@ -859,7 +818,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
 
                       <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
                         {engineLabel} · {model.quantization}
-                        {running ? ' · 실행 중' : ''}
+                        {running ? ' · 실행 중' : isSelected ? ' · 선택됨 (자동 로드)' : ''}
                       </p>
 
                       {model.filePath && (
@@ -870,7 +829,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2 pt-1">
-                      {running ? (
+                      {running || (isSelected && !isAuxAsset) ? (
                         <>
                           <button
                             type="button"
@@ -880,46 +839,45 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                             {isImageCategory ? (
                               <>
                                 <ImagePlus className="w-3.5 h-3.5" />
-                                이미지 생성에서 사용 중
+                                선택됨 · 이미지 생성 열기
                               </>
                             ) : (
                               <>
                                 <MessageSquare className="w-3.5 h-3.5" />
-                                채팅에서 사용 중
+                                선택됨 · 채팅 열기
                               </>
                             )}
                           </button>
-                          <button
-                            type="button"
-                            disabled={unloading}
-                            onClick={() => void handleUnloadAll()}
-                            className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-rose-500 hover:text-rose-500 whitespace-nowrap shrink-0"
-                          >
-                            언로드
-                          </button>
+                          {running && (
+                            <button
+                              type="button"
+                              disabled={unloading}
+                              onClick={() => void handleUnloadAll()}
+                              className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-rose-500 hover:text-rose-500 whitespace-nowrap shrink-0"
+                            >
+                              언로드
+                            </button>
+                          )}
                         </>
                       ) : (
                         <button
                           type="button"
                           disabled={isLoading || loadingModelId !== null}
                           onClick={() => void handleLoadModel(model)}
-                          className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+                          className={`flex-1 min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap ${
+                            isSelected
+                              ? 'border border-[#3B9EFF] bg-[#3B9EFF]/10 text-[#3B9EFF]'
+                              : 'bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white'
+                          }`}
                         >
-                          {isLoading ? (
-                            <>
-                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                              로드 중...
-                            </>
-                          ) : (
-                            <>
-                              <Play className="w-3.5 h-3.5" />
-                              {isImageCategory
-                                ? 'SD.cpp 서버 로드 (8081)'
-                                : isAuxAsset
-                                  ? '보조 경로로 지정'
-                                  : 'LLM 모델 로드'}
-                            </>
-                          )}
+                          <Play className="w-3.5 h-3.5" />
+                          {isImageCategory
+                            ? '이미지 모델로 선택 (자동 로드)'
+                            : isAuxAsset
+                              ? isSelected
+                                ? '보조 슬롯에 연결됨'
+                                : '보조 경로로 지정'
+                              : '채팅 모델로 선택 (자동 로드)'}
                         </button>
                       )}
 

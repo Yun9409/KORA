@@ -16,6 +16,10 @@ import type { ActiveLoraItem, EngineSettings, LocalModel } from '../types/studio
 import {
   ALL_IMAGE_SAMPLERS,
   ALL_IMAGE_SCHEDULERS,
+  combineImagePrompt,
+  isFlux1AeVaeFileName,
+  isLlmOnlyDitModelName,
+  isMossOrFlux2ModelName,
   isStandaloneDitModelName,
   mapSamplerForBackend,
   mapSchedulerForBackend,
@@ -31,11 +35,11 @@ interface ImageNodeGraphProps {
   onPickSlotFile: (
     slot: 'image' | 'vae' | 'llm' | 't5xxl' | 'clip_l' | 'clip_g' | 'tokenizer' | 'lora'
   ) => Promise<void>;
-  onStartOnDeviceSd: () => Promise<void>;
+  onOpenHub: () => void;
   onGenerate: () => Promise<void>;
   onSendToComfyChair: (jsonText: string) => void;
   generating: boolean;
-  startingSd: boolean;
+  lifecycleStatus?: string | null;
   sdRunning: boolean;
 }
 
@@ -48,15 +52,16 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
   onChangePrompt,
   onUpdateSettings,
   onPickSlotFile,
-  onStartOnDeviceSd,
+  onOpenHub,
   onGenerate,
   onSendToComfyChair,
   generating,
-  startingSd,
+  lifecycleStatus,
   sdRunning,
 }) => {
   const [selectedNode, setSelectedNode] = useState<NodeKey>('companions');
   const [copiedJson, setCopiedJson] = useState(false);
+  const [showLegacyEncoders, setShowLegacyEncoders] = useState(false);
 
   const allLocalFiles = useMemo(
     () => models.filter((m) => Boolean(m.filePath)),
@@ -81,6 +86,17 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
   const isStandaloneDit = Boolean(
     settings.sdNativeUseStandaloneDiffusion ||
       (activeMainModel && isStandaloneDitModelName(activeMainModel.fileName))
+  );
+
+  const isLlmOnlyModel = Boolean(
+    activeMainModel && isLlmOnlyDitModelName(activeMainModel.fileName)
+  );
+
+  const hasIncompatibleMossVae = Boolean(
+    activeMainModel &&
+      isMossOrFlux2ModelName(activeMainModel.fileName) &&
+      vaeModel &&
+      isFlux1AeVaeFileName(vaeModel.fileName)
   );
 
   const missingCompanionWarning =
@@ -164,7 +180,10 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
     };
     graph['6'] = {
       class_type: 'CLIPTextEncode',
-      inputs: { text: prompt.trim(), clip: clipRef },
+      inputs: {
+        text: combineImagePrompt(settings.imgPromptPrefix || '', prompt),
+        clip: clipRef,
+      },
       _meta: { title: 'Positive Prompt' },
     };
     graph['7'] = {
@@ -318,6 +337,28 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
         </div>
       </div>
 
+      {/* Warning banner for incompatible FLUX.1 ae.safetensors on MOSS / FLUX.2 */}
+      {hasIncompatibleMossVae && (
+        <div className="rounded-2xl border border-rose-500/45 bg-rose-500/10 p-3.5 flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-200">
+          <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+          <div className="space-y-1.5">
+            <p className="font-semibold">
+              VAE 아키텍처 불일치 감지: {vaeModel?.fileName} (16ch FLUX.1 VAE)
+            </p>
+            <p className="leading-relaxed opacity-90">
+              MOSS-Image · FLUX.2는 32채널 <strong>flux2-vae.safetensors</strong>가 필요합니다. 기존 FLUX.1용 <code>ae.safetensors</code>를 연결하면 <code>cannot load component</code> 오류가 발생합니다.
+            </p>
+            <button
+              type="button"
+              onClick={onOpenHub}
+              className="text-xs font-semibold text-[#3B9EFF] hover:underline"
+            >
+              [모델 · LoRA · GGUF 변환]에서 flux2-vae.safetensors 바로 받기 →
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Warning banner for standalone DiT models like MOSS / Anima / FLUX.2 */}
       {(missingCompanionWarning || missingVaeWarning) && (
         <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3.5 flex items-start gap-2.5 text-xs text-amber-800 dark:text-amber-200">
@@ -327,7 +368,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
               단독 DiT 모델({activeMainModel?.fileName}) 감지됨 — 분리형 컴포넌트 연결 필요
             </p>
             <p className="leading-relaxed opacity-90">
-              MOSS-Image · Anima · FLUX.2 · Z-Image 체크포인트에는 텍스트 인코더와 VAE가 내장되어 있지 않습니다. 아래 <strong>[텍스트 인코더 · VAE · Tokenizer]</strong> 노드에서 기기 파일을 선택하거나 <strong>[모델 · LoRA 허브]</strong>에서 바로 다운로드한 뒤 SD 서버를 시작해 주세요.
+              MOSS-Image · Anima · FLUX.2 · Z-Image 체크포인트에는 텍스트 인코더와 VAE가 내장되어 있지 않습니다. 아래 <strong>[텍스트 인코더 · VAE · Tokenizer]</strong> 노드에서 기기 파일을 선택하거나 <strong>[모델 · LoRA 허브]</strong>에서 바로 다운로드해 주세요.
             </p>
           </div>
         </div>
@@ -382,8 +423,10 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
             {nodeCard(
               'prompt',
               '4. 프롬프트 조건화 (CLIP / LLM)',
-              'Positive + Negative Conditioning',
-              prompt.trim() || '프롬프트를 입력하세요...'
+              settings.imgPromptPrefix?.trim()
+                ? 'Prefix + Positive + Negative (기억됨)'
+                : 'Positive + Negative Conditioning',
+              combineImagePrompt(settings.imgPromptPrefix || '', prompt) || '프롬프트를 입력하세요...'
             )}
             {nodeCard(
               'sampler',
@@ -393,9 +436,9 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
             )}
             {nodeCard(
               'output',
-              '6. 가속 엔진 · VAE Decode',
+              '6. 가속 엔진 · 자동 로드/해제',
               `가속:${settings.sdNativeWeightType.toUpperCase()} · FA:${settings.sdNativeFlashAttn.toUpperCase()}`,
-              sdRunning ? 'SD.cpp 서버 실행 중 (즉시 생성 가능)' : '서버 대기 중 (아래 버튼으로 시작)'
+              sdRunning ? 'SD.cpp 실행 중' : '자동 모드 (생성 시 로드 → 완료 즉시 해제)'
             )}
           </div>
         </div>
@@ -499,7 +542,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
             {/* External VAE (--vae) */}
             <div className="space-y-1">
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                외부 VAE (--vae · ae.safetensors / qwen_image_vae / sdxl_vae)
+                외부 VAE (--vae · MOSS/FLUX.2는 flux2-vae.safetensors 필수)
               </label>
               <div className="flex items-center gap-2">
                 <select
@@ -524,92 +567,30 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
               </div>
             </div>
 
+            {/* External Tokenizer + Flow Shift */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {/* T5XXL */}
               <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                  T5-XXL 인코더 (--t5xxl · FLUX.1 / Chroma / SD3.5)
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  외부 Tokenizer 경로 (--tokenizer · MOSS 필수, tokenizer.json)
                 </label>
                 <div className="flex items-center gap-1.5">
-                  <select
-                    value={settings.sdNativeT5xxlId}
-                    onChange={(e) => onUpdateSettings({ sdNativeT5xxlId: e.target.value })}
+                  <input
+                    type="text"
+                    value={settings.sdNativeTokenizerPath}
+                    onChange={(e) => onUpdateSettings({ sdNativeTokenizerPath: e.target.value })}
+                    placeholder="/storage/emulated/0/Download/tokenizer.json"
                     className={inputClass}
-                  >
-                    <option value="">미지정</option>
-                    {allLocalFiles.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.fileName}
-                      </option>
-                    ))}
-                  </select>
+                  />
                   <button
                     type="button"
-                    onClick={() => void onPickSlotFile('t5xxl')}
+                    onClick={() => void onPickSlotFile('tokenizer')}
                     className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-semibold text-[#3B9EFF] shrink-0"
                   >
-                    파일
+                    선택
                   </button>
                 </div>
               </div>
 
-              {/* CLIP-L */}
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                  CLIP-L 인코더 (--clip_l)
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <select
-                    value={settings.sdNativeClipLId}
-                    onChange={(e) => onUpdateSettings({ sdNativeClipLId: e.target.value })}
-                    className={inputClass}
-                  >
-                    <option value="">미지정</option>
-                    {allLocalFiles.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.fileName}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => void onPickSlotFile('clip_l')}
-                    className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-semibold text-[#3B9EFF] shrink-0"
-                  >
-                    파일
-                  </button>
-                </div>
-              </div>
-
-              {/* CLIP-G */}
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                  CLIP-G 인코더 (--clip_g · SD3.5 / SDXL)
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <select
-                    value={settings.sdNativeClipGId}
-                    onChange={(e) => onUpdateSettings({ sdNativeClipGId: e.target.value })}
-                    className={inputClass}
-                  >
-                    <option value="">미지정</option>
-                    {allLocalFiles.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.fileName}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => void onPickSlotFile('clip_g')}
-                    className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-semibold text-[#3B9EFF] shrink-0"
-                  >
-                    파일
-                  </button>
-                </div>
-              </div>
-
-              {/* Flow Shift */}
               <div className="space-y-1">
                 <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
                   Flow Shift (--flow-shift · MOSS=5 / 0=자동)
@@ -626,28 +607,116 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
               </div>
             </div>
 
-            {/* Optional Tokenizer JSON */}
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                외부 Tokenizer 경로 (--tokenizer · 선택, tokenizer.json)
-              </label>
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="text"
-                  value={settings.sdNativeTokenizerPath}
-                  onChange={(e) => onUpdateSettings({ sdNativeTokenizerPath: e.target.value })}
-                  placeholder="/storage/emulated/0/Download/tokenizer.json (비워두면 자동)"
-                  className={inputClass}
-                />
-                <button
-                  type="button"
-                  onClick={() => void onPickSlotFile('tokenizer')}
-                  className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-semibold text-[#3B9EFF] shrink-0"
-                >
-                  선택
-                </button>
+            {/* T5XXL / CLIP-L / CLIP-G collapsed automatically for MOSS / LLM-only DiT */}
+            {isLlmOnlyModel && !showLegacyEncoders ? (
+              <button
+                type="button"
+                onClick={() => setShowLegacyEncoders(true)}
+                className="w-full min-h-[38px] px-3 rounded-xl border border-dashed border-slate-300 dark:border-[#2A303D] text-xs text-slate-500 dark:text-slate-400 hover:border-[#3B9EFF] hover:text-[#3B9EFF] text-left"
+              >
+                MOSS-Image · LLM DiT 모델은 T5-XXL · CLIP-L · CLIP-G가 필요 없습니다 (FLUX.1 / SD3.5용 슬롯 보기)
+              </button>
+            ) : (
+              <div className="space-y-2">
+                {isLlmOnlyModel && (
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <span>FLUX.1 · Chroma · SD3.5 전용 슬롯 (MOSS는 미지정 유지)</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowLegacyEncoders(false)}
+                      className="text-[#3B9EFF] hover:underline"
+                    >
+                      접기
+                    </button>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {/* T5XXL */}
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                      T5-XXL (--t5xxl · FLUX.1 / SD3.5)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={settings.sdNativeT5xxlId}
+                        onChange={(e) => onUpdateSettings({ sdNativeT5xxlId: e.target.value })}
+                        className={inputClass}
+                      >
+                        <option value="">미지정</option>
+                        {allLocalFiles.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.fileName}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => void onPickSlotFile('t5xxl')}
+                        className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-semibold text-[#3B9EFF] shrink-0"
+                      >
+                        파일
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* CLIP-L */}
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                      CLIP-L (--clip_l)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={settings.sdNativeClipLId}
+                        onChange={(e) => onUpdateSettings({ sdNativeClipLId: e.target.value })}
+                        className={inputClass}
+                      >
+                        <option value="">미지정</option>
+                        {allLocalFiles.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.fileName}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => void onPickSlotFile('clip_l')}
+                        className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-semibold text-[#3B9EFF] shrink-0"
+                      >
+                        파일
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* CLIP-G */}
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                      CLIP-G (--clip_g · SD3.5 / SDXL)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={settings.sdNativeClipGId}
+                        onChange={(e) => onUpdateSettings({ sdNativeClipGId: e.target.value })}
+                        className={inputClass}
+                      >
+                        <option value="">미지정</option>
+                        {allLocalFiles.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.fileName}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => void onPickSlotFile('clip_g')}
+                        className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-semibold text-[#3B9EFF] shrink-0"
+                      >
+                        파일
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
-            </div>
+            )}
           </div>
         )}
 
@@ -749,22 +818,44 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
         {selectedNode === 'prompt' && (
           <div className="space-y-3">
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              노드 4: 프롬프트 조건화
+              노드 4: 프롬프트 조건화 (Prefix · Positive · Negative 자동 기억)
             </h3>
-            <textarea
-              rows={3}
-              value={prompt}
-              onChange={(e) => onChangePrompt(e.target.value)}
-              placeholder="생성할 장면 또는 Danbooru 태그 입력..."
-              className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
-            />
-            <textarea
-              rows={2}
-              value={settings.imgNegativePrompt}
-              onChange={(e) => onUpdateSettings({ imgNegativePrompt: e.target.value })}
-              placeholder="네거티브 프롬프트..."
-              className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-2.5 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
-            />
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                프리픽스 프롬프트 (Prefix)
+              </label>
+              <textarea
+                rows={2}
+                value={settings.imgPromptPrefix || ''}
+                onChange={(e) => onUpdateSettings({ imgPromptPrefix: e.target.value })}
+                placeholder="공통 화풍·품질 태그 (자동 기억)..."
+                className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-2.5 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                포지티브 프롬프트 (Positive)
+              </label>
+              <textarea
+                rows={3}
+                value={prompt}
+                onChange={(e) => onChangePrompt(e.target.value)}
+                placeholder="생성할 장면 또는 Danbooru 태그 입력..."
+                className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                네거티브 프롬프트 (Negative)
+              </label>
+              <textarea
+                rows={2}
+                value={settings.imgNegativePrompt}
+                onChange={(e) => onUpdateSettings({ imgNegativePrompt: e.target.value })}
+                placeholder="네거티브 프롬프트..."
+                className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-2.5 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+              />
+            </div>
           </div>
         )}
 
@@ -936,25 +1027,18 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
           </div>
         )}
 
-        {/* Quick Run Bar */}
+        {/* Quick Run Bar — Automatic On-Demand Load → Generate → Auto-Unload */}
         <div className="pt-2 border-t border-slate-100 dark:border-[#1E222B] flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={startingSd}
-            onClick={() => void onStartOnDeviceSd()}
-            className="min-h-[44px] px-4 rounded-xl border border-[#3B9EFF] bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
-          >
-            <Play className="w-3.5 h-3.5" />
-            {startingSd ? 'SD 서버 적용 중...' : sdRunning ? '노드 변경사항으로 SD 서버 재시작' : 'SD 서버 시작'}
-          </button>
-          <button
-            type="button"
-            disabled={generating || !prompt.trim()}
+            disabled={generating || !combineImagePrompt(settings.imgPromptPrefix || '', prompt)}
             onClick={() => void onGenerate()}
             className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
           >
             <Play className="w-4 h-4" />
-            {generating ? '이미지 생성 중...' : '이 그래프로 이미지 생성'}
+            {generating
+              ? lifecycleStatus || '이미지 생성 중...'
+              : '이 그래프로 이미지 생성 (자동 로드 → 완료 후 해제)'}
           </button>
         </div>
       </section>
