@@ -14,13 +14,26 @@ import {
   sanitizeBearerToken,
   sendLocalLlmChat,
 } from './localBackends';
-import { isNativeAndroidApp } from './nativeBridge';
+import { isNativeAndroidApp, KoraOnDevice } from './nativeBridge';
+
+export interface ImageGenerationProgress {
+  step?: number;
+  totalSteps?: number;
+  percent?: number;
+  etaSeconds?: number;
+  secPerStep?: number;
+  phase?: string;
+  accelerator?: string;
+  previewDataUrl?: string;
+  lastLog?: string;
+}
 
 export interface GenerateImageParams {
   prompt: string;
   negativePrompt?: string;
   initImageDataUrl?: string;
   signal?: AbortSignal;
+  onProgress?: (progress: ImageGenerationProgress) => void;
 }
 
 export interface GenerateImageResult {
@@ -736,6 +749,7 @@ async function generateViaSdApi(
   const samplerName = mapSamplerForBackend(settings.imgSampler, backendTag);
   const schedulerName = mapSchedulerForBackend(settings.imgScheduler, backendTag);
 
+  const idTask = `kora-${Date.now()}`;
   const rootUrl = clean.replace(/\/sdapi\/v1.*$/i, '');
   const stepMultiple = backendTag === 'sd_native' ? 16 : 8;
   const payload: Record<string, unknown> = {
@@ -751,6 +765,13 @@ async function generateViaSdApi(
     seed: usedSeed,
     batch_size: 1,
     ...(backendTag === 'forge' ? { send_images: true, save_images: false } : {}),
+    ...(backendTag === 'sd_native'
+      ? {
+          id_task: idTask,
+          preview_method: settings.sdNativeTaesdPath?.trim() ? 'tae' : 'proj',
+          preview_interval: 1,
+        }
+      : {}),
   };
 
   if (backendTag === 'sd_native') {
@@ -794,6 +815,128 @@ async function generateViaSdApi(
     params.signal.addEventListener('abort', onAbortForge, { once: true });
   }
 
+  // Real-time live preview & step progress polling for both On-Device sd-server and Forge Neo
+  let pollStopped = false;
+  let pollInFlight = false;
+  let lastPreviewDataUrl: string | undefined;
+  let lastAccelerator: string | undefined;
+
+  const progressInterval =
+    params.onProgress && (backendTag === 'sd_native' || backendTag === 'forge')
+      ? window.setInterval(() => {
+          if (pollStopped || pollInFlight || params.signal?.aborted) return;
+          pollInFlight = true;
+          const progressUrl =
+            backendTag === 'sd_native'
+              ? `${rootUrl}/sdapi/v1/progress?skip_current_image=false&id_task=${encodeURIComponent(idTask)}`
+              : `${rootUrl}/sdapi/v1/progress?skip_current_image=false`;
+
+          void Promise.all([
+            resolveRemoteOrJsonCall({
+              targetUrl: progressUrl,
+              method: 'GET',
+              token,
+              extraHeaders,
+              timeoutMs: 4000,
+            }).catch(() => null),
+            backendTag === 'sd_native' && isNativeAndroidApp()
+              ? KoraOnDevice.getSdProgress().catch(() => null)
+              : Promise.resolve(null),
+          ])
+            .then(([httpProg, nativeProg]) => {
+              if (pollStopped || params.signal?.aborted) return;
+              const pData = httpProg?.data as
+                | {
+                    progress?: number;
+                    eta_relative?: number;
+                    current_image?: string | null;
+                    state?: {
+                      sampling_step?: number;
+                      sampling_steps?: number;
+                      job?: string;
+                    };
+                  }
+                | undefined;
+
+              let previewDataUrl = lastPreviewDataUrl;
+              if (typeof pData?.current_image === 'string' && pData.current_image.trim().length > 64) {
+                const rawImg = pData.current_image.trim();
+                previewDataUrl = rawImg.startsWith('data:image/')
+                  ? rawImg
+                  : `data:image/jpeg;base64,${rawImg}`;
+                lastPreviewDataUrl = previewDataUrl;
+              }
+
+              const httpStep =
+                typeof pData?.state?.sampling_step === 'number'
+                  ? pData.state.sampling_step
+                  : undefined;
+              const httpTotal =
+                typeof pData?.state?.sampling_steps === 'number' && pData.state.sampling_steps > 0
+                  ? pData.state.sampling_steps
+                  : undefined;
+
+              const nativeStep =
+                nativeProg && nativeProg.totalSteps > 0 ? nativeProg.step : undefined;
+              const nativeTotal =
+                nativeProg && nativeProg.totalSteps > 0 ? nativeProg.totalSteps : undefined;
+
+              const step =
+                httpStep !== undefined && (httpStep > 0 || nativeStep === undefined)
+                  ? httpStep
+                  : nativeStep;
+              const totalSteps = httpTotal ?? nativeTotal ?? Math.max(1, settings.imgSteps);
+
+              let percent: number | undefined;
+              if (typeof pData?.progress === 'number' && pData.progress > 0) {
+                percent = Math.min(100, Math.max(0, Math.round(pData.progress * 100)));
+              } else if (step !== undefined && totalSteps > 0) {
+                percent = Math.min(100, Math.max(0, Math.round((step / totalSteps) * 100)));
+              }
+
+              if (nativeProg?.backend) {
+                lastAccelerator = nativeProg.backend;
+              }
+
+              const secPerStep =
+                nativeProg && nativeProg.secPerStep > 0 ? nativeProg.secPerStep : undefined;
+              let etaSeconds =
+                typeof pData?.eta_relative === 'number' && pData.eta_relative > 0
+                  ? Math.round(pData.eta_relative)
+                  : undefined;
+              if (
+                etaSeconds === undefined &&
+                secPerStep &&
+                step !== undefined &&
+                totalSteps > step
+              ) {
+                etaSeconds = Math.round((totalSteps - step) * secPerStep);
+              }
+
+              const phase =
+                nativeProg?.phase ||
+                (step !== undefined && totalSteps > 0
+                  ? `디노이징 샘플링 중 (${step}/${totalSteps})`
+                  : pData?.state?.job || '이미지 생성 중...');
+
+              params.onProgress?.({
+                step,
+                totalSteps,
+                percent,
+                etaSeconds,
+                secPerStep,
+                phase,
+                accelerator: lastAccelerator,
+                previewDataUrl,
+                lastLog: nativeProg?.lastLog || undefined,
+              });
+            })
+            .finally(() => {
+              pollInFlight = false;
+            });
+        }, 1000)
+      : null;
+
   let res: { isBinary: boolean; contentType: string; data?: unknown; bytes?: Uint8Array };
   try {
     res = await resolveRemoteOrJsonCall({
@@ -832,6 +975,10 @@ async function generateViaSdApi(
     }
     throw err;
   } finally {
+    pollStopped = true;
+    if (progressInterval !== null) {
+      window.clearInterval(progressInterval);
+    }
     if (params.signal && backendTag === 'forge') {
       params.signal.removeEventListener('abort', onAbortForge);
     }
@@ -1562,133 +1709,212 @@ async function generateViaComfyUi(
   }
 
   const clientId = `kora-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  const submitRes = await resolveRemoteOrJsonCall({
-    targetUrl: `${base}/prompt`,
-    method: 'POST',
-    token,
-    extraHeaders,
-    payload: { prompt: promptGraph, client_id: clientId },
-    timeoutMs: 30000,
-    signal: params.signal,
-  });
 
-  const submitData = submitRes.data as {
-    prompt_id?: string;
-    error?: { message?: string; details?: string };
-    node_errors?: Record<string, { errors?: Array<{ message?: string; details?: string }> }>;
-  };
-
-  if (submitData?.error?.message) {
-    throw new Error(`ComfyUI 오류: ${submitData.error.message} ${submitData.error.details || ''}`.trim());
+  // Live ComfyUI WebSocket for step progress & real-time binary preview JPEG frames
+  let ws: WebSocket | null = null;
+  let lastComfyPreview: string | undefined;
+  let lastComfyStep: number | undefined;
+  let lastComfyTotal: number | undefined;
+  if (params.onProgress && typeof WebSocket !== 'undefined') {
+    try {
+      const wsBase = base.replace(/^http/i, 'ws');
+      ws = new WebSocket(`${wsBase}/ws?clientId=${encodeURIComponent(clientId)}`);
+      ws.binaryType = 'arraybuffer';
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === 'string') {
+          try {
+            const msg = JSON.parse(ev.data) as {
+              type?: string;
+              data?: { value?: number; max?: number; node?: string };
+            };
+            if (msg.type === 'progress' && typeof msg.data?.value === 'number' && typeof msg.data?.max === 'number') {
+              lastComfyStep = msg.data.value;
+              lastComfyTotal = msg.data.max;
+              const pct = msg.data.max > 0 ? Math.round((msg.data.value / msg.data.max) * 100) : 0;
+              params.onProgress?.({
+                step: msg.data.value,
+                totalSteps: msg.data.max,
+                percent: Math.min(100, Math.max(0, pct)),
+                phase: `ComfyUI 샘플링 중 (${msg.data.value}/${msg.data.max})`,
+                previewDataUrl: lastComfyPreview,
+              });
+            } else if (msg.type === 'executing' && msg.data?.node) {
+              params.onProgress?.({
+                step: lastComfyStep,
+                totalSteps: lastComfyTotal,
+                phase: `ComfyUI 노드 실행 중 (#${msg.data.node})`,
+                previewDataUrl: lastComfyPreview,
+              });
+            }
+          } catch {
+            // Ignore malformed WS message
+          }
+        } else if (ev.data instanceof ArrayBuffer && ev.data.byteLength > 8) {
+          const view = new DataView(ev.data);
+          const eventType = view.getUint32(0, false);
+          if (eventType === 1) {
+            const imgType = view.getUint32(4, false);
+            const imgBytes = new Uint8Array(ev.data, 8);
+            const mime = imgType === 2 ? 'image/png' : detectImageMime(imgBytes);
+            lastComfyPreview = `data:${mime};base64,${uint8ToBase64(imgBytes)}`;
+            params.onProgress?.({
+              step: lastComfyStep,
+              totalSteps: lastComfyTotal,
+              percent:
+                lastComfyStep !== undefined && lastComfyTotal
+                  ? Math.min(100, Math.round((lastComfyStep / lastComfyTotal) * 100))
+                  : undefined,
+              phase:
+                lastComfyStep !== undefined && lastComfyTotal
+                  ? `ComfyUI 샘플링 중 (${lastComfyStep}/${lastComfyTotal})`
+                  : 'ComfyUI 실시간 프리뷰 수신 중...',
+              previewDataUrl: lastComfyPreview,
+            });
+          }
+        }
+      };
+    } catch {
+      ws = null;
+    }
   }
-  const promptId = submitData?.prompt_id;
-  if (!promptId) {
-    const firstNodeErr = Object.values(submitData?.node_errors || {})[0]?.errors?.[0];
-    throw new Error(
-      firstNodeErr?.message
-        ? `ComfyUI 노드 오류: ${firstNodeErr.message} ${firstNodeErr.details || ''}`.trim()
-        : 'ComfyUI가 prompt_id를 반환하지 않았습니다. 워크플로우와 모델 이름을 확인해 주세요.'
-    );
-  }
 
-  const interruptComfy = () => {
-    void resolveRemoteOrJsonCall({
-      targetUrl: `${base}/interrupt`,
+  try {
+    const submitRes = await resolveRemoteOrJsonCall({
+      targetUrl: `${base}/prompt`,
       method: 'POST',
       token,
       extraHeaders,
-      payload: {},
-      timeoutMs: 5000,
-    }).catch(() => {});
-  };
-
-  // Poll until completed, errored, or manually cancelled — NO artificial timeout!
-  while (true) {
-    if (params.signal?.aborted) {
-      interruptComfy();
-      throw createAbortError();
-    }
-    await new Promise((r) => setTimeout(r, 1200));
-    if (params.signal?.aborted) {
-      interruptComfy();
-      throw createAbortError();
-    }
-
-    const histRes = await resolveRemoteOrJsonCall({
-      targetUrl: `${base}/history/${promptId}`,
-      method: 'GET',
-      token,
-      extraHeaders,
-      timeoutMs: 20000,
+      payload: { prompt: promptGraph, client_id: clientId },
+      timeoutMs: 30000,
       signal: params.signal,
     });
 
-    const record = (
-      histRes.data as Record<
-        string,
-        {
-          status?: {
-            status_str?: string;
-            completed?: boolean;
-            messages?: Array<[string, Record<string, unknown>]>;
-          };
-          outputs?: Record<
-            string,
-            {
-              images?: Array<{
-                filename?: string;
-                subfolder?: string;
-                type?: string;
-              }>;
-            }
-          >;
-        }
-      >
-    )?.[promptId];
+    const submitData = submitRes.data as {
+      prompt_id?: string;
+      error?: { message?: string; details?: string };
+      node_errors?: Record<string, { errors?: Array<{ message?: string; details?: string }> }>;
+    };
 
-    if (record?.status?.status_str === 'error') {
-      const errMsgEntry = record.status.messages?.find(([tag]) => tag === 'execution_error');
-      const errDetail = errMsgEntry?.[1]?.exception_message;
+    if (submitData?.error?.message) {
+      throw new Error(`ComfyUI 오류: ${submitData.error.message} ${submitData.error.details || ''}`.trim());
+    }
+    const promptId = submitData?.prompt_id;
+    if (!promptId) {
+      const firstNodeErr = Object.values(submitData?.node_errors || {})[0]?.errors?.[0];
       throw new Error(
-        `ComfyUI 실행 오류: ${
-          typeof errDetail === 'string' && errDetail ? errDetail.slice(0, 260) : 'PC ComfyUI 콘솔 로그를 확인해 주세요.'
-        }`
+        firstNodeErr?.message
+          ? `ComfyUI 노드 오류: ${firstNodeErr.message} ${firstNodeErr.details || ''}`.trim()
+          : 'ComfyUI가 prompt_id를 반환하지 않았습니다. 워크플로우와 모델 이름을 확인해 주세요.'
       );
     }
 
-    if (record?.outputs) {
-      for (const nodeOut of Object.values(record.outputs)) {
-        const imgMeta = nodeOut?.images?.[0];
-        if (imgMeta?.filename) {
-          const qs = new URLSearchParams({
-            filename: imgMeta.filename,
-            subfolder: imgMeta.subfolder || '',
-            type: imgMeta.type || 'output',
-          });
-          const viewRes = await resolveRemoteOrJsonCall({
-            targetUrl: `${base}/view?${qs.toString()}`,
-            method: 'GET',
-            token,
-            extraHeaders,
-            expectBinary: true,
-            timeoutMs: 60000,
-            signal: params.signal,
-          });
-          if (viewRes.bytes && viewRes.bytes.length > 0) {
-            const mime = detectImageMime(viewRes.bytes);
-            return {
-              dataUrl: `data:${mime};base64,${uint8ToBase64(viewRes.bytes)}`,
-              seed: usedSeed,
-              model: settings.comfyCustomWorkflowJson.trim()
-                ? 'ComfyUI (ComfyChair 워크플로우)'
-                : settings.comfyModelName || 'ComfyUI',
-              backend: 'comfyui',
+    const interruptComfy = () => {
+      void resolveRemoteOrJsonCall({
+        targetUrl: `${base}/interrupt`,
+        method: 'POST',
+        token,
+        extraHeaders,
+        payload: {},
+        timeoutMs: 5000,
+      }).catch(() => {});
+    };
+
+    // Poll until completed, errored, or manually cancelled — NO artificial timeout!
+    while (true) {
+      if (params.signal?.aborted) {
+        interruptComfy();
+        throw createAbortError();
+      }
+      await new Promise((r) => setTimeout(r, 1200));
+      if (params.signal?.aborted) {
+        interruptComfy();
+        throw createAbortError();
+      }
+
+      const histRes = await resolveRemoteOrJsonCall({
+        targetUrl: `${base}/history/${promptId}`,
+        method: 'GET',
+        token,
+        extraHeaders,
+        timeoutMs: 20000,
+        signal: params.signal,
+      });
+
+      const record = (
+        histRes.data as Record<
+          string,
+          {
+            status?: {
+              status_str?: string;
+              completed?: boolean;
+              messages?: Array<[string, Record<string, unknown>]>;
             };
+            outputs?: Record<
+              string,
+              {
+                images?: Array<{
+                  filename?: string;
+                  subfolder?: string;
+                  type?: string;
+                }>;
+              }
+            >;
+          }
+        >
+      )?.[promptId];
+
+      if (record?.status?.status_str === 'error') {
+        const errMsgEntry = record.status.messages?.find(([tag]) => tag === 'execution_error');
+        const errDetail = errMsgEntry?.[1]?.exception_message;
+        throw new Error(
+          `ComfyUI 실행 오류: ${
+            typeof errDetail === 'string' && errDetail ? errDetail.slice(0, 260) : 'PC ComfyUI 콘솔 로그를 확인해 주세요.'
+          }`
+        );
+      }
+
+      if (record?.outputs) {
+        for (const nodeOut of Object.values(record.outputs)) {
+          const imgMeta = nodeOut?.images?.[0];
+          if (imgMeta?.filename) {
+            const qs = new URLSearchParams({
+              filename: imgMeta.filename,
+              subfolder: imgMeta.subfolder || '',
+              type: imgMeta.type || 'output',
+            });
+            const viewRes = await resolveRemoteOrJsonCall({
+              targetUrl: `${base}/view?${qs.toString()}`,
+              method: 'GET',
+              token,
+              extraHeaders,
+              expectBinary: true,
+              timeoutMs: 60000,
+              signal: params.signal,
+            });
+            if (viewRes.bytes && viewRes.bytes.length > 0) {
+              const mime = detectImageMime(viewRes.bytes);
+              return {
+                dataUrl: `data:${mime};base64,${uint8ToBase64(viewRes.bytes)}`,
+                seed: usedSeed,
+                model: settings.comfyCustomWorkflowJson.trim()
+                  ? 'ComfyUI (ComfyChair 워크플로우)'
+                  : settings.comfyModelName || 'ComfyUI',
+                backend: 'comfyui',
+              };
+            }
           }
         }
+        if (record.status?.completed) {
+          throw new Error('ComfyUI 실행이 완료되었지만 SaveImage/PreviewImage 출력이 없습니다.');
+        }
       }
-      if (record.status?.completed) {
-        throw new Error('ComfyUI 실행이 완료되었지만 SaveImage/PreviewImage 출력이 없습니다.');
+    }
+  } finally {
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        // Ignore WS close error
       }
     }
   }

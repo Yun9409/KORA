@@ -1,5 +1,8 @@
 import type { EngineSettings, LocalModel } from '../types/studio';
-import { isStandaloneDitModelName } from './imageBackends';
+import {
+  isStandaloneDitModelName,
+  type ImageGenerationProgress,
+} from './imageBackends';
 import {
   buildStartLlamaParams,
   isNativeAndroidApp,
@@ -128,6 +131,7 @@ export async function runWithOnDeviceSdLifecycle<T>(
   task: () => Promise<T>,
   options?: {
     onStatus?: (msg: string) => void;
+    onProgress?: (progress: ImageGenerationProgress) => void;
     keepLoaded?: boolean;
     signal?: AbortSignal;
   }
@@ -198,61 +202,99 @@ export async function runWithOnDeviceSdLifecycle<T>(
   }
 
   // Step 2: Boot sd-server fresh with the exact current model / VAE / Encoder / LoRA selection
-  await KoraOnDevice.startSdServer({
-    modelPath: chosen.filePath,
-    port: 8081,
-    useDiffusionModelFlag: autoStandalone,
-    vaePath: vaeFile,
-    taesdPath: settings.sdNativeTaesdPath?.trim() || undefined,
-    llmPath: llmEncFile,
-    t5xxlPath: t5File,
-    clipLPath: clipLFile,
-    clipGPath: clipGFile,
-    tokenizerPath: settings.sdNativeTokenizerPath?.trim() || undefined,
-    controlNetPath: settings.sdNativeControlNetPath?.trim() || undefined,
-    embdDir: settings.sdNativeEmbdDir?.trim() || undefined,
-    flowShift:
-      settings.sdNativeFlowShift > 0 ? settings.sdNativeFlowShift : undefined,
-    clipSkip:
-      typeof settings.sdNativeClipSkip === 'number' && settings.sdNativeClipSkip >= 0
-        ? settings.sdNativeClipSkip
-        : undefined,
-    eta:
-      typeof settings.sdNativeEta === 'number' && settings.sdNativeEta >= 0
-        ? settings.sdNativeEta
-        : undefined,
-    customSigmas: settings.sdNativeCustomSigmas?.trim() || undefined,
-    loraDir,
-    threads: settings.sdNativeThreads,
-    flashAttn: settings.sdNativeFlashAttn,
-    diffusionFlashAttn: settings.sdNativeDiffusionFa,
-    diffusionConvDirect: settings.sdNativeDiffusionConvDirect,
-    vaeConvDirect: settings.sdNativeVaeConvDirect,
-    vaeTiling: settings.sdNativeVaeTiling,
-    vaeTileOverlap: settings.sdNativeVaeTileOverlap,
-    offloadToCpu: settings.sdNativeOffloadCpu,
-    clipOnCpu: settings.sdNativeClipOnCpu,
-    vaeOnCpu: settings.sdNativeVaeOnCpu,
-    weightType: settings.sdNativeWeightType,
-    tensorTypeRules: settings.sdNativeTensorTypeRules?.trim() || undefined,
-    prediction: settings.sdNativePrediction,
-    rng: settings.sdNativeRng,
-    samplerRng: settings.sdNativeSamplerRng,
-    stepCacheMode: settings.sdNativeStepCacheMode,
-    stepCacheThreshold: settings.sdNativeStepCacheThreshold,
-    stepCacheStart: settings.sdNativeStepCacheStart,
-    stepCacheEnd: settings.sdNativeStepCacheEnd,
-    slgLayers: settings.sdNativeSlgLayers?.trim() || undefined,
-    slgScale: settings.sdNativeSlgScale > 0 ? settings.sdNativeSlgScale : undefined,
-    slgStart: settings.sdNativeSlgStart,
-    slgEnd: settings.sdNativeSlgEnd,
-    extraModelArgs: settings.sdNativeExtraModelArgs?.trim() || undefined,
-    loraApplyMode: settings.sdNativeLoraApplyMode,
-    useMmap: settings.useMmap,
-  });
+  // Poll native sd-server boot logs so the user immediately sees model loading & detected GPU/NPU backend
+  let bootPollActive = true;
+  const bootPollTimer = window.setInterval(() => {
+    if (!bootPollActive || options?.signal?.aborted) return;
+    void KoraOnDevice.getSdProgress()
+      .then((prog) => {
+        if (!bootPollActive) return;
+        options?.onProgress?.({
+          accelerator: prog.backend || undefined,
+          phase: prog.phase || '모델 가중치 로드 중...',
+          lastLog: prog.lastLog || undefined,
+        });
+        if (prog.phase) {
+          options?.onStatus?.(
+            prog.backend ? `${prog.phase} (${prog.backend})` : prog.phase
+          );
+        }
+      })
+      .catch(() => {});
+  }, 1000);
+
+  let startedBackend = '';
+  try {
+    const startRes = await KoraOnDevice.startSdServer({
+      modelPath: chosen.filePath,
+      port: 8081,
+      useDiffusionModelFlag: autoStandalone,
+      vaePath: vaeFile,
+      taesdPath: settings.sdNativeTaesdPath?.trim() || undefined,
+      llmPath: llmEncFile,
+      t5xxlPath: t5File,
+      clipLPath: clipLFile,
+      clipGPath: clipGFile,
+      tokenizerPath: settings.sdNativeTokenizerPath?.trim() || undefined,
+      controlNetPath: settings.sdNativeControlNetPath?.trim() || undefined,
+      embdDir: settings.sdNativeEmbdDir?.trim() || undefined,
+      flowShift:
+        settings.sdNativeFlowShift > 0 ? settings.sdNativeFlowShift : undefined,
+      clipSkip:
+        typeof settings.sdNativeClipSkip === 'number' && settings.sdNativeClipSkip >= 0
+          ? settings.sdNativeClipSkip
+          : undefined,
+      eta:
+        typeof settings.sdNativeEta === 'number' && settings.sdNativeEta >= 0
+          ? settings.sdNativeEta
+          : undefined,
+      customSigmas: settings.sdNativeCustomSigmas?.trim() || undefined,
+      loraDir,
+      threads: settings.sdNativeThreads,
+      flashAttn: settings.sdNativeFlashAttn,
+      diffusionFlashAttn: settings.sdNativeDiffusionFa,
+      diffusionConvDirect: settings.sdNativeDiffusionConvDirect,
+      vaeConvDirect: settings.sdNativeVaeConvDirect,
+      vaeTiling: settings.sdNativeVaeTiling,
+      vaeTileOverlap: settings.sdNativeVaeTileOverlap,
+      offloadToCpu: settings.sdNativeOffloadCpu,
+      clipOnCpu: settings.sdNativeClipOnCpu,
+      vaeOnCpu: settings.sdNativeVaeOnCpu,
+      weightType: settings.sdNativeWeightType,
+      tensorTypeRules: settings.sdNativeTensorTypeRules?.trim() || undefined,
+      prediction: settings.sdNativePrediction,
+      rng: settings.sdNativeRng,
+      samplerRng: settings.sdNativeSamplerRng,
+      stepCacheMode: settings.sdNativeStepCacheMode,
+      stepCacheThreshold: settings.sdNativeStepCacheThreshold,
+      stepCacheStart: settings.sdNativeStepCacheStart,
+      stepCacheEnd: settings.sdNativeStepCacheEnd,
+      slgLayers: settings.sdNativeSlgLayers?.trim() || undefined,
+      slgScale: settings.sdNativeSlgScale > 0 ? settings.sdNativeSlgScale : undefined,
+      slgStart: settings.sdNativeSlgStart,
+      slgEnd: settings.sdNativeSlgEnd,
+      extraModelArgs: settings.sdNativeExtraModelArgs?.trim() || undefined,
+      loraApplyMode: settings.sdNativeLoraApplyMode,
+      useMmap: settings.useMmap,
+      accelerator: settings.sdNativeAccelerator || 'auto',
+    });
+    startedBackend = startRes.backend || '';
+  } finally {
+    bootPollActive = false;
+    window.clearInterval(bootPollTimer);
+  }
 
   try {
-    options?.onStatus?.('이미지 생성 중...');
+    options?.onProgress?.({
+      accelerator: startedBackend || undefined,
+      phase: '프롬프트 인코딩 및 디노이징 준비 중...',
+      step: 0,
+      totalSteps: settings.imgSteps,
+      percent: 0,
+    });
+    options?.onStatus?.(
+      startedBackend ? `이미지 생성 중 (${startedBackend})...` : '이미지 생성 중...'
+    );
     return await task();
   } finally {
     if (options?.signal) {

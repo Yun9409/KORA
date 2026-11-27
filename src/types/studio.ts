@@ -438,6 +438,7 @@ export interface EngineSettings {
   sdNativeExtraModelArgs: string;
   sdNativeLoraApplyMode: 'auto' | 'immediately' | 'at_runtime';
   sdNativeThreads: number;
+  sdNativeAccelerator: 'auto' | 'vulkan' | 'hexagon' | 'cpu';
   activeLoras: ActiveLoraItem[];
 
   openRouterImageBaseUrl: string;
@@ -494,6 +495,7 @@ export interface EngineSettings {
   ubatchSize: number;
   /** -1 = auto/all layers, 0 = CPU only, N = offload N layers */
   nGpuLayers: number;
+  llamaAccelerator: 'auto' | 'vulkan' | 'hexagon' | 'cpu';
   kvCacheTypeK: KvCacheQuantType;
   kvCacheTypeV: KvCacheQuantType;
   flashAttn: 'auto' | 'on' | 'off';

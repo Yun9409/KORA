@@ -51,6 +51,7 @@ import {
   buildScenePromptFromChat,
   combineImagePrompt,
   generateStudioImage,
+  type ImageGenerationProgress,
 } from '../utils/imageBackends';
 import { saveGalleryImageToIdb } from '../utils/imageGalleryIdb';
 import {
@@ -286,6 +287,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   // Chat Scene Image Generation ("현재 대화 이미지 생성")
   const [generatingSceneMsgId, setGeneratingSceneMsgId] = useState<string | null>(null);
   const [sceneGenStatus, setSceneGenStatus] = useState<string | null>(null);
+  const [sceneProgress, setSceneProgress] = useState<ImageGenerationProgress | null>(null);
   const [sceneElapsedSec, setSceneElapsedSec] = useState(0);
   const [previewChatImage, setPreviewChatImage] = useState<{
     msgId: string;
@@ -1108,8 +1110,18 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const controller = new AbortController();
     sceneAbortRef.current = controller;
     setGeneratingSceneMsgId(targetMsg.id);
+    setSceneProgress(null);
     setSceneGenStatus('현재 대화 장면 프롬프트 추출 중...');
     setChatError(null);
+
+    const handleSceneProgress = (p: ImageGenerationProgress) => {
+      setSceneProgress((prev) => ({
+        ...prev,
+        ...p,
+        previewDataUrl: p.previewDataUrl || prev?.previewDataUrl,
+        accelerator: p.accelerator || prev?.accelerator,
+      }));
+    };
 
     try {
       const recentSlice = messages
@@ -1170,9 +1182,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             prompt: finalPrompt,
             negativePrompt: settings.imgNegativePrompt,
             signal: controller.signal,
+            onProgress: handleSceneProgress,
           }),
         {
           onStatus: (msg) => setSceneGenStatus(`${activeToolLabel} · ${msg}`),
+          onProgress: handleSceneProgress,
           keepLoaded: false,
           signal: controller.signal,
         }
@@ -1216,6 +1230,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       sceneAbortRef.current = null;
       setGeneratingSceneMsgId(null);
       setSceneGenStatus(null);
+      setSceneProgress(null);
     }
   };
 
@@ -2386,36 +2401,108 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             })}
 
             {(isSending || generatingSceneMsgId) && (
-              <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#14161C] text-xs text-slate-600 dark:text-slate-300">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <RefreshCw className="w-3.5 h-3.5 text-[#3B9EFF] animate-spin shrink-0" />
-                  <span className="truncate">
-                    {generatingSceneMsgId
-                      ? `${sceneGenStatus || '장면 이미지 생성 중...'} (${String(
-                          Math.floor(sceneElapsedSec / 60)
-                        ).padStart(2, '0')}:${String(sceneElapsedSec % 60).padStart(2, '0')})`
-                      : llmStatusMsg ||
-                        (settings.activeLlmRuntime === 'litert_native'
-                          ? 'LiteRT-LM 온디바이스 응답 생성 중...'
-                          : settings.activeLlmRuntime === 'llama_native'
-                            ? 'llama.cpp 로컬 응답 생성 중...'
-                            : '응답 생성 중...')}
-                  </span>
+              <div className="px-4 py-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#14161C] text-xs text-slate-600 dark:text-slate-300 space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    {generatingSceneMsgId && sceneProgress?.previewDataUrl ? (
+                      <img
+                        src={sceneProgress.previewDataUrl}
+                        alt="실시간 디노이징 미리보기"
+                        className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-[#2A303E]"
+                      />
+                    ) : (
+                      <RefreshCw className="w-4 h-4 text-[#3B9EFF] animate-spin shrink-0" />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {generatingSceneMsgId
+                            ? sceneProgress?.phase || sceneGenStatus || '장면 이미지 생성 중...'
+                            : llmStatusMsg ||
+                              (settings.activeLlmRuntime === 'litert_native'
+                                ? 'LiteRT-LM 온디바이스 응답 생성 중...'
+                                : settings.activeLlmRuntime === 'llama_native'
+                                  ? 'llama.cpp 로컬 응답 생성 중...'
+                                  : '응답 생성 중...')}
+                        </span>
+                        {generatingSceneMsgId && sceneProgress?.accelerator && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                              /vulkan|hexagon|npu|htp|opencl|gpu/i.test(sceneProgress.accelerator)
+                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {sceneProgress.accelerator}
+                          </span>
+                        )}
+                      </div>
+                      {generatingSceneMsgId && (
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          <span>
+                            {String(Math.floor(sceneElapsedSec / 60)).padStart(2, '0')}:
+                            {String(sceneElapsedSec % 60).padStart(2, '0')}
+                          </span>
+                          {sceneProgress?.step && sceneProgress?.totalSteps ? (
+                            <span className="text-[#3B9EFF] font-semibold">
+                              Step {sceneProgress.step}/{sceneProgress.totalSteps}
+                              {typeof sceneProgress.percent === 'number'
+                                ? ` (${Math.round(sceneProgress.percent)}%)`
+                                : ''}
+                            </span>
+                          ) : null}
+                          {sceneProgress?.secPerStep ? (
+                            <span>{sceneProgress.secPerStep.toFixed(1)}s/step</span>
+                          ) : null}
+                          {typeof sceneProgress?.etaSeconds === 'number' &&
+                            sceneProgress.etaSeconds > 0 && (
+                              <span>
+                                남은 ~
+                                {sceneProgress.etaSeconds >= 60
+                                  ? `${Math.floor(sceneProgress.etaSeconds / 60)}분 ${Math.round(
+                                      sceneProgress.etaSeconds % 60
+                                    )}초`
+                                  : `${Math.round(sceneProgress.etaSeconds)}초`}
+                              </span>
+                            )}
+                        </div>
+                      )}
+                      {generatingSceneMsgId && sceneProgress?.lastLog && (
+                        <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                          {sceneProgress.lastLog}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (generatingSceneMsgId) {
+                        sceneAbortRef.current?.abort();
+                      } else {
+                        handleStopGeneration();
+                      }
+                    }}
+                    className="min-h-[34px] px-3 rounded-lg bg-rose-500/12 text-rose-600 dark:text-rose-400 font-semibold hover:bg-rose-500/20 flex items-center gap-1 whitespace-nowrap shrink-0"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    생성 중단
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (generatingSceneMsgId) {
-                      sceneAbortRef.current?.abort();
-                    } else {
-                      handleStopGeneration();
-                    }
-                  }}
-                  className="min-h-[34px] px-3 rounded-lg bg-rose-500/12 text-rose-600 dark:text-rose-400 font-semibold hover:bg-rose-500/20 flex items-center gap-1 whitespace-nowrap shrink-0"
-                >
-                  <Square className="w-3 h-3 fill-current" />
-                  생성 중단
-                </button>
+                {generatingSceneMsgId && (
+                  <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-[#222632] overflow-hidden">
+                    <div
+                      className={`h-full rounded-full bg-[#3B9EFF] transition-all duration-300 ${
+                        typeof sceneProgress?.percent !== 'number' ? 'animate-pulse w-1/3' : ''
+                      }`}
+                      style={
+                        typeof sceneProgress?.percent === 'number'
+                          ? { width: `${Math.max(3, Math.min(100, sceneProgress.percent))}%` }
+                          : undefined
+                      }
+                    />
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -161,6 +161,7 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   sdNativeExtraModelArgs: '',
   sdNativeLoraApplyMode: 'at_runtime',
   sdNativeThreads: 4,
+  sdNativeAccelerator: 'auto',
   activeLoras: [],
 
   openRouterImageBaseUrl: 'https://openrouter.ai/api/v1',
@@ -215,6 +216,7 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   batchSize: 2048,
   ubatchSize: 512,
   nGpuLayers: -1,
+  llamaAccelerator: 'auto',
   kvCacheTypeK: 'q8_0',
   kvCacheTypeV: 'q8_0',
   flashAttn: 'auto',

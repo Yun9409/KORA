@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookmarkPlus,
@@ -34,6 +34,7 @@ import {
   buildStartLlamaParams,
   isNativeAndroidApp,
   KoraOnDevice,
+  type OnDeviceEngineStatus,
 } from '../utils/nativeBridge';
 import { CollapsibleBlock } from './CollapsibleBlock';
 import { NumericInput } from './NumericInput';
@@ -127,9 +128,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [showCustomHeaders, setShowCustomHeaders] = useState(false);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
+  const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
   const baseUrlInputRef = useRef<HTMLInputElement>(null);
   const tokenInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isNative) return;
+    void KoraOnDevice.getEngineStatus()
+      .then((s) => setEngineStatus(s))
+      .catch(() => {});
+  }, [isNative]);
 
   const allOpen = Object.values(openBlocks).every(Boolean);
 
@@ -248,9 +257,13 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         const res = await KoraOnDevice.startLlamaServer(
           buildStartLlamaParams(activeLocalModel.filePath, settings)
         );
+        const backendNote = res.backend ? ` · 가속: ${res.backend}` : '';
         setLoaderNotice(
-          `llama.cpp 재시작 완료: ${res.modelName} (K:${settings.kvCacheTypeK} / V:${settings.kvCacheTypeV} · FA:${settings.flashAttn} · ctx:${settings.contextSize})`
+          `llama.cpp 재시작 완료: ${res.modelName}${backendNote} (K:${settings.kvCacheTypeK} / V:${settings.kvCacheTypeV} · FA:${settings.flashAttn} · ctx:${settings.contextSize})`
         );
+        void KoraOnDevice.getEngineStatus()
+          .then((s) => setEngineStatus(s))
+          .catch(() => {});
       }
     } catch (err) {
       setLoaderError(
@@ -1057,6 +1070,62 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, loader: v }))}
         >
           <div className="space-y-4 pt-2">
+            {/* llama.cpp (.gguf) Hardware Accelerator (Hexagon NPU · Vulkan GPU · CPU) */}
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  llama.cpp (.gguf) 하드웨어 가속 백엔드
+                </p>
+                {engineStatus?.llamaRunning && engineStatus.llamaActiveBackend && (
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold ${
+                      /vulkan|hexagon|npu|htp|opencl|gpu/i.test(engineStatus.llamaActiveBackend)
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    실행 중: {engineStatus.llamaActiveBackend}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {(
+                  [
+                    { id: 'auto', label: '자동 (NPU·GPU)' },
+                    { id: 'vulkan', label: 'Vulkan GPU' },
+                    { id: 'hexagon', label: 'Hexagon NPU' },
+                    { id: 'cpu', label: 'CPU 전용' },
+                  ] as const
+                ).map((acc) => {
+                  const active = (settings.llamaAccelerator || 'auto') === acc.id;
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({
+                          llamaAccelerator: acc.id,
+                          ...(acc.id !== 'cpu' && settings.nGpuLayers === 0
+                            ? { nGpuLayers: -1 }
+                            : {}),
+                        })
+                      }
+                      className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold transition-colors ${
+                        active
+                          ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                          : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {acc.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                스냅드래곤 Hexagon NPU · Vulkan GPU · OpenCL 백엔드가 자동 활성화됩니다. GPU 레이어(-ngl)를 -1(자동)로 두면 전체 레이어를 가속기에 자동 오프로드합니다.
+              </p>
+            </div>
+
             {/* LiteRT-LM Accelerator */}
             <div className="space-y-1.5">
               <p className="text-xs font-medium text-slate-700 dark:text-slate-300">

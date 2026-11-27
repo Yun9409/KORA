@@ -77,6 +77,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile Process llamaProcess = null;
     private volatile String llamaLoadedModel = "";
     private volatile String llamaLoadedPath = "";
+    private volatile String llamaActiveBackend = "";
     private volatile int llamaPort = 8080;
     private final Deque<String> llamaLogRing = new ArrayDeque<>();
 
@@ -94,6 +95,12 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile Process sdProcess = null;
     private volatile String sdLoadedModel = "";
     private volatile String sdLoadedPath = "";
+    private volatile String sdActiveBackend = "";
+    private volatile String sdPhase = "";
+    private volatile int sdCurrentStep = 0;
+    private volatile int sdTotalSteps = 0;
+    private volatile double sdSecPerStep = 0.0;
+    private volatile String sdLastLogLine = "";
     private volatile int sdPort = 8081;
     private final Deque<String> sdLogRing = new ArrayDeque<>();
 
@@ -194,6 +201,7 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("llamaRunning", llamaAlive);
         ret.put("llamaLoadedModel", llamaAlive ? llamaLoadedModel : "");
         ret.put("llamaLoadedPath", llamaAlive ? llamaLoadedPath : "");
+        ret.put("llamaActiveBackend", llamaAlive ? llamaActiveBackend : "");
         ret.put("llamaBaseUrl", "http://127.0.0.1:" + llamaPort + "/v1");
         ret.put("liteRtLoaded", liteRtReady);
         ret.put("liteRtLoadedModel", liteRtReady ? liteRtLoadedModel : "");
@@ -202,6 +210,7 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("sdRunning", sdAlive);
         ret.put("sdLoadedModel", sdAlive ? sdLoadedModel : "");
         ret.put("sdLoadedPath", sdAlive ? sdLoadedPath : "");
+        ret.put("sdActiveBackend", sdAlive ? sdActiveBackend : "");
         ret.put("sdBaseUrl", "http://127.0.0.1:" + sdPort);
         ret.put("freeStorageGB", freeGB);
         ret.put("totalStorageGB", totalGB);
@@ -209,6 +218,80 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("totalRamGB", totalRamGB);
         ret.put("cpuCores", Runtime.getRuntime().availableProcessors());
         call.resolve(ret);
+    }
+
+    private void configureNativeAcceleratorEnv(ProcessBuilder pb, String accelerator) {
+        String nativeDir = getContext().getApplicationInfo().nativeLibraryDir;
+        java.util.Map<String, String> env = pb.environment();
+        String existingLd = env.get("LD_LIBRARY_PATH");
+        String ldPath = nativeDir + ":/vendor/lib64:/system/lib64"
+            + (existingLd != null && !existingLd.isEmpty() ? ":" + existingLd : "");
+        env.put("LD_LIBRARY_PATH", ldPath);
+        env.put(
+            "ADSP_LIBRARY_PATH",
+            nativeDir + ";/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/system/lib/rfsa/adsp;/dsp"
+        );
+        String acc = accelerator != null ? accelerator.trim().toLowerCase(Locale.ROOT) : "auto";
+        if ("cpu".equals(acc)) {
+            env.put("GGML_VK_VISIBLE_DEVICES", "");
+            env.put("GGML_HEXAGON_NDEV", "0");
+            env.put("GGML_OPENCL_DEVICE", "-1");
+        } else if ("vulkan".equals(acc)) {
+            env.remove("GGML_VK_VISIBLE_DEVICES");
+            env.put("GGML_HEXAGON_NDEV", "0");
+        } else if ("hexagon".equals(acc)) {
+            env.put("GGML_HEXAGON_NDEV", "2");
+            env.put("GGML_HEXAGON_HOSTBUF", "1");
+            env.put("GGML_VK_VISIBLE_DEVICES", "");
+        } else {
+            // auto: enable Hexagon NPU (Snapdragon HTP) + Vulkan GPU (Adreno/Mali/Xclipse)
+            env.remove("GGML_VK_VISIBLE_DEVICES");
+            env.put("GGML_HEXAGON_NDEV", "2");
+            env.put("GGML_HEXAGON_HOSTBUF", "1");
+        }
+    }
+
+    private String detectHardwareBackendFromLog(String line, String current) {
+        if (line == null || line.isEmpty()) return current;
+        String lower = line.toLowerCase(Locale.ROOT);
+        if (lower.contains("htp0") || lower.contains("ggml_hexagon") || lower.contains("hexagon")) {
+            if (lower.contains("error") || lower.contains("failed") || lower.contains("not found")) {
+                return current;
+            }
+            if (!current.contains("Hexagon NPU")) {
+                return current.isEmpty() || "CPU".equals(current)
+                    ? "Hexagon NPU (HTP)"
+                    : "Hexagon NPU + " + current;
+            }
+        }
+        int vkIdx = lower.indexOf("vulkan0:");
+        if (vkIdx >= 0) {
+            String rest = line.substring(vkIdx + 8).trim();
+            int pipe = rest.indexOf('|');
+            if (pipe > 0) rest = rest.substring(0, pipe).trim();
+            int paren = rest.indexOf('(');
+            if (paren > 28) rest = rest.substring(0, paren).trim();
+            if (rest.length() > 36) rest = rest.substring(0, 36).trim();
+            String vkName = rest.isEmpty() ? "Vulkan GPU" : ("Vulkan GPU (" + rest + ")");
+            if (current.contains("Hexagon NPU")) {
+                return "Hexagon NPU + " + vkName;
+            }
+            return vkName;
+        }
+        if (lower.contains("using vulkan") || lower.contains("ggml_vulkan: found")) {
+            if (current.isEmpty() || "CPU".equals(current)) {
+                return "Vulkan GPU";
+            }
+        }
+        if (lower.contains("ggml_opencl") && !lower.contains("error") && !lower.contains("failed")) {
+            if (current.isEmpty() || "CPU".equals(current)) {
+                return "OpenCL GPU";
+            }
+        }
+        if (lower.contains("using cpu backend") && current.isEmpty()) {
+            return "CPU";
+        }
+        return current;
     }
 
     @PluginMethod
@@ -553,6 +636,7 @@ public class KoraOnDevicePlugin extends Plugin {
         String customChatTemplate = call.getString("customChatTemplate", "");
         double ropeFreqBase = safeDouble(call, "ropeFreqBase", 0.0);
         double ropeFreqScale = safeDouble(call, "ropeFreqScale", 0.0);
+        String accelerator = call.getString("accelerator", "auto");
 
         if (modelPath == null || modelPath.trim().isEmpty()) {
             call.reject("실행할 GGUF 모델 파일 경로를 먼저 선택해 주세요.");
@@ -578,6 +662,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 llamaPort = port;
                 llamaLoadedModel = modelFile.getName();
                 llamaLoadedPath = modelFile.getAbsolutePath();
+                llamaActiveBackend = "";
                 synchronized (llamaLogRing) {
                     llamaLogRing.clear();
                 }
@@ -603,9 +688,11 @@ public class KoraOnDevicePlugin extends Plugin {
                 cmd.add("--parallel");
                 cmd.add("1");
 
-                // GPU Offload Layers (-ngl)
+                // GPU / NPU Offload Layers (-ngl)
                 cmd.add("-ngl");
-                if (nGpuLayers < 0) {
+                if ("cpu".equalsIgnoreCase(accelerator)) {
+                    cmd.add("0");
+                } else if (nGpuLayers < 0) {
                     cmd.add("auto");
                 } else {
                     cmd.add(String.valueOf(nGpuLayers));
@@ -670,6 +757,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
 
                 ProcessBuilder pb = new ProcessBuilder(cmd);
+                configureNativeAcceleratorEnv(pb, accelerator);
                 pb.redirectErrorStream(true);
                 pb.directory(getContext().getCacheDir());
                 Process proc = pb.start();
@@ -706,16 +794,20 @@ public class KoraOnDevicePlugin extends Plugin {
                         String tail = getLlamaLogTail();
                         llamaLoadedModel = "";
                         llamaLoadedPath = "";
+                        llamaActiveBackend = "";
                         call.reject("내장 llama.cpp 서버가 종료되었습니다 (exit " + proc.exitValue() + "): " + tail);
                         return;
                     }
                     if (checkLocalHttpOk("http://127.0.0.1:" + port + "/health")) {
+                        String detected = llamaActiveBackend.isEmpty() ? "CPU" : llamaActiveBackend;
+                        llamaActiveBackend = detected;
                         JSObject ret = new JSObject();
                         ret.put("ok", true);
                         ret.put("baseUrl", "http://127.0.0.1:" + port + "/v1");
                         ret.put("modelName", modelFile.getName());
                         ret.put("modelPath", modelFile.getAbsolutePath());
                         ret.put("port", port);
+                        ret.put("backend", detected);
                         call.resolve(ret);
                         return;
                     }
@@ -742,6 +834,7 @@ public class KoraOnDevicePlugin extends Plugin {
         llamaProcess = null;
         llamaLoadedModel = "";
         llamaLoadedPath = "";
+        llamaActiveBackend = "";
         if (p != null) {
             try {
                 p.destroy();
@@ -755,6 +848,7 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private void pushLlamaLog(String line) {
+        llamaActiveBackend = detectHardwareBackendFromLog(line, llamaActiveBackend);
         synchronized (llamaLogRing) {
             if (llamaLogRing.size() >= 30) llamaLogRing.removeFirst();
             llamaLogRing.addLast(line);
@@ -835,6 +929,7 @@ public class KoraOnDevicePlugin extends Plugin {
         boolean diffusionFlashAttn = safeBool(call, "diffusionFlashAttn", true);
         boolean diffusionConvDirect = safeBool(call, "diffusionConvDirect", false);
         boolean vaeConvDirect = safeBool(call, "vaeConvDirect", false);
+        String accelerator = call.getString("accelerator", "auto");
 
         if (modelPath == null || modelPath.trim().isEmpty()) {
             call.reject("실행할 이미지 생성 모델 파일(.safetensors / .gguf / .ckpt)을 먼저 선택해 주세요.");
@@ -858,6 +953,12 @@ public class KoraOnDevicePlugin extends Plugin {
                 sdPort = port;
                 sdLoadedModel = modelFile.getName();
                 sdLoadedPath = modelFile.getAbsolutePath();
+                sdActiveBackend = "";
+                sdPhase = "모델 로드 및 하드웨어 초기화 중...";
+                sdCurrentStep = 0;
+                sdTotalSteps = 0;
+                sdSecPerStep = 0.0;
+                sdLastLogLine = "";
                 synchronized (sdLogRing) {
                     sdLogRing.clear();
                 }
@@ -1083,6 +1184,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
 
                 ProcessBuilder pb = new ProcessBuilder(cmd);
+                configureNativeAcceleratorEnv(pb, accelerator);
                 pb.redirectErrorStream(true);
                 pb.directory(getContext().getCacheDir());
                 Process proc = pb.start();
@@ -1118,17 +1220,22 @@ public class KoraOnDevicePlugin extends Plugin {
                         String tail = getSdLogTail();
                         sdLoadedModel = "";
                         sdLoadedPath = "";
+                        sdActiveBackend = "";
                         call.reject("내장 stable-diffusion.cpp 서버가 종료되었습니다 (exit " + proc.exitValue() + "): " + tail);
                         return;
                     }
                     if (checkLocalHttpOk("http://127.0.0.1:" + port + "/sdapi/v1/samplers") ||
                         checkLocalHttpOk("http://127.0.0.1:" + port + "/")) {
+                        String detected = sdActiveBackend.isEmpty() ? "CPU" : sdActiveBackend;
+                        sdActiveBackend = detected;
+                        sdPhase = "준비 완료 (" + detected + ")";
                         JSObject ret = new JSObject();
                         ret.put("ok", true);
                         ret.put("baseUrl", "http://127.0.0.1:" + port);
                         ret.put("modelName", modelFile.getName());
                         ret.put("modelPath", modelFile.getAbsolutePath());
                         ret.put("port", port);
+                        ret.put("backend", detected);
                         call.resolve(ret);
                         return;
                     }
@@ -1140,6 +1247,21 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.reject("내장 stable-diffusion.cpp 실행 실패: " + e.getMessage());
             }
         });
+    }
+
+    @PluginMethod
+    public void getSdProgress(PluginCall call) {
+        boolean alive = sdProcess != null && sdProcess.isAlive();
+        JSObject ret = new JSObject();
+        ret.put("running", alive);
+        ret.put("backend", sdActiveBackend.isEmpty() ? (alive ? "초기화 중" : "") : sdActiveBackend);
+        ret.put("phase", sdPhase);
+        ret.put("step", sdCurrentStep);
+        ret.put("totalSteps", sdTotalSteps);
+        ret.put("secPerStep", sdSecPerStep);
+        ret.put("lastLog", sdLastLogLine);
+        ret.put("logTail", getSdLogTail());
+        call.resolve(ret);
     }
 
     @PluginMethod
@@ -1155,6 +1277,12 @@ public class KoraOnDevicePlugin extends Plugin {
         sdProcess = null;
         sdLoadedModel = "";
         sdLoadedPath = "";
+        sdActiveBackend = "";
+        sdPhase = "";
+        sdCurrentStep = 0;
+        sdTotalSteps = 0;
+        sdSecPerStep = 0.0;
+        sdLastLogLine = "";
         if (p != null) {
             try {
                 p.destroy();
@@ -1168,9 +1296,57 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private void pushSdLog(String line) {
+        String trimmed = line != null ? line.trim() : "";
+        if (trimmed.isEmpty()) return;
+        sdLastLogLine = trimmed.length() > 160 ? trimmed.substring(0, 160) : trimmed;
+        sdActiveBackend = detectHardwareBackendFromLog(trimmed, sdActiveBackend);
+
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.contains("loading model") || lower.contains("load_from_file") || lower.contains("loading tensors")) {
+            sdPhase = "모델 가중치 로드 중...";
+        } else if (lower.contains("get_learned_condition") || lower.contains("encoding") || lower.contains("tokenize")) {
+            sdPhase = "텍스트 프롬프트 인코딩 중...";
+            sdCurrentStep = 0;
+        } else if (lower.contains("sampling using") || lower.contains("start sampling")) {
+            sdPhase = "이미지 디노이징 샘플링 중...";
+            sdCurrentStep = 0;
+        } else if (lower.contains("decoding") || lower.contains("decode_first_stage") || lower.contains("vae")) {
+            if (lower.contains("decod")) {
+                sdPhase = "VAE 최종 이미지 디코딩 중...";
+            }
+        }
+
+        // Parse stable-diffusion.cpp progress bar: "| 4/24 - 5.12s/it" or "4/24 - 1.25it/s"
+        try {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?:\\|\\s*|step\\s*)(\\d+)\\s*/\\s*(\\d+)(?:\\s*[-,]\\s*([0-9.]+)\\s*(s/it|it/s))?", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(trimmed);
+            if (m.find()) {
+                int st = Integer.parseInt(m.group(1));
+                int tot = Integer.parseInt(m.group(2));
+                if (tot > 0 && tot <= 500 && st >= 0 && st <= tot) {
+                    sdCurrentStep = st;
+                    sdTotalSteps = tot;
+                    sdPhase = "이미지 디노이징 샘플링 중 (" + st + "/" + tot + ")";
+                    String speedVal = m.group(3);
+                    String speedUnit = m.group(4);
+                    if (speedVal != null && speedUnit != null) {
+                        double v = Double.parseDouble(speedVal);
+                        if ("s/it".equalsIgnoreCase(speedUnit)) {
+                            sdSecPerStep = v;
+                        } else if ("it/s".equalsIgnoreCase(speedUnit) && v > 0.0001) {
+                            sdSecPerStep = 1.0 / v;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // ignore regex parse edge case
+        }
+
         synchronized (sdLogRing) {
             if (sdLogRing.size() >= 30) sdLogRing.removeFirst();
-            sdLogRing.addLast(line);
+            sdLogRing.addLast(trimmed);
         }
     }
 
@@ -1463,6 +1639,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 cmd.add("-v");
 
                 ProcessBuilder pb = new ProcessBuilder(cmd);
+                configureNativeAcceleratorEnv(pb, "auto");
                 pb.redirectErrorStream(true);
                 pb.directory(getContext().getCacheDir());
                 Process proc = pb.start();

@@ -40,6 +40,7 @@ import {
   isMossOrFlux2ModelName,
   isStandaloneDitModelName,
   testImageBackendConnection,
+  type ImageGenerationProgress,
 } from '../utils/imageBackends';
 import { runWithOnDeviceSdLifecycle } from '../utils/onDeviceLifecycle';
 import {
@@ -102,6 +103,19 @@ function formatElapsed(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function formatEta(sec?: number): string | null {
+  if (typeof sec !== 'number' || !Number.isFinite(sec) || sec <= 0) return null;
+  const rounded = Math.max(1, Math.round(sec));
+  const m = Math.floor(rounded / 60);
+  const s = rounded % 60;
+  return m > 0 ? `남은 ~${m}분 ${s}초` : `남은 ~${s}초`;
+}
+
+function isHardwareAcceleratedLabel(label?: string): boolean {
+  if (!label) return false;
+  return /vulkan|hexagon|npu|htp|opencl|gpu|cuda|metal/i.test(label);
+}
+
 export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   settings,
   models,
@@ -125,6 +139,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   const [generating, setGenerating] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [lifecycleStatus, setLifecycleStatus] = useState<string | null>(null);
+  const [liveProgress, setLiveProgress] = useState<ImageGenerationProgress | null>(null);
   const [enhancing, setEnhancing] = useState<'natural' | 'danbooru' | null>(null);
   const [probing, setProbing] = useState(false);
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
@@ -153,6 +168,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
 
   const abortRef = useRef<AbortController | null>(null);
   const refImgInputRef = useRef<HTMLInputElement>(null);
+  const previewCanvasRef = useRef<HTMLDivElement>(null);
 
   useOverlayBackHandler(Boolean(lightboxItem), () => setLightboxItem(null));
 
@@ -420,12 +436,28 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     const controller = new AbortController();
     abortRef.current = controller;
     setGenerating(true);
+    setLiveProgress(null);
     setLifecycleStatus(
       settings.imageBackend === 'sd_native' && isNative
         ? '모델 자동 로드 준비 중...'
         : `${BACKEND_MODES.find((b) => b.id === settings.imageBackend)?.shortLabel || '이미지'} 생성 중...`
     );
     setErrorMsg(null);
+
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      window.setTimeout(() => {
+        previewCanvasRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 120);
+    }
+
+    const handleProgress = (p: ImageGenerationProgress) => {
+      setLiveProgress((prev) => ({
+        ...prev,
+        ...p,
+        previewDataUrl: p.previewDataUrl || prev?.previewDataUrl,
+        accelerator: p.accelerator || prev?.accelerator,
+      }));
+    };
 
     try {
       const res = await runWithOnDeviceSdLifecycle(
@@ -437,9 +469,11 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
             negativePrompt: settings.imgNegativePrompt,
             initImageDataUrl: initImage || undefined,
             signal: controller.signal,
+            onProgress: handleProgress,
           }),
         {
           onStatus: (msg) => setLifecycleStatus(msg),
+          onProgress: handleProgress,
           keepLoaded: false,
           signal: controller.signal,
         }
@@ -473,6 +507,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     } finally {
       setGenerating(false);
       setLifecycleStatus(null);
+      setLiveProgress(null);
       abortRef.current = null;
     }
   };
@@ -1368,14 +1403,81 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                 </div>
 
                 {generating ? (
-                  <button
-                    type="button"
-                    onClick={() => abortRef.current?.abort()}
-                    className="w-full min-h-[50px] px-4 rounded-2xl bg-rose-500 hover:bg-rose-600 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Square className="w-4 h-4 fill-current" />
-                    생성 중단 ({formatElapsed(elapsedSec)})
-                  </button>
+                  <div className="space-y-2.5">
+                    {/* Compact Live Progress Bar right above Stop CTA (always visible on mobile) */}
+                    <div className="rounded-2xl border border-[#3B9EFF]/35 bg-white dark:bg-[#14171F] p-3 space-y-2">
+                      <div className="flex items-center gap-2.5">
+                        {liveProgress?.previewDataUrl ? (
+                          <img
+                            src={liveProgress.previewDataUrl}
+                            alt="실시간 미리보기"
+                            className="w-11 h-11 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-[#242834]"
+                          />
+                        ) : (
+                          <div className="w-11 h-11 rounded-lg bg-[#3B9EFF]/10 flex items-center justify-center shrink-0">
+                            <RefreshCw className="w-4 h-4 text-[#3B9EFF] animate-spin" />
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                              {liveProgress?.phase || lifecycleStatus || '이미지 생성 중...'}
+                            </p>
+                            <span className="text-xs font-mono font-semibold tabular-nums text-[#3B9EFF] shrink-0">
+                              {typeof liveProgress?.percent === 'number'
+                                ? `${Math.round(liveProgress.percent)}%`
+                                : formatElapsed(elapsedSec)}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            {liveProgress?.step && liveProgress?.totalSteps ? (
+                              <span>
+                                Step {liveProgress.step}/{liveProgress.totalSteps}
+                              </span>
+                            ) : null}
+                            {liveProgress?.secPerStep ? (
+                              <span>{liveProgress.secPerStep.toFixed(1)}s/step</span>
+                            ) : null}
+                            {formatEta(liveProgress?.etaSeconds) && (
+                              <span>{formatEta(liveProgress?.etaSeconds)}</span>
+                            )}
+                            {liveProgress?.accelerator && (
+                              <span
+                                className={
+                                  isHardwareAcceleratedLabel(liveProgress.accelerator)
+                                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                                    : 'text-amber-600 dark:text-amber-400 font-semibold'
+                                }
+                              >
+                                {liveProgress.accelerator}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-[#222632] overflow-hidden">
+                        <div
+                          className={`h-full rounded-full bg-[#3B9EFF] transition-all duration-300 ${
+                            typeof liveProgress?.percent !== 'number' ? 'animate-pulse w-1/3' : ''
+                          }`}
+                          style={
+                            typeof liveProgress?.percent === 'number'
+                              ? { width: `${Math.max(3, Math.min(100, liveProgress.percent))}%` }
+                              : undefined
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => abortRef.current?.abort()}
+                      className="w-full min-h-[50px] px-4 rounded-2xl bg-rose-500 hover:bg-rose-600 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Square className="w-4 h-4 fill-current" />
+                      생성 중단 ({formatElapsed(elapsedSec)})
+                    </button>
+                  </div>
                 ) : (
                   <button
                     type="button"
@@ -1390,22 +1492,152 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
             </div>
 
             {/* RIGHT COLUMN: Clean Preview Canvas + Compact History Strip (7 cols) */}
-            <div className="lg:col-span-7 space-y-4">
+            <div ref={previewCanvasRef} className="lg:col-span-7 space-y-4">
               <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#14171F] p-4 space-y-3.5">
                 <div className="relative w-full min-h-[340px] sm:min-h-[460px] rounded-xl bg-slate-100 dark:bg-[#0D0F14] flex items-center justify-center overflow-hidden">
                   {generating ? (
-                    <div className="flex flex-col items-center gap-3 p-6 text-center">
-                      <RefreshCw className="w-7 h-7 text-[#3B9EFF] animate-spin" />
-                      <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                        {lifecycleStatus || '이미지 생성 중...'}
-                      </p>
-                      <p className="text-lg font-mono font-bold tabular-nums text-[#3B9EFF]">
-                        {formatElapsed(elapsedSec)}
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        {activeToolObj.label} · 타임아웃 제한 없이 완료까지 대기합니다
-                      </p>
-                    </div>
+                    liveProgress?.previewDataUrl ? (
+                      <div className="relative w-full h-full min-h-[340px] sm:min-h-[460px] flex items-center justify-center bg-[#090B0F]">
+                        <img
+                          src={liveProgress.previewDataUrl}
+                          alt="실시간 디노이징 미리보기"
+                          className="max-h-[560px] w-full object-contain transition-opacity duration-200"
+                        />
+                        {/* Top-left live status & hardware accelerator strip */}
+                        <div className="absolute top-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+                          <span className="px-2.5 py-1 rounded-lg bg-black/70 backdrop-blur-md text-[11px] font-semibold text-white flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded-full bg-[#3B9EFF] animate-pulse" />
+                            실시간 미리보기
+                          </span>
+                          {liveProgress.accelerator && (
+                            <span
+                              className={`px-2.5 py-1 rounded-lg backdrop-blur-md text-[11px] font-mono font-semibold ${
+                                isHardwareAcceleratedLabel(liveProgress.accelerator)
+                                  ? 'bg-emerald-500/85 text-white'
+                                  : 'bg-amber-500/85 text-white'
+                              }`}
+                            >
+                              {liveProgress.accelerator}
+                            </span>
+                          )}
+                        </div>
+                        {/* Bottom translucent HUD with step progress, speed, ETA, and log */}
+                        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/75 to-transparent p-4 pt-8 text-white space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold truncate">
+                              {liveProgress.phase || lifecycleStatus || '디노이징 샘플링 중...'}
+                            </span>
+                            <span className="font-mono font-bold tabular-nums text-[#6BC0FF] shrink-0">
+                              {liveProgress.step && liveProgress.totalSteps
+                                ? `Step ${liveProgress.step}/${liveProgress.totalSteps}`
+                                : ''}
+                              {typeof liveProgress.percent === 'number'
+                                ? ` · ${Math.round(liveProgress.percent)}%`
+                                : ''}
+                            </span>
+                          </div>
+                          <div className="h-2 w-full rounded-full bg-white/20 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#3B9EFF] transition-all duration-300"
+                              style={{
+                                width: `${Math.max(4, Math.min(100, liveProgress.percent ?? 10))}%`,
+                              }}
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-200">
+                            <span>경과 {formatElapsed(elapsedSec)}</span>
+                            <div className="flex items-center gap-2.5">
+                              {liveProgress.secPerStep ? (
+                                <span>{liveProgress.secPerStep.toFixed(1)}s/step</span>
+                              ) : null}
+                              {formatEta(liveProgress.etaSeconds) && (
+                                <span className="text-[#8ACBFF]">
+                                  {formatEta(liveProgress.etaSeconds)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          {liveProgress.lastLog && (
+                            <p className="text-[11px] font-mono text-slate-300/90 truncate">
+                              {liveProgress.lastLog}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="w-full max-w-md flex flex-col items-center gap-3.5 p-6 text-center">
+                        <div className="flex items-center gap-2">
+                          <RefreshCw className="w-6 h-6 text-[#3B9EFF] animate-spin" />
+                          <span className="text-xl font-mono font-bold tabular-nums text-[#3B9EFF]">
+                            {formatElapsed(elapsedSec)}
+                          </span>
+                        </div>
+
+                        {liveProgress?.accelerator && (
+                          <div
+                            className={`px-3 py-1 rounded-lg text-xs font-mono font-semibold border ${
+                              isHardwareAcceleratedLabel(liveProgress.accelerator)
+                                ? 'bg-emerald-500/12 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-amber-500/12 border-amber-500/40 text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            활성 가속기: {liveProgress.accelerator}
+                          </div>
+                        )}
+
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                          {liveProgress?.phase || lifecycleStatus || '이미지 생성 중...'}
+                        </p>
+
+                        {/* Step & Progress Bar */}
+                        <div className="w-full space-y-1.5">
+                          <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-[#1E222E] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full bg-[#3B9EFF] transition-all duration-300 ${
+                                typeof liveProgress?.percent !== 'number'
+                                  ? 'animate-pulse w-1/3'
+                                  : ''
+                              }`}
+                              style={
+                                typeof liveProgress?.percent === 'number'
+                                  ? {
+                                      width: `${Math.max(4, Math.min(100, liveProgress.percent))}%`,
+                                    }
+                                  : undefined
+                              }
+                            />
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            <span>
+                              {liveProgress?.step && liveProgress?.totalSteps
+                                ? `Step ${liveProgress.step} / ${liveProgress.totalSteps}`
+                                : activeToolObj.label}
+                            </span>
+                            <span>
+                              {typeof liveProgress?.percent === 'number'
+                                ? `${Math.round(liveProgress.percent)}%`
+                                : ''}
+                              {liveProgress?.secPerStep
+                                ? ` · ${liveProgress.secPerStep.toFixed(1)}s/step`
+                                : ''}
+                              {formatEta(liveProgress?.etaSeconds)
+                                ? ` · ${formatEta(liveProgress?.etaSeconds)}`
+                                : ''}
+                            </span>
+                          </div>
+                        </div>
+
+                        {liveProgress?.lastLog && (
+                          <div className="w-full px-3 py-2 rounded-lg bg-slate-200/70 dark:bg-[#161922] text-[11px] font-mono text-slate-600 dark:text-slate-300 text-left break-all line-clamp-2">
+                            {liveProgress.lastLog}
+                          </div>
+                        )}
+
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          첫 디노이징 스텝이 시작되면 실시간 미리보기 이미지가 바로 표시됩니다
+                        </p>
+                      </div>
+                    )
                   ) : activeImage ? (
                     <button
                       type="button"

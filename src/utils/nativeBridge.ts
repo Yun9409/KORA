@@ -12,6 +12,7 @@ export interface OnDeviceEngineStatus {
   llamaRunning: boolean;
   llamaLoadedModel: string;
   llamaLoadedPath: string;
+  llamaActiveBackend?: string;
   llamaBaseUrl: string;
   liteRtLoaded: boolean;
   liteRtLoadedModel: string;
@@ -20,12 +21,24 @@ export interface OnDeviceEngineStatus {
   sdRunning?: boolean;
   sdLoadedModel?: string;
   sdLoadedPath?: string;
+  sdActiveBackend?: string;
   sdBaseUrl?: string;
   freeStorageGB: number;
   totalStorageGB: number;
   freeRamGB: number;
   totalRamGB: number;
   cpuCores: number;
+}
+
+export interface OnDeviceSdProgress {
+  running: boolean;
+  backend: string;
+  phase: string;
+  step: number;
+  totalSteps: number;
+  secPerStep: number;
+  lastLog: string;
+  logTail: string;
 }
 
 export interface ScannedLocalFile {
@@ -63,6 +76,7 @@ export interface StartLlamaParams {
   customChatTemplate?: string;
   ropeFreqBase?: number;
   ropeFreqScale?: number;
+  accelerator?: 'auto' | 'vulkan' | 'hexagon' | 'cpu';
 }
 
 export interface StartLlamaResult {
@@ -71,6 +85,7 @@ export interface StartLlamaResult {
   modelName: string;
   modelPath: string;
   port: number;
+  backend?: string;
 }
 
 export interface StartSdParams {
@@ -117,6 +132,7 @@ export interface StartSdParams {
   extraModelArgs?: string;
   loraApplyMode?: 'auto' | 'immediately' | 'at_runtime';
   useMmap?: boolean;
+  accelerator?: 'auto' | 'vulkan' | 'hexagon' | 'cpu';
 }
 
 export interface NativeDownloadStatus {
@@ -156,6 +172,7 @@ export interface StartSdResult {
   modelName: string;
   modelPath: string;
   port: number;
+  backend?: string;
 }
 
 export interface LoadLiteRtParams {
@@ -222,6 +239,7 @@ export interface KoraOnDevicePlugin {
   startLlamaServer(options: StartLlamaParams): Promise<StartLlamaResult>;
   stopLlamaServer(): Promise<{ ok: boolean }>;
   startSdServer(options: StartSdParams): Promise<StartSdResult>;
+  getSdProgress(): Promise<OnDeviceSdProgress>;
   stopSdServer(): Promise<{ ok: boolean }>;
   downloadModelFile(options: {
     url: string;
@@ -290,5 +308,6 @@ export function buildStartLlamaParams(
     customChatTemplate: settings.customChatTemplate,
     ropeFreqBase: settings.ropeFreqBase,
     ropeFreqScale: settings.ropeFreqScale,
+    accelerator: settings.llamaAccelerator || 'auto',
   };
 }

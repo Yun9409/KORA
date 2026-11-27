@@ -647,6 +647,42 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                   하드웨어 · 메모리 최적화
                 </h3>
 
+                {/* Hardware Accelerator Selector (Vulkan GPU · Hexagon NPU · CPU) */}
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                    하드웨어 가속 백엔드 (Vulkan GPU · Hexagon NPU)
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {(
+                      [
+                        { id: 'auto', label: '자동 (NPU·GPU)' },
+                        { id: 'vulkan', label: 'Vulkan GPU' },
+                        { id: 'hexagon', label: 'Hexagon NPU' },
+                        { id: 'cpu', label: 'CPU 전용' },
+                      ] as const
+                    ).map((acc) => {
+                      const active = (settings.sdNativeAccelerator || 'auto') === acc.id;
+                      return (
+                        <button
+                          key={acc.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ sdNativeAccelerator: acc.id })}
+                          className={`min-h-[40px] px-2 rounded-xl border text-xs font-semibold transition-colors ${
+                            active
+                              ? 'border-[#3B9EFF] bg-[#3B9EFF]/15 text-[#3B9EFF]'
+                              : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {acc.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Vulkan GPU(Adreno · Mali · Xclipse) 및 스냅드래곤 Hexagon NPU 가속이 자동 활성화되며, 생성 화면에 현재 사용 중인 가속기가 실시간 표시됩니다.
+                  </p>
+                </div>
+
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1.5">
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
