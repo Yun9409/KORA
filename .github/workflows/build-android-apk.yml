@@ -76,50 +76,51 @@ jobs:
           # Try Snapdragon Hexagon NPU + OpenCL + Vulkan build using official Snapdragon toolchain container
           if docker pull ghcr.io/snapdragon-toolchain/arm64-android:v0.8 >/dev/null 2>&1; then
             echo "Building llama.cpp with Hexagon NPU + OpenCL + Vulkan GPU inside snapdragon-toolchain container..."
+            cat << 'LLAMA_NPU_EOF' > /tmp/native-build/llamacpp/_build_npu.sh
+          set -e
+          NDK=$(ls -d /opt/android-ndk* 2>/dev/null | head -n 1)
+          HEX=$(ls -d /opt/hexagon/* 2>/dev/null | head -n 1)
+          GLSLC=$(which glslc || find /opt /usr -name glslc 2>/dev/null | head -n 1 || true)
+          VK_LIB=$(find "$NDK" -path "*/aarch64-linux-android/28/libvulkan.so" 2>/dev/null | head -n 1)
+          VK_INC=$(find "$NDK" -path "*/sysroot/usr/include" -type d 2>/dev/null | head -n 1)
+          printf 'set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_C_COMPILER /usr/bin/cc)\nset(CMAKE_CXX_COMPILER /usr/bin/c++)\n' > /tmp/host-tc.cmake
+          VK_FLAGS=""
+          if [ -n "$GLSLC" ] && [ -n "$VK_LIB" ]; then
+            VK_FLAGS="-DGGML_VULKAN=ON -DVulkan_GLSLC_EXECUTABLE=$GLSLC -DVulkan_LIBRARY=$VK_LIB -DVulkan_INCLUDE_DIR=$VK_INC -DGGML_VULKAN_SHADERS_GEN_TOOLCHAIN=/tmp/host-tc.cmake"
+          fi
+          cmake -S . -B build-sd-npu -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
+            -DCMAKE_CXX_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
+            -DBUILD_SHARED_LIBS=ON \
+            -DGGML_BACKEND_DL=ON \
+            -DGGML_HEXAGON=ON \
+            -DHEXAGON_SDK_ROOT="$HEX" \
+            -DGGML_OPENCL=ON \
+            $VK_FLAGS \
+            -DGGML_OPENMP=OFF \
+            -DGGML_NATIVE=OFF \
+            -DGGML_LLAMAFILE=OFF \
+            -DLLAMA_OPENSSL=OFF \
+            -DLLAMA_CURL=OFF \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=OFF \
+            -DLLAMA_BUILD_TOOLS=ON \
+            -DLLAMA_BUILD_SERVER=ON
+          cmake --build build-sd-npu --target llama-server -j"$(nproc)"
+          for T in $(ninja -C build-sd-npu -t targets all 2>/dev/null | cut -d: -f1 | grep -E '^ggml-(cpu|vulkan|hexagon|opencl|htp)' | sort -u); do
+            echo "Building ggml backend target: $T"
+            cmake --build build-sd-npu --target "$T" -j"$(nproc)" || true
+          done
+          LLAMA_NPU_EOF
             if docker run --rm --platform linux/amd64 \
               -v /tmp/native-build/llamacpp:/workspace/llamacpp \
               -w /workspace/llamacpp \
-              ghcr.io/snapdragon-toolchain/arm64-android:v0.8 bash -lc '
-                set -e
-                NDK=$(ls -d /opt/android-ndk* 2>/dev/null | head -n 1)
-                HEX=$(ls -d /opt/hexagon/* 2>/dev/null | head -n 1)
-                GLSLC=$(which glslc || find /opt /usr -name glslc 2>/dev/null | head -n 1 || true)
-                VK_LIB=$(find "$NDK" -path "*/aarch64-linux-android/28/libvulkan.so" 2>/dev/null | head -n 1)
-                VK_INC=$(find "$NDK" -path "*/sysroot/usr/include" -type d 2>/dev/null | head -n 1)
-                printf "set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_C_COMPILER /usr/bin/cc)\nset(CMAKE_CXX_COMPILER /usr/bin/c++)\n" > /tmp/host-tc.cmake
-                VK_FLAGS=""
-                if [ -n "$GLSLC" ] && [ -n "$VK_LIB" ]; then
-                  VK_FLAGS="-DGGML_VULKAN=ON -DVulkan_GLSLC_EXECUTABLE=$GLSLC -DVulkan_LIBRARY=$VK_LIB -DVulkan_INCLUDE_DIR=$VK_INC -DGGML_VULKAN_SHADERS_GEN_TOOLCHAIN=/tmp/host-tc.cmake"
-                fi
-                cmake -S . -B build-sd-npu -G Ninja \
-                  -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-                  -DANDROID_ABI=arm64-v8a \
-                  -DANDROID_PLATFORM=android-28 \
-                  -DANDROID_STL=c++_static \
-                  -DCMAKE_BUILD_TYPE=Release \
-                  -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
-                  -DCMAKE_CXX_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
-                  -DBUILD_SHARED_LIBS=ON \
-                  -DGGML_BACKEND_DL=ON \
-                  -DGGML_HEXAGON=ON \
-                  -DHEXAGON_SDK_ROOT="$HEX" \
-                  -DGGML_OPENCL=ON \
-                  $VK_FLAGS \
-                  -DGGML_OPENMP=OFF \
-                  -DGGML_NATIVE=OFF \
-                  -DGGML_LLAMAFILE=OFF \
-                  -DLLAMA_OPENSSL=OFF \
-                  -DLLAMA_CURL=OFF \
-                  -DLLAMA_BUILD_TESTS=OFF \
-                  -DLLAMA_BUILD_EXAMPLES=OFF \
-                  -DLLAMA_BUILD_TOOLS=ON \
-                  -DLLAMA_BUILD_SERVER=ON
-                cmake --build build-sd-npu --target llama-server -j"$(nproc)"
-                for T in $(ninja -C build-sd-npu -t targets all 2>/dev/null | cut -d: -f1 | grep -E '^ggml-(cpu|vulkan|hexagon|opencl|htp)' | sort -u); do
-                  echo "Building ggml backend target: $T"
-                  cmake --build build-sd-npu --target "$T" -j"$(nproc)" || true
-                done
-              '; then
+              ghcr.io/snapdragon-toolchain/arm64-android:v0.8 bash /workspace/llamacpp/_build_npu.sh; then
               if find /tmp/native-build/llamacpp/build-sd-npu -type f \( -name "libggml-hexagon*.so*" -o -name "libggml-vulkan*.so*" -o -name "libggml-opencl*.so*" \) | grep -q .; then
                 LLAMA_BUILT_HEXAGON=1
                 echo "Snapdragon Hexagon NPU + GPU llama.cpp build SUCCEEDED!"
