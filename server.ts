@@ -533,7 +533,7 @@ app.post('/api/image/proxy', async (req, res) => {
       headers,
       body: upperMethod === 'POST' && payload ? JSON.stringify(payload) : undefined,
       redirect: 'follow',
-      signal: AbortSignal.timeout(120000),
+      signal: AbortSignal.timeout(1_800_000),
     });
     if (!response.ok) {
       const errText = await response.text().catch(() => '');

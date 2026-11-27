@@ -958,36 +958,63 @@ export async function runComfyWorkflowOnPc(
     }
   }
 
+  const clientId = `kora-chair-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const submitRes = await resolveRemoteOrJsonCall({
     targetUrl: `${base}/prompt`,
     method: 'POST',
     token,
     extraHeaders,
-    payload: { prompt: cloned },
+    payload: { prompt: cloned, client_id: clientId },
     timeoutMs: 30000,
     signal,
   });
 
-  const promptId = (submitRes.data as { prompt_id?: string })?.prompt_id;
+  const submitData = submitRes.data as {
+    prompt_id?: string;
+    error?: { message?: string; details?: string };
+  };
+  if (submitData?.error?.message) {
+    throw new Error(`PC ComfyUI 오류: ${submitData.error.message} ${submitData.error.details || ''}`.trim());
+  }
+
+  const promptId = submitData?.prompt_id;
   if (!promptId) {
     throw new Error('PC ComfyUI가 prompt_id를 반환하지 않았습니다. 누락 노드나 모델이 없는지 확인해 주세요.');
   }
 
-  const deadline = Date.now() + 300_000;
-  while (Date.now() < deadline) {
+  const interruptPc = () => {
+    void resolveRemoteOrJsonCall({
+      targetUrl: `${base}/interrupt`,
+      method: 'POST',
+      token,
+      extraHeaders,
+      payload: {},
+      timeoutMs: 5000,
+    }).catch(() => {});
+  };
+
+  // Poll until finished, errored, or user cancels — zero artificial timeout
+  while (true) {
     if (signal?.aborted) {
+      interruptPc();
       const err = new Error('ComfyUI 실행이 취소되었습니다.');
       err.name = 'AbortError';
       throw err;
     }
     await new Promise((r) => setTimeout(r, 1200));
+    if (signal?.aborted) {
+      interruptPc();
+      const err = new Error('ComfyUI 실행이 취소되었습니다.');
+      err.name = 'AbortError';
+      throw err;
+    }
 
     const histRes = await resolveRemoteOrJsonCall({
       targetUrl: `${base}/history/${promptId}`,
       method: 'GET',
       token,
       extraHeaders,
-      timeoutMs: 15000,
+      timeoutMs: 20000,
       signal,
     });
 
@@ -995,6 +1022,11 @@ export async function runComfyWorkflowOnPc(
       histRes.data as Record<
         string,
         {
+          status?: {
+            status_str?: string;
+            completed?: boolean;
+            messages?: Array<[string, Record<string, unknown>]>;
+          };
           outputs?: Record<
             string,
             {
@@ -1008,6 +1040,16 @@ export async function runComfyWorkflowOnPc(
         }
       >
     )?.[promptId];
+
+    if (record?.status?.status_str === 'error') {
+      const errEntry = record.status.messages?.find(([tag]) => tag === 'execution_error');
+      const detail = errEntry?.[1]?.exception_message;
+      throw new Error(
+        `PC ComfyUI 실행 오류: ${
+          typeof detail === 'string' && detail ? detail.slice(0, 260) : 'PC ComfyUI 콘솔 로그를 확인해 주세요.'
+        }`
+      );
+    }
 
     if (record?.outputs) {
       for (const nodeOut of Object.values(record.outputs)) {
@@ -1024,7 +1066,7 @@ export async function runComfyWorkflowOnPc(
             token,
             extraHeaders,
             expectBinary: true,
-            timeoutMs: 45000,
+            timeoutMs: 60000,
             signal,
           });
           if (viewRes.bytes && viewRes.bytes.length > 0) {
@@ -1038,8 +1080,141 @@ export async function runComfyWorkflowOnPc(
           }
         }
       }
+      if (record.status?.completed) {
+        throw new Error('PC ComfyUI 실행은 완료되었지만 이미지 출력 노드가 없습니다.');
+      }
     }
   }
-
-  throw new Error('PC ComfyUI 워크플로우 실행 시간 초과 (300초)');
 }
+
+export const COMFY_WORKFLOW_TEMPLATES: Array<{
+  id: string;
+  label: string;
+  desc: string;
+  json: string;
+}> = [
+  {
+    id: 'sdxl-standard',
+    label: 'SDXL / Illustrious 기본',
+    desc: 'CheckpointLoaderSimple + KSampler 표준 API 템플릿',
+    json: JSON.stringify(
+      {
+        '4': {
+          class_type: 'CheckpointLoaderSimple',
+          inputs: { ckpt_name: 'illustrious_xl.safetensors' },
+          _meta: { title: 'Load Checkpoint' },
+        },
+        '5': {
+          class_type: 'EmptyLatentImage',
+          inputs: { width: 832, height: 1216, batch_size: 1 },
+          _meta: { title: 'Empty Latent' },
+        },
+        '6': {
+          class_type: 'CLIPTextEncode',
+          inputs: { text: 'masterpiece, best quality, anime illustration', clip: ['4', 1] },
+          _meta: { title: 'Positive Prompt' },
+        },
+        '7': {
+          class_type: 'CLIPTextEncode',
+          inputs: { text: 'lowres, bad anatomy, blurry, worst quality', clip: ['4', 1] },
+          _meta: { title: 'Negative Prompt' },
+        },
+        '3': {
+          class_type: 'KSampler',
+          inputs: {
+            seed: 42,
+            steps: 28,
+            cfg: 5.5,
+            sampler_name: 'euler_ancestral',
+            scheduler: 'karras',
+            denoise: 1,
+            model: ['4', 0],
+            positive: ['6', 0],
+            negative: ['7', 0],
+            latent_image: ['5', 0],
+          },
+          _meta: { title: 'KSampler' },
+        },
+        '8': {
+          class_type: 'VAEDecode',
+          inputs: { samples: ['3', 0], vae: ['4', 2] },
+          _meta: { title: 'VAE Decode' },
+        },
+        '9': {
+          class_type: 'SaveImage',
+          inputs: { filename_prefix: 'KoraStudio', images: ['8', 0] },
+          _meta: { title: 'Save Image' },
+        },
+      },
+      null,
+      2
+    ),
+  },
+  {
+    id: 'moss-dit-unet',
+    label: 'MOSS / FLUX.2 / DiT 분리 로더',
+    desc: 'UNETLoader + CLIPLoader + VAELoader 분리 구조 템플릿',
+    json: JSON.stringify(
+      {
+        '1': {
+          class_type: 'UNETLoader',
+          inputs: { unet_name: 'miaomiao_harem.safetensors', weight_dtype: 'default' },
+          _meta: { title: 'Load Diffusion Model' },
+        },
+        '2': {
+          class_type: 'CLIPLoader',
+          inputs: { clip_name: 'qwen_3.5_9b.safetensors', type: 'flux2' },
+          _meta: { title: 'Load Text Encoder' },
+        },
+        '3': {
+          class_type: 'VAELoader',
+          inputs: { vae_name: 'flux2-vae.safetensors' },
+          _meta: { title: 'Load VAE' },
+        },
+        '4': {
+          class_type: 'EmptySD3LatentImage',
+          inputs: { width: 832, height: 1216, batch_size: 1 },
+          _meta: { title: 'Empty Latent' },
+        },
+        '6': {
+          class_type: 'CLIPTextEncode',
+          inputs: { text: 'masterpiece, best quality, anime illustration', clip: ['2', 0] },
+          _meta: { title: 'Positive Prompt' },
+        },
+        '7': {
+          class_type: 'CLIPTextEncode',
+          inputs: { text: 'lowres, bad anatomy, blurry', clip: ['2', 0] },
+          _meta: { title: 'Negative Prompt' },
+        },
+        '8': {
+          class_type: 'KSampler',
+          inputs: {
+            seed: 42,
+            steps: 24,
+            cfg: 4.0,
+            sampler_name: 'euler',
+            scheduler: 'simple',
+            denoise: 1,
+            model: ['1', 0],
+            positive: ['6', 0],
+            negative: ['7', 0],
+            latent_image: ['4', 0],
+          },
+          _meta: { title: 'KSampler' },
+        },
+        '9': {
+          class_type: 'VAEDecode',
+          inputs: { samples: ['8', 0], vae: ['3', 0] },
+          _meta: { title: 'VAE Decode' },
+        },
+        '10': {
+          class_type: 'SaveImage',
+          inputs: { filename_prefix: 'KoraStudio_DiT', images: ['9', 0] },
+          _meta: { title: 'Save Image' },
+        },
+      },
+      null,
+      2
+    ),
+  },
+];

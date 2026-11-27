@@ -286,12 +286,25 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   // Chat Scene Image Generation ("현재 대화 이미지 생성")
   const [generatingSceneMsgId, setGeneratingSceneMsgId] = useState<string | null>(null);
   const [sceneGenStatus, setSceneGenStatus] = useState<string | null>(null);
+  const [sceneElapsedSec, setSceneElapsedSec] = useState(0);
   const [previewChatImage, setPreviewChatImage] = useState<{
     msgId: string;
     dataUrl: string;
     prompt?: string;
   } | null>(null);
   const sceneAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!generatingSceneMsgId) {
+      setSceneElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const id = window.setInterval(() => {
+      setSceneElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [generatingSceneMsgId]);
 
   // Inline message editor state
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
@@ -1132,10 +1145,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       onUpdateSettings({ imgPositivePrompt: scenePrompt });
       const finalPrompt = combineImagePrompt(settings.imgPromptPrefix || '', scenePrompt);
 
+      const toolLabelMap: Record<EngineSettings['imageBackend'], string> = {
+        sd_native: '온디바이스 SD.cpp',
+        comfyui: 'ComfyUI (ComfyChair)',
+        forge: 'WebUI Forge Neo',
+        openrouter: 'OpenRouter API',
+        novelai: 'NovelAI V5',
+        custom_api: '커스텀 이미지 API',
+      };
+      const activeToolLabel = toolLabelMap[settings.imageBackend] || settings.imageBackend;
+
       setSceneGenStatus(
         settings.imageBackend === 'sd_native' && isNative
-          ? '이미지 모델 자동 로드 중...'
-          : '장면 이미지 생성 중...'
+          ? `${activeToolLabel} 자동 로드 중...`
+          : `${activeToolLabel}로 장면 이미지 생성 중...`
       );
 
       // For sd_native, runWithOnDeviceSdLifecycle automatically unloads local LLM -> loads SD.cpp -> generates -> unloads SD.cpp
@@ -1149,8 +1172,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             signal: controller.signal,
           }),
         {
-          onStatus: (msg) => setSceneGenStatus(msg),
+          onStatus: (msg) => setSceneGenStatus(`${activeToolLabel} · ${msg}`),
           keepLoaded: false,
+          signal: controller.signal,
         }
       );
 
@@ -2367,7 +2391,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   <RefreshCw className="w-3.5 h-3.5 text-[#3B9EFF] animate-spin shrink-0" />
                   <span className="truncate">
                     {generatingSceneMsgId
-                      ? sceneGenStatus || '현재 대화 장면 이미지 생성 중...'
+                      ? `${sceneGenStatus || '장면 이미지 생성 중...'} (${String(
+                          Math.floor(sceneElapsedSec / 60)
+                        ).padStart(2, '0')}:${String(sceneElapsedSec % 60).padStart(2, '0')})`
                       : llmStatusMsg ||
                         (settings.activeLlmRuntime === 'litert_native'
                           ? 'LiteRT-LM 온디바이스 응답 생성 중...'
@@ -2404,7 +2430,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               onClick={() => void handleGenerateSceneImage()}
               className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] hover:text-[#3B9EFF] disabled:opacity-45 flex items-center justify-center gap-1.5 transition-colors shrink-0"
               aria-label="현재 대화 이미지 생성"
-              title="현재 대화 내용을 바탕으로 장면 이미지 자동 생성"
+              title={`기본 이미지 툴(${settings.imageBackend})로 현재 대화 장면 이미지 자동 생성`}
             >
               <ImageIcon
                 className={`w-4 h-4 ${

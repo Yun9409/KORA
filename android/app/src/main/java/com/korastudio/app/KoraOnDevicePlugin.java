@@ -1112,7 +1112,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 });
 
-                long deadline = System.currentTimeMillis() + 120_000L;
+                long deadline = System.currentTimeMillis() + 300_000L;
                 while (System.currentTimeMillis() < deadline) {
                     if (!proc.isAlive()) {
                         String tail = getSdLogTail();
@@ -1135,7 +1135,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     Thread.sleep(500);
                 }
 
-                call.reject("내장 stable-diffusion.cpp 모델 로딩 시간 초과 (120초). 로그: " + getSdLogTail());
+                call.reject("내장 stable-diffusion.cpp 모델 로딩 시간 초과 (300초). 로그: " + getSdLogTail());
             } catch (Exception e) {
                 call.reject("내장 stable-diffusion.cpp 실행 실패: " + e.getMessage());
             }

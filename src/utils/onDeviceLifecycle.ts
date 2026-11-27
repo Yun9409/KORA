@@ -129,6 +129,7 @@ export async function runWithOnDeviceSdLifecycle<T>(
   options?: {
     onStatus?: (msg: string) => void;
     keepLoaded?: boolean;
+    signal?: AbortSignal;
   }
 ): Promise<T> {
   if (settings.imageBackend !== 'sd_native' || !isNativeAndroidApp()) {
@@ -179,9 +180,22 @@ export async function runWithOnDeviceSdLifecycle<T>(
     isStandaloneDitModelName(chosen.fileName) ||
     Boolean(llmEncFile || t5File);
 
+  const onAbortKillSd = () => {
+    void unloadLocalSdServer();
+  };
+  if (options?.signal) {
+    options.signal.addEventListener('abort', onAbortKillSd, { once: true });
+  }
+
   // Step 1: Unload any resident LLM first to avoid OOM during image generation
   options?.onStatus?.('메모리 확보 및 이미지 모델 자동 로드 중...');
   await unloadAllLocalLlm();
+
+  if (options?.signal?.aborted) {
+    const err = new Error('이미지 생성이 취소되었습니다.');
+    err.name = 'AbortError';
+    throw err;
+  }
 
   // Step 2: Boot sd-server fresh with the exact current model / VAE / Encoder / LoRA selection
   await KoraOnDevice.startSdServer({
@@ -241,6 +255,9 @@ export async function runWithOnDeviceSdLifecycle<T>(
     options?.onStatus?.('이미지 생성 중...');
     return await task();
   } finally {
+    if (options?.signal) {
+      options.signal.removeEventListener('abort', onAbortKillSd);
+    }
     if (!options?.keepLoaded) {
       options?.onStatus?.('생성 완료 — 이미지 모델 메모리 자동 해제 중...');
       await unloadLocalSdServer();

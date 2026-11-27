@@ -720,36 +720,108 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           </div>
         </CollapsibleBlock>
 
-        {/* Block 1B: Centralized Image Generation API & Model Hub Tokens */}
+        {/* Block 1B: Default Image Generation Tool & Centralized API Keys */}
         <CollapsibleBlock
-          title="이미지 생성 API · 허브 다운로드 키 관리 (중앙 저장)"
+          title="기본 이미지 생성 툴 지정 · API 키 관리"
           subtitle={
-            [
-              settings.novelAiAccessToken ? 'NovelAI' : '',
-              settings.imageAccessToken ? 'OpenRouter이미지' : '',
-              settings.customImageAccessToken ? '기타API' : '',
-              settings.hfToken ? 'HF' : '',
-              settings.civitaiToken ? 'CivitAI' : '',
-            ]
-              .filter(Boolean)
-              .join(' · ') || '이미지 생성 · 모델 허브에서 선택만 하면 자동 적용됩니다'
+            (
+              {
+                sd_native: '기본 툴: 온디바이스 SD.cpp',
+                comfyui: '기본 툴: ComfyUI (ComfyChair)',
+                forge: '기본 툴: WebUI Forge Neo',
+                openrouter: '기본 툴: OpenRouter API',
+                novelai: '기본 툴: NovelAI V5',
+                custom_api: '기본 툴: 기타 커스텀 API',
+              } as Record<EngineSettings['imageBackend'], string>
+            )[settings.imageBackend] || settings.imageBackend
           }
           open={openBlocks.imageApi}
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, imageApi: v }))}
         >
           <div className="space-y-4 pt-2">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                모든 API 키는 이곳에서만 입력·저장하며, 대화창과 이미지 생성 화면에서는 선택만으로 바로 사용할 수 있습니다.
+            {/* Explicit Default Image Generation Tool Selector (Dispatched from Chat & Studio) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-900 dark:text-white">
+                  기본 이미지 생성 툴 (채팅방 [장면 생성] 연동)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowImageTokens((v) => !v)}
+                  className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  {showImageTokens ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  {showImageTokens ? '키 숨기기' : '키 보기'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {(
+                  [
+                    {
+                      id: 'sd_native',
+                      label: '온디바이스 SD.cpp',
+                      desc: '기기 내장 자동 로드/해제',
+                    },
+                    {
+                      id: 'comfyui',
+                      label: 'ComfyUI (ComfyChair)',
+                      desc: 'PC 워크플로우 JSON 전송',
+                    },
+                    {
+                      id: 'forge',
+                      label: 'WebUI Forge Neo',
+                      desc: 'PC Forge / A1111 API',
+                    },
+                    {
+                      id: 'openrouter',
+                      label: 'OpenRouter API',
+                      desc: '클라우드 멀티모달 생성',
+                    },
+                    {
+                      id: 'novelai',
+                      label: 'NovelAI V5',
+                      desc: 'NovelAI 공식 이미지 API',
+                    },
+                    {
+                      id: 'custom_api',
+                      label: '기타 커스텀 API',
+                      desc: 'OpenAI · Gemini · 사설',
+                    },
+                  ] as const
+                ).map((tool) => {
+                  const selected = settings.imageBackend === tool.id;
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      onClick={() => onUpdateSettings({ imageBackend: tool.id })}
+                      className={`text-left p-2.5 rounded-xl border transition-colors ${
+                        selected
+                          ? 'border-[#3B9EFF] bg-[#3B9EFF]/12'
+                          : 'border-slate-200 dark:border-[#252A36] bg-slate-50 dark:bg-[#171A21] hover:border-[#3B9EFF]/50'
+                      }`}
+                    >
+                      <p
+                        className={`text-xs font-semibold truncate ${
+                          selected
+                            ? 'text-[#3B9EFF]'
+                            : 'text-slate-800 dark:text-slate-100'
+                        }`}
+                      >
+                        {tool.label}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        {tool.desc}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                채팅방에서 [장면 생성] 버튼을 누르면 위에서 지정한 기본 툴로 생성 명령이 전송되며, 완성된 이미지가 채팅방에 바로 표시됩니다. 모든 API 키는 아래에서 한 번만 저장해 두면 자동 적용됩니다.
               </p>
-              <button
-                type="button"
-                onClick={() => setShowImageTokens((v) => !v)}
-                className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap shrink-0"
-              >
-                {showImageTokens ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                {showImageTokens ? '키 숨기기' : '키 보기'}
-              </button>
             </div>
 
             {/* OpenRouter Image Override + NovelAI V5 */}

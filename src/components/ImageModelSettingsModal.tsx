@@ -1,0 +1,1252 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  BookmarkPlus,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  FolderOpen,
+  KeyRound,
+  Layers,
+  RefreshCw,
+  Sliders,
+  X,
+} from 'lucide-react';
+import type {
+  CustomApiEndpointPreset,
+  EngineSettings,
+  ImageBackendMode,
+  LocalModel,
+} from '../types/studio';
+import {
+  CUSTOM_IMAGE_API_TEMPLATES,
+  getEffectiveImageToken,
+  isFlux1AeVaeFileName,
+  isLlmOnlyDitModelName,
+  isMossOrFlux2ModelName,
+  isStandaloneDitModelName,
+  LATEST_NOVELAI_MODELS,
+  LATEST_OPENROUTER_IMAGE_MODELS,
+} from '../utils/imageBackends';
+import { useOverlayBackHandler } from '../utils/backNavigation';
+import { NumericInput } from './NumericInput';
+
+export type PickSlotType =
+  | 'image'
+  | 'vae'
+  | 'llm'
+  | 't5xxl'
+  | 'clip_l'
+  | 'clip_g'
+  | 'tokenizer'
+  | 'lora';
+
+interface ImageModelSettingsModalProps {
+  open: boolean;
+  onClose: () => void;
+  settings: EngineSettings;
+  models: LocalModel[];
+  isNative: boolean;
+  probing: boolean;
+  fetchedModels: string[];
+  probeNotice: string | null;
+  onUpdateSettings: (patch: Partial<EngineSettings>) => void;
+  onPickSlotFile: (slot: PickSlotType) => Promise<void>;
+  onPickRawPath: (
+    field: 'sdNativeTaesdPath' | 'sdNativeControlNetPath' | 'sdNativeEmbdDir'
+  ) => Promise<void>;
+  onProbeBackend: () => Promise<void>;
+  onOpenModelsApp: () => void;
+  onOpenSettingsApp: () => void;
+  onOpenHubTab: () => void;
+  onOpenComfyChairTab: () => void;
+  onNotify: (msg: string) => void;
+}
+
+const TOOL_TITLES: Record<ImageBackendMode, { name: string; sub: string }> = {
+  sd_native: {
+    name: '모델 설정 · SD.cpp',
+    sub: '변경 사항은 다음 생성부터 자동 적용되며, 완료 후 메모리가 자동 해제됩니다.',
+  },
+  comfyui: {
+    name: '모델 · 워크플로우 설정 · ComfyUI',
+    sub: 'PC ComfyUI 체크포인트 또는 ComfyChair JSON 워크플로우를 연결합니다.',
+  },
+  forge: {
+    name: '모델 설정 · WebUI Forge Neo',
+    sub: 'PC Forge Neo / A1111 주소와 체크포인트를 설정합니다.',
+  },
+  openrouter: {
+    name: '모델 설정 · OpenRouter',
+    sub: '멀티모달 이미지 생성 모델을 선택합니다. API 키는 설정에서 관리됩니다.',
+  },
+  novelai: {
+    name: '모델 설정 · NovelAI V5',
+    sub: 'NovelAI Diffusion V5 / V4.5 모델을 선택합니다.',
+  },
+  custom_api: {
+    name: '모델 설정 · 커스텀 API',
+    sub: 'OpenAI 호환 · Together · Gemini REST · 사설 SDAPI 서버를 연결합니다.',
+  },
+};
+
+const WEIGHT_TYPES: Array<{ value: EngineSettings['sdNativeWeightType']; label: string }> = [
+  { value: 'auto', label: '기본값 (모델 원본 유지)' },
+  { value: 'f32', label: 'f32' },
+  { value: 'f16', label: 'f16' },
+  { value: 'bf16', label: 'bf16' },
+  { value: 'f8_e4m3', label: 'f8_e4m3' },
+  { value: 'f8_e5m2', label: 'f8_e5m2' },
+  { value: 'q8_0', label: 'q8_0' },
+  { value: 'q6_k', label: 'q6_k' },
+  { value: 'q5_1', label: 'q5_1' },
+  { value: 'q5_0', label: 'q5_0' },
+  { value: 'q5_k', label: 'q5_k' },
+  { value: 'q4_1', label: 'q4_1' },
+  { value: 'q4_0', label: 'q4_0' },
+  { value: 'q4_k', label: 'q4_k' },
+  { value: 'q3_k', label: 'q3_k' },
+  { value: 'q2_k', label: 'q2_k' },
+  { value: 'iq4_nl', label: 'iq4_nl' },
+  { value: 'iq4_xs', label: 'iq4_xs' },
+];
+
+export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = ({
+  open,
+  onClose,
+  settings,
+  models,
+  isNative,
+  probing,
+  fetchedModels,
+  probeNotice,
+  onUpdateSettings,
+  onPickSlotFile,
+  onPickRawPath,
+  onProbeBackend,
+  onOpenModelsApp,
+  onOpenSettingsApp,
+  onOpenHubTab,
+  onOpenComfyChairTab,
+  onNotify,
+}) => {
+  const [showLegacyEncoders, setShowLegacyEncoders] = useState(false);
+  const [showExtraHardware, setShowExtraHardware] = useState(false);
+  const [newPresetName, setNewPresetName] = useState('');
+
+  useOverlayBackHandler(open, onClose);
+
+  const allLocalFiles = useMemo(
+    () => models.filter((m) => Boolean(m.filePath)),
+    [models]
+  );
+
+  const localImageModels = useMemo(
+    () =>
+      allLocalFiles.filter(
+        (m) => m.category === 'image' || /\.(safetensors|ckpt|gguf)$/i.test(m.fileName)
+      ),
+    [allLocalFiles]
+  );
+
+  const activeLocalImageModel = useMemo(
+    () =>
+      localImageModels.find((m) => m.id === settings.activeLocalImageModelId) ||
+      localImageModels[0] ||
+      null,
+    [localImageModels, settings.activeLocalImageModelId]
+  );
+
+  const isLlmOnlyModel = Boolean(
+    activeLocalImageModel && isLlmOnlyDitModelName(activeLocalImageModel.fileName)
+  );
+
+  const selectedVaeModel = useMemo(
+    () => allLocalFiles.find((m) => m.id === settings.sdNativeVaeModelId) || null,
+    [allLocalFiles, settings.sdNativeVaeModelId]
+  );
+
+  const hasIncompatibleMossVae = Boolean(
+    settings.imageBackend === 'sd_native' &&
+      activeLocalImageModel &&
+      isMossOrFlux2ModelName(activeLocalImageModel.fileName) &&
+      selectedVaeModel &&
+      isFlux1AeVaeFileName(selectedVaeModel.fileName)
+  );
+
+  if (!open) return null;
+
+  const meta = TOOL_TITLES[settings.imageBackend];
+  const tokenConfigured = Boolean(getEffectiveImageToken(settings));
+
+  const fieldClass =
+    'w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-xs sm:text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]';
+
+  const compactFieldClass =
+    'w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]';
+
+  const folderBtnClass =
+    'h-11 w-11 shrink-0 rounded-xl border border-slate-200 dark:border-[#2A303E] bg-slate-50 dark:bg-[#1E2330] text-[#3B9EFF] hover:border-[#3B9EFF] flex items-center justify-center transition-colors';
+
+  const handleSaveCustomPreset = () => {
+    const cleanUrl = settings.customImageApiUrl.trim();
+    if (!cleanUrl) return;
+    const label =
+      newPresetName.trim() ||
+      cleanUrl.replace(/^https?:\/\//, '').split('/')[0] ||
+      '커스텀 API';
+    const item: CustomApiEndpointPreset = {
+      id: `cimg-${Date.now()}`,
+      name: label,
+      baseUrl: cleanUrl,
+      modelName: settings.customImageApiModel.trim(),
+      protocol: settings.customImageApiProtocol,
+      extraHeadersJson: settings.customImageExtraHeadersJson.trim(),
+    };
+    onUpdateSettings({
+      customImageApiPresets: [item, ...(settings.customImageApiPresets || [])],
+    });
+    setNewPresetName('');
+    onNotify(`커스텀 API 프리셋 '${label}' 저장됨`);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-xs p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full sm:max-w-xl max-h-[92vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#232732] shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Drag handle (mobile) */}
+        <div className="sm:hidden flex justify-center pt-2.5 pb-1">
+          <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-[#2E3442]" />
+        </div>
+
+        {/* Modal Header */}
+        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-200/80 dark:border-[#1E222B]">
+          <div className="min-w-0">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Sliders className="w-4 h-4 text-[#3B9EFF] shrink-0" />
+              <span className="truncate">{meta.name}</span>
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+              {meta.sub}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[40px] min-w-[40px] rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#1C2029] flex items-center justify-center shrink-0"
+            aria-label="닫기"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Scrollable Body */}
+        <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
+          {/* ===================== 1. ON-DEVICE SD.CPP ===================== */}
+          {settings.imageBackend === 'sd_native' && (
+            <>
+              {/* Section: Model & VAE Files */}
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[11px] font-semibold tracking-wider uppercase text-slate-400 dark:text-slate-500">
+                    모델 파일 · Model Files
+                  </h3>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenHubTab();
+                      }}
+                      className="text-xs font-medium text-[#3B9EFF] hover:underline"
+                    >
+                      허브에서 받기
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenModelsApp();
+                      }}
+                      className="text-xs font-medium text-slate-500 dark:text-slate-400 hover:underline"
+                    >
+                      기기 스캔
+                    </button>
+                  </div>
+                </div>
+
+                {/* Main Model */}
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                    메인 모델 (.safetensors / .gguf / .ckpt)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={settings.activeLocalImageModelId}
+                      onChange={(e) => {
+                        const chosen = localImageModels.find((m) => m.id === e.target.value);
+                        onUpdateSettings({
+                          activeLocalImageModelId: e.target.value,
+                          ...(chosen
+                            ? {
+                                sdNativeUseStandaloneDiffusion: isStandaloneDitModelName(
+                                  chosen.fileName
+                                ),
+                              }
+                            : {}),
+                        });
+                      }}
+                      className={fieldClass}
+                    >
+                      {localImageModels.length === 0 && (
+                        <option value="">등록된 이미지 모델 없음</option>
+                      )}
+                      {localImageModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.fileName} ({(m.sizeMB / 1024).toFixed(2)} GB)
+                        </option>
+                      ))}
+                    </select>
+                    {isNative && (
+                      <button
+                        type="button"
+                        onClick={() => void onPickSlotFile('image')}
+                        className={folderBtnClass}
+                        aria-label="메인 모델 파일 선택"
+                      >
+                        <FolderOpen className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Standalone DiT Toggle */}
+                <label className="flex items-center justify-between gap-3 py-1 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-medium text-slate-800 dark:text-slate-100">
+                      단독 DiT 확산 모델 모드 (--diffusion-model)
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      MOSS-Image · FLUX.2 · Z-Image · Anima · Qwen-Image 사용 시 활성화
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.sdNativeUseStandaloneDiffusion)}
+                    onChange={(e) =>
+                      onUpdateSettings({ sdNativeUseStandaloneDiffusion: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-[#3B9EFF] shrink-0"
+                  />
+                </label>
+
+                {/* VAE Slot */}
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                    VAE 파일 (--vae)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={settings.sdNativeVaeModelId}
+                      onChange={(e) => onUpdateSettings({ sdNativeVaeModelId: e.target.value })}
+                      className={fieldClass}
+                    >
+                      <option value="">사용 안 함 (모델 내장 VAE)</option>
+                      {allLocalFiles.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.fileName}
+                        </option>
+                      ))}
+                    </select>
+                    {isNative && (
+                      <button
+                        type="button"
+                        onClick={() => void onPickSlotFile('vae')}
+                        className={folderBtnClass}
+                        aria-label="VAE 파일 선택"
+                      >
+                        <FolderOpen className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+
+                  {hasIncompatibleMossVae && (
+                    <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-xs text-rose-700 dark:text-rose-200 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <p className="font-semibold">
+                          MOSS / FLUX.2 VAE 불일치 ({selectedVaeModel?.fileName})
+                        </p>
+                        <p className="opacity-90 leading-relaxed">
+                          MOSS-Image · FLUX.2에는 16ch ae.safetensors가 아닌 32ch{' '}
+                          <span className="font-mono">flux2-vae.safetensors</span>가 필요합니다.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* TAESD Slot */}
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                    TAESD 고속 디코더 (--taesd · 선택)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={settings.sdNativeTaesdPath || ''}
+                      onChange={(e) => onUpdateSettings({ sdNativeTaesdPath: e.target.value })}
+                      placeholder="미설정"
+                      className={fieldClass}
+                    />
+                    {isNative && (
+                      <button
+                        type="button"
+                        onClick={() => void onPickRawPath('sdNativeTaesdPath')}
+                        className={folderBtnClass}
+                        aria-label="TAESD 파일 선택"
+                      >
+                        <FolderOpen className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <hr className="border-slate-200/80 dark:border-[#1E222B]" />
+
+              {/* Section: Text Encoders */}
+              <div className="space-y-4">
+                <h3 className="text-[11px] font-semibold tracking-wider uppercase text-slate-400 dark:text-slate-500">
+                  텍스트 인코더 · Text Encoders
+                </h3>
+
+                {/* LLM Encoder (--llm) */}
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                    LLM 텍스트 인코더 (--llm · MOSS / Z-Image / Anima / FLUX.2)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={settings.sdNativeLlmEncoderId}
+                      onChange={(e) => onUpdateSettings({ sdNativeLlmEncoderId: e.target.value })}
+                      className={fieldClass}
+                    >
+                      <option value="">사용 안 함</option>
+                      {allLocalFiles.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.fileName} ({(m.sizeMB / 1024).toFixed(2)} GB)
+                        </option>
+                      ))}
+                    </select>
+                    {isNative && (
+                      <button
+                        type="button"
+                        onClick={() => void onPickSlotFile('llm')}
+                        className={folderBtnClass}
+                        aria-label="LLM 인코더 선택"
+                      >
+                        <FolderOpen className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* External Tokenizer (--tokenizer) */}
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                    외부 토크나이저 (--tokenizer · tokenizer.json)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={settings.sdNativeTokenizerPath || ''}
+                      onChange={(e) => onUpdateSettings({ sdNativeTokenizerPath: e.target.value })}
+                      placeholder="MOSS-Image + Qwen3.5 사용 시 tokenizer.json 지정"
+                      className={fieldClass}
+                    />
+                    {isNative && (
+                      <button
+                        type="button"
+                        onClick={() => void onPickSlotFile('tokenizer')}
+                        className={folderBtnClass}
+                        aria-label="토크나이저 선택"
+                      >
+                        <FolderOpen className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Legacy T5 / CLIP-L / CLIP-G Accordion Row */}
+                <button
+                  type="button"
+                  onClick={() => setShowLegacyEncoders((v) => !v)}
+                  className="w-full min-h-[42px] flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#3B9EFF]"
+                >
+                  <span>
+                    FLUX.1 · SD 3.5용 T5-XXL / CLIP-L / CLIP-G{' '}
+                    {isLlmOnlyModel ? '(MOSS/Anima는 불필요)' : ''}
+                  </span>
+                  {showLegacyEncoders ? (
+                    <ChevronDown className="w-4 h-4 text-slate-400" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-slate-400" />
+                  )}
+                </button>
+
+                {showLegacyEncoders && (
+                  <div className="space-y-3 pl-1">
+                    {(
+                      [
+                        { key: 'sdNativeT5xxlId', slot: 't5xxl', label: 'T5-XXL (--t5xxl)' },
+                        { key: 'sdNativeClipLId', slot: 'clip_l', label: 'CLIP-L (--clip_l)' },
+                        { key: 'sdNativeClipGId', slot: 'clip_g', label: 'CLIP-G (--clip_g)' },
+                      ] as const
+                    ).map((enc) => (
+                      <div key={enc.key} className="space-y-1">
+                        <label className="block text-[11px] font-medium text-slate-500">
+                          {enc.label}
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={settings[enc.key]}
+                            onChange={(e) => onUpdateSettings({ [enc.key]: e.target.value })}
+                            className={compactFieldClass}
+                          >
+                            <option value="">사용 안 함</option>
+                            {allLocalFiles.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.fileName}
+                              </option>
+                            ))}
+                          </select>
+                          {isNative && (
+                            <button
+                              type="button"
+                              onClick={() => void onPickSlotFile(enc.slot)}
+                              className="h-10 w-10 shrink-0 rounded-xl border border-slate-200 dark:border-[#2A303E] bg-slate-50 dark:bg-[#1E2330] text-[#3B9EFF] flex items-center justify-center"
+                            >
+                              <FolderOpen className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <hr className="border-slate-200/80 dark:border-[#1E222B]" />
+
+              {/* Section: LoRA & ControlNet */}
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[11px] font-semibold tracking-wider uppercase text-slate-400 dark:text-slate-500">
+                    LoRA · 컨트롤넷
+                  </h3>
+                  {isNative && (
+                    <button
+                      type="button"
+                      onClick={() => void onPickSlotFile('lora')}
+                      className="text-xs font-semibold text-[#3B9EFF] hover:underline"
+                    >
+                      + LoRA 추가
+                    </button>
+                  )}
+                </div>
+
+                {(settings.activeLoras || []).length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    적용된 LoRA가 없습니다. (터보 / 화풍 LoRA를 추가하면 자동으로 태그와 경로가 연결됩니다)
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {(settings.activeLoras || []).map((lora) => (
+                      <div
+                        key={lora.id}
+                        className="flex items-center gap-2.5 py-2 border-b border-slate-100 dark:border-[#1B1F28] last:border-b-0"
+                      >
+                        <div className="flex-1 min-w-0">
+                          <p className="text-xs font-mono font-medium text-slate-800 dark:text-slate-100 truncate">
+                            {lora.name}
+                          </p>
+                          <div className="flex items-center gap-2 mt-1">
+                            <input
+                              type="range"
+                              min={-2}
+                              max={2}
+                              step={0.05}
+                              value={lora.weight}
+                              onChange={(e) =>
+                                onUpdateSettings({
+                                  activeLoras: (settings.activeLoras || []).map((x) =>
+                                    x.id === lora.id ? { ...x, weight: Number(e.target.value) } : x
+                                  ),
+                                })
+                              }
+                              className="flex-1 accent-[#3B9EFF]"
+                            />
+                            <span className="text-[11px] font-mono tabular-nums text-slate-500 w-9 text-right">
+                              {lora.weight.toFixed(2)}
+                            </span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({
+                              activeLoras: (settings.activeLoras || []).filter(
+                                (x) => x.id !== lora.id
+                              ),
+                            })
+                          }
+                          className="min-h-[36px] min-w-[36px] rounded-lg text-slate-400 hover:text-rose-500 flex items-center justify-center"
+                          aria-label="LoRA 제거"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                    LoRA 적용 방식 (--lora-apply-mode)
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(['auto', 'immediately', 'at_runtime'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => onUpdateSettings({ sdNativeLoraApplyMode: m })}
+                        className={`min-h-[40px] rounded-xl border text-xs font-mono transition-colors ${
+                          settings.sdNativeLoraApplyMode === m
+                            ? 'border-[#3B9EFF] bg-[#3B9EFF]/15 text-[#3B9EFF] font-semibold'
+                            : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <hr className="border-slate-200/80 dark:border-[#1E222B]" />
+
+              {/* Section: Runtime & Memory */}
+              <div className="space-y-4">
+                <h3 className="text-[11px] font-semibold tracking-wider uppercase text-slate-400 dark:text-slate-500">
+                  하드웨어 · 메모리 최적화
+                </h3>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                      가중치 양자화 (--type)
+                    </label>
+                    <select
+                      value={settings.sdNativeWeightType || 'auto'}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          sdNativeWeightType: e.target.value as EngineSettings['sdNativeWeightType'],
+                        })
+                      }
+                      className={compactFieldClass}
+                    >
+                      {WEIGHT_TYPES.map((w) => (
+                        <option key={w.value} value={w.value}>
+                          {w.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                      CPU 스레드 (-t)
+                    </label>
+                    <NumericInput
+                      value={settings.sdNativeThreads}
+                      min={1}
+                      max={16}
+                      fallbackOnEmpty={4}
+                      onChange={(v) => onUpdateSettings({ sdNativeThreads: v })}
+                      className={compactFieldClass}
+                    />
+                  </div>
+                </div>
+
+                {/* Clean hairline toggle list (no nested boxes) */}
+                <div className="divide-y divide-slate-100 dark:divide-[#1C2029]">
+                  {(
+                    [
+                      {
+                        label: 'CPU 오프로딩 (--offload-to-cpu)',
+                        desc: '대용량 모델 메모리 부족 방지 (권장)',
+                        checked: settings.sdNativeOffloadCpu,
+                        onChange: (v: boolean) => onUpdateSettings({ sdNativeOffloadCpu: v }),
+                      },
+                      {
+                        label: 'CLIP / 텍스트 인코더 CPU 분리',
+                        desc: '인코더를 CPU로 분리해 GPU VRAM 확보',
+                        checked: settings.sdNativeClipOnCpu,
+                        onChange: (v: boolean) => onUpdateSettings({ sdNativeClipOnCpu: v }),
+                      },
+                      {
+                        label: 'VAE CPU 분리 (--vae-on-cpu)',
+                        desc: '디코딩 시 피크 메모리 사용량 절감',
+                        checked: settings.sdNativeVaeOnCpu,
+                        onChange: (v: boolean) => onUpdateSettings({ sdNativeVaeOnCpu: v }),
+                      },
+                      {
+                        label: 'Diffusion Flash Attention (--diffusion-fa)',
+                        desc: 'DiT / SDXL 어텐션 속도 및 메모리 최적화',
+                        checked: settings.sdNativeDiffusionFa,
+                        onChange: (v: boolean) => onUpdateSettings({ sdNativeDiffusionFa: v }),
+                      },
+                      {
+                        label: 'Direct Conv (Diffusion)',
+                        desc: '일부 모바일 GPU에서 컨볼루션 연산 가속',
+                        checked: Boolean(settings.sdNativeDiffusionConvDirect),
+                        onChange: (v: boolean) =>
+                          onUpdateSettings({ sdNativeDiffusionConvDirect: v }),
+                      },
+                      {
+                        label: 'Direct Conv (VAE)',
+                        desc: 'VAE 디코딩 직접 컨볼루션 활성화',
+                        checked: Boolean(settings.sdNativeVaeConvDirect),
+                        onChange: (v: boolean) => onUpdateSettings({ sdNativeVaeConvDirect: v }),
+                      },
+                    ] as const
+                  ).map((item) => (
+                    <label
+                      key={item.label}
+                      className="flex items-center justify-between gap-3 py-3 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-slate-800 dark:text-slate-100">
+                          {item.label}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {item.desc}
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={item.checked}
+                        onChange={(e) => item.onChange(e.target.checked)}
+                        className="w-4 h-4 accent-[#3B9EFF] shrink-0"
+                      />
+                    </label>
+                  ))}
+                </div>
+
+                {/* Extra Model & Precision Args Accordion */}
+                <button
+                  type="button"
+                  onClick={() => setShowExtraHardware((v) => !v)}
+                  className="w-full min-h-[42px] flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#3B9EFF]"
+                >
+                  <span>고급 로드 옵션 (Prediction · RNG · ControlNet · Extra CLI)</span>
+                  {showExtraHardware ? (
+                    <ChevronDown className="w-4 h-4 text-slate-400" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-slate-400" />
+                  )}
+                </button>
+
+                {showExtraHardware && (
+                  <div className="space-y-3.5 pt-1">
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] text-slate-500">Prediction</label>
+                        <select
+                          value={settings.sdNativePrediction || 'auto'}
+                          onChange={(e) =>
+                            onUpdateSettings({
+                              sdNativePrediction: e.target.value as EngineSettings['sdNativePrediction'],
+                            })
+                          }
+                          className={compactFieldClass}
+                        >
+                          <option value="auto">기본값</option>
+                          <option value="eps">eps</option>
+                          <option value="v">v</option>
+                          <option value="edm_v">edm_v</option>
+                          <option value="sd3_flow">sd3_flow</option>
+                          <option value="flux_flow">flux_flow</option>
+                          <option value="sefi_flow">sefi_flow</option>
+                          <option value="minit2i_flow">minit2i_flow</option>
+                          <option value="sensenova_u1_flow">sensenova_u1_flow</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] text-slate-500">RNG</label>
+                        <select
+                          value={settings.sdNativeRng || 'auto'}
+                          onChange={(e) =>
+                            onUpdateSettings({
+                              sdNativeRng: e.target.value as EngineSettings['sdNativeRng'],
+                            })
+                          }
+                          className={compactFieldClass}
+                        >
+                          <option value="auto">기본값</option>
+                          <option value="std_default">std_default</option>
+                          <option value="cuda">cuda</option>
+                          <option value="cpu">cpu</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] text-slate-500">Sampler RNG</label>
+                        <select
+                          value={settings.sdNativeSamplerRng || 'auto'}
+                          onChange={(e) =>
+                            onUpdateSettings({
+                              sdNativeSamplerRng: e.target.value as EngineSettings['sdNativeSamplerRng'],
+                            })
+                          }
+                          className={compactFieldClass}
+                        >
+                          <option value="auto">기본값</option>
+                          <option value="std_default">std_default</option>
+                          <option value="cuda">cuda</option>
+                          <option value="cpu">cpu</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="block text-xs text-slate-600 dark:text-slate-300">
+                        ControlNet (--control-net)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={settings.sdNativeControlNetPath || ''}
+                          onChange={(e) =>
+                            onUpdateSettings({ sdNativeControlNetPath: e.target.value })
+                          }
+                          placeholder="미설정"
+                          className={compactFieldClass}
+                        />
+                        {isNative && (
+                          <button
+                            type="button"
+                            onClick={() => void onPickRawPath('sdNativeControlNetPath')}
+                            className="h-10 w-10 shrink-0 rounded-xl border border-slate-200 dark:border-[#2A303E] bg-slate-50 dark:bg-[#1E2330] text-[#3B9EFF] flex items-center justify-center"
+                          >
+                            <FolderOpen className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="block text-xs text-slate-600 dark:text-slate-300">
+                        Tensor Type Rules (--tensor-type-rules)
+                      </label>
+                      <input
+                        type="text"
+                        value={settings.sdNativeTensorTypeRules || ''}
+                        onChange={(e) =>
+                          onUpdateSettings({ sdNativeTensorTypeRules: e.target.value })
+                        }
+                        placeholder="예: ^vae\\.=f16"
+                        className={compactFieldClass}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="block text-xs text-slate-600 dark:text-slate-300">
+                        추가 CLI 인자 (Extra model arguments)
+                      </label>
+                      <input
+                        type="text"
+                        value={settings.sdNativeExtraModelArgs || ''}
+                        onChange={(e) =>
+                          onUpdateSettings({ sdNativeExtraModelArgs: e.target.value })
+                        }
+                        placeholder="예: --force-sdxl-vae-conv-scale"
+                        className={compactFieldClass}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* ===================== 2. FORGE NEO / A1111 ===================== */}
+          {settings.imageBackend === 'forge' && (
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                  WebUI Forge Neo / A1111 서버 주소
+                </label>
+                <input
+                  type="url"
+                  value={settings.forgeBaseUrl}
+                  onChange={(e) => onUpdateSettings({ forgeBaseUrl: e.target.value })}
+                  placeholder="http://192.168.0.10:7860"
+                  className={fieldClass}
+                />
+                <p className="text-[11px] text-slate-500">
+                  PC에서 <span className="font-mono">--api --listen</span> 옵션으로 실행한 주소를 입력하세요.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                  체크포인트 모델 (비우면 Forge 현재 로드 모델 그대로 사용)
+                </label>
+                {fetchedModels.length > 0 && (
+                  <select
+                    value={settings.forgeModelName}
+                    onChange={(e) => onUpdateSettings({ forgeModelName: e.target.value })}
+                    className={fieldClass}
+                  >
+                    <option value="">Forge 현재 로드 모델 유지</option>
+                    {fetchedModels.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <input
+                  type="text"
+                  value={settings.forgeModelName}
+                  onChange={(e) => onUpdateSettings({ forgeModelName: e.target.value })}
+                  placeholder="체크포인트 이름 직접 입력 (선택)"
+                  className={compactFieldClass}
+                />
+              </div>
+
+              <button
+                type="button"
+                disabled={probing}
+                onClick={() => void onProbeBackend()}
+                className="w-full min-h-[44px] px-4 rounded-xl border border-[#3B9EFF] bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${probing ? 'animate-spin' : ''}`} />
+                {probing ? 'Forge Neo 연결 확인 중...' : '연결 확인 · 모델/샘플러 불러오기'}
+              </button>
+            </div>
+          )}
+
+          {/* ===================== 3. COMFYUI / COMFYCHAIR ===================== */}
+          {settings.imageBackend === 'comfyui' && (
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                  PC ComfyUI 서버 주소
+                </label>
+                <input
+                  type="url"
+                  value={settings.comfyBaseUrl}
+                  onChange={(e) => onUpdateSettings({ comfyBaseUrl: e.target.value })}
+                  placeholder="http://192.168.0.10:8188"
+                  className={fieldClass}
+                />
+                <p className="text-[11px] text-slate-500">
+                  PC에서 <span className="font-mono">--listen 0.0.0.0 --enable-cors-header</span> 옵션으로 실행하세요.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                  기본 체크포인트 (커스텀 JSON 미사용 시)
+                </label>
+                {fetchedModels.length > 0 && (
+                  <select
+                    value={settings.comfyModelName}
+                    onChange={(e) => onUpdateSettings({ comfyModelName: e.target.value })}
+                    className={fieldClass}
+                  >
+                    {fetchedModels.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <input
+                  type="text"
+                  value={settings.comfyModelName}
+                  onChange={(e) => onUpdateSettings({ comfyModelName: e.target.value })}
+                  placeholder="예: illustrious_xl.safetensors"
+                  className={compactFieldClass}
+                />
+              </div>
+
+              <div className="py-3 border-y border-slate-100 dark:border-[#1E222B] flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    ComfyChair 커스텀 워크플로우 JSON
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {settings.comfyCustomWorkflowJson.trim()
+                      ? '활성화됨 · 채팅 및 스튜디오 생성 시 이 워크플로우에 프롬프트를 자동 주입합니다.'
+                      : '미설정 · 기본 Checkpoint + KSampler 그래프를 사용합니다.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenComfyChairTab();
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl border border-[#3B9EFF] text-[#3B9EFF] text-xs font-semibold whitespace-nowrap flex items-center gap-1.5"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  ComfyChair 열기
+                </button>
+              </div>
+
+              <button
+                type="button"
+                disabled={probing}
+                onClick={() => void onProbeBackend()}
+                className="w-full min-h-[44px] px-4 rounded-xl border border-[#3B9EFF] bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${probing ? 'animate-spin' : ''}`} />
+                {probing ? 'ComfyUI 연결 확인 중...' : '연결 확인 · 모델/샘플러 불러오기'}
+              </button>
+            </div>
+          )}
+
+          {/* ===================== 4. OPENROUTER ===================== */}
+          {settings.imageBackend === 'openrouter' && (
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                  OpenRouter 이미지 모델
+                </label>
+                <select
+                  value={
+                    LATEST_OPENROUTER_IMAGE_MODELS.some(
+                      (m) => m.id === settings.openRouterImageModel
+                    ) || fetchedModels.includes(settings.openRouterImageModel)
+                      ? settings.openRouterImageModel
+                      : '__custom__'
+                  }
+                  onChange={(e) => {
+                    if (e.target.value !== '__custom__') {
+                      onUpdateSettings({ openRouterImageModel: e.target.value });
+                    }
+                  }}
+                  className={fieldClass}
+                >
+                  <optgroup label="최신 이미지 모델">
+                    {LATEST_OPENROUTER_IMAGE_MODELS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                  {fetchedModels.length > 0 && (
+                    <optgroup label={`실시간 조회 (${fetchedModels.length}개)`}>
+                      {fetchedModels.map((id) => (
+                        <option key={id} value={id}>
+                          {id}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <option value="__custom__">모델 ID 직접 입력</option>
+                </select>
+                <input
+                  type="text"
+                  value={settings.openRouterImageModel}
+                  onChange={(e) => onUpdateSettings({ openRouterImageModel: e.target.value })}
+                  placeholder="google/gemini-nano-banana-2.1"
+                  className={compactFieldClass}
+                />
+              </div>
+
+              <button
+                type="button"
+                disabled={probing}
+                onClick={() => void onProbeBackend()}
+                className="w-full min-h-[44px] px-4 rounded-xl border border-[#3B9EFF] bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${probing ? 'animate-spin' : ''}`} />
+                {probing ? 'OpenRouter 모델 조회 중...' : '연결 확인 · 실시간 모델 불러오기'}
+              </button>
+            </div>
+          )}
+
+          {/* ===================== 5. NOVELAI V5 ===================== */}
+          {settings.imageBackend === 'novelai' && (
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                  NovelAI 모델
+                </label>
+                <select
+                  value={
+                    LATEST_NOVELAI_MODELS.some((m) => m.id === settings.novelAiModel)
+                      ? settings.novelAiModel
+                      : '__custom__'
+                  }
+                  onChange={(e) => {
+                    if (e.target.value !== '__custom__') {
+                      onUpdateSettings({ novelAiModel: e.target.value });
+                    }
+                  }}
+                  className={fieldClass}
+                >
+                  {LATEST_NOVELAI_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                  <option value="__custom__">직접 입력</option>
+                </select>
+                <input
+                  type="text"
+                  value={settings.novelAiModel}
+                  onChange={(e) => onUpdateSettings({ novelAiModel: e.target.value })}
+                  placeholder="nai-diffusion-5-full"
+                  className={compactFieldClass}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* ===================== 6. CUSTOM API ===================== */}
+          {settings.imageBackend === 'custom_api' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap gap-1.5">
+                {CUSTOM_IMAGE_API_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.label}
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        customImageApiUrl: tpl.url,
+                        customImageApiProtocol: tpl.protocol,
+                        ...(tpl.sampleModel ? { customImageApiModel: tpl.sampleModel } : {}),
+                      })
+                    }
+                    className="min-h-[34px] px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-[#3B9EFF]"
+                  >
+                    {tpl.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-2.5">
+                <input
+                  type="url"
+                  value={settings.customImageApiUrl}
+                  onChange={(e) => onUpdateSettings({ customImageApiUrl: e.target.value })}
+                  placeholder="엔드포인트 URL"
+                  className={fieldClass}
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <select
+                    value={settings.customImageApiProtocol}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        customImageApiProtocol: e.target.value as EngineSettings['customImageApiProtocol'],
+                      })
+                    }
+                    className={compactFieldClass}
+                  >
+                    <option value="openai_images">OpenAI Images (/v1/images/generations)</option>
+                    <option value="chat_multimodal">Chat 멀티모달 (/v1/chat/completions)</option>
+                    <option value="gemini_rest">Google Gemini / Imagen REST</option>
+                    <option value="sdapi">원격 SD WebUI (/sdapi/v1/txt2img)</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={settings.customImageApiModel}
+                    onChange={(e) => onUpdateSettings({ customImageApiModel: e.target.value })}
+                    placeholder="모델 ID"
+                    className={compactFieldClass}
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={newPresetName}
+                    onChange={(e) => setNewPresetName(e.target.value)}
+                    placeholder="현재 설정 프리셋 이름"
+                    className={compactFieldClass}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveCustomPreset}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-[#3B9EFF] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                    저장
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={probing}
+                onClick={() => void onProbeBackend()}
+                className="w-full min-h-[44px] px-4 rounded-xl border border-[#3B9EFF] bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${probing ? 'animate-spin' : ''}`} />
+                {probing ? '연결 확인 중...' : '연결 확인 · 모델 조회'}
+              </button>
+            </div>
+          )}
+
+          {/* Centralized Key Status (for non-SD.cpp) */}
+          {settings.imageBackend !== 'sd_native' && (
+            <div className="pt-3 border-t border-slate-100 dark:border-[#1E222B] flex items-center justify-between gap-2 text-xs">
+              <span className="text-slate-500 dark:text-slate-400">
+                {tokenConfigured
+                  ? '저장된 API 키/인증 정보 연결됨'
+                  : 'API 키 미등록 (로컬 서버는 생략 가능)'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenSettingsApp();
+                }}
+                className="text-[#3B9EFF] font-semibold hover:underline flex items-center gap-1 whitespace-nowrap"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                API 키 설정
+              </button>
+            </div>
+          )}
+
+          {probeNotice && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+              <Check className="w-4 h-4 shrink-0" />
+              <span>{probeNotice}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Sticky Bottom Close / Save CTA */}
+        <div className="px-5 py-3.5 border-t border-slate-200/80 dark:border-[#1E222B] bg-white dark:bg-[#111318]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full min-h-[48px] rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-sm font-semibold transition-colors"
+          >
+            설정 완료
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

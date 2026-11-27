@@ -388,16 +388,24 @@ async function imageFetch(
   if (externalSignal?.aborted) {
     throw createAbortError();
   }
+  const hasTimeout = typeof timeoutMs === 'number' && timeoutMs > 0;
+
   if (isNativeAndroidApp()) {
     const { signal: _ignored, ...cleanInit } = init;
     void _ignored;
     return new Promise<Response>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error(`요청 시간 초과 (${Math.round(timeoutMs / 1000)}초)`)),
-        timeoutMs
-      );
+      const timer = hasTimeout
+        ? setTimeout(
+            () => reject(new Error(`요청 시간 초과 (${Math.round(timeoutMs / 1000)}초)`)),
+            timeoutMs
+          )
+        : null;
+      const cleanup = () => {
+        if (timer !== null) clearTimeout(timer);
+        if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
+      };
       const onAbort = () => {
-        clearTimeout(timer);
+        cleanup();
         reject(createAbortError());
       };
       if (externalSignal) {
@@ -405,20 +413,18 @@ async function imageFetch(
       }
       fetch(url, cleanInit)
         .then((res) => {
-          clearTimeout(timer);
-          if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
+          cleanup();
           resolve(res);
         })
         .catch((err) => {
-          clearTimeout(timer);
-          if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
+          cleanup();
           reject(err);
         });
     });
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = hasTimeout ? setTimeout(() => controller.abort(), timeoutMs) : null;
   const onAbort = () => controller.abort();
   if (externalSignal) {
     externalSignal.addEventListener('abort', onAbort, { once: true });
@@ -429,7 +435,7 @@ async function imageFetch(
     if (externalSignal?.aborted) throw createAbortError();
     throw err;
   } finally {
-    clearTimeout(timer);
+    if (timer !== null) clearTimeout(timer);
     if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
   }
 }
@@ -514,7 +520,15 @@ export async function resolveRemoteOrJsonCall(options: {
     };
     const cleanToken = sanitizeBearerToken(token);
     if (cleanToken) {
-      headers.Authorization = `Bearer ${cleanToken}`;
+      if (
+        isLocal &&
+        cleanToken.includes(':') &&
+        !/^(sk-|pst-|hf_|eyJ)/i.test(cleanToken)
+      ) {
+        headers.Authorization = `Basic ${btoa(cleanToken)}`;
+      } else {
+        headers.Authorization = `Bearer ${cleanToken}`;
+      }
     }
     if (targetUrl.toLowerCase().includes('openrouter.ai')) {
       headers['HTTP-Referer'] = 'https://kora-studio.local';
@@ -722,6 +736,7 @@ async function generateViaSdApi(
   const samplerName = mapSamplerForBackend(settings.imgSampler, backendTag);
   const schedulerName = mapSchedulerForBackend(settings.imgScheduler, backendTag);
 
+  const rootUrl = clean.replace(/\/sdapi\/v1.*$/i, '');
   const stepMultiple = backendTag === 'sd_native' ? 16 : 8;
   const payload: Record<string, unknown> = {
     prompt: promptWithLoras,
@@ -735,6 +750,7 @@ async function generateViaSdApi(
     ...(schedulerName && schedulerName !== 'default' ? { scheduler: schedulerName } : {}),
     seed: usedSeed,
     batch_size: 1,
+    ...(backendTag === 'forge' ? { send_images: true, save_images: false } : {}),
   };
 
   if (backendTag === 'sd_native') {
@@ -750,11 +766,32 @@ async function generateViaSdApi(
     payload.override_settings = {
       sd_model_checkpoint: settings.forgeModelName.trim(),
     };
+    payload.override_settings_restore_afterwards = false;
   }
 
   if (isImg2Img && params.initImageDataUrl) {
     payload.init_images = [stripDataUrlPrefix(params.initImageDataUrl)];
     payload.denoising_strength = settings.imgDenoisingStrength;
+    if (backendTag === 'forge') {
+      payload.resize_mode = 0;
+    }
+  }
+
+  // On cancel, best-effort interrupt Forge Neo / A1111 so PC GPU stops immediately
+  const onAbortForge = () => {
+    if (backendTag === 'forge') {
+      void resolveRemoteOrJsonCall({
+        targetUrl: `${rootUrl}/sdapi/v1/interrupt`,
+        method: 'POST',
+        token,
+        extraHeaders,
+        payload: {},
+        timeoutMs: 5000,
+      }).catch(() => {});
+    }
+  };
+  if (params.signal && backendTag === 'forge') {
+    params.signal.addEventListener('abort', onAbortForge, { once: true });
   }
 
   let res: { isBinary: boolean; contentType: string; data?: unknown; bytes?: Uint8Array };
@@ -765,10 +802,14 @@ async function generateViaSdApi(
       token,
       extraHeaders,
       payload,
-      timeoutMs: 360000,
+      // No artificial timeout for local/self-hosted SD.cpp or Forge Neo (wait until done or user cancels)
+      timeoutMs: 0,
       signal: params.signal,
     });
   } catch (err) {
+    if (params.signal && backendTag === 'forge') {
+      params.signal.removeEventListener('abort', onAbortForge);
+    }
     const msg = err instanceof Error ? err.message : String(err);
     if (
       backendTag === 'sd_native' &&
@@ -790,6 +831,10 @@ async function generateViaSdApi(
       );
     }
     throw err;
+  } finally {
+    if (params.signal && backendTag === 'forge') {
+      params.signal.removeEventListener('abort', onAbortForge);
+    }
   }
 
   const data = res.data as {
@@ -1224,6 +1269,161 @@ async function generateViaGeminiRest(
 /**
  * 6. ComfyUI (`/prompt` + `/history/{id}` + `/view`)
  */
+async function uploadImageToComfyUi(
+  base: string,
+  dataUrl: string,
+  token?: string,
+  extraHeaders: Record<string, string> = {},
+  signal?: AbortSignal
+): Promise<string | null> {
+  try {
+    const bytes = base64ToUint8(dataUrl);
+    const mime = detectImageMime(bytes);
+    const ext = mime === 'image/jpeg' ? 'jpg' : mime === 'image/webp' ? 'webp' : 'png';
+    const formData = new FormData();
+    const copy = new Uint8Array(bytes.length);
+    copy.set(bytes);
+    formData.append(
+      'image',
+      new Blob([copy], { type: mime }),
+      `kora_init_${Date.now()}.${ext}`
+    );
+    formData.append('overwrite', 'true');
+
+    const headers: Record<string, string> = { ...extraHeaders };
+    const cleanToken = sanitizeBearerToken(token);
+    if (cleanToken) {
+      headers.Authorization = `Bearer ${cleanToken}`;
+    }
+
+    const res = await imageFetch(
+      `${base}/upload/image`,
+      { method: 'POST', headers, body: formData },
+      30000,
+      signal
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as { name?: string };
+    return json?.name || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Injects prompt, negative prompt, and seed cleanly into ANY exported ComfyUI API JSON graph
+ * (whether it uses `{{prompt}}` placeholders or standard ComfyUI CLIPTextEncode / KSampler nodes).
+ */
+function injectParamsIntoComfyApiGraph(
+  rawWorkflowJson: string,
+  options: {
+    prompt: string;
+    negativePrompt: string;
+    seed: number;
+    width: number;
+    height: number;
+    steps: number;
+    cfg: number;
+  }
+): Record<string, unknown> {
+  const hasPlaceholders = /\{\{(prompt|negative_prompt|seed|width|height|steps|cfg)\}\}/.test(
+    rawWorkflowJson
+  );
+
+  let textToParse = rawWorkflowJson;
+  if (hasPlaceholders) {
+    textToParse = rawWorkflowJson
+      .replace(/\{\{prompt\}\}/g, JSON.stringify(options.prompt).slice(1, -1))
+      .replace(/\{\{negative_prompt\}\}/g, JSON.stringify(options.negativePrompt).slice(1, -1))
+      .replace(/"\{\{seed\}\}"|\{\{seed\}\}/g, String(options.seed))
+      .replace(/"\{\{width\}\}"|\{\{width\}\}/g, String(options.width))
+      .replace(/"\{\{height\}\}"|\{\{height\}\}/g, String(options.height))
+      .replace(/"\{\{steps\}\}"|\{\{steps\}\}/g, String(options.steps))
+      .replace(/"\{\{cfg\}\}"|\{\{cfg\}\}/g, String(options.cfg));
+  }
+
+  const parsed = JSON.parse(textToParse) as Record<string, unknown>;
+  const rootGraph = (
+    parsed.prompt && typeof parsed.prompt === 'object' && !Array.isArray(parsed.prompt)
+      ? parsed.prompt
+      : parsed
+  ) as Record<
+    string,
+    {
+      class_type?: string;
+      inputs?: Record<string, unknown>;
+      _meta?: { title?: string };
+    }
+  >;
+
+  if (hasPlaceholders) {
+    return rootGraph;
+  }
+
+  // Smart graph auto-injection for plain exported ComfyUI API JSON (used by Chat & Studio)
+  const entries = Object.entries(rootGraph).filter(
+    ([, node]) => node && typeof node === 'object' && typeof node.class_type === 'string'
+  );
+  if (entries.length === 0) {
+    throw new Error(
+      '저장된 ComfyUI 워크플로우가 API 형식이 아닙니다. PC ComfyUI에서 [Export (API)]한 JSON을 불러와 주세요.'
+    );
+  }
+
+  const positiveNodeIds = new Set<string>();
+  const negativeNodeIds = new Set<string>();
+  for (const [, node] of entries) {
+    const posRef = node.inputs?.positive;
+    const negRef = node.inputs?.negative;
+    if (Array.isArray(posRef) && typeof posRef[0] === 'string') positiveNodeIds.add(posRef[0]);
+    if (Array.isArray(negRef) && typeof negRef[0] === 'string') negativeNodeIds.add(negRef[0]);
+  }
+
+  let injectedPositive = false;
+  for (const [nodeId, node] of entries) {
+    const inputs = node.inputs;
+    if (!inputs) continue;
+    const title = (node._meta?.title || node.class_type || '').toLowerCase();
+    const cls = (node.class_type || '').toLowerCase();
+
+    // Update seed / noise_seed on sampler / noise nodes so every call generates a fresh image
+    if (typeof inputs.seed === 'number') {
+      inputs.seed = options.seed;
+    }
+    if (typeof inputs.noise_seed === 'number') {
+      inputs.noise_seed = options.seed;
+    }
+
+    // Inject positive / negative prompt text into text encoder nodes
+    for (const textKey of ['text', 'prompt', 'clip_l', 't5xxl'] as const) {
+      if (typeof inputs[textKey] !== 'string') continue;
+      const isNeg =
+        negativeNodeIds.has(nodeId) ||
+        title.includes('neg') ||
+        title.includes('부정');
+      const isPos =
+        positiveNodeIds.has(nodeId) ||
+        title.includes('pos') ||
+        title.includes('긍정');
+
+      if (isNeg) {
+        if (options.negativePrompt) inputs[textKey] = options.negativePrompt;
+      } else if (isPos) {
+        inputs[textKey] = options.prompt;
+        injectedPositive = true;
+      } else if (!injectedPositive && cls.includes('textencode')) {
+        inputs[textKey] = options.prompt;
+        injectedPositive = true;
+      }
+    }
+  }
+
+  return rootGraph;
+}
+
+/**
+ * 6. ComfyUI (`/prompt` + `/history/{id}` + `/view`) — zero artificial timeout + interrupt on cancel
+ */
 async function generateViaComfyUi(
   settings: EngineSettings,
   params: GenerateImageParams
@@ -1239,24 +1439,24 @@ async function generateViaComfyUi(
   let promptGraph: Record<string, unknown>;
 
   if (settings.comfyCustomWorkflowJson.trim()) {
-    const rawTpl = settings.comfyCustomWorkflowJson
-      .replace(/\{\{prompt\}\}/g, JSON.stringify(params.prompt.trim()).slice(1, -1))
-      .replace(/\{\{negative_prompt\}\}/g, JSON.stringify(negText).slice(1, -1))
-      .replace(/"\{\{seed\}\}"|\{\{seed\}\}/g, String(usedSeed))
-      .replace(/"\{\{width\}\}"|\{\{width\}\}/g, String(width))
-      .replace(/"\{\{height\}\}"|\{\{height\}\}/g, String(height))
-      .replace(/"\{\{steps\}\}"|\{\{steps\}\}/g, String(settings.imgSteps))
-      .replace(/"\{\{cfg\}\}"|\{\{cfg\}\}/g, String(settings.imgCfgScale));
-    promptGraph = JSON.parse(rawTpl) as Record<string, unknown>;
+    promptGraph = injectParamsIntoComfyApiGraph(settings.comfyCustomWorkflowJson, {
+      prompt: params.prompt.trim(),
+      negativePrompt: negText,
+      seed: usedSeed,
+      width,
+      height,
+      steps: Math.max(1, settings.imgSteps),
+      cfg: settings.imgCfgScale,
+    });
   } else {
     let ckptName = settings.comfyModelName.trim();
     if (!ckptName) {
-      const probe = await testImageBackendConnection(settings);
+      const probe = await testImageBackendConnection(settings, 'comfyui');
       if (probe.models && probe.models.length > 0) {
         ckptName = probe.models[0];
       } else {
         throw new Error(
-          'ComfyUI 체크포인트 모델을 선택하거나 [API · 설정] 또는 [ComfyUI PC] 탭에서 연결을 먼저 확인해 주세요.'
+          'ComfyUI 체크포인트 모델을 찾지 못했습니다. PC ComfyUI에 체크포인트가 없다면 [ComfyChair] 탭에서 워크플로우 JSON을 불러와 지정해 주세요.'
         );
       }
     }
@@ -1269,11 +1469,38 @@ async function generateViaComfyUi(
         inputs: { ckpt_name: ckptName },
         class_type: 'CheckpointLoaderSimple',
       },
-      '5': {
+    };
+
+    // Support img2img via /upload/image + LoadImage + VAEEncode
+    let latentRef: [string, number] = ['5', 0];
+    let denoiseVal = 1;
+    if (params.initImageDataUrl) {
+      const uploadedName = await uploadImageToComfyUi(
+        base,
+        params.initImageDataUrl,
+        token,
+        extraHeaders,
+        params.signal
+      );
+      if (uploadedName) {
+        graph['10'] = {
+          inputs: { image: uploadedName, upload: 'image' },
+          class_type: 'LoadImage',
+        };
+        graph['11'] = {
+          inputs: { pixels: ['10', 0], vae: ['4', 2] },
+          class_type: 'VAEEncode',
+        };
+        latentRef = ['11', 0];
+        denoiseVal = Math.max(0.05, Math.min(1, settings.imgDenoisingStrength || 0.65));
+      }
+    }
+    if (latentRef[0] === '5') {
+      graph['5'] = {
         inputs: { width, height, batch_size: 1 },
         class_type: 'EmptyLatentImage',
-      },
-    };
+      };
+    }
 
     // Chain active LoRAs if any
     let modelRef: [string, number] = ['4', 0];
@@ -1314,11 +1541,11 @@ async function generateViaComfyUi(
         cfg: settings.imgCfgScale,
         sampler_name: samplerName,
         scheduler,
-        denoise: 1,
+        denoise: denoiseVal,
         model: modelRef,
         positive: ['6', 0],
         negative: ['7', 0],
-        latent_image: ['5', 0],
+        latent_image: latentRef,
       },
       class_type: 'KSampler',
     };
@@ -1334,32 +1561,65 @@ async function generateViaComfyUi(
     promptGraph = graph;
   }
 
+  const clientId = `kora-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const submitRes = await resolveRemoteOrJsonCall({
     targetUrl: `${base}/prompt`,
     method: 'POST',
     token,
     extraHeaders,
-    payload: { prompt: promptGraph },
+    payload: { prompt: promptGraph, client_id: clientId },
     timeoutMs: 30000,
     signal: params.signal,
   });
 
-  const promptId = (submitRes.data as { prompt_id?: string })?.prompt_id;
+  const submitData = submitRes.data as {
+    prompt_id?: string;
+    error?: { message?: string; details?: string };
+    node_errors?: Record<string, { errors?: Array<{ message?: string; details?: string }> }>;
+  };
+
+  if (submitData?.error?.message) {
+    throw new Error(`ComfyUI 오류: ${submitData.error.message} ${submitData.error.details || ''}`.trim());
+  }
+  const promptId = submitData?.prompt_id;
   if (!promptId) {
-    throw new Error('ComfyUI가 prompt_id를 반환하지 않았습니다.');
+    const firstNodeErr = Object.values(submitData?.node_errors || {})[0]?.errors?.[0];
+    throw new Error(
+      firstNodeErr?.message
+        ? `ComfyUI 노드 오류: ${firstNodeErr.message} ${firstNodeErr.details || ''}`.trim()
+        : 'ComfyUI가 prompt_id를 반환하지 않았습니다. 워크플로우와 모델 이름을 확인해 주세요.'
+    );
   }
 
-  const deadline = Date.now() + 240_000;
-  while (Date.now() < deadline) {
-    if (params.signal?.aborted) throw createAbortError();
+  const interruptComfy = () => {
+    void resolveRemoteOrJsonCall({
+      targetUrl: `${base}/interrupt`,
+      method: 'POST',
+      token,
+      extraHeaders,
+      payload: {},
+      timeoutMs: 5000,
+    }).catch(() => {});
+  };
+
+  // Poll until completed, errored, or manually cancelled — NO artificial timeout!
+  while (true) {
+    if (params.signal?.aborted) {
+      interruptComfy();
+      throw createAbortError();
+    }
     await new Promise((r) => setTimeout(r, 1200));
+    if (params.signal?.aborted) {
+      interruptComfy();
+      throw createAbortError();
+    }
 
     const histRes = await resolveRemoteOrJsonCall({
       targetUrl: `${base}/history/${promptId}`,
       method: 'GET',
       token,
       extraHeaders,
-      timeoutMs: 15000,
+      timeoutMs: 20000,
       signal: params.signal,
     });
 
@@ -1367,6 +1627,11 @@ async function generateViaComfyUi(
       histRes.data as Record<
         string,
         {
+          status?: {
+            status_str?: string;
+            completed?: boolean;
+            messages?: Array<[string, Record<string, unknown>]>;
+          };
           outputs?: Record<
             string,
             {
@@ -1380,6 +1645,16 @@ async function generateViaComfyUi(
         }
       >
     )?.[promptId];
+
+    if (record?.status?.status_str === 'error') {
+      const errMsgEntry = record.status.messages?.find(([tag]) => tag === 'execution_error');
+      const errDetail = errMsgEntry?.[1]?.exception_message;
+      throw new Error(
+        `ComfyUI 실행 오류: ${
+          typeof errDetail === 'string' && errDetail ? errDetail.slice(0, 260) : 'PC ComfyUI 콘솔 로그를 확인해 주세요.'
+        }`
+      );
+    }
 
     if (record?.outputs) {
       for (const nodeOut of Object.values(record.outputs)) {
@@ -1396,7 +1671,7 @@ async function generateViaComfyUi(
             token,
             extraHeaders,
             expectBinary: true,
-            timeoutMs: 45000,
+            timeoutMs: 60000,
             signal: params.signal,
           });
           if (viewRes.bytes && viewRes.bytes.length > 0) {
@@ -1404,16 +1679,19 @@ async function generateViaComfyUi(
             return {
               dataUrl: `data:${mime};base64,${uint8ToBase64(viewRes.bytes)}`,
               seed: usedSeed,
-              model: settings.comfyModelName || 'ComfyUI Workflow',
+              model: settings.comfyCustomWorkflowJson.trim()
+                ? 'ComfyUI (ComfyChair 워크플로우)'
+                : settings.comfyModelName || 'ComfyUI',
               backend: 'comfyui',
             };
           }
         }
       }
+      if (record.status?.completed) {
+        throw new Error('ComfyUI 실행이 완료되었지만 SaveImage/PreviewImage 출력이 없습니다.');
+      }
     }
   }
-
-  throw new Error('ComfyUI 이미지 생성 대기 시간 초과 (240초)');
 }
 
 /**
@@ -1670,25 +1948,60 @@ export async function testImageBackendConnection(
     if (backend === 'comfyui') {
       const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
       const token = getEffectiveImageToken(settings, 'comfyui');
-      const res = await resolveRemoteOrJsonCall({
-        targetUrl: `${base}/object_info/CheckpointLoaderSimple`,
-        method: 'GET',
-        token,
-        extraHeaders,
-        timeoutMs: 10000,
-      });
-      const info = res.data as {
+      const [ckptRes, unetRes, samplerRes] = await Promise.all([
+        resolveRemoteOrJsonCall({
+          targetUrl: `${base}/object_info/CheckpointLoaderSimple`,
+          method: 'GET',
+          token,
+          extraHeaders,
+          timeoutMs: 12000,
+        }),
+        resolveRemoteOrJsonCall({
+          targetUrl: `${base}/object_info/UNETLoader`,
+          method: 'GET',
+          token,
+          extraHeaders,
+          timeoutMs: 8000,
+        }).catch(() => null),
+        resolveRemoteOrJsonCall({
+          targetUrl: `${base}/object_info/KSampler`,
+          method: 'GET',
+          token,
+          extraHeaders,
+          timeoutMs: 8000,
+        }).catch(() => null),
+      ]);
+      const ckptInfo = ckptRes.data as {
         CheckpointLoaderSimple?: {
           input?: { required?: { ckpt_name?: [string[]] } };
         };
       };
-      const ckpts =
-        info?.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0] || [];
+      const unetInfo = unetRes?.data as {
+        UNETLoader?: {
+          input?: { required?: { unet_name?: [string[]] } };
+        };
+      };
+      const ksInfo = samplerRes?.data as {
+        KSampler?: {
+          input?: {
+            required?: {
+              sampler_name?: [string[]];
+              scheduler?: [string[]];
+            };
+          };
+        };
+      };
+      const ckpts = ckptInfo?.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0] || [];
+      const unets = unetInfo?.UNETLoader?.input?.required?.unet_name?.[0] || [];
+      const samplers = ksInfo?.KSampler?.input?.required?.sampler_name?.[0] || [];
+      const schedulers = ksInfo?.KSampler?.input?.required?.scheduler?.[0] || [];
       return {
         ok: true,
         latencyMs: Math.round(performance.now() - start),
-        message: `ComfyUI 연결 성공 · 체크포인트 ${ckpts.length}개 조회됨`,
-        models: ckpts,
+        message: `ComfyUI 연결 성공 · 체크포인트 ${ckpts.length}개 · UNET ${unets.length}개 · 샘플러 ${samplers.length}개`,
+        models: ckpts.length > 0 ? ckpts : unets,
+        samplers,
+        schedulers,
       };
     }
 

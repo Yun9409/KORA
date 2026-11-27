@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -8,11 +8,13 @@ import {
   Play,
   RefreshCw,
   RotateCw,
+  Sparkles,
   Square,
   Wrench,
 } from 'lucide-react';
 import type { EngineSettings, GeneratedImageItem } from '../types/studio';
 import {
+  COMFY_WORKFLOW_TEMPLATES,
   inspectComfyWorkflowOnPc,
   installComfyMissingModelOnPc,
   installComfyMissingNodeOnPc,
@@ -44,11 +46,24 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
   const [installingAll, setInstallingAll] = useState(false);
   const [rebooting, setRebooting] = useState(false);
   const [running, setRunning] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!running) {
+      setElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const id = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [running]);
 
   const parsedLocal = useMemo(
     () => parseComfyWorkflowJson(settings.comfyCustomWorkflowJson || ''),
@@ -64,7 +79,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
       onUpdateSettings({ comfyCustomWorkflowJson: text });
       setInspection(null);
       setFieldOverrides({});
-      setNotice(`워크플로우 파일(${file.name})을 불러왔습니다. [PC 검사 · 누락 노드/모델 탐지]를 눌러주세요.`);
+      setNotice(`워크플로우 파일(${file.name})을 불러왔습니다. [PC 검사]를 눌러주세요.`);
       setError(null);
     } catch {
       setError('JSON 파일을 읽지 못했습니다.');
@@ -285,7 +300,48 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
             className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 dark:border-[#2A303D] bg-slate-50 dark:bg-[#171A21] text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap"
           >
             <FileJson className="w-4 h-4 text-[#3B9EFF]" />
-            JSON 파일 불러오기
+            JSON 불러오기
+          </button>
+        </div>
+
+        {/* Starter templates + 1-tap Default Chat Tool button */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {COMFY_WORKFLOW_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => {
+                  onUpdateSettings({ comfyCustomWorkflowJson: tpl.json });
+                  setInspection(null);
+                  setFieldOverrides({});
+                  setNotice(`'${tpl.label}' 템플릿을 불러왔습니다. [PC 검사]를 눌러주세요.`);
+                  setError(null);
+                }}
+                className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-[#3B9EFF]"
+              >
+                {tpl.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onUpdateSettings({ imageBackend: 'comfyui' });
+              setNotice(
+                'ComfyUI (현재 워크플로우)를 기본 이미지 생성 툴로 지정했습니다. 이제 채팅창 [장면 생성]을 누르면 이 워크플로우로 자동 전송됩니다.'
+              );
+            }}
+            className={`min-h-[34px] px-3 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap ${
+              settings.imageBackend === 'comfyui'
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : 'border-[#3B9EFF]/40 bg-[#3B9EFF]/10 text-[#3B9EFF] hover:bg-[#3B9EFF]/20'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            {settings.imageBackend === 'comfyui'
+              ? '채팅 기본 생성 툴로 지정됨'
+              : '채팅 기본 생성 툴로 지정'}
           </button>
         </div>
 
@@ -315,7 +371,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
             className="min-h-[44px] px-4 rounded-xl border border-[#3B9EFF] bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
           >
             <Wrench className={`w-4 h-4 ${inspecting ? 'animate-spin' : ''}`} />
-            {inspecting ? 'PC ComfyUI 검사 중...' : 'PC 검사 · 누락 노드/모델 탐지'}
+            {inspecting ? 'PC 검사 중...' : 'PC 검사 · 누락 탐지'}
           </button>
 
           {running ? (
@@ -324,8 +380,9 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
               onClick={() => abortRef.current?.abort()}
               className="flex-1 min-h-[44px] px-4 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
             >
-              <Square className="w-4 h-4" />
-              PC 실행 중단
+              <Square className="w-4 h-4 fill-current" />
+              PC 실행 중단 ({String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:
+              {String(elapsedSec % 60).padStart(2, '0')})
             </button>
           ) : (
             <button
@@ -335,7 +392,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
               className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
             >
               <Play className="w-4 h-4" />
-              PC ComfyUI에서 워크플로우 실행
+              PC ComfyUI에서 실행 (타임아웃 없음)
             </button>
           )}
         </div>
