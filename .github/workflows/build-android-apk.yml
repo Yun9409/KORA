@@ -94,18 +94,26 @@ jobs:
             echo "Building llama.cpp with Hexagon NPU + Vulkan GPU inside snapdragon-toolchain container..."
             cat << 'LLAMA_NPU_EOF' > /tmp/native-build/llamacpp/_build_npu.sh
           set -e
-          git config --global --add safe.directory /workspace/llamacpp || true
-          NDK="${ANDROID_NDK:-$(ls -d /opt/android-ndk* 2>/dev/null | head -n 1)}"
+          NDK="${ANDROID_NDK_ROOT:-${ANDROID_NDK:-$(ls -d /opt/android-ndk* 2>/dev/null | head -n 1)}}"
           HEX="${HEXAGON_SDK_ROOT:-$(ls -d /opt/hexagon/* /opt/qcom/* 2>/dev/null | head -n 1)}"
+          HEX_TOOLS="${HEXAGON_TOOLS_ROOT:-}"
+          OCL="${OPENCL_SDK_ROOT:-}"
           GLSLC=$(which glslc || find "$NDK" /opt /usr -name glslc 2>/dev/null | head -n 1 || true)
           VK_LIB=$(find "$NDK" -path "*/aarch64-linux-android/28/libvulkan.so" 2>/dev/null | head -n 1)
           HOST_CC=$(which gcc || which cc || which clang)
           HOST_CXX=$(which g++ || which c++ || which clang++)
           printf 'set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_C_COMPILER %s)\nset(CMAKE_CXX_COMPILER %s)\n' "$HOST_CC" "$HOST_CXX" > /tmp/host-tc.cmake
-          echo "Container NDK=$NDK HEX=$HEX GLSLC=$GLSLC VK_LIB=$VK_LIB"
+          echo "Container NDK=$NDK HEX=$HEX HEX_TOOLS=$HEX_TOOLS OCL=$OCL GLSLC=$GLSLC VK_LIB=$VK_LIB"
           VK_FLAGS=""
           if [ -n "$GLSLC" ] && [ -n "$VK_LIB" ]; then
             VK_FLAGS="-DGGML_VULKAN=ON -DVulkan_GLSLC_EXECUTABLE=$GLSLC -DVulkan_LIBRARY=$VK_LIB -DVulkan_INCLUDE_DIR=/opt/vk-sdk/include -DSPIRV-Headers_DIR=/opt/vk-sdk/share/cmake/SPIRV-Headers -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH -DGGML_VULKAN_SHADERS_GEN_TOOLCHAIN=/tmp/host-tc.cmake"
+          fi
+          EXTRA_HEX_FLAGS=()
+          if [ -n "$HEX_TOOLS" ] && [ -d "$HEX_TOOLS" ]; then
+            EXTRA_HEX_FLAGS+=(-DHEXAGON_TOOLS_ROOT="$HEX_TOOLS")
+          fi
+          if [ -n "$OCL" ] && [ -d "$OCL" ]; then
+            EXTRA_HEX_FLAGS+=(-DCMAKE_PREFIX_PATH="$OCL")
           fi
           COMMON_FLAGS=(
             -S . -B build-sd-npu -G Ninja
@@ -114,12 +122,14 @@ jobs:
             -DANDROID_PLATFORM=android-28
             -DANDROID_STL=c++_static
             -DCMAKE_BUILD_TYPE=Release
-            -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod"
-            -DCMAKE_CXX_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod"
+            -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod -D_GNU_SOURCE"
+            -DCMAKE_CXX_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod -D_GNU_SOURCE"
             -DBUILD_SHARED_LIBS=ON
             -DGGML_BACKEND_DL=ON
+            -DPREBUILT_LIB_DIR=android_aarch64
             -DGGML_HEXAGON=ON
             -DHEXAGON_SDK_ROOT="$HEX"
+            "${EXTRA_HEX_FLAGS[@]}"
             -DGGML_OPENMP=OFF
             -DGGML_NATIVE=OFF
             -DGGML_LLAMAFILE=OFF
@@ -137,12 +147,14 @@ jobs:
             cmake "${COMMON_FLAGS[@]}" -DGGML_OPENCL=OFF $VK_FLAGS
           fi
           cmake --build build-sd-npu --target llama-server -j"$(nproc)"
-          for T in $(ninja -C build-sd-npu -t targets all 2>/dev/null | cut -d: -f1 | grep -E '^ggml-(cpu|vulkan|hexagon|opencl|htp)' | sort -u); do
+          for T in $(ninja -C build-sd-npu -t targets all 2>/dev/null | cut -d: -f1 | grep -E '^(ggml-(cpu|vulkan|hexagon|opencl|htp)|htp-v)' | sort -u); do
             echo "Building ggml backend target: $T"
             cmake --build build-sd-npu --target "$T" -j"$(nproc)" || true
           done
           LLAMA_NPU_EOF
             if docker run --rm --platform linux/amd64 \
+              -u "$(id -u):$(id -g)" \
+              -e HOME=/tmp \
               -v /tmp/native-build/llamacpp:/workspace/llamacpp \
               -v /tmp/vk-sdk:/opt/vk-sdk:ro \
               -w /workspace/llamacpp \
@@ -162,8 +174,10 @@ jobs:
             LLAMA_BUILD_DIR="/tmp/native-build/llamacpp/build-sd-npu"
             LLAMA_BIN=$(find "$LLAMA_BUILD_DIR/bin" -maxdepth 2 -type f -name "llama-server" | head -n 1)
             cp "$LLAMA_BIN" android/app/src/main/jniLibs/arm64-v8a/libllama_server.so
-            # Copy all shared libs (libllama, libggml*, libmtmd, libggml-htp-v*.so) cleanly without version suffixes
-            find "$LLAMA_BUILD_DIR" -type f \( -name "lib*.so" -o -name "lib*.so.*" \) ! -name "*test*" | while read -r SOFILE; do
+            # Copy ONLY llama/ggml/mtmd shared libs & Hexagon HTP DSP skels (never ship/libc++_shared.so or tests)
+            find "$LLAMA_BUILD_DIR" -type f \
+              \( -name "libllama*.so" -o -name "libllama*.so.*" -o -name "libggml*.so" -o -name "libggml*.so.*" -o -name "libmtmd*.so" -o -name "libmtmd*.so.*" \) \
+              ! -path "*/ship/*" ! -path "*/CMakeFiles/*" ! -name "*test*" | while read -r SOFILE; do
               BASE=$(basename "$SOFILE")
               CLEAN_NAME=$(echo "$BASE" | sed -E 's/\.so(\.[0-9]+)+$/.so/')
               cp -f "$SOFILE" "android/app/src/main/jniLibs/arm64-v8a/$CLEAN_NAME"
@@ -226,7 +240,7 @@ jobs:
             done
           fi
           ls -lh android/app/src/main/jniLibs/arm64-v8a/
-          rm -rf /tmp/native-build/llamacpp
+          sudo rm -rf /tmp/native-build/llamacpp || true
 
       - name: Cross-compile ARM64 stable-diffusion.cpp with Vulkan GPU (+ Hexagon NPU when available)
         run: |
@@ -249,22 +263,26 @@ jobs:
             echo "Detected ggml-hexagon inside stable-diffusion.cpp! Attempting Vulkan GPU + Hexagon NPU build..."
             cat << 'SD_NPU_EOF' > /tmp/native-build/sdcpp/_build_sd_npu.sh
           set -e
-          git config --global --add safe.directory /workspace/sdcpp || true
-          NDK="${ANDROID_NDK:-$(ls -d /opt/android-ndk* 2>/dev/null | head -n 1)}"
+          NDK="${ANDROID_NDK_ROOT:-${ANDROID_NDK:-$(ls -d /opt/android-ndk* 2>/dev/null | head -n 1)}}"
           HEX="${HEXAGON_SDK_ROOT:-$(ls -d /opt/hexagon/* /opt/qcom/* 2>/dev/null | head -n 1)}"
+          HEX_TOOLS="${HEXAGON_TOOLS_ROOT:-}"
           GLSLC=$(which glslc || find "$NDK" /opt /usr -name glslc 2>/dev/null | head -n 1 || true)
           VK_LIB=$(find "$NDK" -path "*/aarch64-linux-android/28/libvulkan.so" 2>/dev/null | head -n 1)
           HOST_CC=$(which gcc || which cc || which clang)
           HOST_CXX=$(which g++ || which c++ || which clang++)
           printf 'set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_C_COMPILER %s)\nset(CMAKE_CXX_COMPILER %s)\n' "$HOST_CC" "$HOST_CXX" > /tmp/host-tc.cmake
+          EXTRA_HEX_FLAGS=()
+          if [ -n "$HEX_TOOLS" ] && [ -d "$HEX_TOOLS" ]; then
+            EXTRA_HEX_FLAGS+=(-DHEXAGON_TOOLS_ROOT="$HEX_TOOLS")
+          fi
           cmake -S . -B build-npu -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a \
             -DANDROID_PLATFORM=android-28 \
             -DANDROID_STL=c++_static \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
-            -DCMAKE_CXX_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
+            -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod -D_GNU_SOURCE" \
+            -DCMAKE_CXX_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod -D_GNU_SOURCE" \
             -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
             -DBUILD_SHARED_LIBS=OFF \
             -DSD_BUILD_SHARED_LIBS=OFF \
@@ -277,8 +295,10 @@ jobs:
             -DVulkan_INCLUDE_DIR=/opt/vk-sdk/include \
             -DSPIRV-Headers_DIR=/opt/vk-sdk/share/cmake/SPIRV-Headers \
             -DGGML_VULKAN_SHADERS_GEN_TOOLCHAIN=/tmp/host-tc.cmake \
+            -DPREBUILT_LIB_DIR=android_aarch64 \
             -DGGML_HEXAGON=ON \
             -DHEXAGON_SDK_ROOT="$HEX" \
+            "${EXTRA_HEX_FLAGS[@]}" \
             -DGGML_OPENMP=OFF \
             -DGGML_NATIVE=OFF \
             -DSD_BUILD_TESTS=OFF \
@@ -290,6 +310,8 @@ jobs:
           cmake --build build-npu --target sd-server sd-cli -j"$(nproc)"
           SD_NPU_EOF
             if docker run --rm --platform linux/amd64 \
+              -u "$(id -u):$(id -g)" \
+              -e HOME=/tmp \
               -v /tmp/native-build/sdcpp:/workspace/sdcpp \
               -v /tmp/vk-sdk:/opt/vk-sdk:ro \
               -w /workspace/sdcpp \
@@ -298,7 +320,7 @@ jobs:
               SD_CLI_BIN=$(find /tmp/native-build/sdcpp/build-npu -maxdepth 4 -type f -name "sd-cli" | head -n 1)
               cp "$SD_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_server.so
               cp "$SD_CLI_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so
-              find /tmp/native-build/sdcpp/build-npu -type f -name "libggml-htp*.so" -exec cp -f {} android/app/src/main/jniLibs/arm64-v8a/ \;
+              find /tmp/native-build/sdcpp/build-npu -type f -name "libggml-htp*.so" ! -path "*/CMakeFiles/*" -exec cp -f {} android/app/src/main/jniLibs/arm64-v8a/ \;
               SD_BUILT=1
               echo "stable-diffusion.cpp Vulkan GPU + Hexagon NPU build SUCCEEDED!"
             else
@@ -360,7 +382,7 @@ jobs:
              [ ! -f android/app/src/main/jniLibs/arm64-v8a/libggml-opencl.so ]; then
             readelf -d android/app/src/main/jniLibs/arm64-v8a/libllama_server.so | grep -q "libvulkan.so"
           fi
-          rm -rf /tmp/native-build/sdcpp
+          sudo rm -rf /tmp/native-build/sdcpp || true
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
@@ -482,7 +504,7 @@ jobs:
 
       - name: Verify embedded ARM64 native LLM & SD engines, signature & RisuAI inside APK
         run: |
-          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "libllama_server\.so|libsd_server\.so|libsd_cli\.so|litert|assets/public/risu/index\.html|assets/public/risu/kora-risu-bridge\.js|assets/public/risu/kora-risu-meta\.json"
+          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "libllama_server\.so|libggml.*\.so|libsd_server\.so|libsd_cli\.so|litert|assets/public/risu/index\.html|assets/public/risu/kora-risu-bridge\.js|assets/public/risu/kora-risu-meta\.json"
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libsd_server.so") -ge 1
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libsd_cli.so") -ge 1
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libllama_server.so") -ge 1
