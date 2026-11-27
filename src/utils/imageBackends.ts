@@ -798,9 +798,9 @@ async function generateViaSdApi(
     }
   }
 
-  // On cancel, best-effort interrupt Forge Neo / A1111 so PC GPU stops immediately
-  const onAbortForge = () => {
-    if (backendTag === 'forge') {
+  // On cancel, best-effort interrupt sd-server / Forge Neo / A1111 so GPU stops immediately
+  const onAbortSdApi = () => {
+    if (backendTag === 'forge' || backendTag === 'sd_native') {
       void resolveRemoteOrJsonCall({
         targetUrl: `${rootUrl}/sdapi/v1/interrupt`,
         method: 'POST',
@@ -811,8 +811,8 @@ async function generateViaSdApi(
       }).catch(() => {});
     }
   };
-  if (params.signal && backendTag === 'forge') {
-    params.signal.addEventListener('abort', onAbortForge, { once: true });
+  if (params.signal && (backendTag === 'forge' || backendTag === 'sd_native')) {
+    params.signal.addEventListener('abort', onAbortSdApi, { once: true });
   }
 
   // Real-time live preview & step progress polling for both On-Device sd-server and Forge Neo
@@ -861,9 +861,16 @@ async function generateViaSdApi(
               let previewDataUrl = lastPreviewDataUrl;
               if (typeof pData?.current_image === 'string' && pData.current_image.trim().length > 64) {
                 const rawImg = pData.current_image.trim();
-                previewDataUrl = rawImg.startsWith('data:image/')
-                  ? rawImg
-                  : `data:image/jpeg;base64,${rawImg}`;
+                if (rawImg.startsWith('data:image/')) {
+                  previewDataUrl = rawImg;
+                } else {
+                  const mime = rawImg.startsWith('iVBOR')
+                    ? 'image/png'
+                    : rawImg.startsWith('UklGR')
+                      ? 'image/webp'
+                      : 'image/jpeg';
+                  previewDataUrl = `data:${mime};base64,${rawImg}`;
+                }
                 lastPreviewDataUrl = previewDataUrl;
               }
 
@@ -950,8 +957,8 @@ async function generateViaSdApi(
       signal: params.signal,
     });
   } catch (err) {
-    if (params.signal && backendTag === 'forge') {
-      params.signal.removeEventListener('abort', onAbortForge);
+    if (params.signal && (backendTag === 'forge' || backendTag === 'sd_native')) {
+      params.signal.removeEventListener('abort', onAbortSdApi);
     }
     const msg = err instanceof Error ? err.message : String(err);
     if (
@@ -979,8 +986,8 @@ async function generateViaSdApi(
     if (progressInterval !== null) {
       window.clearInterval(progressInterval);
     }
-    if (params.signal && backendTag === 'forge') {
-      params.signal.removeEventListener('abort', onAbortForge);
+    if (params.signal && (backendTag === 'forge' || backendTag === 'sd_native')) {
+      params.signal.removeEventListener('abort', onAbortSdApi);
     }
   }
 

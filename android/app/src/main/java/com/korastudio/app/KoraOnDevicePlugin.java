@@ -224,29 +224,58 @@ public class KoraOnDevicePlugin extends Plugin {
         String nativeDir = getContext().getApplicationInfo().nativeLibraryDir;
         java.util.Map<String, String> env = pb.environment();
         String existingLd = env.get("LD_LIBRARY_PATH");
-        String ldPath = nativeDir + ":/vendor/lib64:/system/lib64"
-            + (existingLd != null && !existingLd.isEmpty() ? ":" + existingLd : "");
-        env.put("LD_LIBRARY_PATH", ldPath);
+        // NEVER include /vendor/lib64, /system/lib64, or /apex/* in LD_LIBRARY_PATH!
+        // On Android Treble (Android 10-16), adding /vendor/lib64 breaks linker namespaces and
+        // causes /system/lib64/libvulkan.so to load /vendor/lib64/libc++.so instead of
+        // /system/lib64/libc++.so, crashing with missing libc++ symbols.
+        if (existingLd != null && !existingLd.isEmpty()) {
+            StringBuilder cleanLd = new StringBuilder(nativeDir);
+            for (String part : existingLd.split(":")) {
+                String p = part.trim();
+                if (!p.isEmpty()
+                        && !p.equals(nativeDir)
+                        && !p.startsWith("/vendor/")
+                        && !p.startsWith("/system/")
+                        && !p.startsWith("/apex/")) {
+                    cleanLd.append(':').append(p);
+                }
+            }
+            env.put("LD_LIBRARY_PATH", cleanLd.toString());
+        } else {
+            env.put("LD_LIBRARY_PATH", nativeDir);
+        }
+
+        // Hexagon NPU (Snapdragon HTP) DSP skel lookup + OpenCL kernel cache
+        env.put("GGML_HEXAGON_LIBHTP_DIR", nativeDir);
         env.put(
             "ADSP_LIBRARY_PATH",
             nativeDir + ";/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/system/lib/rfsa/adsp;/dsp"
         );
+        env.put("GGML_OPENCL_KERNEL_CACHE_DIR", getContext().getCacheDir().getAbsolutePath());
+
         String acc = accelerator != null ? accelerator.trim().toLowerCase(Locale.ROOT) : "auto";
         if ("cpu".equals(acc)) {
             env.put("GGML_VK_VISIBLE_DEVICES", "");
+            env.put("GGML_HEXAGON_DEVICES", "0");
             env.put("GGML_HEXAGON_NDEV", "0");
-            env.put("GGML_OPENCL_DEVICE", "-1");
+            env.remove("GGML_OPENCL_DEVICE");
         } else if ("vulkan".equals(acc)) {
             env.remove("GGML_VK_VISIBLE_DEVICES");
+            env.put("GGML_HEXAGON_DEVICES", "0");
             env.put("GGML_HEXAGON_NDEV", "0");
+            env.remove("GGML_OPENCL_DEVICE");
         } else if ("hexagon".equals(acc)) {
-            env.put("GGML_HEXAGON_NDEV", "2");
+            env.remove("GGML_HEXAGON_DEVICES");
+            env.remove("GGML_HEXAGON_NDEV");
             env.put("GGML_HEXAGON_HOSTBUF", "1");
             env.put("GGML_VK_VISIBLE_DEVICES", "");
+            env.remove("GGML_OPENCL_DEVICE");
         } else {
-            // auto: enable Hexagon NPU (Snapdragon HTP) + Vulkan GPU (Adreno/Mali/Xclipse)
+            // auto: let Hexagon NPU (default 1 CDSP core on phones) + Vulkan GPU (Adreno/Mali/Xclipse) + OpenCL auto-detect
             env.remove("GGML_VK_VISIBLE_DEVICES");
-            env.put("GGML_HEXAGON_NDEV", "2");
+            env.remove("GGML_HEXAGON_DEVICES");
+            env.remove("GGML_HEXAGON_NDEV");
+            env.remove("GGML_OPENCL_DEVICE");
             env.put("GGML_HEXAGON_HOSTBUF", "1");
         }
     }
@@ -254,8 +283,8 @@ public class KoraOnDevicePlugin extends Plugin {
     private String detectHardwareBackendFromLog(String line, String current) {
         if (line == null || line.isEmpty()) return current;
         String lower = line.toLowerCase(Locale.ROOT);
-        if (lower.contains("htp0") || lower.contains("ggml_hexagon") || lower.contains("hexagon")) {
-            if (lower.contains("error") || lower.contains("failed") || lower.contains("not found")) {
+        if (lower.contains("htp0") || lower.contains("ggml-hex: device") || lower.contains("ggml_hexagon")) {
+            if (lower.contains("error") || lower.contains("failed") || lower.contains("not found") || lower.contains("skipping")) {
                 return current;
             }
             if (!current.contains("Hexagon NPU")) {
