@@ -8,12 +8,14 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
+import android.net.http.SslError;
 import android.os.Bundle;
 import android.os.Environment;
 import android.text.Editable;
@@ -26,12 +28,16 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
+import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.SslErrorHandler;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -51,6 +57,7 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -62,12 +69,16 @@ import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONObject;
 
 /**
@@ -102,6 +113,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     private TextView desktopBtn;
     private TextView autoDownloadBtn;
     private TextView savedCountBadge;
+    private LinearLayout errorBanner;
+    private TextView errorBannerText;
+    private final List<String> pageErrorLog = new ArrayList<>();
 
     private boolean desktopMode = true;
     private boolean autoDownloadEnabled = true;
@@ -111,6 +125,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     private String forgeUrl = "http://127.0.0.1:7860";
     private String customUrl = "";
     private final List<TagPair> koreanTags = new ArrayList<>();
+
+    private static final Pattern HEAD_TAG_PATTERN = Pattern.compile("<head[^>]*>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern HTML_TAG_PATTERN = Pattern.compile("<html[^>]*>", Pattern.CASE_INSENSITIVE);
 
     private ValueCallback<Uri[]> filePathCallback;
 
@@ -211,7 +228,17 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
         TextView reloadBtn = makeToolButton("새로고침", "#CBD5E1", "#1A1E28");
         reloadBtn.setOnClickListener(v -> {
+            hideErrorBanner();
             if (webView != null) webView.reload();
+        });
+        reloadBtn.setOnLongClickListener(v -> {
+            hideErrorBanner();
+            if (webView != null) {
+                webView.clearCache(true);
+                Toast.makeText(this, "캐시를 비우고 다시 불러옵니다.", Toast.LENGTH_SHORT).show();
+                webView.reload();
+            }
+            return true;
         });
         topBar.addView(reloadBtn);
 
@@ -327,7 +354,49 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         progressBar.setVisibility(View.GONE);
         root.addView(progressBar);
 
+        // Hidden-by-default diagnostic error banner (only shown on actual page/JS boot failure)
+        errorBanner = new LinearLayout(this);
+        errorBanner.setOrientation(LinearLayout.HORIZONTAL);
+        errorBanner.setGravity(Gravity.CENTER_VERTICAL);
+        errorBanner.setBackgroundColor(Color.parseColor("#2A1215"));
+        errorBanner.setPadding(dp(10), dp(6), dp(8), dp(6));
+        errorBanner.setVisibility(View.GONE);
+
+        errorBannerText = new TextView(this);
+        errorBannerText.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        errorBannerText.setTextColor(Color.parseColor("#FCA5A5"));
+        errorBannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        errorBannerText.setMaxLines(2);
+        errorBanner.addView(errorBannerText);
+
+        TextView clearReloadBtn = makeChipButton("캐시 초기화", "#FDE68A", "#3B2810");
+        clearReloadBtn.setOnClickListener(v -> {
+            hideErrorBanner();
+            if (webView != null) {
+                webView.clearCache(true);
+                webView.reload();
+            }
+        });
+        errorBanner.addView(clearReloadBtn);
+
+        TextView externalBtn = makeChipButton("외부 브라우저", "#93C5FD", "#172554");
+        externalBtn.setOnClickListener(v -> {
+            String cur = webView != null && webView.getUrl() != null ? webView.getUrl() : urlInput.getText().toString();
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(normalizeUrl(cur))));
+            } catch (Exception ignored) {
+            }
+        });
+        errorBanner.addView(externalBtn);
+
+        TextView dismissErrBtn = makeChipButton("✕", "#FCA5A5", "#3F1A1F");
+        dismissErrBtn.setOnClickListener(v -> hideErrorBanner());
+        errorBanner.addView(dismissErrBtn);
+
+        root.addView(errorBanner);
+
         // Full-height AI WebView
+        WebView.setWebContentsDebuggingEnabled(true);
         webView = new WebView(this);
         webView.setLayoutParams(new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
@@ -385,12 +454,61 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             }
 
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (request == null || !request.isForMainFrame()) return null;
+                if (!"GET".equalsIgnoreCase(request.getMethod())) return null;
+                Uri uri = request.getUrl();
+                if (uri == null) return null;
+                String scheme = uri.getScheme();
+                if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) return null;
+                String path = uri.getPath() != null ? uri.getPath().toLowerCase(Locale.ROOT) : "";
+                if (path.endsWith(".js") || path.endsWith(".css") || path.endsWith(".png") ||
+                    path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".webp") ||
+                    path.endsWith(".svg") || path.endsWith(".json") || path.endsWith(".ico") ||
+                    path.contains("/view") || path.contains("/api/") || path.contains("/ws")) {
+                    return null;
+                }
+                return fetchAndPatchMainHtml(uri.toString(), request.getRequestHeaders());
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                pageErrorLog.clear();
+                hideErrorBanner();
+                if (url != null && urlInput != null) {
+                    urlInput.setText(url);
+                }
+                view.evaluateJavascript(BUILD_SECURE_CONTEXT_POLYFILL_JS, null);
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 if (url != null && urlInput != null) {
                     urlInput.setText(url);
                 }
                 injectAiOutputDownloaderHook();
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                super.onReceivedError(view, request, error);
+                if (request != null && request.isForMainFrame()) {
+                    CharSequence desc = error != null ? error.getDescription() : "페이지 로드 실패";
+                    showErrorBanner("연결 오류: " + desc);
+                }
+            }
+
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                String url = error != null ? error.getUrl() : "";
+                if (isPrivateOrLanHost(url)) {
+                    handler.proceed();
+                } else {
+                    handler.cancel();
+                    showErrorBanner("SSL 인증서 오류가 발생했습니다.");
+                }
             }
         });
 
@@ -404,6 +522,17 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     progressBar.setVisibility(View.VISIBLE);
                     progressBar.setProgress(newProgress);
                 }
+            }
+
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
+                if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    String msg = consoleMessage.message();
+                    if (msg != null && !msg.trim().isEmpty()) {
+                        recordPageError(msg);
+                    }
+                }
+                return super.onConsoleMessage(consoleMessage);
             }
 
             @Override
@@ -494,6 +623,224 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         return false;
     }
 
+    /**
+     * Polyfill injected synchronously into <head> before ES modules execute.
+     * Fixes ComfyUI / Vite / Vue3 / Forge Neo hanging on splash logo when served over plain HTTP LAN or Tailscale IPs
+     * (e.g. http://100.x.x.x:8188) where window.isSecureContext is false and crypto.randomUUID / crypto.subtle /
+     * navigator.clipboard are undefined in Android WebView.
+     */
+    private static final String BUILD_SECURE_CONTEXT_POLYFILL_JS =
+        "(function(){" +
+        "if(window.__koraPolyfillInstalled)return;" +
+        "window.__koraPolyfillInstalled=true;" +
+        "function makeUuid(){" +
+        "  try{" +
+        "    if(window.crypto&&window.crypto.getRandomValues){" +
+        "      var b=new Uint8Array(16);window.crypto.getRandomValues(b);" +
+        "      b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;" +
+        "      var h='';for(var i=0;i<16;i++)h+=(b[i]<16?'0':'')+b[i].toString(16);" +
+        "      return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);" +
+        "    }" +
+        "  }catch(e){}" +
+        "  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(c){var r=Math.random()*16|0,v=c==='x'?r:(r&3|8);return v.toString(16);});" +
+        "}" +
+        "try{" +
+        "  if(!window.crypto){window.crypto={};}" +
+        "  if(typeof window.crypto.randomUUID!=='function'){" +
+        "    try{Object.defineProperty(window.crypto,'randomUUID',{value:makeUuid,configurable:true,writable:true});}" +
+        "    catch(e){window.crypto.randomUUID=makeUuid;}" +
+        "  }" +
+        "  if(typeof Crypto!=='undefined'&&Crypto.prototype&&typeof Crypto.prototype.randomUUID!=='function'){" +
+        "    try{Object.defineProperty(Crypto.prototype,'randomUUID',{value:makeUuid,configurable:true,writable:true});}catch(e){}" +
+        "  }" +
+        "}catch(e){}" +
+        "function sha256Bytes(data){" +
+        "  var K=[1116352408,1899447441,3049323471,3921009573,961987163,1508970993,2453635748,2870763221,3624381080,310598401,607225278,1426881987,1925078388,2162078206,2614888103,3248222580,3835390401,4022224774,264347078,604807628,770255983,1249150122,1555081692,1996064986,2554220882,2821834349,2952996808,3210313671,3336571891,3584528711,113926993,338241895,666307205,773529912,1294757372,1396182291,1695183700,1986661051,2177026350,2456956037,2730485921,2820302411,3259730800,3345764771,3516065817,3600352804,4094571909,275423344,430227734,506948616,659060556,883997877,958139571,1322822218,1537002063,1747873779,1955562222,2024104815,2227730452,2361852424,2428436474,2756734187,3204031479,3329325298];" +
+        "  var H=[1779033703,3144134277,1013904242,2773480762,1359893119,2600822924,528734635,1541459225];" +
+        "  var u8=data instanceof Uint8Array?data:(ArrayBuffer.isView(data)?new Uint8Array(data.buffer,data.byteOffset,data.byteLength):new Uint8Array(data));" +
+        "  var bitLen=u8.length*8;" +
+        "  var padLen=((u8.length+9+63)&~63);" +
+        "  var m=new Uint8Array(padLen);m.set(u8);m[u8.length]=128;" +
+        "  var dv=new DataView(m.buffer);dv.setUint32(padLen-8,Math.floor(bitLen/4294967296),false);dv.setUint32(padLen-4,bitLen>>>0,false);" +
+        "  var W=new Uint32Array(64);" +
+        "  for(var off=0;off<padLen;off+=64){" +
+        "    for(var i=0;i<16;i++)W[i]=dv.getUint32(off+i*4,false);" +
+        "    for(var i=16;i<64;i++){var s0=((W[i-15]>>>7)|(W[i-15]<<25))^((W[i-15]>>>18)|(W[i-15]<<14))^(W[i-15]>>>3);var s1=((W[i-2]>>>17)|(W[i-2]<<15))^((W[i-2]>>>19)|(W[i-2]<<13))^(W[i-2]>>>10);W[i]=(W[i-16]+s0+W[i-7]+s1)>>>0;}" +
+        "    var a=H[0],b=H[1],c=H[2],d=H[3],e=H[4],f=H[5],g=H[6],h=H[7];" +
+        "    for(var i=0;i<64;i++){var S1=((e>>>6)|(e<<26))^((e>>>11)|(e<<21))^((e>>>25)|(e<<7));var ch=(e&f)^((~e)&g);var t1=(h+S1+ch+K[i]+W[i])>>>0;var S0=((a>>>2)|(a<<30))^((a>>>13)|(a<<19))^((a>>>22)|(a<<10));var maj=(a&b)^(a&c)^(b&c);var t2=(S0+maj)>>>0;h=g;g=f;f=e;e=(d+t1)>>>0;d=c;c=b;b=a;a=(t1+t2)>>>0;}" +
+        "    H[0]=(H[0]+a)>>>0;H[1]=(H[1]+b)>>>0;H[2]=(H[2]+c)>>>0;H[3]=(H[3]+d)>>>0;H[4]=(H[4]+e)>>>0;H[5]=(H[5]+f)>>>0;H[6]=(H[6]+g)>>>0;H[7]=(H[7]+h)>>>0;" +
+        "  }" +
+        "  var out=new Uint8Array(32);var odv=new DataView(out.buffer);for(var i=0;i<8;i++)odv.setUint32(i*4,H[i],false);return out.buffer;" +
+        "}" +
+        "try{" +
+        "  if(window.crypto&&!window.crypto.subtle){" +
+        "    var subtleFallback={digest:function(alg,data){return Promise.resolve(sha256Bytes(data));}};" +
+        "    try{Object.defineProperty(window.crypto,'subtle',{value:subtleFallback,configurable:true});}catch(e){window.crypto.subtle=subtleFallback;}" +
+        "  }" +
+        "}catch(e){}" +
+        "try{" +
+        "  if(typeof navigator!=='undefined'&&!navigator.clipboard){" +
+        "    var clipFallback={" +
+        "      writeText:function(t){try{if(window.KoraGallery&&window.KoraGallery.copyText)window.KoraGallery.copyText(String(t||''));}catch(e){}return Promise.resolve();}," +
+        "      readText:function(){try{if(window.KoraGallery&&window.KoraGallery.readClipboardText)return Promise.resolve(String(window.KoraGallery.readClipboardText()||''));}catch(e){}return Promise.resolve('');}" +
+        "    };" +
+        "    try{Object.defineProperty(navigator,'clipboard',{value:clipFallback,configurable:true});}catch(e){navigator.clipboard=clipFallback;}" +
+        "  }" +
+        "}catch(e){}" +
+        "window.addEventListener('error',function(ev){" +
+        "  try{if(window.KoraGallery&&window.KoraGallery.onPageError){var m=(ev&&ev.message)||'Script error';if(ev&&ev.filename)m+=' ('+ev.filename.split('/').pop()+':'+(ev.lineno||0)+')';window.KoraGallery.onPageError(m);}}catch(e){}" +
+        "});" +
+        "window.addEventListener('unhandledrejection',function(ev){" +
+        "  try{if(window.KoraGallery&&window.KoraGallery.onPageError){var r=ev&&ev.reason;var m=(r&&r.message)?r.message:String(r||'Unhandled promise rejection');window.KoraGallery.onPageError(m);}}catch(e){}" +
+        "});" +
+        "})();";
+
+    private WebResourceResponse fetchAndPatchMainHtml(String urlStr, Map<String, String> reqHeaders) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(12000);
+            conn.setRequestMethod("GET");
+            if (reqHeaders != null) {
+                for (Map.Entry<String, String> entry : reqHeaders.entrySet()) {
+                    String k = entry.getKey();
+                    String v = entry.getValue();
+                    if (k == null || v == null) continue;
+                    if ("Accept-Encoding".equalsIgnoreCase(k) || "Host".equalsIgnoreCase(k)) continue;
+                    conn.setRequestProperty(k, v);
+                }
+            }
+            conn.setRequestProperty("Accept-Encoding", "identity");
+            String cookies = CookieManager.getInstance().getCookie(urlStr);
+            if (cookies != null && !cookies.isEmpty()) {
+                conn.setRequestProperty("Cookie", cookies);
+            }
+
+            int code = conn.getResponseCode();
+            if (code != 200) {
+                conn.disconnect();
+                return null;
+            }
+            String contentType = conn.getContentType();
+            if (contentType == null || !contentType.toLowerCase(Locale.ROOT).contains("text/html")) {
+                conn.disconnect();
+                return null;
+            }
+
+            Map<String, List<String>> hdrFields = conn.getHeaderFields();
+            if (hdrFields != null) {
+                for (Map.Entry<String, List<String>> e : hdrFields.entrySet()) {
+                    if (e.getKey() != null && "Set-Cookie".equalsIgnoreCase(e.getKey()) && e.getValue() != null) {
+                        for (String c : e.getValue()) {
+                            CookieManager.getInstance().setCookie(urlStr, c);
+                        }
+                    }
+                }
+            }
+
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            try (InputStream is = conn.getInputStream()) {
+                byte[] buf = new byte[16384];
+                int n;
+                int total = 0;
+                while ((n = is.read(buf)) != -1) {
+                    total += n;
+                    if (total > 2 * 1024 * 1024) {
+                        conn.disconnect();
+                        return null;
+                    }
+                    baos.write(buf, 0, n);
+                }
+            }
+            conn.disconnect();
+
+            String html = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+            String scriptTag = "<script data-kora-polyfill=\"1\">" + BUILD_SECURE_CONTEXT_POLYFILL_JS + "</script>";
+            String patched;
+            Matcher headMatcher = HEAD_TAG_PATTERN.matcher(html);
+            if (headMatcher.find()) {
+                int idx = headMatcher.end();
+                patched = html.substring(0, idx) + scriptTag + html.substring(idx);
+            } else {
+                Matcher htmlMatcher = HTML_TAG_PATTERN.matcher(html);
+                if (htmlMatcher.find()) {
+                    int idx = htmlMatcher.end();
+                    patched = html.substring(0, idx) + "<head>" + scriptTag + "</head>" + html.substring(idx);
+                } else {
+                    patched = scriptTag + html;
+                }
+            }
+
+            Map<String, String> responseHeaders = new HashMap<>();
+            responseHeaders.put("Cache-Control", "no-store, no-cache, must-revalidate");
+            responseHeaders.put("Access-Control-Allow-Origin", "*");
+
+            byte[] outBytes = patched.getBytes(StandardCharsets.UTF_8);
+            return new WebResourceResponse(
+                "text/html",
+                "UTF-8",
+                200,
+                "OK",
+                responseHeaders,
+                new ByteArrayInputStream(outBytes)
+            );
+        } catch (Exception ignored) {
+            if (conn != null) conn.disconnect();
+            return null;
+        }
+    }
+
+    private boolean isPrivateOrLanHost(String urlStr) {
+        try {
+            String host = Uri.parse(urlStr).getHost();
+            if (host == null) return false;
+            String h = host.toLowerCase(Locale.ROOT);
+            return h.equals("localhost") ||
+                h.equals("127.0.0.1") ||
+                h.startsWith("192.168.") ||
+                h.startsWith("10.") ||
+                h.startsWith("100.") ||
+                h.startsWith("172.") ||
+                h.endsWith(".local") ||
+                h.endsWith(".ts.net");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void recordPageError(String msg) {
+        if (msg == null || msg.trim().isEmpty()) return;
+        String trimmed = msg.trim();
+        synchronized (pageErrorLog) {
+            if (pageErrorLog.size() < 20) pageErrorLog.add(trimmed);
+        }
+        // Only surface banner for real boot/JS/network failures, not noisy benign logs
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.contains("typeerror") || lower.contains("syntaxerror") || lower.contains("referenceerror") ||
+            lower.contains("failed to fetch") || lower.contains("websocket") || lower.contains("err_")) {
+            showErrorBanner("페이지 오류: " + trimmed);
+        }
+    }
+
+    private void showErrorBanner(String message) {
+        runOnUiThread(() -> {
+            if (errorBanner != null && errorBannerText != null) {
+                errorBannerText.setText(message);
+                errorBanner.setVisibility(View.VISIBLE);
+            }
+        });
+    }
+
+    private void hideErrorBanner() {
+        runOnUiThread(() -> {
+            if (errorBanner != null) {
+                errorBanner.setVisibility(View.GONE);
+            }
+        });
+    }
+
     private class KoraOutputDownloaderBridge {
         @JavascriptInterface
         public void onOutputUrlDetected(String fileUrl, String suggestedFileName, String prompt, String pageUrl, boolean manual) {
@@ -511,6 +858,37 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         public void onStatusMessage(String message) {
             if (message == null || message.trim().isEmpty()) return;
             runOnUiThread(() -> Toast.makeText(WebUiBrowserActivity.this, message, Toast.LENGTH_SHORT).show());
+        }
+
+        @JavascriptInterface
+        public void onPageError(String message) {
+            recordPageError(message);
+        }
+
+        @JavascriptInterface
+        public void copyText(String text) {
+            runOnUiThread(() -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("kora", text != null ? text : ""));
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String readClipboardText() {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                    CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(WebUiBrowserActivity.this);
+                    return cs != null ? cs.toString() : "";
+                }
+            } catch (Exception ignored) {
+            }
+            return "";
         }
     }
 
@@ -575,7 +953,6 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  if(src.indexOf('blob:')===0){window.__koraDownloadBlobUrl(src,fn);return;}" +
             "  try{var abs=new URL(src,location.href).href;window.KoraGallery.onOutputUrlDetected(abs,fn,getPromptText(),location.href,!!manual);}catch(e){}" +
             "}" +
-            "// Intercept <a download> clicks (ComfyUI Save / Forge Download button)" +
             "document.addEventListener('click',function(ev){" +
             "  var a=ev.target&&ev.target.closest?ev.target.closest('a[download],a[href*=\"/view?\"],a[href*=\"/file=\"]'):null;" +
             "  if(!a)return;" +
@@ -586,7 +963,6 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "    downloadOutputSrc(href,dl,true);" +
             "  }" +
             "},true);" +
-            "// Hook programmatic anchor.click() used by ComfyUI / Gradio export buttons" +
             "var origAnchorClick=HTMLAnchorElement.prototype.click;" +
             "HTMLAnchorElement.prototype.click=function(){" +
             "  var href=this.getAttribute('href')||'';" +
@@ -597,7 +973,6 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  }" +
             "  return origAnchorClick.apply(this,arguments);" +
             "};" +
-            "// Auto-download newly generated output files from ComfyUI (/view?type=output) & Forge (/file=...)" +
             "var bootTime=Date.now();" +
             "function inspectImg(img){" +
             "  if(!window.__koraAutoDownload||!img)return;" +
@@ -618,7 +993,6 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  }" +
             "});" +
             "mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});" +
-            "// 1-tap manual download of the latest original output file URL" +
             "window.__koraDownloadLatestOutput=function(){" +
             "  var imgs=Array.from(document.querySelectorAll('img')).filter(function(im){return im.complete&&im.naturalWidth>=256&&im.naturalHeight>=256;});" +
             "  for(var i=imgs.length-1;i>=0;i--){" +
