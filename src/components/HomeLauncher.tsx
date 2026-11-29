@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Settings,
   Sliders,
+  Sparkles,
   Zap,
 } from 'lucide-react';
 import type {
@@ -86,7 +87,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
   const activeImageBackendLabel = useMemo(() => {
     switch (settings.imageBackend) {
       case 'nightmare':
-        return `Nightmare NPU · ${settings.nightmareModelName || settings.nightmareBaseUrl || '127.0.0.1:8820'}`;
+        return `나이트메어 내장 NPU · ${settings.nightmareModelName || '자동 연결'}`;
       case 'openrouter':
         return `OpenRouter · ${settings.openRouterImageModel || 'google/gemini-nano-banana-2.1'}`;
       case 'novelai':
@@ -106,7 +107,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
         return `기타 API (${host}) · ${settings.customImageApiModel || '커스텀'}`;
       }
       default:
-        return 'Nightmare NPU · ComfyUI · OpenRouter · SD.cpp';
+        return '나이트메어 내장 NPU · ComfyUI · OpenRouter · SD.cpp';
     }
   }, [settings, engineStatus]);
 
@@ -240,6 +241,25 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
     }
   };
 
+  const handleOpenEmbeddedNightmare = async () => {
+    setStatusError(null);
+    setStatusNotice(null);
+    if (!isNative) {
+      onUpdateSettings({ imageBackend: 'nightmare' });
+      onOpenApp('image');
+      return;
+    }
+    try {
+      await KoraOnDevice.openNightmareStudio();
+    } catch (err) {
+      setStatusError(
+        err instanceof Error
+          ? err.message
+          : '내장 나이트메어 스튜디오를 열 수 없습니다.'
+      );
+    }
+  };
+
   const apiHostLabel = settings.llmBaseUrl.trim()
     ? settings.llmBaseUrl.replace(/^https?:\/\//, '').split('/')[0]
     : '미연결';
@@ -353,7 +373,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               미니앱
             </h2>
             <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              5개 설치됨
+              6개 설치됨
             </span>
           </div>
 
@@ -384,7 +404,37 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               </div>
             </button>
 
-            {/* Mini-App 2: Image Generation Studio */}
+            {/* Mini-App 2: Embedded Nightmare Native Studio (100% Korean UI + Hexagon NPU + Korean CSV) */}
+            <button
+              type="button"
+              onClick={() => void handleOpenEmbeddedNightmare()}
+              className="group text-left rounded-2xl border border-violet-500/40 dark:border-violet-400/45 bg-white dark:bg-[#12141A] hover:border-violet-500 p-5 transition-colors flex flex-col justify-between min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="w-12 h-12 rounded-2xl bg-violet-500/15 text-violet-500 dark:text-violet-400 flex items-center justify-center shrink-0">
+                  <Sparkles className="w-6 h-6" />
+                </div>
+                <ArrowRight className="w-4 h-4 text-violet-500 dark:text-violet-400 group-hover:translate-x-0.5 transition-transform mt-1" />
+              </div>
+
+              <div className="mt-4 space-y-1">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  나이트메어 스튜디오 (내장 NPU)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  완전 내장 네이티브 한국어 UI · 스냅드래곤 Hexagon NPU · 노드 그래프 · 한국어 CSV 태그 자동완성
+                </p>
+                <p className="text-xs font-mono text-violet-500 dark:text-violet-400 pt-1.5 truncate">
+                  {isNative
+                    ? engineStatus?.hasNightmareEmbedded
+                      ? '앱 내장 완료 · 별도 설치 불필요'
+                      : '내장 NPU 스튜디오 바로 실행'
+                    : 'Android APK에서 네이티브 실행'}
+                </p>
+              </div>
+            </button>
+
+            {/* Mini-App 3: Image Generation Studio */}
             <button
               type="button"
               onClick={() => onOpenApp('image')}
@@ -402,7 +452,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                   이미지 생성
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  OpenRouter · NovelAI V5 · 온디바이스 SD.cpp · Forge · ComfyUI · 기타 커스텀 API
+                  나이트메어 내장 NPU · 한국어 CSV 태그 · OpenRouter · NovelAI V5 · SD.cpp · Forge · ComfyUI
                 </p>
                 <p className="text-xs font-mono text-slate-500 dark:text-slate-400 pt-1.5 truncate">
                   {activeImageBackendLabel}
@@ -532,6 +582,9 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                 </p>
                 <p className="text-xs font-mono text-slate-800 dark:text-slate-100 mt-0.5">
                   SD.cpp (이미지 생성): {engineStatus.hasSdBinary ? '준비됨' : '미포함'}
+                </p>
+                <p className="text-xs font-mono text-violet-600 dark:text-violet-400 mt-0.5">
+                  나이트메어 NPU (내장): {engineStatus.hasNightmareEmbedded ? '준비됨' : '미포함'}
                 </p>
               </div>
 

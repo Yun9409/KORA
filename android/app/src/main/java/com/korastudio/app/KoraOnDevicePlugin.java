@@ -196,6 +196,7 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("hasLiteRtEngine", true);
         ret.put("hasSdBinary", sdBin.exists() && sdBin.canExecute());
         ret.put("hasSdCliBinary", sdCliBin.exists() && sdCliBin.canExecute());
+        ret.put("hasNightmareEmbedded", isNightmareEmbeddedAvailable());
         ret.put("llamaBinaryPath", llamaBin.getAbsolutePath());
         ret.put("nativeLibDir", getContext().getApplicationInfo().nativeLibraryDir);
         ret.put("hasAllFilesAccess", hasAllFilesAccess());
@@ -2663,6 +2664,220 @@ public class KoraOnDevicePlugin extends Plugin {
         if (dir == null || !dir.exists()) return;
         deleteDirContents(dir);
         dir.delete();
+    }
+
+    // ==================== 6. Embedded Nightmare Mobile Native Library (:nightmare) ====================
+
+    private boolean isNightmareEmbeddedAvailable() {
+        try {
+            Class.forName("com.abrah.nightmare.KoraBridge");
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private JSObject buildNightmareUnavailableResult() {
+        JSObject ret = new JSObject();
+        ret.put("embedded", false);
+        ret.put("running", false);
+        ret.put("baseUrl", "http://127.0.0.1:8820");
+        ret.put("token", "");
+        ret.put("version", "");
+        ret.put("activeModelId", "");
+        ret.put("installedCount", 0);
+        ret.put("installedModels", new JSArray());
+        ret.put("koreanTagCount", 0);
+        return ret;
+    }
+
+    @PluginMethod
+    public void openNightmareStudio(PluginCall call) {
+        Activity activity = getActivity();
+        Context ctx = activity != null ? activity : getContext();
+        if (ctx == null) {
+            call.reject("안드로이드 컨텍스트를 찾을 수 없습니다.");
+            return;
+        }
+        try {
+            Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
+            java.lang.reflect.Method openMethod = bridge.getMethod("openStudio", Context.class);
+            if (activity != null) {
+                activity.runOnUiThread(() -> {
+                    try {
+                        openMethod.invoke(null, ctx);
+                        JSObject ret = new JSObject();
+                        ret.put("ok", true);
+                        call.resolve(ret);
+                    } catch (Throwable t) {
+                        Throwable cause = t.getCause() != null ? t.getCause() : t;
+                        call.reject("내장 나이트메어 스튜디오 실행 실패: " + cause.getMessage());
+                    }
+                });
+            } else {
+                openMethod.invoke(null, ctx);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            }
+        } catch (ClassNotFoundException e) {
+            call.reject("이 APK 빌드에는 내장 나이트메어 라이브러리가 포함되어 있지 않습니다.");
+        } catch (Throwable t) {
+            Throwable cause = t.getCause() != null ? t.getCause() : t;
+            call.reject("내장 나이트메어 스튜디오 실행 오류: " + cause.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void ensureNightmareApi(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
+                java.lang.reflect.Method method = bridge.getMethod("ensureApiRunning", Context.class);
+                Object raw = method.invoke(null, getContext().getApplicationContext());
+                String json = raw != null ? raw.toString() : "{}";
+                call.resolve(new JSObject(json));
+            } catch (ClassNotFoundException e) {
+                call.resolve(buildNightmareUnavailableResult());
+            } catch (Throwable t) {
+                Throwable cause = t.getCause() != null ? t.getCause() : t;
+                call.reject("내장 나이트메어 API 자동 시작 실패: " + cause.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getNightmareStatus(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
+                java.lang.reflect.Method method = bridge.getMethod("getStatus", Context.class);
+                Object raw = method.invoke(null, getContext().getApplicationContext());
+                String json = raw != null ? raw.toString() : "{}";
+                call.resolve(new JSObject(json));
+            } catch (ClassNotFoundException e) {
+                call.resolve(buildNightmareUnavailableResult());
+            } catch (Throwable t) {
+                Throwable cause = t.getCause() != null ? t.getCause() : t;
+                call.reject("내장 나이트메어 상태 조회 실패: " + cause.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openWebUiBrowser(PluginCall call) {
+        String url = call.getString("url", "");
+        String title = call.getString("title", "웹UI 브라우저");
+        boolean desktopMode = safeBool(call, "desktopMode", true);
+        boolean autoCapture = safeBool(call, "autoCapture", true);
+        String comfyUrl = call.getString("comfyUrl", "");
+        String forgeUrl = call.getString("forgeUrl", "");
+        String customUrl = call.getString("customUrl", "");
+        String koreanCsv = call.getString("koreanCsv", "");
+        if (url == null || url.trim().isEmpty()) {
+            call.reject("접속할 엔드포인트 주소를 입력해 주세요.");
+            return;
+        }
+        Activity activity = getActivity();
+        Context ctx = activity != null ? activity : getContext();
+        if (ctx == null) {
+            call.reject("안드로이드 컨텍스트를 찾을 수 없습니다.");
+            return;
+        }
+        Intent intent = new Intent(ctx, WebUiBrowserActivity.class);
+        intent.putExtra(WebUiBrowserActivity.EXTRA_URL, url.trim());
+        intent.putExtra(WebUiBrowserActivity.EXTRA_TITLE, title);
+        intent.putExtra(WebUiBrowserActivity.EXTRA_DESKTOP_MODE, desktopMode);
+        intent.putExtra(WebUiBrowserActivity.EXTRA_AUTO_CAPTURE, autoCapture);
+        if (comfyUrl != null && !comfyUrl.trim().isEmpty()) {
+            intent.putExtra(WebUiBrowserActivity.EXTRA_COMFY_URL, comfyUrl.trim());
+        }
+        if (forgeUrl != null && !forgeUrl.trim().isEmpty()) {
+            intent.putExtra(WebUiBrowserActivity.EXTRA_FORGE_URL, forgeUrl.trim());
+        }
+        if (customUrl != null && !customUrl.trim().isEmpty()) {
+            intent.putExtra(WebUiBrowserActivity.EXTRA_CUSTOM_URL, customUrl.trim());
+        }
+        if (koreanCsv != null && !koreanCsv.trim().isEmpty()) {
+            // Keep Intent extras safely under Binder transaction limit (~200KB cap)
+            String safeCsv = koreanCsv.length() > 160_000 ? koreanCsv.substring(0, 160_000) : koreanCsv;
+            intent.putExtra(WebUiBrowserActivity.EXTRA_KOREAN_CSV, safeCsv);
+        }
+        if (activity != null) {
+            activity.runOnUiThread(() -> {
+                try {
+                    activity.startActivity(intent);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    call.resolve(ret);
+                } catch (Exception e) {
+                    call.reject("웹UI 브라우저 실행 실패: " + e.getMessage());
+                }
+            });
+        } else {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
+    public void drainCapturedWebUiImages(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                File queueDir = new File(getContext().getFilesDir(), WebUiBrowserActivity.GALLERY_QUEUE_DIR);
+                JSArray imagesArr = new JSArray();
+                if (queueDir.exists() && queueDir.isDirectory()) {
+                    File[] metaFiles = queueDir.listFiles((dir, name) -> name.endsWith(".json"));
+                    if (metaFiles != null) {
+                        Arrays.sort(metaFiles, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+                        for (File metaFile : metaFiles) {
+                            try {
+                                String rawMeta = readFileUtf8(metaFile);
+                                JSONObject meta = new JSONObject(rawMeta);
+                                String fileName = meta.optString("fileName", "");
+                                File imgFile = new File(queueDir, fileName);
+                                if (imgFile.exists() && imgFile.isFile()) {
+                                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                                    try (InputStream is = new FileInputStream(imgFile)) {
+                                        byte[] buf = new byte[16384];
+                                        int n;
+                                        while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
+                                    }
+                                    String mime = meta.optString("mime", "image/png");
+                                    String b64 = android.util.Base64.encodeToString(
+                                        baos.toByteArray(),
+                                        android.util.Base64.NO_WRAP
+                                    );
+                                    JSObject item = new JSObject();
+                                    item.put("id", meta.optString("id", "webui-" + System.currentTimeMillis()));
+                                    item.put("dataUrl", "data:" + mime + ";base64," + b64);
+                                    item.put("prompt", meta.optString("prompt", "웹UI 브라우저에서 생성됨"));
+                                    item.put("width", meta.optInt("width", 1024));
+                                    item.put("height", meta.optInt("height", 1024));
+                                    item.put("model", meta.optString("model", "웹UI 브라우저"));
+                                    item.put("sourceUrl", meta.optString("sourceUrl", ""));
+                                    item.put("createdAt", meta.optString("createdAt", ""));
+                                    imagesArr.put(item);
+                                    imgFile.delete();
+                                }
+                            } catch (Exception ignored) {
+                                // Skip malformed entry cleanly
+                            } finally {
+                                metaFile.delete();
+                            }
+                        }
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("images", imagesArr);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("웹UI 자동 저장 이미지 동기화 실패: " + e.getMessage());
+            }
+        });
     }
 
     @Override

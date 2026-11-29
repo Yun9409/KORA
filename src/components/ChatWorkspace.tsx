@@ -1158,7 +1158,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       const finalPrompt = combineImagePrompt(settings.imgPromptPrefix || '', scenePrompt);
 
       const toolLabelMap: Record<EngineSettings['imageBackend'], string> = {
-        nightmare: 'Nightmare (로컬 NPU)',
+        nightmare: '나이트메어 (내장 NPU)',
         sd_native: '온디바이스 SD.cpp',
         comfyui: 'ComfyUI (ComfyChair)',
         forge: 'WebUI Forge Neo',

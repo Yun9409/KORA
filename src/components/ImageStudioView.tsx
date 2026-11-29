@@ -9,16 +9,20 @@ import {
   Copy,
   Database,
   Download,
+  FileSpreadsheet,
+  Globe,
   Grid,
   ImagePlus,
   KeyRound,
   Play,
   RefreshCw,
+  RotateCcw,
   Shuffle,
   Sliders,
   Sparkles,
   Square,
   Trash2,
+  Upload,
   UserCheck,
   Wand2,
   X,
@@ -64,6 +68,19 @@ import {
 import { ImageNodeGraph } from './ImageNodeGraph';
 import { ModelHubPanel } from './ModelHubPanel';
 import { NumericInput } from './NumericInput';
+import { WebUiBrowserPanel } from './WebUiBrowserPanel';
+import {
+  applySelectedTagToPrompt,
+  decodeKoreanCsvBytes,
+  exportActiveKoreanTagCsv,
+  extractActiveTagToken,
+  loadActiveKoreanTagDictionary,
+  resetKoreanTagDictionary,
+  saveCustomKoreanTagCsv,
+  searchKoreanTags,
+  type KoreanTagDictionaryMeta,
+  type KoreanTagEntry,
+} from '../data/koreanTagCsv';
 
 interface ImageStudioViewProps {
   settings: EngineSettings;
@@ -78,11 +95,11 @@ interface ImageStudioViewProps {
   onAddModel: (model: LocalModel) => void;
 }
 
-type StudioWorkspaceTab = 'simple' | 'comfychair' | 'graph' | 'hub';
+type StudioWorkspaceTab = 'simple' | 'browser' | 'comfychair' | 'graph' | 'hub';
 
 const BACKEND_MODES: Array<{ id: ImageBackendMode; shortLabel: string; label: string }> = [
-  { id: 'nightmare', shortLabel: 'Nightmare', label: 'Nightmare (로컬 NPU)' },
-  { id: 'comfyui', shortLabel: 'ComfyUI', label: 'ComfyUI (ComfyChair)' },
+  { id: 'nightmare', shortLabel: '나이트메어', label: '나이트메어 (내장 NPU)' },
+  { id: 'comfyui', shortLabel: 'ComfyUI', label: 'ComfyUI (웹UI · API)' },
   { id: 'forge', shortLabel: 'Forge Neo', label: 'WebUI Forge Neo' },
   { id: 'sd_native', shortLabel: 'SD.cpp', label: '온디바이스 SD.cpp' },
   { id: 'openrouter', shortLabel: 'OpenRouter', label: 'OpenRouter API' },
@@ -170,8 +187,18 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   const [assetLabelInput, setAssetLabelInput] = useState('smile');
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
 
+  // Korean Danbooru CSV tag autocomplete state
+  const [koreanTags, setKoreanTags] = useState<KoreanTagEntry[]>(
+    () => loadActiveKoreanTagDictionary().entries
+  );
+  const [koreanTagMeta, setKoreanTagMeta] = useState<KoreanTagDictionaryMeta>(
+    () => loadActiveKoreanTagDictionary().meta
+  );
+  const [focusedTagField, setFocusedTagField] = useState<'positive' | 'negative' | null>(null);
+
   const abortRef = useRef<AbortController | null>(null);
   const refImgInputRef = useRef<HTMLInputElement>(null);
+  const csvImportInputRef = useRef<HTMLInputElement>(null);
   const previewCanvasRef = useRef<HTMLDivElement>(null);
 
   useOverlayBackHandler(Boolean(lightboxItem), () => setLightboxItem(null));
@@ -225,7 +252,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
       case 'nightmare':
         return settings.nightmareModelName
           ? `${settings.nightmareModelName}${settings.nightmareFlow && settings.nightmareFlow !== 'txt2img' ? ` · ${settings.nightmareFlow}` : ''}`
-          : 'Nightmare NPU (127.0.0.1:8820)';
+          : '내장 나이트메어 NPU (자동 연동)';
       case 'sd_native':
         return activeLocalImageModel?.fileName || '로컬 모델 미선택';
       case 'comfyui':
@@ -253,6 +280,46 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     }
   }, [isNative]);
 
+  const syncCapturedWebUiImages = useCallback(async (): Promise<number> => {
+    if (!isNative) return 0;
+    try {
+      const res = await KoraOnDevice.drainCapturedWebUiImages();
+      const incoming = res?.images || [];
+      if (incoming.length === 0) return 0;
+      const converted: GeneratedImageItem[] = incoming.map((img) => ({
+        id: img.id || `webui-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        dataUrl: img.dataUrl,
+        prompt: img.prompt || '웹UI 브라우저 원본 결과물',
+        negativePrompt: '',
+        width: img.width || 1024,
+        height: img.height || 1024,
+        steps: 0,
+        cfgScale: 0,
+        sampler: 'webui',
+        seed: -1,
+        model: img.model || '웹UI 브라우저',
+        backend: img.model?.toLowerCase().includes('forge') ? 'forge' : 'comfyui',
+        createdAt:
+          img.createdAt || new Date().toISOString().slice(0, 16).replace('T', ' '),
+      }));
+      for (const item of converted) {
+        void saveGalleryImageToIdb(item);
+      }
+      setGallery((prev) => {
+        const existingIds = new Set(prev.map((x) => x.id));
+        const uniqueNew = converted.filter((x) => !existingIds.has(x.id)).reverse();
+        return [...uniqueNew, ...prev].slice(0, 160);
+      });
+      setActiveImage(converted[converted.length - 1]);
+      setActionNotice(
+        `웹UI 브라우저 원본 결과물 ${converted.length}장이 코라 통합 갤러리에 자동 저장되었습니다.`
+      );
+      return converted.length;
+    } catch {
+      return 0;
+    }
+  }, [isNative]);
+
   useEffect(() => {
     void refreshNativeStatus();
     let mounted = true;
@@ -260,11 +327,23 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
       if (!mounted) return;
       setGallery(items);
       if (items.length > 0) setActiveImage(items[0]);
+      void syncCapturedWebUiImages();
     });
+
+    const onResumeSync = () => {
+      if (document.visibilityState === 'visible') {
+        void syncCapturedWebUiImages();
+      }
+    };
+    window.addEventListener('focus', onResumeSync);
+    document.addEventListener('visibilitychange', onResumeSync);
+
     return () => {
       mounted = false;
+      window.removeEventListener('focus', onResumeSync);
+      document.removeEventListener('visibilitychange', onResumeSync);
     };
-  }, [refreshNativeStatus]);
+  }, [refreshNativeStatus, syncCapturedWebUiImages]);
 
   useEffect(() => {
     if (activeCharId && !targetCharId) setTargetCharId(activeCharId);
@@ -556,6 +635,69 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     reader.readAsDataURL(file);
   };
 
+  const positiveTagSuggestions = useMemo(() => {
+    if (focusedTagField !== 'positive') return [];
+    const { token } = extractActiveTagToken(prompt);
+    return token ? searchKoreanTags(koreanTags, token, 8) : [];
+  }, [focusedTagField, prompt, koreanTags]);
+
+  const negativeTagSuggestions = useMemo(() => {
+    if (focusedTagField !== 'negative') return [];
+    const { token } = extractActiveTagToken(settings.imgNegativePrompt || '');
+    return token ? searchKoreanTags(koreanTags, token, 8) : [];
+  }, [focusedTagField, settings.imgNegativePrompt, koreanTags]);
+
+  const handleImportKoreanCsv = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg(null);
+    try {
+      const buf = await file.arrayBuffer();
+      const decoded = decodeKoreanCsvBytes(buf);
+      const loaded = saveCustomKoreanTagCsv(decoded, file.name);
+      setKoreanTags(loaded.entries);
+      setKoreanTagMeta(loaded.meta);
+      showTempNotice(`한국어 CSV 불러오기 완료: ${file.name} (${loaded.meta.count.toLocaleString()}개 태그)`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '한국어 CSV 불러오기에 실패했습니다.');
+    }
+  };
+
+  const handleExportKoreanCsv = () => {
+    const csvText = exportActiveKoreanTagCsv(koreanTags);
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'danbooru_ko.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+    showTempNotice('한국어 태그 CSV를 내보냈습니다.');
+  };
+
+  const handleResetKoreanCsv = () => {
+    const restored = resetKoreanTagDictionary();
+    setKoreanTags(restored.entries);
+    setKoreanTagMeta(restored.meta);
+    showTempNotice(`기본 한국어 CSV 사전으로 복원했습니다 (${restored.meta.count}개 태그).`);
+  };
+
+  const handleOpenEmbeddedNightmare = async () => {
+    setErrorMsg(null);
+    if (!isNative) {
+      showTempNotice('네이티브 나이트메어 스튜디오는 Android APK에서 바로 실행됩니다.');
+      return;
+    }
+    try {
+      await KoraOnDevice.openNightmareStudio();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : '내장 나이트메어 스튜디오를 열 수 없습니다.'
+      );
+    }
+  };
+
   const handleDownloadImage = (item: GeneratedImageItem) => {
     const a = document.createElement('a');
     a.href = item.dataUrl;
@@ -640,9 +782,16 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
         className="hidden"
         onChange={handleUploadInitImage}
       />
+      <input
+        ref={csvImportInputRef}
+        type="file"
+        accept=".csv,text/csv,text/plain"
+        className="hidden"
+        onChange={(e) => void handleImportKoreanCsv(e)}
+      />
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 pb-16 space-y-4">
-        {/* Clean Minimal Top Header (Local Dream-style: Title + Active Model on Left, Model Settings CTA on Right) */}
+        {/* Clean Minimal Top Header */}
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
@@ -674,11 +823,12 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
           </div>
         </div>
 
-        {/* Clean 4-Tab Segmented Switcher */}
+        {/* Clean 5-Tab Segmented Switcher */}
         <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-200/75 dark:bg-[#14171F] overflow-x-auto">
           {(
             [
               { id: 'simple', label: '생성' },
+              { id: 'browser', label: '웹UI 브라우저' },
               { id: 'comfychair', label: 'ComfyChair' },
               { id: 'graph', label: '노드 그래프' },
               { id: 'hub', label: '허브 · 변환' },
@@ -699,7 +849,21 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
           ))}
         </div>
 
-        {/* TAB 2: ComfyChair */}
+        {/* TAB 2: Direct Endpoint WebUI Browser (ComfyUI / Forge Neo / Custom) */}
+        {workspaceTab === 'browser' && (
+          <WebUiBrowserPanel
+            settings={settings}
+            gallery={gallery}
+            onUpdateSettings={onUpdateSettings}
+            onSyncUnifiedGallery={syncCapturedWebUiImages}
+            onSelectGalleryImage={(item) => {
+              setActiveImage(item);
+              setLightboxItem(item);
+            }}
+          />
+        )}
+
+        {/* TAB 3: ComfyChair */}
         {workspaceTab === 'comfychair' && (
           <ComfyChairPanel
             settings={settings}
@@ -774,6 +938,70 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                   );
                 })}
               </div>
+
+              {/* Embedded Nightmare Quick Action Strip */}
+              {settings.imageBackend === 'nightmare' && (
+                <div className="rounded-2xl border border-violet-500/35 bg-violet-500/8 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-violet-600 dark:text-violet-300 truncate">
+                        나이트메어 내장 NPU 엔진 (100% 한국어 UI · CSV)
+                      </p>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                        별도 앱이나 토큰 입력 없이 코라 스튜디오 안에서 바로 실행됩니다.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenEmbeddedNightmare()}
+                      className="flex-1 min-h-[40px] px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      나이트메어 스튜디오 열기
+                    </button>
+                    <button
+                      type="button"
+                      disabled={probing}
+                      onClick={() => void handleProbeBackend()}
+                      className="min-h-[40px] px-3 rounded-xl border border-violet-500/40 bg-white dark:bg-[#14171F] text-violet-600 dark:text-violet-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${probing ? 'animate-spin' : ''}`} />
+                      모델 동기화
+                    </button>
+                  </div>
+                  {probeNotice && (
+                    <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                      {probeNotice}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Direct WebUI Browser Quick Shortcut for ComfyUI / Forge Neo */}
+              {(settings.imageBackend === 'comfyui' || settings.imageBackend === 'forge') && (
+                <div className="rounded-2xl border border-[#3B9EFF]/30 bg-[#3B9EFF]/8 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                      {settings.imageBackend === 'comfyui' ? 'ComfyUI' : 'Forge Neo'} 원본 웹UI 바로 접속
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                      {settings.imageBackend === 'comfyui'
+                        ? settings.comfyBaseUrl || 'http://127.0.0.1:8188'
+                        : settings.forgeBaseUrl || 'http://127.0.0.1:7860'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceTab('browser')}
+                    className="min-h-[38px] px-3 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    웹UI 열기
+                  </button>
+                </div>
+              )}
 
               {/* Critical Compatibility Alert Only (Zero Noise) */}
               {hasIncompatibleMossVae && (
@@ -856,10 +1084,36 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                   <textarea
                     rows={4}
                     value={prompt}
+                    onFocus={() => setFocusedTagField('positive')}
+                    onBlur={() => window.setTimeout(() => setFocusedTagField((f) => (f === 'positive' ? null : f)), 180)}
                     onChange={(e) => setPrompt(e.target.value)}
-                    placeholder="생성하고 싶은 장면이나 캐릭터를 입력하세요..."
+                    placeholder="한국어로 태그를 입력하면 자동완성됩니다 (예: 긴머리, 파란눈, 노을)..."
                     className="w-full rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] p-3 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-[#3B9EFF] leading-relaxed"
                   />
+                  {positiveTagSuggestions.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {positiveTagSuggestions.map((item) => (
+                        <button
+                          key={item.tag}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setPrompt(applySelectedTagToPrompt(prompt, item.tag));
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-[#3B9EFF]/35 bg-[#3B9EFF]/10 hover:bg-[#3B9EFF]/20 text-xs flex items-center gap-1.5 transition-colors"
+                        >
+                          <span className="font-mono font-semibold text-[#3B9EFF]">
+                            {item.tag}
+                          </span>
+                          {item.ko && (
+                            <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                              {item.ko}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Negative Prompt */}
@@ -870,10 +1124,80 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                   <textarea
                     rows={2}
                     value={settings.imgNegativePrompt}
+                    onFocus={() => setFocusedTagField('negative')}
+                    onBlur={() => window.setTimeout(() => setFocusedTagField((f) => (f === 'negative' ? null : f)), 180)}
                     onChange={(e) => onUpdateSettings({ imgNegativePrompt: e.target.value })}
-                    placeholder="lowres, bad anatomy, blurry..."
+                    placeholder="제외할 요소 입력 (한국어 태그 검색 지원: 저해상도, 손가락, 흐림...)"
                     className="w-full rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] px-3 py-2 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
                   />
+                  {negativeTagSuggestions.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {negativeTagSuggestions.map((item) => (
+                        <button
+                          key={item.tag}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            onUpdateSettings({
+                              imgNegativePrompt: applySelectedTagToPrompt(
+                                settings.imgNegativePrompt || '',
+                                item.tag
+                              ),
+                            });
+                          }}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-[#2D3342] bg-slate-100 dark:bg-[#1B1F2A] hover:border-[#3B9EFF] text-xs flex items-center gap-1.5 transition-colors"
+                        >
+                          <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">
+                            {item.tag}
+                          </span>
+                          {item.ko && (
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {item.ko}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Korean CSV Tag Dictionary Bar */}
+                <div className="pt-2 border-t border-slate-100 dark:border-[#1E222B] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5 min-w-0 truncate">
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                    <span className="truncate">
+                      한국어 CSV ({koreanTagMeta.count.toLocaleString()}개)
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => csvImportInputRef.current?.click()}
+                      className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] font-medium flex items-center gap-1"
+                    >
+                      <Upload className="w-3 h-3 text-[#3B9EFF]" />
+                      CSV 불러오기
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportKoreanCsv}
+                      className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] font-medium flex items-center gap-1"
+                    >
+                      <Download className="w-3 h-3 text-slate-400" />
+                      내보내기
+                    </button>
+                    {koreanTagMeta.isCustom && (
+                      <button
+                        type="button"
+                        onClick={handleResetKoreanCsv}
+                        className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#262B36] text-slate-500 hover:text-rose-500 flex items-center gap-1"
+                        title="기본 내장 한국어 CSV로 복원"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        초기화
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Compact Img2Img Attachment Row */}
@@ -1015,7 +1339,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                 <div className="grid grid-cols-2 gap-2.5">
                   <div className="space-y-1">
                     <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                      스텝 (Steps)
+                      스텝 수
                     </label>
                     <NumericInput
                       value={settings.imgSteps}
@@ -1028,7 +1352,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                   </div>
                   <div className="space-y-1">
                     <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                      CFG Scale
+                      CFG 강도
                     </label>
                     <NumericInput
                       value={settings.imgCfgScale}
@@ -1107,16 +1431,16 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
 
               {/* Local Dream-Style Sleek Hairline Accordion Rows (ADVANCED SAMPLING / SLG / VAE TILING / STEP CACHE) */}
               <div className="divide-y divide-slate-200/80 dark:divide-[#1E222B] px-1">
-                {/* 1. ADVANCED SAMPLING */}
+                {/* 1. 고급 샘플링 */}
                 <div>
                   <button
                     type="button"
                     onClick={() => setOpenAdvSampling((v) => !v)}
-                    className="w-full min-h-[48px] flex items-center justify-between text-xs font-semibold tracking-wider uppercase text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                    className="w-full min-h-[48px] flex items-center justify-between text-xs font-semibold tracking-wider text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
                   >
                     <span className="flex items-center gap-2.5">
                       <Activity className="w-4 h-4 text-slate-400" />
-                      ADVANCED SAMPLING
+                      고급 샘플링
                     </span>
                     {openAdvSampling ? (
                       <ChevronDown className="w-4 h-4 text-slate-400" />
@@ -1129,7 +1453,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       <div className="grid grid-cols-2 gap-3">
                         <div className="space-y-1">
                           <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                            Distilled guidance
+                            증류 가이던스
                           </label>
                           <NumericInput
                             value={settings.imgDistilledCfg}
@@ -1143,7 +1467,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                         </div>
                         <div className="space-y-1">
                           <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                            Flow shift (0=자동)
+                            플로우 시프트 (0=자동)
                           </label>
                           <NumericInput
                             value={settings.sdNativeFlowShift ?? 0}
@@ -1157,7 +1481,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                         </div>
                         <div className="space-y-1">
                           <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                            CLIP Skip (-1=자동)
+                            CLIP 스킵 (-1=자동)
                           </label>
                           <NumericInput
                             value={settings.sdNativeClipSkip ?? -1}
@@ -1171,7 +1495,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                         </div>
                         <div className="space-y-1">
                           <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                            Eta (-1=자동)
+                            에타 (-1=자동)
                           </label>
                           <NumericInput
                             value={settings.sdNativeEta ?? -1}
@@ -1187,7 +1511,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       </div>
                       <div className="space-y-1">
                         <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                          Custom sigmas (쉼표 구분)
+                          사용자 시그마 (쉼표 구분)
                         </label>
                         <input
                           type="text"
@@ -1203,17 +1527,17 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                   )}
                 </div>
 
-                {/* 2. SKIP LAYER GUIDANCE (SD.cpp) */}
+                {/* 2. 스킵 레이어 가이던스 (SD.cpp) */}
                 {settings.imageBackend === 'sd_native' && (
                   <div>
                     <button
                       type="button"
                       onClick={() => setOpenSlg((v) => !v)}
-                      className="w-full min-h-[48px] flex items-center justify-between text-xs font-semibold tracking-wider uppercase text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                      className="w-full min-h-[48px] flex items-center justify-between text-xs font-semibold tracking-wider text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
                     >
                       <span className="flex items-center gap-2.5">
                         <Ban className="w-4 h-4 text-slate-400" />
-                        SKIP LAYER GUIDANCE
+                        스킵 레이어 가이던스 (SLG)
                       </span>
                       {openSlg ? (
                         <ChevronDown className="w-4 h-4 text-slate-400" />
@@ -1224,7 +1548,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                     {openSlg && (
                       <div className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#14171F] p-4 mb-3 grid grid-cols-2 gap-3">
                         <div className="space-y-1">
-                          <label className="block text-xs text-slate-500">Layers</label>
+                          <label className="block text-xs text-slate-500">레이어</label>
                           <input
                             type="text"
                             value={settings.sdNativeSlgLayers || ''}
@@ -1236,7 +1560,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                           />
                         </div>
                         <div className="space-y-1">
-                          <label className="block text-xs text-slate-500">Scale (0=끔)</label>
+                          <label className="block text-xs text-slate-500">강도 (0=끔)</label>
                           <NumericInput
                             value={settings.sdNativeSlgScale ?? 0}
                             allowFloat
@@ -1248,7 +1572,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                           />
                         </div>
                         <div className="space-y-1">
-                          <label className="block text-xs text-slate-500">Start</label>
+                          <label className="block text-xs text-slate-500">시작</label>
                           <NumericInput
                             value={settings.sdNativeSlgStart ?? 0.01}
                             allowFloat
@@ -1260,7 +1584,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                           />
                         </div>
                         <div className="space-y-1">
-                          <label className="block text-xs text-slate-500">End</label>
+                          <label className="block text-xs text-slate-500">종료</label>
                           <NumericInput
                             value={settings.sdNativeSlgEnd ?? 0.2}
                             allowFloat
@@ -1276,17 +1600,17 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                   </div>
                 )}
 
-                {/* 3. VAE TILING (SD.cpp) */}
+                {/* 3. VAE 타일링 (SD.cpp) */}
                 {settings.imageBackend === 'sd_native' && (
                   <div>
                     <button
                       type="button"
                       onClick={() => setOpenVaeTiling((v) => !v)}
-                      className="w-full min-h-[48px] flex items-center justify-between text-xs font-semibold tracking-wider uppercase text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                      className="w-full min-h-[48px] flex items-center justify-between text-xs font-semibold tracking-wider text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
                     >
                       <span className="flex items-center gap-2.5">
                         <Grid className="w-4 h-4 text-slate-400" />
-                        VAE TILING
+                        VAE 타일링
                       </span>
                       {openVaeTiling ? (
                         <ChevronDown className="w-4 h-4 text-slate-400" />
@@ -1298,7 +1622,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       <div className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#14171F] p-4 mb-3 space-y-3">
                         <label className="flex items-center justify-between cursor-pointer">
                           <span className="text-xs font-medium text-slate-800 dark:text-slate-100">
-                            VAE 타일링 활성화 (고해상도 OOM 방지)
+                            VAE 타일링 활성화 (고해상도 메모리 부족 방지)
                           </span>
                           <input
                             type="checkbox"
@@ -1310,7 +1634,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                           />
                         </label>
                         <div className="space-y-1">
-                          <label className="block text-xs text-slate-500">Tile overlap</label>
+                          <label className="block text-xs text-slate-500">타일 겹침 비율</label>
                           <NumericInput
                             value={settings.sdNativeVaeTileOverlap ?? 0.5}
                             allowFloat
@@ -1326,17 +1650,17 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                   </div>
                 )}
 
-                {/* 4. STEP CACHE (SD.cpp) */}
+                {/* 4. 스텝 캐시 (SD.cpp) */}
                 {settings.imageBackend === 'sd_native' && (
                   <div>
                     <button
                       type="button"
                       onClick={() => setOpenStepCache((v) => !v)}
-                      className="w-full min-h-[48px] flex items-center justify-between text-xs font-semibold tracking-wider uppercase text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                      className="w-full min-h-[48px] flex items-center justify-between text-xs font-semibold tracking-wider text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
                     >
                       <span className="flex items-center gap-2.5">
                         <Database className="w-4 h-4 text-slate-400" />
-                        STEP CACHE
+                        스텝 캐시
                       </span>
                       {openStepCache ? (
                         <ChevronDown className="w-4 h-4 text-slate-400" />
@@ -1369,7 +1693,11 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                                   : 'border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-slate-600 dark:text-slate-300'
                               }`}
                             >
-                              {mode === 'default' ? '기본값' : mode}
+                              {mode === 'default'
+                                ? '기본값'
+                                : mode === 'disabled'
+                                  ? '사용 안 함'
+                                  : mode}
                             </button>
                           ))}
                         </div>
@@ -1378,7 +1706,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                           settings.sdNativeStepCacheMode !== 'disabled' && (
                             <div className="grid grid-cols-3 gap-2">
                               <div className="space-y-1">
-                                <label className="block text-[11px] text-slate-500">Threshold</label>
+                                <label className="block text-[11px] text-slate-500">임계값</label>
                                 <NumericInput
                                   value={settings.sdNativeStepCacheThreshold ?? 0.15}
                                   allowFloat
@@ -1392,7 +1720,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                                 />
                               </div>
                               <div className="space-y-1">
-                                <label className="block text-[11px] text-slate-500">Start</label>
+                                <label className="block text-[11px] text-slate-500">시작</label>
                                 <NumericInput
                                   value={settings.sdNativeStepCacheStart ?? 0.15}
                                   allowFloat
@@ -1404,7 +1732,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                                 />
                               </div>
                               <div className="space-y-1">
-                                <label className="block text-[11px] text-slate-500">End</label>
+                                <label className="block text-[11px] text-slate-500">종료</label>
                                 <NumericInput
                                   value={settings.sdNativeStepCacheEnd ?? 0.95}
                                   allowFloat
@@ -1737,7 +2065,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                         className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap"
                       >
                         <ImagePlus className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                        img2img
+                        이미지 변환
                       </button>
                       {characters.length > 0 && (
                         <button

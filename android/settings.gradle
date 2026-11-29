@@ -1,5 +1,8 @@
 include ':app'
 include ':capacitor-cordova-android-plugins'
 project(':capacitor-cordova-android-plugins').projectDir = new File('./capacitor-cordova-android-plugins/')
+if (new File(settingsDir, 'nightmare/build.gradle.kts').exists()) {
+    include ':nightmare'
+}
 
 apply from: 'capacitor.settings.gradle'

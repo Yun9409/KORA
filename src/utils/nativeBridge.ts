@@ -6,6 +6,7 @@ export interface OnDeviceEngineStatus {
   hasLiteRtEngine: boolean;
   hasSdBinary?: boolean;
   hasSdCliBinary?: boolean;
+  hasNightmareEmbedded?: boolean;
   llamaBinaryPath: string;
   nativeLibDir: string;
   hasAllFilesAccess: boolean;
@@ -227,6 +228,24 @@ export interface RisuOtaUpdateResult {
   message?: string;
 }
 
+export interface EmbeddedNightmareModelInfo {
+  id: string;
+  label: string;
+  family: string;
+}
+
+export interface EmbeddedNightmareStatus {
+  embedded: boolean;
+  version: string;
+  running: boolean;
+  baseUrl: string;
+  token: string;
+  activeModelId: string;
+  installedCount: number;
+  installedModels: EmbeddedNightmareModelInfo[];
+  koreanTagCount: number;
+}
+
 export interface KoraOnDevicePlugin {
   getEngineStatus(): Promise<OnDeviceEngineStatus>;
   requestStoragePermission(): Promise<{ granted: boolean; openedSettings?: boolean }>;
@@ -268,6 +287,31 @@ export interface KoraOnDevicePlugin {
     force?: boolean;
   }): Promise<RisuOtaUpdateResult>;
   resetRisuOta(): Promise<{ ok: boolean }>;
+  openNightmareStudio(): Promise<{ ok: boolean }>;
+  ensureNightmareApi(): Promise<EmbeddedNightmareStatus>;
+  getNightmareStatus(): Promise<EmbeddedNightmareStatus>;
+  openWebUiBrowser(options: {
+    url: string;
+    title?: string;
+    desktopMode?: boolean;
+    autoCapture?: boolean;
+    comfyUrl?: string;
+    forgeUrl?: string;
+    customUrl?: string;
+    koreanCsv?: string;
+  }): Promise<{ ok: boolean }>;
+  drainCapturedWebUiImages(): Promise<{
+    images: Array<{
+      id: string;
+      dataUrl: string;
+      prompt: string;
+      width: number;
+      height: number;
+      model: string;
+      sourceUrl?: string;
+      createdAt?: string;
+    }>;
+  }>;
 }
 
 export const KoraOnDevice = registerPlugin<KoraOnDevicePlugin>('KoraOnDevice');

@@ -12,8 +12,10 @@ import {
   Layers,
   RefreshCw,
   Sliders,
+  Sparkles,
   X,
 } from 'lucide-react';
+import { KoraOnDevice } from '../utils/nativeBridge';
 import type {
   CustomApiEndpointPreset,
   EngineSettings,
@@ -70,8 +72,8 @@ interface ImageModelSettingsModalProps {
 
 const TOOL_TITLES: Record<ImageBackendMode, { name: string; sub: string }> = {
   nightmare: {
-    name: '모델 설정 · Nightmare (로컬 NPU)',
-    sub: '기기에 설치된 Nightmare 앱의 로컬 API(127.0.0.1:8820)로 Hexagon NPU 고속 생성을 직접 연동합니다.',
+    name: '모델 설정 · 나이트메어 (내장 NPU)',
+    sub: '앱 안에 완전 내장된 나이트메어 엔진(Hexagon NPU · 한국어 UI · 한국어 CSV)을 별도 설치 없이 자동 연동합니다.',
   },
   sd_native: {
     name: '모델 설정 · SD.cpp',
@@ -143,6 +145,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
 }) => {
   const [showLegacyEncoders, setShowLegacyEncoders] = useState(false);
   const [showExtraHardware, setShowExtraHardware] = useState(false);
+  const [showNightmareRemote, setShowNightmareRemote] = useState(false);
   const [showNightmareToken, setShowNightmareToken] = useState(false);
   const [newPresetName, setNewPresetName] = useState('');
 
@@ -259,66 +262,45 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
 
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
-          {/* ===================== 0. NIGHTMARE MOBILE (LOCAL NPU API) ===================== */}
+          {/* ===================== 0. EMBEDDED NIGHTMARE MOBILE (LOCAL NPU) ===================== */}
           {settings.imageBackend === 'nightmare' && (
             <div className="space-y-4">
-              <div className="p-3.5 rounded-xl border border-[#3B9EFF]/30 bg-[#3B9EFF]/8 text-xs text-slate-700 dark:text-slate-200 space-y-1.5 leading-relaxed">
-                <p className="font-semibold text-[#3B9EFF]">
-                  Nightmare 앱 연결 방법 (Hexagon NPU 풀가속)
+              <div className="p-3.5 rounded-xl border border-violet-500/35 bg-violet-500/8 text-xs text-slate-700 dark:text-slate-200 space-y-2 leading-relaxed">
+                <p className="font-semibold text-violet-600 dark:text-violet-300">
+                  코라 스튜디오 내장 나이트메어 엔진 (별도 앱 설치 · 토큰 복사 불필요)
                 </p>
                 <p>
-                  1. 기기에서 <strong>Nightmare</strong> 앱을 열고{' '}
-                  <span className="font-mono">Settings → Advanced → API</span>에서{' '}
-                  <strong>Listen on the local network</strong>를 켜주세요.
+                  나이트메어 모바일 전체가 이 앱 안에 <strong>100% 한국어 UI + 한국어 CSV 태그 사전</strong>으로
+                  직접 내장되어 있습니다. 아래 버튼으로 네이티브 스튜디오를 열어 NPU 모델을 받거나 노드 그래프·인페인트·비디오
+                  생성 기능을 바로 사용할 수 있습니다.
                 </p>
-                <p>
-                  2. Nightmare 화면에 표시된 <strong>API 토큰</strong>을 아래에 붙여넣고{' '}
-                  <strong>연결 확인</strong>을 누르면 설치된 모델과 플로우를 바로 불러옵니다.
-                </p>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!isNative) {
+                      onNotify('네이티브 나이트메어 스튜디오는 Android APK에서 바로 실행됩니다.');
+                      return;
+                    }
+                    try {
+                      await KoraOnDevice.openNightmareStudio();
+                    } catch (err) {
+                      onNotify(
+                        err instanceof Error
+                          ? err.message
+                          : '내장 나이트메어 스튜디오를 열 수 없습니다.'
+                      );
+                    }
+                  }}
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  나이트메어 네이티브 스튜디오 열기 (모델 다운로드 · 노드 그래프)
+                </button>
               </div>
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
-                  Nightmare API 주소 (같은 폰 기본값: http://127.0.0.1:8820)
-                </label>
-                <input
-                  type="url"
-                  value={settings.nightmareBaseUrl}
-                  onChange={(e) => onUpdateSettings({ nightmareBaseUrl: e.target.value })}
-                  placeholder="http://127.0.0.1:8820"
-                  className={fieldClass}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
-                  Nightmare API 토큰 (Bearer Token)
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type={showNightmareToken ? 'text' : 'password'}
-                    value={settings.nightmareAccessToken}
-                    onChange={(e) => onUpdateSettings({ nightmareAccessToken: e.target.value })}
-                    onInput={(e) => onUpdateSettings({ nightmareAccessToken: e.currentTarget.value })}
-                    placeholder="Nightmare API 설정에서 복사한 토큰 붙여넣기"
-                    autoComplete="off"
-                    spellCheck={false}
-                    className={fieldClass}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowNightmareToken((v) => !v)}
-                    className={folderBtnClass}
-                    aria-label={showNightmareToken ? '토큰 숨기기' : '토큰 보기'}
-                  >
-                    {showNightmareToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
-                  Nightmare 설치 모델 (비우면 Nightmare 현재 선택 모델 사용)
+                  설치된 나이트메어 모델 (비우면 나이트메어 현재 선택 모델 자동 사용)
                 </label>
                 {fetchedModels.length > 0 && (
                   <select
@@ -326,7 +308,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                     onChange={(e) => onUpdateSettings({ nightmareModelName: e.target.value })}
                     className={fieldClass}
                   >
-                    <option value="">Nightmare 기본 / 현재 모델 유지</option>
+                    <option value="">나이트메어 기본 / 현재 모델 유지</option>
                     {fetchedModels.map((m) => (
                       <option key={m} value={m}>
                         {m}
@@ -338,14 +320,14 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                   type="text"
                   value={settings.nightmareModelName}
                   onChange={(e) => onUpdateSettings({ nightmareModelName: e.target.value })}
-                  placeholder="연결 확인 후 자동 선택 또는 모델 ID 입력"
+                  placeholder="자동 연결 후 선택 또는 모델 ID 입력"
                   className={compactFieldClass}
                 />
               </div>
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
-                  실행 플로우 (Flow)
+                  실행 플로우
                 </label>
                 <select
                   value={settings.nightmareFlow || 'txt2img'}
@@ -356,11 +338,11 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                     (f) => (
                       <option key={f} value={f}>
                         {f === 'txt2img'
-                          ? 'txt2img (표준 텍스트→이미지 · 자동 호환)'
+                          ? '텍스트 → 이미지 (표준 · 자동 호환)'
                           : f === 'img2img'
-                            ? 'img2img (참조 이미지 기반)'
+                            ? '이미지 → 이미지 (참조 이미지 기반)'
                             : f === 'current'
-                              ? 'current (Nightmare 현재 캔버스 그대로 실행)'
+                              ? '현재 캔버스 (나이트메어 노드 그래프 그대로 실행)'
                               : f}
                       </option>
                     )
@@ -375,8 +357,79 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                 className="w-full min-h-[44px] px-4 rounded-xl border border-[#3B9EFF] bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 <RefreshCw className={`w-4 h-4 ${probing ? 'animate-spin' : ''}`} />
-                {probing ? 'Nightmare 연결 확인 중...' : '연결 확인 · 설치된 모델/플로우 불러오기'}
+                {probing
+                  ? '내장 나이트메어 NPU 자동 연결 중...'
+                  : '내장 NPU 자동 연결 · 설치된 모델/플로우 불러오기'}
               </button>
+
+              {/* Optional Remote / LAN Nightmare override */}
+              <div className="pt-1 border-t border-slate-100 dark:border-[#1E222B]">
+                <button
+                  type="button"
+                  onClick={() => setShowNightmareRemote((v) => !v)}
+                  className="w-full min-h-[40px] flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-[#3B9EFF]"
+                >
+                  <span>고급: 외부/원격 나이트메어 서버 연결 (선택)</span>
+                  {showNightmareRemote ? (
+                    <ChevronDown className="w-4 h-4" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4" />
+                  )}
+                </button>
+                {showNightmareRemote && (
+                  <div className="space-y-3 pt-2">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                      같은 기기의 내장 나이트메어를 사용할 때는 기본값(http://127.0.0.1:8820)과 빈 토큰을 그대로 두면
+                      자동으로 인증·연결됩니다. 다른 기기(LAN)의 나이트메어에 연결할 때만 아래 값을 수정하세요.
+                    </p>
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        원격 서버 주소
+                      </label>
+                      <input
+                        type="url"
+                        value={settings.nightmareBaseUrl}
+                        onChange={(e) => onUpdateSettings({ nightmareBaseUrl: e.target.value })}
+                        placeholder="http://127.0.0.1:8820"
+                        className={fieldClass}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        원격 API 토큰 (내장 사용 시 비워둠)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type={showNightmareToken ? 'text' : 'password'}
+                          value={settings.nightmareAccessToken}
+                          onChange={(e) =>
+                            onUpdateSettings({ nightmareAccessToken: e.target.value })
+                          }
+                          onInput={(e) =>
+                            onUpdateSettings({ nightmareAccessToken: e.currentTarget.value })
+                          }
+                          placeholder="내장 엔진은 자동 인증 (원격 연결 시에만 입력)"
+                          autoComplete="off"
+                          spellCheck={false}
+                          className={fieldClass}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowNightmareToken((v) => !v)}
+                          className={folderBtnClass}
+                          aria-label={showNightmareToken ? '토큰 숨기기' : '토큰 보기'}
+                        >
+                          {showNightmareToken ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -386,8 +439,8 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
               {/* Section: Model & VAE Files */}
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-[11px] font-semibold tracking-wider uppercase text-slate-400 dark:text-slate-500">
-                    모델 파일 · Model Files
+                  <h3 className="text-[11px] font-semibold tracking-wider text-slate-400 dark:text-slate-500">
+                    모델 파일
                   </h3>
                   <div className="flex items-center gap-3">
                     <button
@@ -555,8 +608,8 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
 
               {/* Section: Text Encoders */}
               <div className="space-y-4">
-                <h3 className="text-[11px] font-semibold tracking-wider uppercase text-slate-400 dark:text-slate-500">
-                  텍스트 인코더 · Text Encoders
+                <h3 className="text-[11px] font-semibold tracking-wider text-slate-400 dark:text-slate-500">
+                  텍스트 인코더
                 </h3>
 
                 {/* LLM Encoder (--llm) */}
@@ -875,20 +928,20 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                         onChange: (v: boolean) => onUpdateSettings({ sdNativeVaeOnCpu: v }),
                       },
                       {
-                        label: 'Diffusion Flash Attention (--diffusion-fa)',
+                        label: '디퓨전 플래시 어텐션 (--diffusion-fa)',
                         desc: 'DiT / SDXL 어텐션 속도 및 메모리 최적화',
                         checked: settings.sdNativeDiffusionFa,
                         onChange: (v: boolean) => onUpdateSettings({ sdNativeDiffusionFa: v }),
                       },
                       {
-                        label: 'Direct Conv (Diffusion)',
+                        label: '직접 컨볼루션 (디퓨전)',
                         desc: '일부 모바일 GPU에서 컨볼루션 연산 가속',
                         checked: Boolean(settings.sdNativeDiffusionConvDirect),
                         onChange: (v: boolean) =>
                           onUpdateSettings({ sdNativeDiffusionConvDirect: v }),
                       },
                       {
-                        label: 'Direct Conv (VAE)',
+                        label: '직접 컨볼루션 (VAE)',
                         desc: 'VAE 디코딩 직접 컨볼루션 활성화',
                         checked: Boolean(settings.sdNativeVaeConvDirect),
                         onChange: (v: boolean) => onUpdateSettings({ sdNativeVaeConvDirect: v }),
@@ -923,7 +976,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                   onClick={() => setShowExtraHardware((v) => !v)}
                   className="w-full min-h-[42px] flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#3B9EFF]"
                 >
-                  <span>고급 로드 옵션 (Prediction · RNG · ControlNet · Extra CLI)</span>
+                  <span>고급 로드 옵션 (예측 방식 · 난수 · 컨트롤넷 · 추가 인자)</span>
                   {showExtraHardware ? (
                     <ChevronDown className="w-4 h-4 text-slate-400" />
                   ) : (
@@ -935,7 +988,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                   <div className="space-y-3.5 pt-1">
                     <div className="grid grid-cols-3 gap-2">
                       <div className="space-y-1">
-                        <label className="block text-[11px] text-slate-500">Prediction</label>
+                        <label className="block text-[11px] text-slate-500">예측 방식</label>
                         <select
                           value={settings.sdNativePrediction || 'auto'}
                           onChange={(e) =>
@@ -957,7 +1010,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                         </select>
                       </div>
                       <div className="space-y-1">
-                        <label className="block text-[11px] text-slate-500">RNG</label>
+                        <label className="block text-[11px] text-slate-500">난수 엔진</label>
                         <select
                           value={settings.sdNativeRng || 'auto'}
                           onChange={(e) =>
@@ -974,7 +1027,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                         </select>
                       </div>
                       <div className="space-y-1">
-                        <label className="block text-[11px] text-slate-500">Sampler RNG</label>
+                        <label className="block text-[11px] text-slate-500">샘플러 난수</label>
                         <select
                           value={settings.sdNativeSamplerRng || 'auto'}
                           onChange={(e) =>

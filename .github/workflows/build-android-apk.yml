@@ -456,6 +456,12 @@ jobs:
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
+      - name: Embed Nightmare Mobile native library (:nightmare, Korean UI & CSV)
+        run: |
+          node scripts/embed-nightmare.mjs
+          rm -rf /tmp/kora-nightmare-stage || true
+          df -h /
+
       - name: Build Signed APK (Persistent Keystore & Latest Compatible LiteRT-LM)
         working-directory: android
         env:
@@ -511,12 +517,16 @@ jobs:
             -PkoraVersionName="$VERSION_NAME"
           rm -f /tmp/kora-release.p12
 
-      - name: Verify embedded ARM64 native LLM & SD engines, signature & RisuAI inside APK
+      - name: Verify embedded ARM64 native LLM, SD, Nightmare NPU engines & RisuAI inside APK
         run: |
-          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "libllama_server\.so|libggml.*\.so|libsd_server\.so|libsd_cli\.so|litert|assets/public/risu/index\.html|assets/public/risu/kora-risu-bridge\.js|assets/public/risu/kora-risu-meta\.json"
+          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "libllama_server\.so|libggml.*\.so|libsd_server\.so|libsd_cli\.so|libstable_diffusion_core\.so|libnmjs\.so|libnmqnn\.so|assets/ditlibs/|assets/tags/danbooru_ko\.csv|litert|assets/public/risu/index\.html"
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libsd_server.so") -ge 1
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libsd_cli.so") -ge 1
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libllama_server.so") -ge 1
+          test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libstable_diffusion_core.so") -ge 1
+          test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libnmjs.so") -ge 1
+          test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libnmqnn.so") -ge 1
+          test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "assets/tags/danbooru_ko.csv") -ge 1
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           if [ -n "$APKSIGNER" ]; then
             "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk | head -n 6

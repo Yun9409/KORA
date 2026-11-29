@@ -2036,8 +2036,60 @@ async function generateViaComfyUi(
   }
 }
 
+function isLoopbackNightmareUrl(rawUrl: string): boolean {
+  const clean = (rawUrl || '').trim().toLowerCase();
+  if (!clean) return true;
+  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(clean);
+}
+
+async function resolveEmbeddedNightmareConnection(settings: EngineSettings): Promise<{
+  base: string;
+  token: string;
+  embedded: boolean;
+  version?: string;
+  installedCount?: number;
+  activeModelId?: string;
+  installedModels?: Array<{ id: string; label: string; family: string }>;
+}> {
+  const configuredBase = normalizeUrl(settings.nightmareBaseUrl || 'http://127.0.0.1:8820').replace(
+    /\/(sdapi\/v1.*|run|info)$/i,
+    ''
+  );
+  const configuredToken = getEffectiveImageToken(settings, 'nightmare');
+
+  if (isNativeAndroidApp() && isLoopbackNightmareUrl(configuredBase)) {
+    try {
+      const status = await KoraOnDevice.ensureNightmareApi();
+      if (status?.embedded) {
+        const liveBase = normalizeUrl(status.baseUrl || 'http://127.0.0.1:8820').replace(
+          /\/(sdapi\/v1.*|run|info)$/i,
+          ''
+        );
+        return {
+          base: liveBase,
+          token: status.token || configuredToken,
+          embedded: true,
+          version: status.version,
+          installedCount: status.installedCount,
+          activeModelId: status.activeModelId,
+          installedModels: status.installedModels || [],
+        };
+      }
+    } catch {
+      // Fall back to configured URL/token if bridge call fails
+    }
+  }
+
+  return {
+    base: configuredBase,
+    token: configuredToken,
+    embedded: false,
+  };
+}
+
 /**
- * 7. Nightmare Mobile Local NPU API (`http://127.0.0.1:8820` — `AbrahamPaulJ/nightmare-mobile`)
+ * 7. Nightmare Mobile Embedded / Local NPU API (`http://127.0.0.1:8820` — `AbrahamPaulJ/nightmare-mobile`)
+ * On Android APK, auto-starts the in-process embedded Nightmare server and injects its live Bearer token automatically.
  * Uses lenient `/sdapi/v1/txt2img` for standard txt2img and `/run` + `/results/...` for img2img or saved/current flows.
  * Zero artificial timeout, live `/sdapi/v1/progress` polling, and `/cancel` on user abort.
  */
@@ -2045,11 +2097,20 @@ async function generateViaNightmare(
   settings: EngineSettings,
   params: GenerateImageParams
 ): Promise<GenerateImageResult> {
-  const base = normalizeUrl(settings.nightmareBaseUrl || 'http://127.0.0.1:8820').replace(
-    /\/(sdapi\/v1.*|run|info)$/i,
-    ''
-  );
-  const token = getEffectiveImageToken(settings, 'nightmare');
+  params.onProgress?.({
+    phase: '내장 나이트메어 NPU 엔진 준비 중...',
+    accelerator: '나이트메어 NPU',
+  });
+
+  const conn = await resolveEmbeddedNightmareConnection(settings);
+  if (conn.embedded && (conn.installedCount ?? 0) === 0 && !settings.nightmareModelName.trim()) {
+    throw new Error(
+      '내장 나이트메어 스튜디오에 다운로드된 NPU 모델이 아직 없습니다. [나이트메어 스튜디오 열기] 버튼을 눌러 모델을 먼저 받아주세요.'
+    );
+  }
+
+  const base = conn.base;
+  const token = conn.token;
   const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
   const usedSeed = resolveSeed(settings.imgSeed);
   const isImg2Img = Boolean(params.initImageDataUrl);
@@ -2075,8 +2136,10 @@ async function generateViaNightmare(
   let lastPreviewDataUrl: string | undefined;
 
   params.onProgress?.({
-    phase: 'Nightmare NPU 생성 요청 전송 중...',
-    accelerator: 'Nightmare NPU',
+    phase: conn.embedded
+      ? '내장 나이트메어 NPU 생성 요청 전송 중...'
+      : '나이트메어 NPU 생성 요청 전송 중...',
+    accelerator: '나이트메어 NPU',
   });
 
   const progressInterval = params.onProgress
@@ -2138,11 +2201,11 @@ async function generateViaNightmare(
               etaSeconds,
               phase:
                 step !== undefined && totalSteps
-                  ? `Nightmare NPU 샘플링 중 (${step}/${totalSteps})`
+                  ? `나이트메어 NPU 샘플링 중 (${step}/${totalSteps})`
                   : pct !== undefined
-                    ? `Nightmare NPU 렌더링 중 (${pct}%)`
-                    : pData?.state?.job || 'Nightmare NPU 이미지 생성 중...',
-              accelerator: 'Nightmare NPU',
+                    ? `나이트메어 NPU 렌더링 중 (${pct}%)`
+                    : pData?.state?.job || '나이트메어 NPU 이미지 생성 중...',
+              accelerator: '나이트메어 NPU',
               previewDataUrl,
             });
           })
@@ -2277,14 +2340,22 @@ async function generateViaNightmare(
     if (err instanceof Error && err.name === 'AbortError') throw err;
     const msg = err instanceof Error ? err.message : String(err);
     if (/409/.test(msg)) {
-      throw new Error('Nightmare 앱이 현재 다른 이미지를 생성 중입니다. 잠시 후 다시 시도하거나 Nightmare 앱에서 진행 상태를 확인해 주세요.');
+      throw new Error(
+        '나이트메어 엔진이 현재 다른 이미지를 생성 중입니다. 잠시 후 다시 시도해 주세요.'
+      );
     }
     if (/401|403/.test(msg)) {
-      throw new Error('Nightmare API 토큰 인증에 실패했습니다. Nightmare → Settings → Advanced → API의 토큰을 복사해 Kora 설정에 입력해 주세요.');
+      throw new Error(
+        conn.embedded
+          ? '내장 나이트메어 API 토큰 동기화에 실패했습니다. [모델 설정 → 연결 확인]을 한 번 눌러 다시 동기화해 주세요.'
+          : '외부 나이트메어 API 토큰 인증에 실패했습니다. 원격 나이트메어 설정의 API 토큰을 확인해 주세요.'
+      );
     }
     if (/failed to fetch|network|econnrefused|load failed|connection refused/i.test(msg)) {
       throw new Error(
-        `Nightmare 로컬 API(${base})에 연결할 수 없습니다. Nightmare 앱을 실행한 뒤 [Settings → Advanced → API → Listen on the local network]를 켜고 다시 시도해 주세요.`
+        conn.embedded
+          ? '내장 나이트메어 NPU 서버가 아직 준비되지 않았습니다. [나이트메어 스튜디오 열기]를 한 번 실행한 뒤 다시 시도해 주세요.'
+          : `나이트메어 API(${base})에 연결할 수 없습니다. 주소와 네트워크 상태를 확인해 주세요.`
       );
     }
     throw err;
@@ -2413,18 +2484,16 @@ export async function testImageBackendConnection(
 
   try {
     if (backend === 'nightmare') {
-      const base = normalizeUrl(settings.nightmareBaseUrl || 'http://127.0.0.1:8820').replace(
-        /\/(sdapi\/v1.*|run|info)$/i,
-        ''
-      );
-      const token = getEffectiveImageToken(settings, 'nightmare');
+      const conn = await resolveEmbeddedNightmareConnection(settings);
+      const base = conn.base;
+      const token = conn.token;
       const infoRes = await resolveRemoteOrJsonCall({
         targetUrl: `${base}/info`,
         method: 'GET',
         extraHeaders,
         timeoutMs: 8000,
-      });
-      const info = (infoRes.data || {}) as {
+      }).catch(() => null);
+      const info = (infoRes?.data || {}) as {
         app?: string;
         version?: string;
         busy?: boolean;
@@ -2454,11 +2523,13 @@ export async function testImageBackendConnection(
         }).catch(() => null),
       ]);
 
-      const models = Array.isArray(sdModelsRes?.data)
+      const httpModels = Array.isArray(sdModelsRes?.data)
         ? (sdModelsRes.data as Array<{ title?: string; model_name?: string }>)
             .map((m) => m.title || m.model_name || '')
             .filter(Boolean)
         : [];
+      const fallbackBridgeModels = (conn.installedModels || []).map((m) => m.id).filter(Boolean);
+      const models = httpModels.length > 0 ? httpModels : fallbackBridgeModels;
 
       const flowsData = flowsRes?.data as
         | {
@@ -2490,17 +2561,24 @@ export async function testImageBackendConnection(
             .filter(Boolean)
         : [];
 
+      const ok = Boolean(sdModelsRes || info.app || conn.embedded);
+      const versionTag = info.version || conn.version || '';
+      const modeLabel = conn.embedded ? '내장 나이트메어 NPU' : '나이트메어 API';
+      const emptyModelTip =
+        models.length === 0
+          ? ' · 설치된 모델 없음 (나이트메어 스튜디오에서 NPU 모델을 받아주세요)'
+          : ` · 설치 모델 ${models.length}개`;
       const authWarning =
-        !sdModelsRes && !token
-          ? ' (토큰 미입력 · Nightmare API 토큰을 입력하면 설치된 모델 목록을 불러옵니다)'
-          : !sdModelsRes && token
-            ? ' (토큰 인증 실패 · Nightmare의 API 토큰을 다시 확인해 주세요)'
+        !conn.embedded && !sdModelsRes && !token
+          ? ' (원격 연결 시 API 토큰을 입력해 주세요)'
+          : !conn.embedded && !sdModelsRes && token
+            ? ' (토큰 인증 실패 · 원격 API 토큰을 다시 확인해 주세요)'
             : '';
 
       return {
-        ok: Boolean(sdModelsRes || info.app),
+        ok,
         latencyMs: Math.round(performance.now() - start),
-        message: `Nightmare Mobile${info.version ? ` v${info.version}` : ''} 연결 성공 · 모델 ${models.length}개${info.busy ? ' (현재 렌더링 중)' : ''}${authWarning}`,
+        message: `${modeLabel}${versionTag ? ` v${versionTag}` : ''} 연결됨${emptyModelTip}${info.busy ? ' (현재 렌더링 중)' : ''}${authWarning}`,
         models,
         flows: Array.from(flowSet),
         samplers,

@@ -1,0 +1,872 @@
+#!/usr/bin/env node
+/**
+ * Embeds AbrahamPaulJ/nightmare-mobile (pinned release v1.6.353) as a native
+ * Android Library module (`:nightmare`) inside Kora Studio's Android project,
+ * with 100% Korean localization, built-in Korean Danbooru CSV tag dictionary,
+ * CP949/UTF-8 Korean CSV import support, and KoraBridge in-process integration.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT = path.resolve(__dirname, '..');
+
+const NIGHTMARE_REPO = 'https://github.com/AbrahamPaulJ/nightmare-mobile.git';
+const NIGHTMARE_TAG = process.env.NIGHTMARE_TAG || 'v1.6.353';
+const NIGHTMARE_VERSION = NIGHTMARE_TAG.replace(/^v/, '');
+const NIGHTMARE_VERSION_CODE = 660;
+const NIGHTMARE_APK_URL = `https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/${NIGHTMARE_TAG}/nightmare-${NIGHTMARE_VERSION}.apk`;
+
+const TMP_DIR = process.env.NIGHTMARE_TMP || '/tmp/kora-nightmare-stage';
+const SRC_DIR = path.join(TMP_DIR, 'src');
+const APK_FILE = path.join(TMP_DIR, `nightmare-${NIGHTMARE_VERSION}.apk`);
+const APK_UNZIP = path.join(TMP_DIR, 'apk');
+const TARGET_MOD = path.join(ROOT, 'android', 'nightmare');
+const TARGET_MAIN = path.join(TARGET_MOD, 'src', 'main');
+
+function run(cmd, args, opts = {}) {
+  console.log(`> ${cmd} ${args.join(' ')}`);
+  execFileSync(cmd, args, { stdio: 'inherit', ...opts });
+}
+
+function ensureDir(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+}
+
+function copyRecursive(src, dst) {
+  if (!fs.existsSync(src)) return;
+  const stat = fs.statSync(src);
+  if (stat.isDirectory()) {
+    ensureDir(dst);
+    for (const entry of fs.readdirSync(src)) {
+      copyRecursive(path.join(src, entry), path.join(dst, entry));
+    }
+  } else {
+    ensureDir(path.dirname(dst));
+    fs.copyFileSync(src, dst);
+  }
+}
+
+function rmDir(dir) {
+  if (fs.existsSync(dir)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function stripAppName(xml) {
+  return xml.replace(/^\s*<string\s+name="app_name"[^>]*>.*?<\/string>\s*\r?\n?/gm, '');
+}
+
+console.log(`=== Embedding Nightmare Mobile ${NIGHTMARE_TAG} as :nightmare Android Library ===`);
+
+ensureDir(TMP_DIR);
+
+// 1. Clone pinned Nightmare Mobile tag (reuse if already cloned in local testing)
+if (!fs.existsSync(path.join(SRC_DIR, 'app', 'src', 'main', 'java'))) {
+  rmDir(SRC_DIR);
+  run('git', ['clone', '--depth', '1', '--branch', NIGHTMARE_TAG, NIGHTMARE_REPO, SRC_DIR]);
+}
+
+// 2. Download matching official release APK to extract prebuilt ARM64 native binaries
+if (!fs.existsSync(APK_FILE) || fs.statSync(APK_FILE).size < 10_000_000) {
+  run('curl', ['-fSL', '--retry', '3', '-o', APK_FILE, NIGHTMARE_APK_URL]);
+}
+
+rmDir(APK_UNZIP);
+ensureDir(APK_UNZIP);
+run('unzip', [
+  '-qo',
+  APK_FILE,
+  'lib/arm64-v8a/libstable_diffusion_core.so',
+  'lib/arm64-v8a/libnmjs.so',
+  'lib/arm64-v8a/libnmqnn.so',
+  'assets/ditlibs/*',
+  'assets/npu/*',
+  '-d',
+  APK_UNZIP,
+]);
+
+// 3. Stage clean :nightmare Android library module
+rmDir(TARGET_MOD);
+ensureDir(TARGET_MAIN);
+
+copyRecursive(path.join(SRC_DIR, 'app', 'src', 'main', 'java'), path.join(TARGET_MAIN, 'java'));
+copyRecursive(path.join(SRC_DIR, 'app', 'src', 'main', 'res'), path.join(TARGET_MAIN, 'res'));
+copyRecursive(path.join(SRC_DIR, 'app', 'src', 'main', 'assets'), path.join(TARGET_MAIN, 'assets'));
+
+// Copy prebuilt ARM64 native binaries + Hexagon HTP skels + NPU canary assets
+const jniDst = path.join(TARGET_MAIN, 'jniLibs', 'arm64-v8a');
+ensureDir(jniDst);
+for (const so of ['libstable_diffusion_core.so', 'libnmjs.so', 'libnmqnn.so']) {
+  const from = path.join(APK_UNZIP, 'lib', 'arm64-v8a', so);
+  if (!fs.existsSync(from)) {
+    throw new Error(`Missing required native binary in Nightmare release APK: ${so}`);
+  }
+  fs.copyFileSync(from, path.join(jniDst, so));
+}
+
+copyRecursive(path.join(APK_UNZIP, 'assets', 'ditlibs'), path.join(TARGET_MAIN, 'assets', 'ditlibs'));
+copyRecursive(path.join(APK_UNZIP, 'assets', 'npu'), path.join(TARGET_MAIN, 'assets', 'npu'));
+
+// Stamp ditlibs timestamps so Gradle asset merge never reuses stale 1981 zip timestamps
+const ditDir = path.join(TARGET_MAIN, 'assets', 'ditlibs');
+if (fs.existsSync(ditDir)) {
+  const now = new Date();
+  for (const f of fs.readdirSync(ditDir)) {
+    fs.utimesSync(path.join(ditDir, f), now, now);
+  }
+}
+
+// 4. Remove colliding mipmap launcher icons & rename file_paths.xml -> nightmare_file_paths.xml
+const resDir = path.join(TARGET_MAIN, 'res');
+for (const entry of fs.readdirSync(resDir)) {
+  if (entry.startsWith('mipmap')) {
+    rmDir(path.join(resDir, entry));
+  }
+}
+
+const origFilePaths = path.join(resDir, 'xml', 'file_paths.xml');
+const nmFilePaths = path.join(resDir, 'xml', 'nightmare_file_paths.xml');
+if (fs.existsSync(origFilePaths)) {
+  fs.renameSync(origFilePaths, nmFilePaths);
+}
+
+// 5. Install 100% Korean strings as BOTH default (values/) and values-ko/, moving English to values-en/
+const origStringsPath = path.join(resDir, 'values', 'strings.xml');
+const enStringsDir = path.join(resDir, 'values-en');
+const koStringsDir = path.join(resDir, 'values-ko');
+ensureDir(enStringsDir);
+ensureDir(koStringsDir);
+
+if (fs.existsSync(origStringsPath)) {
+  const enXml = stripAppName(fs.readFileSync(origStringsPath, 'utf8'));
+  fs.writeFileSync(path.join(enStringsDir, 'strings.xml'), enXml, 'utf8');
+}
+
+const koStringsSrc = path.join(ROOT, 'scripts', 'nightmare-ko', 'strings.xml');
+if (!fs.existsSync(koStringsSrc)) {
+  throw new Error(`Missing Korean localization file: ${koStringsSrc}`);
+}
+const koXml = fs.readFileSync(koStringsSrc, 'utf8');
+fs.writeFileSync(path.join(resDir, 'values', 'strings.xml'), koXml, 'utf8');
+fs.writeFileSync(path.join(koStringsDir, 'strings.xml'), koXml, 'utf8');
+
+// Strip app_name from all other values-*/strings.xml so Kora Studio's app_name is never overridden
+for (const entry of fs.readdirSync(resDir)) {
+  if (entry.startsWith('values-')) {
+    const p = path.join(resDir, entry, 'strings.xml');
+    if (fs.existsSync(p)) {
+      fs.writeFileSync(p, stripAppName(fs.readFileSync(p, 'utf8')), 'utf8');
+    }
+  }
+}
+
+// Update locales_config.xml with Korean first
+fs.writeFileSync(
+  path.join(resDir, 'xml', 'locales_config.xml'),
+  `<?xml version="1.0" encoding="utf-8"?>
+<locale-config xmlns:android="http://schemas.android.com/apk/res/android">
+    <locale android:name="ko" />
+    <locale android:name="en" />
+    <locale android:name="ja" />
+    <locale android:name="zh" />
+    <locale android:name="ru" />
+</locale-config>
+`,
+  'utf8',
+);
+
+// Patch SettingsScreen.kt APP_LANGUAGES to include Korean ("ko" to "한국어")
+const settingsScreenPath = path.join(TARGET_MAIN, 'java', 'com', 'abrah', 'nightmare', 'ui', 'SettingsScreen.kt');
+if (fs.existsSync(settingsScreenPath)) {
+  let ss = fs.readFileSync(settingsScreenPath, 'utf8');
+  ss = ss.replace(
+    'listOf("" to null, "en" to "English", "ru" to "Русский", "zh" to "中文", "ja" to "日本語")',
+    'listOf("" to null, "ko" to "한국어", "en" to "English", "ja" to "日本語", "zh" to "中文", "ru" to "Русский")',
+  );
+  fs.writeFileSync(settingsScreenPath, ss, 'utf8');
+}
+
+// 6. Patch ShareCredit.kt so it uses Kora Studio's application icon instead of removed R.mipmap.ic_launcher
+const shareCreditPath = path.join(TARGET_MAIN, 'java', 'com', 'abrah', 'nightmare', 'ShareCredit.kt');
+if (fs.existsSync(shareCreditPath)) {
+  let sc = fs.readFileSync(shareCreditPath, 'utf8');
+  sc = sc.replace(
+    'ContextCompat.getDrawable(context, R.mipmap.ic_launcher)?.let { icon ->',
+    'runCatching { context.packageManager.getApplicationIcon(context.packageName) }.getOrNull()?.let { icon ->',
+  );
+  fs.writeFileSync(shareCreditPath, sc, 'utf8');
+}
+
+// 7. Replace PromptTranslate.kt with zero-Foxlet stub (keeps public API 100% compatible)
+const promptTranslatePath = path.join(TARGET_MAIN, 'java', 'com', 'abrah', 'nightmare', 'PromptTranslate.kt');
+fs.writeFileSync(
+  promptTranslatePath,
+  `package com.abrah.nightmare
+
+import android.content.Context
+import java.io.File
+
+/**
+ * Embedded Kora Studio compatibility layer for PromptTranslate (Foxlet-free).
+ * Korean tag autocomplete is handled natively via built-in Korean Danbooru CSV in TagDictionary.
+ */
+object PromptTranslate {
+    enum class Source(val code: String, val dirName: String, val files: List<Pair<String, Long>>) {
+        RU("ru", "ruen", emptyList()),
+        ZH("zh", "zhen", emptyList());
+
+        val bytes: Long get() = 0L
+        val installId: String get() = "translate:$code"
+    }
+
+    const val BASE = "https://huggingface.co/AbrahamPJ/nightmare-translate/resolve/main/"
+
+    fun detect(text: String): Source? = null
+
+    fun dir(context: Context, source: Source): File =
+        File(ModelCatalog.root(context), "translate/\${source.dirName}")
+
+    fun installed(context: Context, source: Source): Boolean = false
+
+    fun bytesOnDisk(context: Context, source: Source): Long = 0L
+
+    fun install(
+        context: Context,
+        source: Source,
+        onProgress: (ModelInstaller.Progress) -> Unit,
+        isCancelled: () -> Boolean,
+    ) {
+        throw IllegalStateException("한국어 프롬프트는 내장 한국어 CSV 태그 자동완성을 사용하세요.")
+    }
+
+    fun delete(context: Context, source: Source) {
+        dir(context, source).deleteRecursively()
+    }
+
+    suspend fun translate(context: Context, prompt: String, source: Source): String = prompt
+
+    sealed interface Piece {
+        fun render(): String
+        data class Sep(val text: String) : Piece { override fun render() = text }
+        data class Text(val lead: String, val core: String, val tail: String) : Piece {
+            override fun render() = lead + core + tail
+        }
+    }
+
+    fun splitPrompt(prompt: String): List<Piece> = listOf(Piece.Text("", prompt, ""))
+}
+`,
+  'utf8',
+);
+
+// 8. Install built-in Korean Danbooru CSV + upgrade TagDictionary.kt for auto-seeded Korean CSV & CP949/UTF-8 import
+const koCsvSrc = path.join(ROOT, 'scripts', 'nightmare-ko', 'danbooru_ko.csv');
+const koCsvDst = path.join(TARGET_MAIN, 'assets', 'tags', 'danbooru_ko.csv');
+ensureDir(path.dirname(koCsvDst));
+fs.copyFileSync(koCsvSrc, koCsvDst);
+
+const tagDictPath = path.join(TARGET_MAIN, 'java', 'com', 'abrah', 'nightmare', 'TagDictionary.kt');
+fs.writeFileSync(
+  tagDictPath,
+  `package com.abrah.nightmare
+
+import android.content.Context
+import android.net.Uri
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets
+
+/**
+ * Tag autocomplete dictionary with built-in Korean Danbooru CSV auto-seeding,
+ * UTF-8 + CP949/EUC-KR Korean CSV import, and space-insensitive Korean search.
+ */
+object TagDictionary {
+    const val DOWNLOAD_URL = "https://huggingface.co/AbrahamPJ/nightmare-tags/resolve/main/danbooru.csv"
+    const val DOWNLOAD_BYTES = 3_518_020L
+    const val DOWNLOAD_NAME = "danbooru.csv"
+    private const val BUILTIN_KO_ASSET = "tags/danbooru_ko.csv"
+    private const val BUILTIN_KO_NAME = "기본 한국어 Danbooru CSV"
+    private const val PREFS = "tag_dictionary"
+    private const val KEY_ENABLED = "enabled"
+    private const val KEY_MAIN_NAME = "main_name"
+    private const val KEY_TR_NAME = "translation_name"
+    private const val KEY_SEEDED_KO = "seeded_ko_v1"
+
+    data class State(
+        val enabled: Boolean,
+        val mainName: String?,
+        val mainCount: Int,
+        val translationName: String?,
+        val translationCount: Int,
+    )
+
+    data class Suggestion(
+        val tag: String,
+        val count: Int,
+        val category: Int,
+        val translation: String?,
+        val alias: String?,
+    )
+
+    internal class Entry(
+        val tag: String,
+        val norm: String,
+        val aliases: List<String>,
+        val normAliases: List<String>,
+        val category: Int,
+        val count: Int,
+        var translation: String? = null,
+    )
+
+    @Volatile private var entries: List<Entry>? = null
+    @Volatile private var counts: Pair<Int, Int>? = null
+
+    fun dir(ctx: Context): File = File(ctx.filesDir, "tags").apply { mkdirs() }
+    private fun mainFile(ctx: Context) = File(dir(ctx), "main.csv")
+    private fun translationFile(ctx: Context) = File(dir(ctx), "translation.csv")
+
+    private fun ensureBuiltinKoreanSeeded(ctx: Context) {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (p.getBoolean(KEY_SEEDED_KO, false)) return
+        synchronized(this) {
+            if (p.getBoolean(KEY_SEEDED_KO, false)) return
+            runCatching {
+                val koText = ctx.assets.open(BUILTIN_KO_ASSET).bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+                val trFile = translationFile(ctx)
+                if (!trFile.exists() || trFile.length() == 0L) {
+                    trFile.writeText(koText, StandardCharsets.UTF_8)
+                    p.edit().putString(KEY_TR_NAME, BUILTIN_KO_NAME).apply()
+                }
+                val mf = mainFile(ctx)
+                if (!mf.exists() || mf.length() == 0L) {
+                    val starterLines = koText.lineSequence()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && !it.startsWith("#") }
+                        .mapIndexedNotNull { idx, line ->
+                            val cells = csvCells(line)
+                            val tag = cells.getOrNull(0)?.trim().orEmpty()
+                            if (tag.isEmpty()) null else "$tag,0,\${100000 - idx},"
+                        }
+                        .joinToString("\\n")
+                    if (starterLines.isNotEmpty()) {
+                        mf.writeText(starterLines, StandardCharsets.UTF_8)
+                        p.edit().putString(KEY_MAIN_NAME, BUILTIN_KO_NAME).apply()
+                    }
+                }
+                p.edit().putBoolean(KEY_SEEDED_KO, true).apply()
+                invalidate()
+            }
+        }
+    }
+
+    fun state(ctx: Context): State {
+        ensureBuiltinKoreanSeeded(ctx)
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val main = mainFile(ctx).takeIf { it.length() > 0 }
+        val tr = translationFile(ctx).takeIf { it.length() > 0 }
+        val (mc, tc) = counts ?: (lineCount(main) to lineCount(tr)).also { counts = it }
+        return State(
+            enabled = p.getBoolean(KEY_ENABLED, true),
+            mainName = main?.let { p.getString(KEY_MAIN_NAME, DOWNLOAD_NAME) },
+            mainCount = if (main != null) mc else 0,
+            translationName = tr?.let { p.getString(KEY_TR_NAME, BUILTIN_KO_NAME) },
+            translationCount = if (tr != null) tc else 0,
+        )
+    }
+
+    fun setEnabled(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, on).apply()
+    }
+
+    fun active(ctx: Context): Boolean {
+        ensureBuiltinKoreanSeeded(ctx)
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, true) &&
+            mainFile(ctx).length() > 0
+    }
+
+    private fun decodeCsvBytes(bytes: ByteArray): String {
+        val cleaned = if (bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() &&
+            bytes[1] == 0xBB.toByte() &&
+            bytes[2] == 0xBF.toByte()
+        ) {
+            bytes.copyOfRange(3, bytes.size)
+        } else {
+            bytes
+        }
+        try {
+            val dec = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            return dec.decode(ByteBuffer.wrap(cleaned)).toString()
+        } catch (_: CharacterCodingException) {
+            for (csName in listOf("MS949", "x-windows-949", "EUC-KR")) {
+                val decoded = runCatching { String(cleaned, Charset.forName(csName)) }.getOrNull()
+                if (decoded != null) return decoded
+            }
+            return String(cleaned, StandardCharsets.UTF_8)
+        }
+    }
+
+    fun import(ctx: Context, uri: Uri, name: String, translation: Boolean): Int {
+        ensureBuiltinKoreanSeeded(ctx)
+        val rawBytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw IllegalStateException("$name 파일을 읽을 수 없습니다")
+        val text = decodeCsvBytes(rawBytes)
+        val lines = text.lineSequence()
+        val n = if (translation) parseTranslation(lines).size else parseMain(lines).size
+        if (n == 0) {
+            throw IllegalStateException("$name 파일에서 읽을 수 있는 \${if (translation) "한국어 번역" else "태그"} 항목을 찾지 못했습니다")
+        }
+        val target = if (translation) translationFile(ctx) else mainFile(ctx)
+        target.writeText(text, StandardCharsets.UTF_8)
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(if (translation) KEY_TR_NAME else KEY_MAIN_NAME, name)
+            .putBoolean(KEY_SEEDED_KO, true)
+            .apply()
+        invalidate()
+        return n
+    }
+
+    fun download(ctx: Context, onProgress: (ModelInstaller.Progress) -> Unit, isCancelled: () -> Boolean) {
+        ensureBuiltinKoreanSeeded(ctx)
+        val part = File(dir(ctx), "$DOWNLOAD_NAME.part")
+        UpscalerCatalog.download(DOWNLOAD_URL, part, DOWNLOAD_BYTES, onProgress, isCancelled)
+        if (part.length() != DOWNLOAD_BYTES) {
+            part.delete()
+            throw IllegalStateException("태그 사전 다운로드 크기 불일치: \${part.length()} / $DOWNLOAD_BYTES bytes")
+        }
+        mainFile(ctx).delete()
+        if (!part.renameTo(mainFile(ctx))) {
+            part.copyTo(mainFile(ctx), overwrite = true)
+            part.delete()
+        }
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_MAIN_NAME, DOWNLOAD_NAME)
+            .putBoolean(KEY_SEEDED_KO, true)
+            .apply()
+        invalidate()
+    }
+
+    fun clear(ctx: Context, translation: Boolean) {
+        (if (translation) translationFile(ctx) else mainFile(ctx)).delete()
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_SEEDED_KO, true)
+            .apply()
+        invalidate()
+    }
+
+    private fun invalidate() {
+        entries = null
+        counts = null
+    }
+
+    fun ensureLoaded(ctx: Context) {
+        ensureBuiltinKoreanSeeded(ctx)
+        if (entries != null) return
+        val main = mainFile(ctx).takeIf { it.length() > 0 } ?: return
+        val list = main.bufferedReader(StandardCharsets.UTF_8).useLines { parseMain(it) }
+        val trMap = LinkedHashMap<String, String>()
+        // Always include built-in Korean translations as base fallback, overridden by user's translation.csv
+        runCatching {
+            ctx.assets.open(BUILTIN_KO_ASSET).bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
+                trMap.putAll(parseTranslation(lines))
+            }
+        }
+        translationFile(ctx).takeIf { it.length() > 0 }?.bufferedReader(StandardCharsets.UTF_8)?.useLines { lines ->
+            trMap.putAll(parseTranslation(lines))
+        }
+        if (trMap.isNotEmpty()) {
+            attachTranslations(list, trMap)
+        }
+        entries = list
+    }
+
+    internal fun attachTranslations(list: List<Entry>, tr: Map<String, String>) {
+        val byNorm = tr.mapKeys { (k, _) -> normalise(k) }
+        for (e in list) e.translation = tr[e.tag] ?: byNorm[e.norm]
+    }
+
+    fun suggest(query: String, limit: Int = 12): List<Suggestion> = suggestFrom(entries.orEmpty(), query, limit)
+
+    internal fun parseMain(lines: Sequence<String>): List<Entry> {
+        val seen = HashSet<String>()
+        return lines.mapNotNull { raw ->
+            val cells = csvCells(raw.trim())
+            val tag = cells.getOrNull(0)?.trim()?.removePrefix("\\uFEFF").orEmpty()
+            if (tag.isEmpty() || tag.equals("tag", ignoreCase = true) || !seen.add(tag)) return@mapNotNull null
+            val aliases = cells.getOrNull(3)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+            Entry(
+                tag = tag,
+                norm = normalise(tag),
+                aliases = aliases,
+                normAliases = aliases.map(::normalise),
+                category = cells.getOrNull(1)?.trim()?.toIntOrNull() ?: 0,
+                count = cells.getOrNull(2)?.trim()?.toIntOrNull() ?: 0,
+            )
+        }.toList()
+    }
+
+    internal fun parseTranslation(lines: Sequence<String>): Map<String, String> {
+        val map = LinkedHashMap<String, String>()
+        for (raw in lines) {
+            val cells = csvCells(raw.trim())
+            if (cells.size < 2) continue
+            val c0 = cells[0].trim().removePrefix("\\uFEFF")
+            val tr = cells.drop(1).map { it.trim() }.lastOrNull { it.isNotEmpty() && it.toIntOrNull() == null }
+            if (c0.isEmpty() || tr == null) continue
+            if (c0.equals("tag", ignoreCase = true) && (tr.equals("translation", ignoreCase = true) || tr.equals("korean", ignoreCase = true) || tr == "한국어" || tr == "번역")) continue
+            // Support both "english_tag,한국어" and "한국어,english_tag" CSV layouts automatically
+            val c0HasNonAscii = c0.any { it.code > 0x7F }
+            val trHasNonAscii = tr.any { it.code > 0x7F }
+            if (c0HasNonAscii && !trHasNonAscii) {
+                map[tr] = c0
+            } else {
+                map[c0] = tr
+            }
+        }
+        return map
+    }
+
+    internal fun suggestFrom(list: List<Entry>, query: String, limit: Int): List<Suggestion> {
+        val q = query.trim()
+        if (q.isEmpty() || list.isEmpty()) return emptyList()
+        if (q.any { it.code > 0x7F }) {
+            val compactQ = q.replace(" ", "")
+            return list.asSequence()
+                .filter { e ->
+                    val tr = e.translation ?: return@filter false
+                    tr.contains(q, ignoreCase = true) || tr.replace(" ", "").contains(compactQ, ignoreCase = true)
+                }
+                .sortedByDescending { it.count }
+                .take(limit)
+                .map { Suggestion(it.tag, it.count, it.category, it.translation, null) }
+                .toList()
+        }
+        val n = normalise(q)
+        if (n.length < 2) return emptyList()
+        val prefix = ArrayList<Suggestion>()
+        val inner = ArrayList<Suggestion>()
+        for (e in list) {
+            when {
+                e.norm.startsWith(n) -> prefix += Suggestion(e.tag, e.count, e.category, e.translation, null)
+                else -> {
+                    val alias = e.normAliases.indexOfFirst { it.startsWith(n) }
+                    if (alias >= 0) prefix += Suggestion(e.tag, e.count, e.category, e.translation, e.aliases[alias])
+                    else if (e.norm.contains(n)) inner += Suggestion(e.tag, e.count, e.category, e.translation, null)
+                }
+            }
+        }
+        return (prefix.sortedByDescending { it.count } + inner.sortedByDescending { it.count }).take(limit)
+    }
+
+    internal fun normalise(s: String): String = s.trim().lowercase().replace(' ', '_')
+
+    fun promptText(tag: String): String =
+        tag.replace('_', ' ').replace("(", "\\\\(").replace(")", "\\\\)")
+
+    fun wordAt(text: String, caret: Int): IntRange? {
+        if (caret <= 0 || caret > text.length) return null
+        var start = caret
+        while (start > 0 && text[start - 1] !in SEPARATORS) start--
+        while (start < caret && text[start].isWhitespace()) start++
+        return if (start < caret) start until caret else null
+    }
+
+    private const val SEPARATORS = ",\\n()[]{}<>|，、；（）【】"
+
+    fun complete(text: String, range: IntRange, tag: String): Pair<String, Int> {
+        val insert = promptText(tag)
+        val after = text.substring(range.last + 1)
+        val sep = if (after.trimStart().startsWith(",")) "" else ", "
+        val out = text.substring(0, range.first) + insert + sep + after.trimStart()
+        return out to (range.first + insert.length + sep.length)
+    }
+
+    private fun lineCount(f: File?): Int = f?.bufferedReader(StandardCharsets.UTF_8)?.useLines { s -> s.count { it.isNotBlank() } } ?: 0
+
+    private fun csvCells(line: String): List<String> {
+        if (line.isEmpty()) return emptyList()
+        val out = ArrayList<String>(4)
+        val cur = StringBuilder()
+        var quoted = false
+        var i = 0
+        while (i < line.length) {
+            val c = line[i]
+            when {
+                c == '"' && quoted && i + 1 < line.length && line[i + 1] == '"' -> { cur.append('"'); i++ }
+                c == '"' -> quoted = !quoted
+                c == ',' && !quoted -> { out += cur.toString(); cur.setLength(0) }
+                else -> cur.append(c)
+            }
+            i++
+        }
+        out += cur.toString()
+        return out
+    }
+}
+`,
+  'utf8',
+);
+
+// 9. Add NightmareFileProvider.kt (avoids Manifest collision with Capacitor's androidx.core.content.FileProvider)
+const nmPkgDir = path.join(TARGET_MAIN, 'java', 'com', 'abrah', 'nightmare');
+fs.writeFileSync(
+  path.join(nmPkgDir, 'NightmareFileProvider.kt'),
+  `package com.abrah.nightmare
+
+import androidx.core.content.FileProvider
+
+/** Dedicated FileProvider subclass so :nightmare never collides with Capacitor's FileProvider. */
+class NightmareFileProvider : FileProvider()
+`,
+  'utf8',
+);
+
+// 10. Add KoraBridge.kt for zero-friction in-process integration with Kora Studio
+fs.writeFileSync(
+  path.join(nmPkgDir, 'KoraBridge.kt'),
+  `package com.abrah.nightmare
+
+import android.content.Context
+import android.content.Intent
+import com.abrah.nightmare.api.ApiService
+import com.abrah.nightmare.api.ApiSettings
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * In-process bridge called from KoraOnDevicePlugin via reflection so Kora Studio can
+ * launch Nightmare's native Compose UI directly AND auto-start Nightmare's embedded
+ * local API server with its live token — zero external app required.
+ */
+object KoraBridge {
+
+    @JvmStatic
+    fun openStudio(context: Context) {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    @JvmStatic
+    fun ensureApiRunning(context: Context): String {
+        val appCtx = context.applicationContext
+        runCatching { SelectedModel.load(appCtx) }
+        runCatching { ModelCatalog.refreshInstalled(appCtx) }
+        runCatching { TagDictionary.state(appCtx) }
+
+        ApiSettings.setEnabled(appCtx, true)
+        ApiSettings.setCors(appCtx, true)
+        val token = ApiSettings.token(appCtx)
+        val baseUrl = "http://127.0.0.1:\${ApiSettings.PORT}"
+
+        runCatching { ApiService.syncWith(appCtx) }
+
+        var reachable = false
+        val deadline = System.currentTimeMillis() + 3500L
+        while (System.currentTimeMillis() < deadline) {
+            if (pingInfo(baseUrl)) {
+                reachable = true
+                break
+            }
+            try {
+                Thread.sleep(150L)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+
+        return buildStatusJson(appCtx, reachable, baseUrl, token)
+    }
+
+    @JvmStatic
+    fun getStatus(context: Context): String {
+        val appCtx = context.applicationContext
+        runCatching { SelectedModel.load(appCtx) }
+        runCatching { ModelCatalog.refreshInstalled(appCtx) }
+        val baseUrl = "http://127.0.0.1:\${ApiSettings.PORT}"
+        val token = ApiSettings.token(appCtx)
+        val reachable = pingInfo(baseUrl)
+        return buildStatusJson(appCtx, reachable, baseUrl, token)
+    }
+
+    private fun pingInfo(baseUrl: String): Boolean {
+        return runCatching {
+            val conn = (URL("$baseUrl/info").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 600
+                readTimeout = 600
+            }
+            try {
+                conn.responseCode in 200..299
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun buildStatusJson(ctx: Context, running: Boolean, baseUrl: String, token: String): String {
+        val installedArr = JSONArray()
+        val installedList = runCatching { ModelCatalog.installed(ctx) }.getOrDefault(emptyList())
+        for (spec in installedList) {
+            installedArr.put(
+                JSONObject()
+                    .put("id", spec.id)
+                    .put("label", spec.label)
+                    .put("family", spec.family.name),
+            )
+        }
+        val tagState = runCatching { TagDictionary.state(ctx) }.getOrNull()
+        val obj = JSONObject()
+            .put("embedded", true)
+            .put("version", BuildConfig.VERSION_NAME)
+            .put("running", running)
+            .put("baseUrl", baseUrl)
+            .put("token", token)
+            .put("activeModelId", runCatching { SelectedModel.id }.getOrDefault(""))
+            .put("installedCount", installedList.size)
+            .put("installedModels", installedArr)
+            .put("koreanTagCount", tagState?.translationCount ?: 0)
+        return obj.toString()
+    }
+}
+`,
+  'utf8',
+);
+
+// 11. Write clean library AndroidManifest.xml (no LAUNCHER icon, no <application> attr collisions)
+fs.writeFileSync(
+  path.join(TARGET_MAIN, 'AndroidManifest.xml'),
+  `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+
+    <application>
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+        <uses-native-library android:name="libadsprpc.so" android:required="false" />
+
+        <provider
+            android:name=".NightmareFileProvider"
+            android:authorities="\${applicationId}.share"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/nightmare_file_paths" />
+        </provider>
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize"
+            android:label="@string/nm_app_name"
+            android:theme="@style/Theme.Nightmare" />
+
+        <service
+            android:name=".BackendKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="keeps a loaded model resident while the app is backgrounded" />
+        </service>
+
+        <service
+            android:name=".vlm.VlmService"
+            android:exported="false"
+            android:process=":vlm" />
+
+        <service
+            android:name=".api.ApiService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="serves embedded Nightmare image flows inside Kora Studio" />
+        </service>
+    </application>
+</manifest>
+`,
+  'utf8',
+);
+
+// 12. Write android/nightmare/build.gradle.kts as an Android Library module
+fs.writeFileSync(
+  path.join(TARGET_MOD, 'build.gradle.kts'),
+  `plugins {
+    id("com.android.library")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "com.abrah.nightmare"
+    compileSdk = 36
+
+    defaultConfig {
+        minSdk = 31
+        buildConfigField("String", "VERSION_NAME", "\\"${NIGHTMARE_VERSION}\\"")
+        buildConfigField("int", "VERSION_CODE", "${NIGHTMARE_VERSION_CODE}")
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+    lint {
+        abortOnError = false
+    }
+}
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2024.10.01"))
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.29.0")
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.activity:activity-compose:1.9.3")
+}
+`,
+  'utf8',
+);
+
+console.log('=== Embedded :nightmare module staged cleanly ===');
+console.log('Native libs:', fs.readdirSync(jniDst));
+console.log('DiT skels:', fs.existsSync(ditDir) ? fs.readdirSync(ditDir) : []);
+console.log('Korean CSV:', fs.statSync(koCsvDst).size, 'bytes');

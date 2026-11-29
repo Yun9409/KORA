@@ -10,5 +10,6 @@ coverage/
 android/local.properties
 android/app/build/
 android/.gradle/
+android/nightmare/
 public/assets/aistudio/
 releases/

@@ -739,7 +739,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           subtitle={
             (
               {
-                nightmare: '기본 툴: Nightmare (로컬 NPU)',
+                nightmare: '기본 툴: 나이트메어 (내장 NPU)',
                 sd_native: '기본 툴: 온디바이스 SD.cpp',
                 comfyui: '기본 툴: ComfyUI (ComfyChair)',
                 forge: '기본 툴: WebUI Forge Neo',
@@ -774,8 +774,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   [
                     {
                       id: 'nightmare',
-                      label: 'Nightmare (로컬 NPU)',
-                      desc: 'Nightmare 앱 API 직접 전송',
+                      label: '나이트메어 (내장 NPU)',
+                      desc: '앱 내장 Hexagon NPU 자동 연동',
                     },
                     {
                       id: 'comfyui',
@@ -843,20 +843,26 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </p>
             </div>
 
-            {/* Nightmare Mobile Local NPU API */}
-            <div className="p-3.5 rounded-xl border border-[#3B9EFF]/30 bg-[#3B9EFF]/5 space-y-2">
+            {/* Embedded Nightmare Mobile NPU */}
+            <div className="p-3.5 rounded-xl border border-violet-500/30 bg-violet-500/5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-semibold text-slate-900 dark:text-white">
-                  Nightmare Mobile 로컬 NPU API 주소 · 토큰
+                  나이트메어 (내장 NPU · 100% 한국어 UI · 한국어 CSV)
                 </label>
-                <span className="text-[11px] font-mono text-[#3B9EFF]">127.0.0.1:8820</span>
+                <span className="text-[11px] font-mono text-violet-500 dark:text-violet-400">
+                  자동 연동
+                </span>
               </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                같은 기기에서는 별도 앱 실행이나 토큰 입력 없이 내장 나이트메어 NPU 엔진이 자동으로 연결됩니다.
+                아래 주소·토큰은 다른 기기(LAN)의 나이트메어 서버에 원격 연결할 때만 수정하세요.
+              </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <input
                   type="url"
                   value={settings.nightmareBaseUrl}
                   onChange={(e) => onUpdateSettings({ nightmareBaseUrl: e.target.value })}
-                  placeholder="http://127.0.0.1:8820"
+                  placeholder="http://127.0.0.1:8820 (내장 기본값)"
                   className={numInputClass}
                 />
                 <input
@@ -864,7 +870,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   value={settings.nightmareAccessToken}
                   onChange={(e) => onUpdateSettings({ nightmareAccessToken: e.target.value })}
                   onInput={(e) => onUpdateSettings({ nightmareAccessToken: e.currentTarget.value })}
-                  placeholder="Nightmare → Settings → Advanced → API 토큰"
+                  placeholder="내장 엔진은 자동 인증 (원격 연결 시에만 입력)"
                   autoComplete="off"
                   spellCheck={false}
                   className={numInputClass}
