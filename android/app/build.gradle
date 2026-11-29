@@ -43,12 +43,22 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
     }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
     packaging {
         jniLibs {
             useLegacyPackaging = true
             pickFirsts.add('**/libc++_shared.so')
             pickFirsts.add('**/libggml-htp*.so')
+            pickFirsts.add('**/libonnxruntime.so')
+            pickFirsts.add('**/libonnxruntime4j_jni.so')
             keepDebugSymbols.add('**/libggml-htp*.so')
+            keepDebugSymbols.add('**/libstable_diffusion_core.so')
+        }
+        resources {
+            excludes += '/META-INF/{AL2.0,LGPL2.1}'
         }
     }
 }
@@ -65,6 +75,9 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    if (rootProject.findProject(':nightmare') != null) {
+        implementation project(':nightmare')
+    }
     def liteRtLmVersion = project.findProperty('liteRtLmVersion') ?: '0.19.1'
     implementation "com.google.ai.edge.litertlm:litertlm-android:${liteRtLmVersion}"
     testImplementation "junit:junit:$junitVersion"
