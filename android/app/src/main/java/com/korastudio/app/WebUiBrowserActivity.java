@@ -545,7 +545,11 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 super.onReceivedHttpError(view, request, errorResponse);
                 int status = errorResponse != null ? errorResponse.getStatusCode() : 0;
                 String reqUrl = request != null && request.getUrl() != null ? request.getUrl().toString() : "";
-                if (status >= 400 && !reqUrl.endsWith("/favicon.ico")) {
+                String lowerUrl = reqUrl.toLowerCase(Locale.ROOT);
+                if (status == 404 && (lowerUrl.endsWith("/favicon.ico") || lowerUrl.endsWith("/user.css") || lowerUrl.contains("/userdata/user.css"))) {
+                    return;
+                }
+                if (status >= 400) {
                     recordPageError("HTTP " + status + " (" + shortUrl(reqUrl) + ")", request != null && request.isForMainFrame());
                 }
             }
@@ -798,7 +802,8 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         "    window.fetch=function(input,init){" +
         "      var u=typeof input==='string'?input:(input&&input.url?input.url:'');" +
         "      return origFetch.apply(this,arguments).then(function(r){" +
-        "        if(r&&r.status>=400&&u.indexOf('favicon')<0)pushDiag('FETCH_'+r.status,u.slice(0,160));" +
+        "        var ul=u.toLowerCase();" +
+        "        if(r&&r.status>=400&&!(r.status===404&&(ul.indexOf('favicon')>=0||ul.indexOf('user.css')>=0)))pushDiag('FETCH_'+r.status,u.slice(0,160));" +
         "        return r;" +
         "      },function(err){" +
         "        pushDiag('FETCH_FAIL',u.slice(0,120)+' -> '+(err&&err.message?err.message:err));" +
@@ -809,16 +814,16 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         "}catch(e){}" +
         "try{" +
         "  var OrigWS=window.WebSocket;" +
-        "  if(typeof OrigWS==='function'){" +
-        "    var WrappedWS=function(url,protocols){" +
-        "      var ws=protocols!==undefined?new OrigWS(url,protocols):new OrigWS(url);" +
-        "      ws.addEventListener('error',function(){pushDiag('WS_ERR',String(url||'').slice(0,160));});" +
-        "      ws.addEventListener('close',function(ev){if(ev&&ev.code!==1000)pushDiag('WS_CLOSE_'+ev.code,String(url||'').slice(0,160));});" +
-        "      return ws;" +
-        "    };" +
-        "    WrappedWS.prototype=OrigWS.prototype;" +
-        "    WrappedWS.CONNECTING=OrigWS.CONNECTING;WrappedWS.OPEN=OrigWS.OPEN;WrappedWS.CLOSING=OrigWS.CLOSING;WrappedWS.CLOSED=OrigWS.CLOSED;" +
-        "    window.WebSocket=WrappedWS;" +
+        "  if(typeof OrigWS==='function'&&typeof Proxy==='function'){" +
+        "    window.WebSocket=new Proxy(OrigWS,{" +
+        "      construct:function(target,args,newTarget){" +
+        "        var ws=Reflect.construct(target,args,newTarget);" +
+        "        var wsUrl=String((args&&args[0])||'').slice(0,160);" +
+        "        ws.addEventListener('error',function(){pushDiag('WS_ERR',wsUrl);});" +
+        "        ws.addEventListener('close',function(ev){if(ev&&ev.code!==1000)pushDiag('WS_CLOSE_'+ev.code,wsUrl);});" +
+        "        return ws;" +
+        "      }" +
+        "    });" +
         "  }" +
         "}catch(e){}" +
         "window.addEventListener('error',function(ev){" +
@@ -970,15 +975,17 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                         String firstErr = getFirstPageError();
                         String ver = extractChromeVersion(defaultUserAgent);
                         String summary = firstErr.isEmpty()
-                            ? ("로딩 지연 (" + ver + " · 원인 보기를 눌러 확인)")
+                            ? ("로딩이 오래 걸리고 있습니다 (" + ver + " · 원인 보기)")
                             : ("로딩 중단 (" + ver + "): " + firstErr);
                         showErrorBanner(summary);
+                    } else {
+                        hideErrorBanner();
                     }
                 } catch (Exception ignored) {
                 }
             });
         };
-        mainHandler.postDelayed(splashWatchdogRunnable, 5500);
+        mainHandler.postDelayed(splashWatchdogRunnable, 25000);
     }
 
     private String getFirstPageError() {
@@ -1098,12 +1105,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 pageErrorLog.add(trimmed);
             }
         }
-        String lower = trimmed.toLowerCase(Locale.ROOT);
-        if (forceBanner ||
-            lower.contains("typeerror") || lower.contains("syntaxerror") || lower.contains("referenceerror") ||
-            lower.contains("securityerror") || lower.contains("domexception") || lower.contains("js_err") ||
-            lower.contains("promise_err") || lower.contains("ws_err") || lower.contains("fetch_fail") ||
-            lower.contains("main_err")) {
+        // Only surface the red error banner for actual main-frame connection/SSL failures.
+        // Non-fatal custom-node console errors or aborted background fetches should never cover a working WebUI.
+        if (forceBanner) {
             showErrorBanner("오류: " + trimmed);
         }
     }
@@ -1209,6 +1213,23 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  if(l.indexOf('/file=')>=0||l.indexOf('/gradio_api/file=')>=0||l.indexOf('/outputs/')>=0)return true;" +
             "  return false;" +
             "}" +
+            "function isAutoSaveOutputUrl(u){" +
+            "  if(!isOriginalOutputUrl(u))return false;" +
+            "  var l=u.toLowerCase();" +
+            "  if(l.indexOf('/view?')>=0&&l.indexOf('type=temp')>=0)return false;" +
+            "  return true;" +
+            "}" +
+            "function toLosslessOriginalUrl(u){" +
+            "  try{" +
+            "    var parsed=new URL(u,location.href);" +
+            "    if(parsed.pathname.toLowerCase().indexOf('/view')>=0){" +
+            "      parsed.searchParams.delete('preview');" +
+            "      parsed.searchParams.delete('channel');" +
+            "      return parsed.href;" +
+            "    }" +
+            "    return parsed.href;" +
+            "  }catch(e){return u;}" +
+            "}" +
             "function extractFileName(u){" +
             "  try{" +
             "    var parsed=new URL(u,location.href);" +
@@ -1230,12 +1251,13 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "};" +
             "function downloadOutputSrc(src,fileName,manual){" +
             "  if(!src)return;" +
-            "  if(!manual&&seenUrls.has(src))return;" +
-            "  seenUrls.add(src);" +
-            "  var fn=fileName||extractFileName(src);" +
-            "  if(src.indexOf('data:image/')===0){window.KoraGallery.onOutputDataDownloaded(src,fn,getPromptText(),location.href,!!manual);return;}" +
-            "  if(src.indexOf('blob:')===0){window.__koraDownloadBlobUrl(src,fn);return;}" +
-            "  try{var abs=new URL(src,location.href).href;window.KoraGallery.onOutputUrlDetected(abs,fn,getPromptText(),location.href,!!manual);}catch(e){}" +
+            "  var targetSrc=(src.indexOf('data:')===0||src.indexOf('blob:')===0)?src:toLosslessOriginalUrl(src);" +
+            "  if(!manual&&seenUrls.has(targetSrc))return;" +
+            "  seenUrls.add(targetSrc);" +
+            "  var fn=fileName||extractFileName(targetSrc);" +
+            "  if(targetSrc.indexOf('data:image/')===0){window.KoraGallery.onOutputDataDownloaded(targetSrc,fn,getPromptText(),location.href,!!manual);return;}" +
+            "  if(targetSrc.indexOf('blob:')===0){window.__koraDownloadBlobUrl(targetSrc,fn);return;}" +
+            "  try{window.KoraGallery.onOutputUrlDetected(targetSrc,fn,getPromptText(),location.href,!!manual);}catch(e){}" +
             "}" +
             "document.addEventListener('click',function(ev){" +
             "  var a=ev.target&&ev.target.closest?ev.target.closest('a[download],a[href*=\"/view?\"],a[href*=\"/file=\"]'):null;" +
@@ -1261,7 +1283,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "function inspectImg(img){" +
             "  if(!window.__koraAutoDownload||!img)return;" +
             "  var s=img.currentSrc||img.src||'';" +
-            "  if(!isOriginalOutputUrl(s))return;" +
+            "  if(!isAutoSaveOutputUrl(s))return;" +
             "  var run=function(){" +
             "    if(!window.__koraAutoDownload)return;" +
             "    if(img.naturalWidth>=256&&img.naturalHeight>=256){downloadOutputSrc(img.currentSrc||img.src,'',false);}" +
@@ -1279,6 +1301,10 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});" +
             "window.__koraDownloadLatestOutput=function(){" +
             "  var imgs=Array.from(document.querySelectorAll('img')).filter(function(im){return im.complete&&im.naturalWidth>=256&&im.naturalHeight>=256;});" +
+            "  for(var i=imgs.length-1;i>=0;i--){" +
+            "    var s=imgs[i].currentSrc||imgs[i].src||'';" +
+            "    if(isAutoSaveOutputUrl(s)){downloadOutputSrc(s,'',true);return;}" +
+            "  }" +
             "  for(var i=imgs.length-1;i>=0;i--){" +
             "    var s=imgs[i].currentSrc||imgs[i].src||'';" +
             "    if(isOriginalOutputUrl(s)||s.indexOf('blob:')===0||s.indexOf('data:image/')===0){downloadOutputSrc(s,'',true);return;}" +
