@@ -1,0 +1,63 @@
+export type CartridgeKind =
+  | 'builtin_risu'
+  | 'builtin_nightmare'
+  | 'builtin_image'
+  | 'builtin_chat'
+  | 'builtin_webui'
+  | 'custom_endpoint'
+  | 'custom_webapp';
+
+export type CartridgeIconKey =
+  | 'layers'
+  | 'sparkles'
+  | 'image'
+  | 'message'
+  | 'globe'
+  | 'box'
+  | 'terminal'
+  | 'wand';
+
+export interface KoraCartridge {
+  id: string;
+  name: string;
+  subtitle: string;
+  version: string;
+  author?: string;
+  kind: CartridgeKind;
+  icon: CartridgeIconKey;
+  accent: string;
+  /** Whether this cartridge is currently mounted in the Home Deck */
+  mounted: boolean;
+  /** Built-in cartridges can be ejected to the vault and re-mounted anytime, never permanently deleted */
+  builtin: boolean;
+  /** Target endpoint URL for `custom_endpoint` packs (protocol-less allowed, e.g. 100.119.78.6:8188) */
+  endpointUrl?: string;
+  /** Prefer launching in native Android WebUiBrowserActivity (with lossless auto-save) for endpoint packs */
+  openInNativeBrowser?: boolean;
+  /** Desktop mode flag for native browser endpoint packs */
+  desktopMode?: boolean;
+  /** Entry HTML path inside a `.zip` web app bundle stored in IndexedDB */
+  entryPath?: string;
+  createdAt: string;
+}
+
+/**
+ * Portable offline pack file format (`*.kpack.json` or `kora-pack.json` inside `.zip`)
+ */
+export interface KoraPackManifest {
+  schema: 'kora-pack-v1';
+  id?: string;
+  name: string;
+  subtitle?: string;
+  version?: string;
+  author?: string;
+  kind: 'custom_endpoint' | 'custom_webapp';
+  icon?: CartridgeIconKey;
+  accent?: string;
+  endpointUrl?: string;
+  openInNativeBrowser?: boolean;
+  desktopMode?: boolean;
+  entry?: string;
+  /** Optional single-file inline HTML for lightweight `.kpack.json` mini-apps */
+  inlineHtml?: string;
+}

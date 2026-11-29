@@ -320,7 +320,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
     return (
       <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-[#0B0C0F] text-slate-300 p-6">
         <RefreshCw className="w-5 h-5 text-[#3B9EFF] animate-spin" />
-        <p className="text-sm font-medium">RisuAI 공식 미니앱 확인 중...</p>
+        <p className="text-sm font-medium">RisuAI 불러오는 중...</p>
       </div>
     );
   }
@@ -331,10 +331,10 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
         <div className="max-w-md w-full rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] p-6 space-y-4">
           <div className="space-y-1.5">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              RisuAI 공식 풀버전 (APK 내장 빌드)
+              RisuAI
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              공식 RisuAI(Lua · CharX · risu-btn · 모듈 100% 지원) 정적 번들은 Android APK 빌드 시 <span className="font-mono">/risu/</span> 경로에 자동 패키징됩니다. 현재 웹 개발 미리보기에서는 Kora 라이트 채팅을 바로 사용할 수 있습니다.
+              RisuAI 번들은 Android APK 빌드 시 <span className="font-mono">/risu/</span> 경로에 포함됩니다. 웹 미리보기에서는 라이트 채팅을 바로 사용할 수 있습니다.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -379,8 +379,8 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
               {updatePendingReload
                 ? 'RisuAI 새 버전 적용됨 · 새로고침 필요'
                 : localEngineRunning
-                  ? `로컬 엔진 실행 중 · ${activeModelName}`
-                  : 'Kora 로컬 브리지 · RisuAI 자동 업데이트'}
+                  ? `로컬 모델 · ${activeModelName}`
+                  : '로컬 연결 · 업데이트'}
             </span>
             {barExpanded ? (
               <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -553,7 +553,8 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
                     OTA 매니페스트 URL (동일 오리진 적용 · 대화/캐릭터 데이터 100% 유지)
                   </label>
                   <input
-                    type="url"
+                    type="text"
+                    inputMode="url"
                     value={settings.risuOtaManifestUrl}
                     onChange={(e) =>
                       onUpdateSettings({ risuOtaManifestUrl: e.target.value })
@@ -578,11 +579,11 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
         )}
       </div>
 
-      {/* Full-Viewport Embedded Official RisuAI */}
+      {/* Full-Viewport Embedded RisuAI */}
       <iframe
         key={reloadNonce}
         src={`/risu/index.html?v=${reloadNonce}`}
-        title="RisuAI 공식 풀버전"
+        title="RisuAI"
         allow="clipboard-read; clipboard-write; microphone"
         className="flex-1 w-full h-full border-0 bg-[#1c1c1e]"
       />

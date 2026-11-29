@@ -22,6 +22,7 @@ import {
   searchKoreanTags,
   type KoreanTagEntry,
 } from '../data/koreanTagCsv';
+import { normalizeUrl } from '../utils/localBackends';
 import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
 
 interface WebUiBrowserPanelProps {
@@ -41,13 +42,6 @@ interface SavedBookmark {
 }
 
 const BOOKMARKS_KEY = 'kora_webui_bookmarks_v1';
-
-function normalizeEndpointUrl(raw: string): string {
-  const trimmed = (raw || '').trim();
-  if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `http://${trimmed}`;
-}
 
 function loadBookmarks(): SavedBookmark[] {
   try {
@@ -82,7 +76,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
     return settings.comfyBaseUrl || 'http://127.0.0.1:8188';
   });
   const [activeUrl, setActiveUrl] = useState<string>(() =>
-    normalizeEndpointUrl(
+    normalizeUrl(
       initialPreset === 'forge'
         ? settings.forgeBaseUrl || 'http://127.0.0.1:7860'
         : initialPreset === 'custom'
@@ -129,7 +123,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
   };
 
   const handleAddBookmark = () => {
-    const normalized = normalizeEndpointUrl(urlInput);
+    const normalized = normalizeUrl(urlInput);
     if (!normalized) return;
     if (bookmarks.some((b) => b.url === normalized)) {
       setNotice('이미 북마크에 등록된 주소입니다.');
@@ -159,7 +153,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
           ? settings.forgeBaseUrl || 'http://127.0.0.1:7860'
           : settings.customImageApiUrl || 'http://192.168.0.10:8188';
     setUrlInput(target);
-    const normalized = normalizeEndpointUrl(target);
+    const normalized = normalizeUrl(target);
     setActiveUrl(normalized);
     setIframeKey((k) => k + 1);
   };
@@ -167,7 +161,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
   const handleNavigate = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setErrorMsg(null);
-    const normalized = normalizeEndpointUrl(urlInput);
+    const normalized = normalizeUrl(urlInput);
     if (!normalized) {
       setErrorMsg('접속할 ComfyUI 또는 Forge Neo 주소를 입력해 주세요.');
       return;
@@ -187,7 +181,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
 
   const handleOpenNativeBrowser = async () => {
     setErrorMsg(null);
-    const normalized = normalizeEndpointUrl(urlInput || activeUrl);
+    const normalized = normalizeUrl(urlInput || activeUrl);
     if (!normalized) {
       setErrorMsg('접속할 엔드포인트 주소를 입력해 주세요.');
       return;
@@ -266,7 +260,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
     <div
       className={
         fullscreen
-          ? 'fixed inset-0 z-50 flex flex-col bg-[#F5F6F8] dark:bg-[#0B0C0F] p-2 sm:p-3 gap-2.5'
+          ? 'fixed inset-0 z-50 flex flex-col bg-[#F5F6F8] dark:bg-[#0B0C0F] pt-[max(0.5rem,var(--safe-top))] pb-[max(0.5rem,var(--safe-bottom))] px-2 sm:px-3 gap-2.5'
           : 'space-y-3'
       }
     >
@@ -364,9 +358,13 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
               <Globe className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
+                inputMode="url"
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="http://192.168.0.10:8188 또는 터널 주소 입력"
+                placeholder="100.119.78.6:8188 또는 도메인 (http/https 생략 가능)"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 className="w-full h-11 pl-8 pr-3 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-xs sm:text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
               />
             </div>
@@ -439,10 +437,8 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
 
         {/* AI Browser Capability Info Strip */}
         <div className="rounded-xl bg-slate-50 dark:bg-[#171B24] border border-slate-200/70 dark:border-[#232836] px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-          <strong>AI 전용 브라우저 기능:</strong> ComfyUI·Forge Neo에서 이미지가 생성되거나 다운로드 버튼을 누르면
-          화면 캡처가 아닌 <strong>무손실 원본 결과물 파일</strong>을 그대로 다운로드해{' '}
-          <strong>코라 통합 갤러리</strong>와 <span className="font-mono">Download/KoraStudio</span>에 자동 저장합니다.
-          브라우저 상단의 <strong>[한국어 태그]</strong> 버튼으로 프롬프트 칸에 직접 입력할 수도 있습니다.
+          생성 완료된 원본 이미지를 <strong>코라 통합 갤러리</strong>와{' '}
+          <span className="font-mono">Download/KoraStudio</span>에 자동 저장합니다. 프로토콜 없이 IP:포트나 도메인만 입력해도 자동 연결됩니다.
         </div>
 
         {/* Optional Quick Korean CSV Tag Copy Bar */}
@@ -558,7 +554,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
       {/* Embedded Live Endpoint Viewport */}
       <section
         className={`rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#0D0F14] overflow-hidden flex flex-col ${
-          fullscreen ? 'flex-1 min-h-0' : 'h-[68vh] min-h-[480px]'
+          fullscreen ? 'flex-1 min-h-0' : 'h-[66dvh] min-h-[340px]'
         }`}
       >
         {activeUrl ? (

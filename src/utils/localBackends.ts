@@ -9,6 +9,7 @@ export interface BackendConnectionResult {
 }
 
 const httpPreferredOrigins = new Set<string>();
+const httpsPreferredOrigins = new Set<string>();
 
 const STRICT_HTTPS_HOSTS = [
   'openrouter.ai',
@@ -19,21 +20,56 @@ const STRICT_HTTPS_HOSTS = [
   'api.anthropic.com',
   'api.x.ai',
   'api.together.xyz',
+  'api.deepseek.com',
+  'api.groq.com',
   'huggingface.co',
   'civitai.com',
   'github.com',
   'api.github.com',
 ];
 
+function looksLikePrivateOrPlainHttpTarget(hostAndPath: string): boolean {
+  const hostPort = hostAndPath.split('/')[0].trim().toLowerCase();
+  const host = hostPort.replace(/:\d+$/, '');
+  const portMatch = hostPort.match(/:(\d{2,5})$/);
+  const port = portMatch ? Number(portMatch[1]) : null;
+
+  if (port === 443) return false;
+  if (port !== null && port !== 80) {
+    // Explicit non-443 custom port (8188, 7860, 8080, 11434, 1234, 8820, 5000, etc.) -> plain HTTP by default
+    return true;
+  }
+
+  return (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host.endsWith('.local') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.home') ||
+    host.endsWith('.internal') ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+    /^\d{1,3}(\.\d{1,3}){3}$/.test(host)
+  );
+}
+
+/**
+ * Smart protocol-less URL normalizer:
+ * - Works cleanly even if the user omits `http://` or `https://`
+ * - LAN / Tailscale / loopback / raw IPv4 / custom ports (:8188, :7860, :11434...) -> `http://`
+ * - Public domains (openrouter.ai, api.openai.com, *.trycloudflare.com, *.ts.net) -> `https://`
+ */
 export function normalizeUrl(url: string): string {
-  const trimmed = url.trim().replace(/\/+$/, '');
+  let trimmed = (url || '').trim().replace(/\s+/g, '').replace(/\/+$/, '');
   if (!trimmed) return '';
+  // Fix accidental double scheme typos like "https://http://100.x.x.x:8188"
+  trimmed = trimmed.replace(/^(https?:\/\/)+(https?:\/\/)/i, '$2');
   if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
-    const looksLocalOrPort =
-      /^(localhost|127\.|0\.0\.0\.0|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/i.test(
-        trimmed
-      ) || /:\d{2,5}(\/|$)/.test(trimmed);
-    return `${looksLocalOrPort ? 'http' : 'https'}://${trimmed}`;
+    const scheme = looksLikePrivateOrPlainHttpTarget(trimmed) ? 'http' : 'https';
+    return `${scheme}://${trimmed}`;
   }
   return trimmed;
 }
@@ -52,6 +88,20 @@ export function canDowngradeToHttp(rawUrl: string): boolean {
   }
 }
 
+export function canUpgradeToHttps(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0') {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function isTlsProtocolMismatchError(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
   return (
@@ -62,29 +112,65 @@ export function isTlsProtocolMismatchError(err: unknown): boolean {
     msg.includes('err_ssl_protocol_error') ||
     msg.includes('sslhandshakeexception') ||
     msg.includes('sslexception') ||
-    msg.includes('tls handshake')
+    msg.includes('tls handshake') ||
+    msg.includes('err_ssl') ||
+    msg.includes('failed to fetch')
+  );
+}
+
+export function isPlainHttpNetworkFailure(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('connection reset') ||
+    msg.includes('connection refused') ||
+    msg.includes('empty_response') ||
+    msg.includes('cleartext') ||
+    msg.includes('plain http request was sent to https')
   );
 }
 
 export function resolveEffectiveHttpUrl(rawUrl: string): string {
   try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol === 'https:' && httpPreferredOrigins.has(parsed.host.toLowerCase())) {
+    const parsed = new URL(normalizeUrl(rawUrl));
+    const hostKey = parsed.host.toLowerCase();
+    if (parsed.protocol === 'https:' && httpPreferredOrigins.has(hostKey)) {
       parsed.protocol = 'http:';
       return parsed.toString();
     }
+    if (parsed.protocol === 'http:' && httpsPreferredOrigins.has(hostKey)) {
+      parsed.protocol = 'https:';
+      return parsed.toString();
+    }
+    return parsed.toString();
   } catch {
-    // Keep original URL
+    return rawUrl;
   }
-  return rawUrl;
 }
 
 export function recordHttpFallbackForOrigin(rawUrl: string): string | null {
   if (!canDowngradeToHttp(rawUrl)) return null;
   try {
     const parsed = new URL(rawUrl);
-    httpPreferredOrigins.add(parsed.host.toLowerCase());
+    const hostKey = parsed.host.toLowerCase();
+    httpsPreferredOrigins.delete(hostKey);
+    httpPreferredOrigins.add(hostKey);
     parsed.protocol = 'http:';
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function recordHttpsUpgradeForOrigin(rawUrl: string): string | null {
+  if (!canUpgradeToHttps(rawUrl)) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    const hostKey = parsed.host.toLowerCase();
+    httpPreferredOrigins.delete(hostKey);
+    httpsPreferredOrigins.add(hostKey);
+    parsed.protocol = 'https:';
     return parsed.toString();
   } catch {
     return null;
@@ -117,13 +203,16 @@ export function deriveModelsUrl(rawUrl: string): string {
 
 export function isLocalOrLanUrl(rawUrl: string): boolean {
   try {
-    const parsed = new URL(rawUrl.trim());
+    const parsed = new URL(normalizeUrl(rawUrl));
     const h = parsed.hostname.toLowerCase();
     return (
       h === 'localhost' ||
       h === '127.0.0.1' ||
       h === '0.0.0.0' ||
       h.endsWith('.local') ||
+      h.endsWith('.lan') ||
+      h.endsWith('.home') ||
+      h.endsWith('.internal') ||
       /^192\.168\./.test(h) ||
       /^10\./.test(h) ||
       /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
@@ -143,7 +232,7 @@ function createAbortError(): Error {
 /**
  * CapacitorHttp's patched fetch on Android can reject AbortSignal.timeout().
  * Supports external AbortSignal cancellation on BOTH Web and Android APK,
- * plus automatic HTTPS->HTTP fallback when a self-hosted server is plain HTTP.
+ * plus automatic bidirectional HTTPS <-> HTTP fallback when protocol is omitted or mismatched.
  */
 async function safeFetchOnce(
   url: string,
@@ -213,12 +302,27 @@ async function safeFetch(
 ): Promise<Response> {
   const effectiveUrl = resolveEffectiveHttpUrl(url);
   try {
-    return await safeFetchOnce(effectiveUrl, init, timeoutMs, externalSignal);
+    const res = await safeFetchOnce(effectiveUrl, init, timeoutMs, externalSignal);
+    // Nginx/reverse-proxy returns HTTP 400 or 497 when plain HTTP hits an HTTPS-only port
+    if ((res.status === 400 || res.status === 497) && effectiveUrl.startsWith('http://')) {
+      const upgraded = recordHttpsUpgradeForOrigin(effectiveUrl);
+      if (upgraded) {
+        return await safeFetchOnce(upgraded, init, timeoutMs, externalSignal);
+      }
+    }
+    return res;
   } catch (err) {
-    if (!externalSignal?.aborted && isTlsProtocolMismatchError(err)) {
-      const fallbackUrl = recordHttpFallbackForOrigin(effectiveUrl);
-      if (fallbackUrl) {
-        return await safeFetchOnce(fallbackUrl, init, timeoutMs, externalSignal);
+    if (!externalSignal?.aborted) {
+      if (effectiveUrl.startsWith('https://') && isTlsProtocolMismatchError(err)) {
+        const fallbackUrl = recordHttpFallbackForOrigin(effectiveUrl);
+        if (fallbackUrl) {
+          return await safeFetchOnce(fallbackUrl, init, timeoutMs, externalSignal);
+        }
+      } else if (effectiveUrl.startsWith('http://') && isPlainHttpNetworkFailure(err)) {
+        const upgradedUrl = recordHttpsUpgradeForOrigin(effectiveUrl);
+        if (upgradedUrl) {
+          return await safeFetchOnce(upgradedUrl, init, timeoutMs, externalSignal);
+        }
       }
     }
     throw err;

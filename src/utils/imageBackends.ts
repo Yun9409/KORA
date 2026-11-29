@@ -9,10 +9,12 @@ import {
   deriveChatCompletionsUrl,
   deriveModelsUrl,
   isLocalOrLanUrl,
+  isPlainHttpNetworkFailure,
   isTlsProtocolMismatchError,
   normalizeUrl,
   parseExtraHeadersJson,
   recordHttpFallbackForOrigin,
+  recordHttpsUpgradeForOrigin,
   resolveEffectiveHttpUrl,
   sanitizeBearerToken,
   sendLocalLlmChat,
@@ -475,12 +477,26 @@ async function imageFetch(
 ): Promise<Response> {
   const effectiveUrl = resolveEffectiveHttpUrl(url);
   try {
-    return await imageFetchOnce(effectiveUrl, init, timeoutMs, externalSignal);
+    const res = await imageFetchOnce(effectiveUrl, init, timeoutMs, externalSignal);
+    if ((res.status === 400 || res.status === 497) && effectiveUrl.startsWith('http://')) {
+      const upgraded = recordHttpsUpgradeForOrigin(effectiveUrl);
+      if (upgraded) {
+        return await imageFetchOnce(upgraded, init, timeoutMs, externalSignal);
+      }
+    }
+    return res;
   } catch (err) {
-    if (!externalSignal?.aborted && isTlsProtocolMismatchError(err)) {
-      const fallbackUrl = recordHttpFallbackForOrigin(effectiveUrl);
-      if (fallbackUrl) {
-        return await imageFetchOnce(fallbackUrl, init, timeoutMs, externalSignal);
+    if (!externalSignal?.aborted) {
+      if (effectiveUrl.startsWith('https://') && isTlsProtocolMismatchError(err)) {
+        const fallbackUrl = recordHttpFallbackForOrigin(effectiveUrl);
+        if (fallbackUrl) {
+          return await imageFetchOnce(fallbackUrl, init, timeoutMs, externalSignal);
+        }
+      } else if (effectiveUrl.startsWith('http://') && isPlainHttpNetworkFailure(err)) {
+        const upgradedUrl = recordHttpsUpgradeForOrigin(effectiveUrl);
+        if (upgradedUrl) {
+          return await imageFetchOnce(upgradedUrl, init, timeoutMs, externalSignal);
+        }
       }
     }
     throw err;

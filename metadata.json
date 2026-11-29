@@ -1,6 +1,6 @@
 {
   "name": "코라 스튜디오 (Kora Studio)",
-  "description": "8~10GB 모바일 여유공간에 최적화된 온디바이스 AI 채팅·이미지·비디오 스튜디오. RisuP 프리셋, CharX 모듈, SillyTavern v2/v3 카드, Safetensors/GGUF/LiteRT/QNN 모델 로드, 터보 LoRA Q4_K_M 변환, Forge/ComfyUI 로컬 API 및 Civitai·HuggingFace 연동을 지원합니다.",
+  "description": "RisuAI, 나이트메어, 이미지 스튜디오, 웹UI 브라우저와 사용자 로컬 팩을 자유롭게 장착해 쓰는 모듈형 온디바이스 AI 워크벤치",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

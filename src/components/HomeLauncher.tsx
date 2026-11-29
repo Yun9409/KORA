@@ -1,59 +1,69 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   Cpu,
   HardDrive,
-  ImagePlus,
-  Layers,
-  MessageSquare,
+  PackagePlus,
   RefreshCw,
   Settings,
   Sliders,
-  Sparkles,
+  SlidersHorizontal,
+  X,
   Zap,
 } from 'lucide-react';
-import type {
-  AppTab,
-  CharacterCard,
-  EngineSettings,
-  LocalModel,
-} from '../types/studio';
+import type { KoraCartridge } from '../types/cartridge';
+import type { AppTab, EngineSettings, LocalModel } from '../types/studio';
 import {
   buildStartLlamaParams,
   isNativeAndroidApp,
   KoraOnDevice,
   type OnDeviceEngineStatus,
 } from '../utils/nativeBridge';
+import { CartridgeIcon } from './CartridgeIcon';
 import { CollapsibleBlock } from './CollapsibleBlock';
 
 interface HomeLauncherProps {
-  characters: CharacterCard[];
-  activeCharId: string;
   models: LocalModel[];
   settings: EngineSettings;
+  cartridges: KoraCartridge[];
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onOpenApp: (app: AppTab) => void;
+  onLaunchCartridge: (pack: KoraCartridge) => void;
+  onEjectCartridge: (id: string) => void;
+  onMoveCartridge: (id: string, direction: -1 | 1) => void;
+  onOpenVault: () => void;
 }
 
 export const HomeLauncher: React.FC<HomeLauncherProps> = ({
-  characters,
-  activeCharId,
   models,
   settings,
+  cartridges,
   onUpdateSettings,
   onOpenApp,
+  onLaunchCartridge,
+  onEjectCartridge,
+  onMoveCartridge,
+  onOpenVault,
 }) => {
   const isNative = isNativeAndroidApp();
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [switchingModel, setSwitchingModel] = useState(false);
+  const [editMode, setEditMode] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
 
-  const activeChar = useMemo(
-    () => characters.find((c) => c.id === activeCharId) || characters[0],
-    [characters, activeCharId]
+  const mountedCartridges = useMemo(
+    () => cartridges.filter((c) => c.mounted),
+    [cartridges]
   );
+
+  useEffect(() => {
+    if (mountedCartridges.length === 0 && editMode) {
+      setEditMode(false);
+    }
+  }, [mountedCartridges.length, editMode]);
 
   const realLocalLlms = useMemo(
     () =>
@@ -84,33 +94,6 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
     [realLocalLlms, settings.activeLocalModelId]
   );
 
-  const activeImageBackendLabel = useMemo(() => {
-    switch (settings.imageBackend) {
-      case 'nightmare':
-        return `나이트메어 내장 NPU · ${settings.nightmareModelName || '자동 연결'}`;
-      case 'openrouter':
-        return `OpenRouter · ${settings.openRouterImageModel || 'google/gemini-nano-banana-2.1'}`;
-      case 'novelai':
-        return `NovelAI V5 · ${settings.novelAiModel || 'nai-diffusion-5-full'}`;
-      case 'sd_native':
-        return engineStatus?.sdRunning && engineStatus.sdLoadedModel
-          ? `온디바이스 SD.cpp · ${engineStatus.sdLoadedModel}`
-          : '온디바이스 SD.cpp (127.0.0.1:8081)';
-      case 'forge':
-        return `WebUI Forge · ${settings.forgeBaseUrl}`;
-      case 'comfyui':
-        return `ComfyUI · ${settings.comfyBaseUrl}`;
-      case 'custom_api': {
-        const host = settings.customImageApiUrl
-          ? settings.customImageApiUrl.replace(/^https?:\/\//, '').split('/')[0]
-          : '직접 입력';
-        return `기타 API (${host}) · ${settings.customImageApiModel || '커스텀'}`;
-      }
-      default:
-        return '나이트메어 내장 NPU · ComfyUI · OpenRouter · SD.cpp';
-    }
-  }, [settings, engineStatus]);
-
   const refreshEngineStatus = async () => {
     if (!isNative) return;
     setLoadingStatus(true);
@@ -118,7 +101,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
       const s = await KoraOnDevice.getEngineStatus();
       setEngineStatus(s);
     } catch {
-      // Ignore bridge error outside Android
+      // Ignore outside Android
     } finally {
       setLoadingStatus(false);
     }
@@ -132,30 +115,37 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
   const currentModelLabel = useMemo(() => {
     if (settings.activeLlmRuntime === 'litert_native') {
       if (engineStatus?.liteRtLoaded && engineStatus.liteRtLoadedModel) {
-        return `LiteRT-LM (${engineStatus.liteRtBackend || settings.liteRtBackend.toUpperCase()}) · ${engineStatus.liteRtLoadedModel}`;
+        return engineStatus.liteRtLoadedModel;
       }
-      return activeLocalModel
-        ? `LiteRT-LM · ${activeLocalModel.fileName}`
-        : 'LiteRT-LM 모델 선택 필요';
+      return activeLocalModel ? activeLocalModel.fileName : '로컬 모델 선택';
     }
     if (settings.activeLlmRuntime === 'llama_native') {
       if (engineStatus?.llamaRunning && engineStatus.llamaLoadedModel) {
-        return `llama.cpp · ${engineStatus.llamaLoadedModel}`;
+        return engineStatus.llamaLoadedModel;
       }
-      return activeLocalModel
-        ? `llama.cpp · ${activeLocalModel.fileName}`
-        : 'llama.cpp 모델 선택 필요';
+      return activeLocalModel ? activeLocalModel.fileName : '로컬 모델 선택';
     }
     if (settings.llmBaseUrl.trim() && settings.llmModelName.trim()) {
-      const host = settings.llmBaseUrl.replace(/^https?:\/\//, '').split('/')[0];
-      return `${host} · ${settings.llmModelName}`;
+      return settings.llmModelName;
     }
     if (settings.llmBaseUrl.trim()) {
-      const host = settings.llmBaseUrl.replace(/^https?:\/\//, '').split('/')[0];
-      return `${host} · 모델 선택 필요`;
+      return `${settings.llmBaseUrl.replace(/^https?:\/\//, '').split('/')[0]} · 모델 선택`;
     }
-    return '연결된 LLM 없음';
+    return '연결된 모델 없음';
   }, [settings, engineStatus, activeLocalModel]);
+
+  const currentRuntimeMeta = useMemo(() => {
+    if (settings.activeLlmRuntime === 'litert_native') {
+      return `LiteRT-LM · ${(engineStatus?.liteRtBackend || settings.liteRtBackend).toUpperCase()}`;
+    }
+    if (settings.activeLlmRuntime === 'llama_native') {
+      return 'llama.cpp · 로컬';
+    }
+    if (settings.llmBaseUrl.trim()) {
+      return settings.llmBaseUrl.replace(/^https?:\/\//, '').split('/')[0];
+    }
+    return '로컬 모델 또는 API를 연결하세요';
+  }, [settings, engineStatus]);
 
   const currentSelectValue = useMemo(() => {
     if (
@@ -184,7 +174,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
         llmModelName: modelName,
         useBuiltInFreeChat: false,
       });
-      setStatusNotice(`API 모델 전환: ${modelName}`);
+      setStatusNotice(`모델 전환: ${modelName}`);
       return;
     }
 
@@ -194,7 +184,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
       if (!found?.filePath) return;
 
       if (!isNative) {
-        setStatusError('로컬 온디바이스 추론은 Android APK에서 실행할 수 있습니다.');
+        setStatusError('로컬 모델 실행은 Android 앱에서 지원됩니다.');
         return;
       }
 
@@ -215,11 +205,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             llmModelName: res.modelName,
             useBuiltInFreeChat: false,
           });
-          setStatusNotice(
-            `LiteRT-LM 로드 완료: ${res.modelName} (${res.backend})${
-              res.fallbackNote ? ` · ${res.fallbackNote}` : ''
-            }`
-          );
+          setStatusNotice(`로드 완료: ${res.modelName}`);
         } else {
           const res = await KoraOnDevice.startLlamaServer(
             buildStartLlamaParams(found.filePath, settings)
@@ -230,7 +216,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             llmModelName: res.modelName,
             useBuiltInFreeChat: false,
           });
-          setStatusNotice(`llama.cpp 로드 완료: ${res.modelName} (127.0.0.1:${res.port})`);
+          setStatusNotice(`로드 완료: ${res.modelName}`);
         }
         await refreshEngineStatus();
       } catch (err) {
@@ -238,25 +224,6 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
       } finally {
         setSwitchingModel(false);
       }
-    }
-  };
-
-  const handleOpenEmbeddedNightmare = async () => {
-    setStatusError(null);
-    setStatusNotice(null);
-    if (!isNative) {
-      onUpdateSettings({ imageBackend: 'nightmare' });
-      onOpenApp('image');
-      return;
-    }
-    try {
-      await KoraOnDevice.openNightmareStudio();
-    } catch (err) {
-      setStatusError(
-        err instanceof Error
-          ? err.message
-          : '내장 나이트메어 스튜디오를 열 수 없습니다.'
-      );
     }
   };
 
@@ -270,56 +237,53 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
       (settings.llmFetchedModels.length > 0 || Boolean(settings.llmModelName.trim())));
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[#F6F7F9] dark:bg-[#0B0C0F]">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
-        {/* Shared Base LLM Engine Bar */}
-        <section className="rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] p-4 sm:p-5 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className="flex-1 overflow-y-auto overscroll-contain bg-[#F5F6F8] dark:bg-[#0B0C0F]">
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-5 pb-[max(2rem,var(--safe-bottom))] sm:py-7 space-y-6">
+        {/* Compact Active Model Bar */}
+        <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                공유 LLM 베이스 엔진
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {currentRuntimeMeta}
               </p>
-              <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white mt-0.5 truncate">
+              <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white mt-0.5 truncate">
                 {currentModelLabel}
               </h1>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => onOpenApp('models')}
-                className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 dark:border-[#2A303D] bg-slate-50 dark:bg-[#171A21] text-xs font-medium text-slate-800 dark:text-slate-100 hover:border-[#3B9EFF] transition-colors whitespace-nowrap"
+                className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] transition-colors whitespace-nowrap"
               >
-                로컬 모델 로드
+                모델
               </button>
               <button
                 type="button"
                 onClick={() => onOpenApp('settings')}
-                className="min-h-[40px] px-3.5 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-medium transition-colors whitespace-nowrap"
+                className="min-h-[40px] px-3 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold transition-colors whitespace-nowrap"
               >
-                API 연결
+                API
               </button>
             </div>
           </div>
 
-          {/* Direct Quick Model Switcher */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <div className="flex items-center gap-2">
             <select
               value={currentSelectValue}
               disabled={!hasAnySelectableModel || switchingModel}
               onChange={(e) => void handleQuickModelSelect(e.target.value)}
               aria-label="활성 LLM 모델 선택"
-              className="flex-1 min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs sm:text-sm font-mono text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF] disabled:opacity-60"
+              className="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-xs sm:text-sm font-mono text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF] disabled:opacity-60"
             >
               {!hasAnySelectableModel && (
-                <option value="">
-                  모델 없음 — 로컬 모델(.gguf / .litertlm)을 추가하거나 API를 연결하세요
-                </option>
+                <option value="">로컬 모델 추가 또는 API 연결</option>
               )}
               {hasAnySelectableModel && !currentSelectValue && (
-                <option value="">사용할 모델을 선택하세요...</option>
+                <option value="">모델 선택...</option>
               )}
               {realLocalLlms.length > 0 && (
-                <optgroup label="내 기기 로컬 LLM (.gguf / .litertlm)">
+                <optgroup label="로컬 모델">
                   {realLocalLlms.map((lm) => {
                     const isLite =
                       lm.format === 'LITERT' || /\.(litertlm|task)$/i.test(lm.fileName);
@@ -334,16 +298,16 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               {Boolean(settings.llmBaseUrl.trim()) &&
                 (settings.llmFetchedModels.length > 0 ||
                   Boolean(settings.llmModelName.trim())) && (
-                  <optgroup label={`연결된 API (${apiHostLabel})`}>
+                  <optgroup label={`API (${apiHostLabel})`}>
                     {settings.llmModelName &&
                       !settings.llmFetchedModels.includes(settings.llmModelName) && (
                         <option value={`api::${settings.llmModelName}`}>
-                          [API] {settings.llmModelName}
+                          {settings.llmModelName}
                         </option>
                       )}
                     {settings.llmFetchedModels.map((m) => (
                       <option key={m} value={`api::${m}`}>
-                        [API] {m}
+                        {m}
                       </option>
                     ))}
                   </optgroup>
@@ -351,10 +315,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             </select>
 
             {switchingModel && (
-              <span className="text-xs text-[#3B9EFF] font-medium flex items-center gap-1.5 px-2 shrink-0">
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                모델 로드 중...
-              </span>
+              <RefreshCw className="w-4 h-4 text-[#3B9EFF] animate-spin shrink-0" />
             )}
           </div>
 
@@ -366,189 +327,200 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
           )}
         </section>
 
-        {/* Mini-Apps Launcher Grid */}
+        {/* Modular Cartridge Deck */}
         <section className="space-y-3">
-          <div className="flex items-center justify-between px-1">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              미니앱
-            </h2>
-            <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              6개 설치됨
-            </span>
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <div className="flex items-baseline gap-2">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                장착된 팩
+              </h2>
+              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                {mountedCartridges.length}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {mountedCartridges.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setEditMode((v) => !v)}
+                  className={`min-h-[36px] px-3 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                    editMode
+                      ? 'border-[#3B9EFF] bg-[#3B9EFF]/12 text-[#3B9EFF]'
+                      : 'border-slate-200 dark:border-[#242834] bg-white dark:bg-[#12141B] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF]/60'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  {editMode ? '완료' : '편집'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onOpenVault}
+                className="min-h-[36px] px-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 transition-opacity whitespace-nowrap"
+              >
+                <PackagePlus className="w-3.5 h-3.5" />
+                팩 보관함
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            {/* Mini-App 1: Official Full RisuAI */}
+          {mountedCartridges.length === 0 ? (
             <button
               type="button"
-              onClick={() => onOpenApp('risu')}
-              className="group text-left rounded-2xl border border-[#3B9EFF]/40 dark:border-[#3B9EFF]/45 bg-white dark:bg-[#12141A] hover:border-[#3B9EFF] p-5 transition-colors flex flex-col justify-between min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
+              onClick={onOpenVault}
+              className="w-full rounded-2xl border border-dashed border-slate-300 dark:border-[#2B303E] bg-white/70 dark:bg-[#12141B]/70 hover:border-[#3B9EFF] p-8 text-center space-y-2 transition-colors"
             >
-              <div className="flex items-start justify-between gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-[#3B9EFF]/15 text-[#3B9EFF] flex items-center justify-center shrink-0">
-                  <Layers className="w-6 h-6" />
-                </div>
-                <ArrowRight className="w-4 h-4 text-[#3B9EFF] group-hover:translate-x-0.5 transition-transform mt-1" />
-              </div>
-
-              <div className="mt-4 space-y-1">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  RisuAI (공식 풀버전)
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Lua 스크립트 · risu-btn · .charx · .risum · .risup · 모듈 100% 원본 구동 + 로컬 엔진 브리지
-                </p>
-                <p className="text-xs font-mono text-[#3B9EFF] pt-1.5 truncate">
-                  내장 브리지 · LLM 8080 / SD 8081
-                </p>
-              </div>
+              <PackagePlus className="w-7 h-7 mx-auto text-slate-400" />
+              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                장착된 팩이 없습니다
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                팩 보관함에서 RisuAI, 나이트메어 또는 로컬 팩을 장착해 보세요
+              </p>
             </button>
+          ) : (
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+              {mountedCartridges.map((pack, idx) => (
+                <div
+                  key={pack.id}
+                  className="relative group rounded-2xl border border-slate-200/90 dark:border-[#1F2430] bg-white dark:bg-[#12141B] hover:border-slate-300 dark:hover:border-[#31384A] overflow-hidden transition-colors flex flex-col"
+                >
+                  {/* Tactile Cartridge Top Bar */}
+                  <div
+                    className="h-1 w-full shrink-0"
+                    style={{ backgroundColor: pack.accent }}
+                  />
 
-            {/* Mini-App 2: Embedded Nightmare Native Studio (100% Korean UI + Hexagon NPU + Korean CSV) */}
-            <button
-              type="button"
-              onClick={() => void handleOpenEmbeddedNightmare()}
-              className="group text-left rounded-2xl border border-violet-500/40 dark:border-violet-400/45 bg-white dark:bg-[#12141A] hover:border-violet-500 p-5 transition-colors flex flex-col justify-between min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-violet-500/15 text-violet-500 dark:text-violet-400 flex items-center justify-center shrink-0">
-                  <Sparkles className="w-6 h-6" />
+                  <button
+                    type="button"
+                    disabled={editMode}
+                    onClick={() => onLaunchCartridge(pack)}
+                    className="flex-1 text-left p-4 flex flex-col justify-between min-h-[132px] sm:min-h-[144px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#3B9EFF] disabled:cursor-default"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div
+                        className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                        style={{
+                          backgroundColor: `${pack.accent}1A`,
+                          color: pack.accent,
+                        }}
+                      >
+                        <CartridgeIcon icon={pack.icon} className="w-5 h-5" />
+                      </div>
+                      {!editMode && (
+                        <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200 group-hover:translate-x-0.5 transition-all mt-0.5 shrink-0" />
+                      )}
+                    </div>
+
+                    <div className="mt-3.5 space-y-1 min-w-0">
+                      <h3 className="text-[15px] font-bold text-slate-900 dark:text-white truncate">
+                        {pack.name}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug line-clamp-2">
+                        {pack.subtitle}
+                      </p>
+                    </div>
+                  </button>
+
+                  {/* Edit Mode Slot Controls (Reorder / Eject) */}
+                  {editMode && (
+                    <div className="px-3 pb-3 pt-1 flex items-center justify-between gap-1 border-t border-slate-100 dark:border-[#1B1F29]">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => onMoveCartridge(pack.id, -1)}
+                          className="h-8 w-8 rounded-lg border border-slate-200 dark:border-[#262B36] text-slate-600 dark:text-slate-300 flex items-center justify-center disabled:opacity-30"
+                          aria-label="앞으로 이동"
+                        >
+                          <ArrowLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === mountedCartridges.length - 1}
+                          onClick={() => onMoveCartridge(pack.id, 1)}
+                          className="h-8 w-8 rounded-lg border border-slate-200 dark:border-[#262B36] text-slate-600 dark:text-slate-300 flex items-center justify-center disabled:opacity-30"
+                          aria-label="뒤로 이동"
+                        >
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onEjectCartridge(pack.id)}
+                        className="h-8 px-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <X className="w-3 h-3" />
+                        해제
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <ArrowRight className="w-4 h-4 text-violet-500 dark:text-violet-400 group-hover:translate-x-0.5 transition-transform mt-1" />
-              </div>
+              ))}
+            </div>
+          )}
+        </section>
 
-              <div className="mt-4 space-y-1">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  나이트메어 스튜디오 (내장 NPU)
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  완전 내장 네이티브 한국어 UI · 스냅드래곤 Hexagon NPU · 노드 그래프 · 한국어 CSV 태그 자동완성
-                </p>
-                <p className="text-xs font-mono text-violet-500 dark:text-violet-400 pt-1.5 truncate">
-                  {isNative
-                    ? engineStatus?.hasNightmareEmbedded
-                      ? '앱 내장 완료 · 별도 설치 불필요'
-                      : '내장 NPU 스튜디오 바로 실행'
-                    : 'Android APK에서 네이티브 실행'}
-                </p>
-              </div>
-            </button>
-
-            {/* Mini-App 3: Image Generation Studio */}
-            <button
-              type="button"
-              onClick={() => onOpenApp('image')}
-              className="group text-left rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] hover:border-[#3B9EFF] p-5 transition-colors flex flex-col justify-between min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-sky-500/12 text-[#3B9EFF] flex items-center justify-center shrink-0">
-                  <ImagePlus className="w-6 h-6" />
-                </div>
-                <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#3B9EFF] group-hover:translate-x-0.5 transition-transform mt-1" />
-              </div>
-
-              <div className="mt-4 space-y-1">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  이미지 생성
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  나이트메어 내장 NPU · 한국어 CSV 태그 · OpenRouter · NovelAI V5 · SD.cpp · Forge · ComfyUI
-                </p>
-                <p className="text-xs font-mono text-slate-500 dark:text-slate-400 pt-1.5 truncate">
-                  {activeImageBackendLabel}
-                </p>
-              </div>
-            </button>
-
-            {/* Mini-App 3: Kora Lite Chat */}
-            <button
-              type="button"
-              onClick={() => onOpenApp('chat')}
-              className="group text-left rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] hover:border-[#3B9EFF] p-5 transition-colors flex flex-col justify-between min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-slate-500/12 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
-                  <MessageSquare className="w-6 h-6" />
-                </div>
-                <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#3B9EFF] group-hover:translate-x-0.5 transition-transform mt-1" />
-              </div>
-
-              <div className="mt-4 space-y-1">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  Kora 라이트 채팅
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  빠른 경량 캐릭터 채팅 · 로어북 편집 · 에셋 미리보기
-                </p>
-                <p className="text-xs font-mono text-slate-500 dark:text-slate-400 pt-1.5 truncate">
-                  캐릭터 {characters.length}개 · 최근: {activeChar?.name || '없음'}
-                </p>
-              </div>
-            </button>
-
-            {/* Mini-App 4: Local Models Loader */}
+        {/* Core System Utilities (Always accessible regardless of mounted packs) */}
+        <section className="space-y-2.5">
+          <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-0.5">
+            시스템
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <button
               type="button"
               onClick={() => onOpenApp('models')}
-              className="group text-left rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] hover:border-[#3B9EFF] p-5 transition-colors flex flex-col justify-between min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
+              className="group text-left rounded-2xl border border-slate-200/90 dark:border-[#1F2430] bg-white dark:bg-[#12141B] hover:border-[#3B9EFF]/60 px-4 py-3.5 transition-colors flex items-center justify-between gap-3 min-h-[68px]"
             >
-              <div className="flex items-start justify-between gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-emerald-500/12 text-emerald-500 flex items-center justify-center shrink-0">
-                  <Cpu className="w-6 h-6" />
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/12 text-emerald-500 flex items-center justify-center shrink-0">
+                  <Cpu className="w-5 h-5" />
                 </div>
-                <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#3B9EFF] group-hover:translate-x-0.5 transition-transform mt-1" />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    로컬 모델
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                    LLM {realLocalLlms.length} · 이미지/보조 {realLocalImageModels.length}
+                  </p>
+                </div>
               </div>
-
-              <div className="mt-4 space-y-1">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  로컬 모델
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  내 기기의 .gguf · .litertlm (LLM) 및 .safetensors (SD.cpp 이미지) 스캔·실행
-                </p>
-                <p className="text-xs font-mono text-slate-500 dark:text-slate-400 pt-1.5 truncate tabular-nums">
-                  LLM {realLocalLlms.length}개 · 이미지/보조 {realLocalImageModels.length}개
-                </p>
-              </div>
+              <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#3B9EFF] shrink-0" />
             </button>
 
-            {/* Mini-App 5: API & Engine Settings */}
             <button
               type="button"
               onClick={() => onOpenApp('settings')}
-              className="group text-left rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] hover:border-[#3B9EFF] p-5 transition-colors flex flex-col justify-between min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]"
+              className="group text-left rounded-2xl border border-slate-200/90 dark:border-[#1F2430] bg-white dark:bg-[#12141B] hover:border-[#3B9EFF]/60 px-4 py-3.5 transition-colors flex items-center justify-between gap-3 min-h-[68px]"
             >
-              <div className="flex items-start justify-between gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-slate-500/12 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
-                  <Settings className="w-6 h-6" />
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-slate-500/12 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
+                  <Settings className="w-5 h-5" />
                 </div>
-                <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#3B9EFF] group-hover:translate-x-0.5 transition-transform mt-1" />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    API · 설정
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {apiHostLabel} · 온도 {settings.temperature}
+                  </p>
+                </div>
               </div>
-
-              <div className="mt-4 space-y-1">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  API · 설정
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  OpenRouter · 기타 커스텀 API 직접 입력, 추론 파라미터, 데이터 백업
-                </p>
-                <p className="text-xs font-mono text-slate-500 dark:text-slate-400 pt-1.5 truncate">
-                  API: {apiHostLabel} · 온도 {settings.temperature}
-                </p>
-              </div>
+              <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#3B9EFF] shrink-0" />
             </button>
           </div>
         </section>
 
-        {/* Collapsible Device & Embedded Engine Status */}
+        {/* Collapsible Device & Engine Status */}
         <CollapsibleBlock
-          title="기기 엔진 · 메모리 상태"
+          title="기기 상태"
           subtitle={
             isNative && engineStatus
-              ? `여유 RAM ${engineStatus.freeRamGB} GB / ${engineStatus.totalRamGB} GB · 저장공간 ${engineStatus.freeStorageGB} GB 여유`
+              ? `여유 RAM ${engineStatus.freeRamGB} / ${engineStatus.totalRamGB} GB · 저장공간 ${engineStatus.freeStorageGB} GB`
               : isNative
-                ? '안드로이드 내장 엔진 상태 확인'
-                : '웹 미리보기 모드 (온디바이스 엔진은 Android APK에서 활성화)'
+                ? '엔진 및 메모리 상태 확인'
+                : '웹 미리보기 모드'
           }
           defaultOpen={false}
           headerRight={
@@ -558,7 +530,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                 onClick={() => void refreshEngineStatus()}
                 disabled={loadingStatus}
                 className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#262B36] text-slate-500 hover:text-[#3B9EFF]"
-                aria-label="엔진 상태 새로고침"
+                aria-label="상태 새로고침"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${loadingStatus ? 'animate-spin' : ''}`}
@@ -569,61 +541,57 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
         >
           {isNative && engineStatus ? (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200/80 dark:border-[#232732]">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171A22] border border-slate-200/80 dark:border-[#232732] space-y-1">
                 <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                   <Zap className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                  <span>내장 추론 엔진</span>
+                  <span>추론 엔진</span>
                 </div>
-                <p className="text-xs font-mono text-slate-800 dark:text-slate-100 mt-1.5">
-                  llama.cpp (.gguf): {engineStatus.hasLlamaBinary ? '준비됨' : '미포함'}
+                <p className="text-xs font-mono text-slate-800 dark:text-slate-100">
+                  llama.cpp: {engineStatus.hasLlamaBinary ? '준비됨' : '미포함'}
                 </p>
-                <p className="text-xs font-mono text-slate-800 dark:text-slate-100 mt-0.5">
-                  LiteRT-LM (.litertlm): {engineStatus.hasLiteRtEngine ? '준비됨' : '미포함'}
+                <p className="text-xs font-mono text-slate-800 dark:text-slate-100">
+                  LiteRT-LM: {engineStatus.hasLiteRtEngine ? '준비됨' : '미포함'}
                 </p>
-                <p className="text-xs font-mono text-slate-800 dark:text-slate-100 mt-0.5">
-                  SD.cpp (이미지 생성): {engineStatus.hasSdBinary ? '준비됨' : '미포함'}
+                <p className="text-xs font-mono text-slate-800 dark:text-slate-100">
+                  SD.cpp: {engineStatus.hasSdBinary ? '준비됨' : '미포함'}
                 </p>
-                <p className="text-xs font-mono text-violet-600 dark:text-violet-400 mt-0.5">
-                  나이트메어 NPU (내장): {engineStatus.hasNightmareEmbedded ? '준비됨' : '미포함'}
+                <p className="text-xs font-mono text-violet-600 dark:text-violet-400">
+                  나이트메어: {engineStatus.hasNightmareEmbedded ? '준비됨' : '미포함'}
                 </p>
               </div>
 
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200/80 dark:border-[#232732]">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171A22] border border-slate-200/80 dark:border-[#232732] space-y-1">
                 <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                   <Sliders className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   <span>메모리 · CPU</span>
                 </div>
-                <p className="text-xs font-mono tabular-nums text-slate-800 dark:text-slate-100 mt-1.5">
-                  RAM: {engineStatus.freeRamGB} / {engineStatus.totalRamGB} GB 여유
+                <p className="text-xs font-mono tabular-nums text-slate-800 dark:text-slate-100">
+                  RAM: {engineStatus.freeRamGB} / {engineStatus.totalRamGB} GB
                 </p>
-                <p className="text-xs font-mono tabular-nums text-slate-800 dark:text-slate-100 mt-0.5">
-                  CPU 코어: {engineStatus.cpuCores}코어
+                <p className="text-xs font-mono tabular-nums text-slate-800 dark:text-slate-100">
+                  CPU: {engineStatus.cpuCores}코어
                 </p>
               </div>
 
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200/80 dark:border-[#232732]">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171A22] border border-slate-200/80 dark:border-[#232732] space-y-1">
                 <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                   <HardDrive className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   <span>저장공간 · 권한</span>
                 </div>
-                <p className="text-xs font-mono tabular-nums text-slate-800 dark:text-slate-100 mt-1.5">
-                  저장공간: {engineStatus.freeStorageGB} / {engineStatus.totalStorageGB} GB 여유
+                <p className="text-xs font-mono tabular-nums text-slate-800 dark:text-slate-100">
+                  여유: {engineStatus.freeStorageGB} / {engineStatus.totalStorageGB} GB
                 </p>
-                <p className="text-xs font-mono text-slate-800 dark:text-slate-100 mt-0.5">
-                  전체 파일 접근: {engineStatus.hasAllFilesAccess ? '허용됨' : '미허용'}
+                <p className="text-xs font-mono text-slate-800 dark:text-slate-100">
+                  전체 파일 접근: {engineStatus.hasAllFilesAccess ? '허용' : '미허용'}
                 </p>
               </div>
             </div>
           ) : (
             <p className="text-xs text-slate-500 dark:text-slate-400 pt-2 leading-relaxed">
-              Android APK에서 실행하면 내장 llama.cpp (.gguf), Google AI Edge LiteRT-LM (.litertlm), stable-diffusion.cpp (.safetensors / .gguf) 엔진과 기기 실시간 메모리·저장공간 정보가 표시됩니다.
+              Android 앱에서 기기 메모리, 저장공간 및 로컬 추론 엔진 상태가 표시됩니다.
             </p>
           )}
         </CollapsibleBlock>
-
-        <p className="text-xs text-slate-400 dark:text-slate-500 text-center pt-1">
-          모든 LLM 및 이미지 생성 미니앱에서 공식 프리셋 외 [기타 (직접 입력)] 커스텀 API 주소를 자유롭게 추가해 사용할 수 있습니다.
-        </p>
       </div>
     </div>
   );

@@ -742,7 +742,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
     // Complex RisuAI Lua trigger button (e.g. Hogwarts -IF- "이 메시지로 시작하기")
     setImportNotice(
-      `이 버튼("${label || raw}")은 RisuAI Lua 트리거 스크립트(${raw || 'risu-btn'})를 사용합니다. 홈의 [RisuAI (공식 풀버전)] 미니앱에서 100% 정상 작동합니다.`
+      `이 버튼("${label || raw}")은 RisuAI Lua 트리거(${raw || 'risu-btn'})를 사용합니다. RisuAI 팩에서 정상 작동합니다.`
     );
   };
 
@@ -1158,13 +1158,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       const finalPrompt = combineImagePrompt(settings.imgPromptPrefix || '', scenePrompt);
 
       const toolLabelMap: Record<EngineSettings['imageBackend'], string> = {
-        nightmare: '나이트메어 (내장 NPU)',
-        sd_native: '온디바이스 SD.cpp',
-        comfyui: 'ComfyUI (ComfyChair)',
+        nightmare: '나이트메어',
+        sd_native: 'SD.cpp',
+        comfyui: 'ComfyUI',
         forge: 'WebUI Forge Neo',
-        openrouter: 'OpenRouter API',
+        openrouter: 'OpenRouter',
         novelai: 'NovelAI V5',
-        custom_api: '커스텀 이미지 API',
+        custom_api: '커스텀 API',
       };
       const activeToolLabel = toolLabelMap[settings.imageBackend] || settings.imageBackend;
 
@@ -3311,7 +3311,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               src={previewChatImage.dataUrl}
               alt="대화 장면 이미지"
               referrerPolicy="no-referrer"
-              className="max-h-[78vh] max-w-full rounded-xl object-contain bg-black/40"
+              className="max-h-[78dvh] max-w-full rounded-xl object-contain bg-black/40"
             />
           </div>
         </div>

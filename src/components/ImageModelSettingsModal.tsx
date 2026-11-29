@@ -72,8 +72,8 @@ interface ImageModelSettingsModalProps {
 
 const TOOL_TITLES: Record<ImageBackendMode, { name: string; sub: string }> = {
   nightmare: {
-    name: '모델 설정 · 나이트메어 (내장 NPU)',
-    sub: '앱 안에 완전 내장된 나이트메어 엔진(Hexagon NPU · 한국어 UI · 한국어 CSV)을 별도 설치 없이 자동 연동합니다.',
+    name: '모델 설정 · 나이트메어',
+    sub: '로컬 나이트메어 모델과 플로우를 연결합니다.',
   },
   sd_native: {
     name: '모델 설정 · SD.cpp',
@@ -231,7 +231,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-xl max-h-[92vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#232732] shadow-2xl overflow-hidden"
+        className="w-full sm:max-w-xl max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#232732] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drag handle (mobile) */}
@@ -358,8 +358,8 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
               >
                 <RefreshCw className={`w-4 h-4 ${probing ? 'animate-spin' : ''}`} />
                 {probing
-                  ? '내장 나이트메어 NPU 자동 연결 중...'
-                  : '내장 NPU 자동 연결 · 설치된 모델/플로우 불러오기'}
+                  ? '나이트메어 연결 확인 중...'
+                  : '연결 확인 · 모델/플로우 불러오기'}
               </button>
 
               {/* Optional Remote / LAN Nightmare override */}
@@ -369,7 +369,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                   onClick={() => setShowNightmareRemote((v) => !v)}
                   className="w-full min-h-[40px] flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-[#3B9EFF]"
                 >
-                  <span>고급: 외부/원격 나이트메어 서버 연결 (선택)</span>
+                  <span>고급: 원격 나이트메어 서버 주소 (선택)</span>
                   {showNightmareRemote ? (
                     <ChevronDown className="w-4 h-4" />
                   ) : (
@@ -379,18 +379,22 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                 {showNightmareRemote && (
                   <div className="space-y-3 pt-2">
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      같은 기기의 내장 나이트메어를 사용할 때는 기본값(http://127.0.0.1:8820)과 빈 토큰을 그대로 두면
-                      자동으로 인증·연결됩니다. 다른 기기(LAN)의 나이트메어에 연결할 때만 아래 값을 수정하세요.
+                      기본값(127.0.0.1:8820)과 빈 토큰을 두면 현재 기기에서 자동 연결됩니다.
+                      다른 기기에 연결할 때만 수정하세요.
                     </p>
                     <div className="space-y-1">
                       <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
                         원격 서버 주소
                       </label>
                       <input
-                        type="url"
+                        type="text"
+                        inputMode="url"
                         value={settings.nightmareBaseUrl}
                         onChange={(e) => onUpdateSettings({ nightmareBaseUrl: e.target.value })}
-                        placeholder="http://127.0.0.1:8820"
+                        placeholder="127.0.0.1:8820 (프로토콜 생략 가능)"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
                         className={fieldClass}
                       />
                     </div>
@@ -1114,10 +1118,14 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                   WebUI Forge Neo / A1111 서버 주소
                 </label>
                 <input
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   value={settings.forgeBaseUrl}
                   onChange={(e) => onUpdateSettings({ forgeBaseUrl: e.target.value })}
-                  placeholder="http://192.168.0.10:7860"
+                  placeholder="192.168.0.10:7860 또는 도메인 (http/https 생략 가능)"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   className={fieldClass}
                 />
                 <p className="text-[11px] text-slate-500">
@@ -1172,10 +1180,14 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                   PC ComfyUI 서버 주소
                 </label>
                 <input
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   value={settings.comfyBaseUrl}
                   onChange={(e) => onUpdateSettings({ comfyBaseUrl: e.target.value })}
-                  placeholder="http://192.168.0.10:8188"
+                  placeholder="100.119.78.6:8188 또는 도메인 (http/https 생략 가능)"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   className={fieldClass}
                 />
                 <p className="text-[11px] text-slate-500">
@@ -1466,10 +1478,14 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
 
               <div className="space-y-2.5">
                 <input
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   value={settings.customImageApiUrl}
                   onChange={(e) => onUpdateSettings({ customImageApiUrl: e.target.value })}
-                  placeholder="엔드포인트 URL"
+                  placeholder="api.openai.com/v1/images/generations (프로토콜 생략 가능)"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   className={fieldClass}
                 />
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

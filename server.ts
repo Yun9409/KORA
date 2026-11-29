@@ -345,11 +345,15 @@ app.post('/api/prompt/enhance', async (req, res) => {
 
 // Strict URL validation for remote HTTPS OpenAI-compatible API proxy (blocks loopback, private & metadata ranges)
 function validatePublicHttpsUrl(rawUrl: string): URL {
+  let candidate = (rawUrl || '').trim();
+  if (candidate && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
+    candidate = `https://${candidate}`;
+  }
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl.trim());
+    parsed = new URL(candidate);
   } catch {
-    throw new Error('올바른 HTTPS 엔드포인트 URL을 입력해 주세요.');
+    throw new Error('올바른 엔드포인트 주소를 입력해 주세요.');
   }
   if (parsed.protocol !== 'https:') {
     throw new Error('원격 프록시는 HTTPS 주소만 허용됩니다. 로컬 주소는 기기에서 직접 연결됩니다.');

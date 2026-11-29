@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Moon, Sun } from 'lucide-react';
+import type { KoraCartridge } from './types/cartridge';
 import type {
   AppTab,
   CharacterCard,
@@ -16,12 +17,18 @@ import {
   INITIAL_MODELS,
   INITIAL_PRESETS,
 } from './data/defaults';
+import {
+  exportActiveKoreanTagCsv,
+  loadActiveKoreanTagDictionary,
+} from './data/koreanTagCsv';
 import { HomeLauncher } from './components/HomeLauncher';
 import { RisuFullMiniApp } from './components/RisuFullMiniApp';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { ImageStudioView } from './components/ImageStudioView';
 import { LocalModelsView } from './components/LocalModelsView';
 import { EngineSettingsView } from './components/EngineSettingsView';
+import { CartridgeVaultModal } from './components/CartridgeVaultModal';
+import { CustomPackRunner } from './components/CustomPackRunner';
 import {
   clearTokensFromDevice,
   loadTokensFromDevice,
@@ -33,6 +40,13 @@ import {
   loadAllCharAssetsFromIdb,
   saveCharAssetsToIdb,
 } from './utils/assetStore';
+import {
+  deleteWebAppBundleFromIdb,
+  loadCartridges,
+  saveCartridges,
+} from './utils/cartridgeStore';
+import { normalizeUrl } from './utils/localBackends';
+import { isNativeAndroidApp, KoraOnDevice } from './utils/nativeBridge';
 import { consumeTopOverlayBackHandler } from './utils/backNavigation';
 
 declare global {
@@ -69,7 +83,10 @@ function sanitizeLoadedModels(raw: unknown): LocalModel[] {
   );
 }
 
-function createInitialSessionForChar(card: CharacterCard, existingMessages?: ChatMessage[]): ChatSession {
+function createInitialSessionForChar(
+  card: CharacterCard,
+  existingMessages?: ChatMessage[]
+): ChatSession {
   const msgs: ChatMessage[] =
     existingMessages && existingMessages.length > 0
       ? existingMessages
@@ -106,22 +123,35 @@ function buildInitialSessionsMap(
   return map;
 }
 
-const APP_TITLES: Record<AppTab, string> = {
+const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
   home: '코라 스튜디오',
   risu: 'RisuAI',
-  chat: 'Kora 라이트 채팅',
-  image: '이미지 생성',
+  chat: '라이트 채팅',
+  image: '이미지 스튜디오',
   models: '로컬 모델',
   settings: 'API · 설정',
 };
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [activePackId, setActivePackId] = useState<string | null>(null);
+  const [imageInitialTab, setImageInitialTab] = useState<'simple' | 'browser'>('simple');
+  const [vaultOpen, setVaultOpen] = useState(false);
+
+  const [cartridges, setCartridges] = useState<KoraCartridge[]>(() => loadCartridges());
+
   const tabStackRef = useRef<AppTab[]>(['home']);
   const activeTabRef = useRef<AppTab>('home');
   activeTabRef.current = activeTab;
 
+  useEffect(() => {
+    saveCartridges(cartridges);
+  }, [cartridges]);
+
   const navigateToTab = useCallback((nextTab: AppTab) => {
+    if (nextTab !== 'image') {
+      setImageInitialTab('simple');
+    }
     setActiveTab((prev) => {
       if (prev === nextTab) return prev;
       if (nextTab === 'home') {
@@ -425,8 +455,127 @@ export default function App() {
     settings,
   ]);
 
-  const updateSettings = (patch: Partial<EngineSettings>) =>
+  const updateSettings = useCallback((patch: Partial<EngineSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleLaunchCartridge = useCallback(
+    async (pack: KoraCartridge) => {
+      switch (pack.kind) {
+        case 'builtin_risu':
+          navigateToTab('risu');
+          return;
+        case 'builtin_chat':
+          navigateToTab('chat');
+          return;
+        case 'builtin_image':
+          setImageInitialTab('simple');
+          navigateToTab('image');
+          return;
+        case 'builtin_webui':
+          setImageInitialTab('browser');
+          navigateToTab('image');
+          return;
+        case 'builtin_nightmare':
+          if (isNativeAndroidApp()) {
+            try {
+              await KoraOnDevice.openNightmareStudio();
+              return;
+            } catch {
+              // Fall back to image studio nightmare mode
+            }
+          }
+          updateSettings({ imageBackend: 'nightmare' });
+          setImageInitialTab('simple');
+          navigateToTab('image');
+          return;
+        case 'custom_endpoint':
+          if (pack.openInNativeBrowser && isNativeAndroidApp() && pack.endpointUrl) {
+            try {
+              const csvText = exportActiveKoreanTagCsv(
+                loadActiveKoreanTagDictionary().entries
+              );
+              await KoraOnDevice.openWebUiBrowser({
+                url: normalizeUrl(pack.endpointUrl),
+                title: pack.name,
+                desktopMode: pack.desktopMode ?? true,
+                autoCapture: true,
+                comfyUrl: settings.comfyBaseUrl || 'http://127.0.0.1:8188',
+                forgeUrl: settings.forgeBaseUrl || 'http://127.0.0.1:7860',
+                customUrl: normalizeUrl(pack.endpointUrl),
+                koreanCsv: csvText,
+              });
+              return;
+            } catch {
+              // Fall back to embedded CustomPackRunner
+            }
+          }
+          setActivePackId(pack.id);
+          navigateToTab('pack');
+          return;
+        case 'custom_webapp':
+          setActivePackId(pack.id);
+          navigateToTab('pack');
+          return;
+      }
+    },
+    [navigateToTab, settings.comfyBaseUrl, settings.forgeBaseUrl, updateSettings]
+  );
+
+  const handleToggleMountCartridge = useCallback((id: string) => {
+    setCartridges((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, mounted: !c.mounted } : c))
+    );
+  }, []);
+
+  const handleEjectCartridge = useCallback((id: string) => {
+    setCartridges((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, mounted: false } : c))
+    );
+  }, []);
+
+  const handleMoveCartridge = useCallback((id: string, direction: -1 | 1) => {
+    setCartridges((prev) => {
+      const mountedIds = prev.filter((c) => c.mounted).map((c) => c.id);
+      const pos = mountedIds.indexOf(id);
+      const targetPos = pos + direction;
+      if (pos < 0 || targetPos < 0 || targetPos >= mountedIds.length) return prev;
+      const targetId = mountedIds[targetPos];
+      const idxA = prev.findIndex((c) => c.id === id);
+      const idxB = prev.findIndex((c) => c.id === targetId);
+      if (idxA < 0 || idxB < 0) return prev;
+      const next = [...prev];
+      [next[idxA], next[idxB]] = [next[idxB], next[idxA]];
+      return next;
+    });
+  }, []);
+
+  const handleAddCartridge = useCallback((pack: KoraCartridge) => {
+    setCartridges((prev) => {
+      const exists = prev.some((c) => c.id === pack.id);
+      if (exists) {
+        return prev.map((c) => (c.id === pack.id ? { ...pack, mounted: true } : c));
+      }
+      return [...prev, { ...pack, mounted: true }];
+    });
+  }, []);
+
+  const handleDeleteCartridge = useCallback(
+    (id: string) => {
+      void deleteWebAppBundleFromIdb(id).catch(() => undefined);
+      setCartridges((prev) => prev.filter((c) => c.id !== id || c.builtin));
+      if (activePackId === id) {
+        setActivePackId(null);
+        navigateToTab('home');
+      }
+    },
+    [activePackId, navigateToTab]
+  );
+
+  const activeCustomPack = useMemo(
+    () => cartridges.find((c) => c.id === activePackId) || null,
+    [cartridges, activePackId]
+  );
 
   const handleAddCharacter = (card: CharacterCard) => {
     setCharacters((prev) => [card, ...prev]);
@@ -469,6 +618,7 @@ export default function App() {
             sessionsByChar,
             activeSessionByChar,
             models,
+            cartridges,
             settings: safeSettings,
           },
           null,
@@ -496,6 +646,7 @@ export default function App() {
         activeSessionByChar: Record<string, string>;
         messagesByChar: Record<string, ChatMessage[]>;
         models: LocalModel[];
+        cartridges: KoraCartridge[];
         settings: EngineSettings;
       }>;
       if (Array.isArray(data.characters) && data.characters.length > 0) {
@@ -517,6 +668,9 @@ export default function App() {
         setSessionsByChar(buildInitialSessionsMap(data.characters, data.messagesByChar));
       }
       if (Array.isArray(data.models)) setModels(sanitizeLoadedModels(data.models));
+      if (Array.isArray(data.cartridges) && data.cartridges.length > 0) {
+        setCartridges(data.cartridges);
+      }
       if (data.settings) {
         setSettings((prev) => ({
           ...prev,
@@ -543,98 +697,153 @@ export default function App() {
     0
   );
 
-  const navItems: Array<{ id: AppTab; label: string }> = [
-    { id: 'home', label: '홈' },
-    { id: 'risu', label: 'RisuAI' },
-    { id: 'image', label: '이미지 생성' },
-    { id: 'chat', label: '라이트 채팅' },
-    { id: 'models', label: '로컬 모델' },
-    { id: 'settings', label: 'API · 설정' },
-  ];
+  // Dynamic desktop nav built from mounted cartridges + core system routes
+  const mountedNavPacks = useMemo(
+    () => cartridges.filter((c) => c.mounted).slice(0, 4),
+    [cartridges]
+  );
+
+  const currentHeaderTitle =
+    activeTab === 'pack'
+      ? activeCustomPack?.name || '팩'
+      : activeTab === 'image' && imageInitialTab === 'browser'
+        ? '웹UI 브라우저'
+        : APP_TITLES[activeTab];
 
   return (
-    <div className="flex flex-col h-full w-full overflow-hidden bg-[#F6F7F9] dark:bg-[#0B0C0F] text-[#111318] dark:text-[#ECEFF4]">
-      {/* Clean 3-Zone Top Bar */}
-      <header className="h-[52px] shrink-0 flex items-center justify-between gap-4 lg:gap-8 px-3 sm:px-4 lg:px-6 border-b border-slate-200 dark:border-[#1E222B] bg-white/95 dark:bg-[#101217]/95 backdrop-blur-md z-30">
-        {/* Zone 1: Brand Wordmark (on Home) or Back + Mini-App Title (inside Mini-App) */}
-        <div className="flex items-center gap-2 min-w-0 shrink-0">
-          {activeTab !== 'home' ? (
-            <button
-              type="button"
-              onClick={() => stepBackNavigation()}
-              className="min-h-[42px] px-2.5 -ml-1 rounded-lg flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-[#1B1E25] transition-colors whitespace-nowrap shrink-0"
-              aria-label="이전 화면으로 돌아가기"
-            >
-              <ArrowLeft className="w-4 h-4 text-[#3B9EFF]" />
-              <span>{APP_TITLES[activeTab]}</span>
-            </button>
-          ) : (
+    <div className="flex flex-col h-[100dvh] w-full overflow-hidden bg-[#F5F6F8] dark:bg-[#0B0C0F] text-[#111318] dark:text-[#ECEFF4]">
+      {/* Clean 3-Zone Top Bar with Safe-Area Support */}
+      <header className="shrink-0 pt-[var(--safe-top)] border-b border-slate-200/90 dark:border-[#1E222B] bg-white/95 dark:bg-[#101217]/95 backdrop-blur-md z-30">
+        <div className="h-[52px] flex items-center justify-between gap-4 lg:gap-8 px-3 sm:px-4 lg:px-6">
+          {/* Zone 1: Brand Wordmark or Back + Active Title */}
+          <div className="flex items-center gap-2 min-w-0 shrink-0">
+            {activeTab !== 'home' ? (
+              <button
+                type="button"
+                onClick={() => stepBackNavigation()}
+                className="min-h-[44px] px-2 -ml-1 rounded-xl flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-[#1B1E25] transition-colors whitespace-nowrap shrink-0"
+                aria-label="이전 화면으로 돌아가기"
+              >
+                <ArrowLeft className="w-4 h-4 text-[#3B9EFF]" />
+                <span className="truncate max-w-[180px] sm:max-w-[260px]">
+                  {currentHeaderTitle}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => navigateToTab('home')}
+                className="min-h-[44px] text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+              >
+                코라 스튜디오
+              </button>
+            )}
+          </div>
+
+          {/* Zone 2: Desktop Single-Line Navigation reflecting mounted packs */}
+          <nav className="hidden md:flex items-center gap-5 overflow-x-auto">
             <button
               type="button"
               onClick={() => navigateToTab('home')}
-              className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+              className={`py-1.5 text-sm font-medium whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+                activeTab === 'home'
+                  ? 'border-[#3B9EFF] text-slate-900 dark:text-white'
+                  : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
             >
-              코라 스튜디오
+              홈
             </button>
-          )}
-        </div>
+            {mountedNavPacks.map((pack) => {
+              const isActive =
+                (pack.kind === 'builtin_risu' && activeTab === 'risu') ||
+                (pack.kind === 'builtin_chat' && activeTab === 'chat') ||
+                (pack.kind === 'builtin_image' &&
+                  activeTab === 'image' &&
+                  imageInitialTab !== 'browser') ||
+                (pack.kind === 'builtin_webui' &&
+                  activeTab === 'image' &&
+                  imageInitialTab === 'browser') ||
+                ((pack.kind === 'custom_endpoint' || pack.kind === 'custom_webapp') &&
+                  activeTab === 'pack' &&
+                  activePackId === pack.id);
+              return (
+                <button
+                  key={pack.id}
+                  type="button"
+                  onClick={() => void handleLaunchCartridge(pack)}
+                  className={`py-1.5 text-sm font-medium whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+                    isActive
+                      ? 'border-[#3B9EFF] text-slate-900 dark:text-white'
+                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {pack.name}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => navigateToTab('models')}
+              className={`py-1.5 text-sm font-medium whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+                activeTab === 'models'
+                  ? 'border-[#3B9EFF] text-slate-900 dark:text-white'
+                  : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              로컬 모델
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateToTab('settings')}
+              className={`py-1.5 text-sm font-medium whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+                activeTab === 'settings'
+                  ? 'border-[#3B9EFF] text-slate-900 dark:text-white'
+                  : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              설정
+            </button>
+          </nav>
 
-        {/* Zone 2: Desktop Single-Line Navigation Links */}
-        <nav className="hidden md:flex items-center gap-5">
-          {navItems.map((item) => {
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => navigateToTab(item.id)}
-                className={`py-1.5 text-sm font-medium whitespace-nowrap shrink-0 transition-colors border-b-2 ${
-                  active
-                    ? 'border-[#3B9EFF] text-slate-900 dark:text-white'
-                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Zone 3: Single Primary Action (Theme Switch) */}
-        <div className="flex items-center shrink-0">
-          <button
-            type="button"
-            onClick={() =>
-              updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
-            }
-            className="min-h-[40px] min-w-[40px] px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            aria-label="테마 전환"
-          >
-            {settings.theme === 'dark' ? (
-              <>
-                <Sun className="w-3.5 h-3.5 text-amber-400" />
-                <span className="hidden sm:inline">라이트</span>
-              </>
-            ) : (
-              <>
-                <Moon className="w-3.5 h-3.5 text-slate-600" />
-                <span className="hidden sm:inline">다크</span>
-              </>
-            )}
-          </button>
+          {/* Zone 3: Single Primary Action (Theme Switch) */}
+          <div className="flex items-center shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
+              }
+              className="min-h-[40px] min-w-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              aria-label="테마 전환"
+            >
+              {settings.theme === 'dark' ? (
+                <>
+                  <Sun className="w-3.5 h-3.5 text-amber-400" />
+                  <span className="hidden sm:inline">라이트</span>
+                </>
+              ) : (
+                <>
+                  <Moon className="w-3.5 h-3.5 text-slate-600" />
+                  <span className="hidden sm:inline">다크</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </header>
 
       {/* Main Content Viewport */}
-      <main className="flex-1 flex min-h-0 overflow-hidden">
+      <main className="flex-1 flex min-h-0 overflow-hidden pb-[var(--safe-bottom)]">
         {activeTab === 'home' && (
           <HomeLauncher
-            characters={characters}
-            activeCharId={activeCharId}
             models={models}
             settings={settings}
+            cartridges={cartridges}
             onUpdateSettings={updateSettings}
             onOpenApp={navigateToTab}
+            onLaunchCartridge={(pack) => void handleLaunchCartridge(pack)}
+            onEjectCartridge={handleEjectCartridge}
+            onMoveCartridge={handleMoveCartridge}
+            onOpenVault={() => setVaultOpen(true)}
           />
         )}
 
@@ -731,13 +940,18 @@ export default function App() {
             onUpdateSettings={updateSettings}
             onOpenModelsApp={() => navigateToTab('models')}
             onOpenSettingsApp={() => navigateToTab('settings')}
-            onOpenImageStudio={() => navigateToTab('image')}
+            onOpenImageStudio={() => {
+              setImageInitialTab('simple');
+              navigateToTab('image');
+            }}
             onOpenFullRisu={() => navigateToTab('risu')}
           />
         )}
 
         {activeTab === 'image' && (
           <ImageStudioView
+            key={`img-${imageInitialTab}`}
+            initialWorkspaceTab={imageInitialTab}
             settings={settings}
             models={models}
             characters={characters}
@@ -782,6 +996,15 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'pack' && activeCustomPack && (
+          <CustomPackRunner
+            pack={activeCustomPack}
+            settings={settings}
+            onOpenModelsApp={() => navigateToTab('models')}
+            onOpenSettingsApp={() => navigateToTab('settings')}
+          />
+        )}
+
         {activeTab === 'models' && (
           <LocalModelsView
             models={models}
@@ -795,7 +1018,10 @@ export default function App() {
             settings={settings}
             onUpdateSettings={updateSettings}
             onOpenChat={() => navigateToTab('chat')}
-            onOpenImageStudio={() => navigateToTab('image')}
+            onOpenImageStudio={() => {
+              setImageInitialTab('simple');
+              navigateToTab('image');
+            }}
           />
         )}
 
@@ -829,6 +1055,16 @@ export default function App() {
           />
         )}
       </main>
+
+      {/* Cartridge Vault Modal (Offline Mount / Eject / Import / Create) */}
+      <CartridgeVaultModal
+        open={vaultOpen}
+        cartridges={cartridges}
+        onClose={() => setVaultOpen(false)}
+        onToggleMount={handleToggleMountCartridge}
+        onAddCartridge={handleAddCartridge}
+        onDeleteCartridge={handleDeleteCartridge}
+      />
     </div>
   );
 }

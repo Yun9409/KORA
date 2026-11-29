@@ -498,13 +498,14 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </div>
               <input
                 ref={baseUrlInputRef}
-                type="url"
+                type="text"
+                inputMode="url"
                 value={settings.llmBaseUrl}
                 onChange={(e) => onUpdateSettings({ llmBaseUrl: e.target.value })}
                 onInput={(e) =>
                   onUpdateSettings({ llmBaseUrl: e.currentTarget.value })
                 }
-                placeholder="https://openrouter.ai/api/v1 또는 기타 커스텀 API 주소"
+                placeholder="openrouter.ai/api/v1 또는 IP:포트 (http/https 생략 가능)"
                 autoComplete="off"
                 autoCorrect="off"
                 autoCapitalize="none"
@@ -739,13 +740,13 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           subtitle={
             (
               {
-                nightmare: '기본 툴: 나이트메어 (내장 NPU)',
-                sd_native: '기본 툴: 온디바이스 SD.cpp',
-                comfyui: '기본 툴: ComfyUI (ComfyChair)',
+                nightmare: '기본 툴: 나이트메어',
+                sd_native: '기본 툴: SD.cpp',
+                comfyui: '기본 툴: ComfyUI',
                 forge: '기본 툴: WebUI Forge Neo',
-                openrouter: '기본 툴: OpenRouter API',
+                openrouter: '기본 툴: OpenRouter',
                 novelai: '기본 툴: NovelAI V5',
-                custom_api: '기본 툴: 기타 커스텀 API',
+                custom_api: '기본 툴: 커스텀 API',
               } as Record<EngineSettings['imageBackend'], string>
             )[settings.imageBackend] || settings.imageBackend
           }
@@ -774,37 +775,37 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   [
                     {
                       id: 'nightmare',
-                      label: '나이트메어 (내장 NPU)',
-                      desc: '앱 내장 Hexagon NPU 자동 연동',
+                      label: '나이트메어',
+                      desc: '로컬 생성 · 노드 그래프',
                     },
                     {
                       id: 'comfyui',
-                      label: 'ComfyUI (ComfyChair)',
-                      desc: 'PC 워크플로우 JSON 전송',
+                      label: 'ComfyUI',
+                      desc: '워크플로우 원격 실행',
                     },
                     {
                       id: 'forge',
                       label: 'WebUI Forge Neo',
-                      desc: 'PC Forge / A1111 API',
+                      desc: 'Forge / A1111 API',
                     },
                     {
                       id: 'sd_native',
-                      label: '온디바이스 SD.cpp',
-                      desc: '기기 내장 자동 로드/해제',
+                      label: 'SD.cpp',
+                      desc: '로컬 체크포인트 실행',
                     },
                     {
                       id: 'openrouter',
-                      label: 'OpenRouter API',
+                      label: 'OpenRouter',
                       desc: '클라우드 멀티모달 생성',
                     },
                     {
                       id: 'novelai',
                       label: 'NovelAI V5',
-                      desc: 'NovelAI 공식 이미지 API',
+                      desc: 'NovelAI 이미지 API',
                     },
                     {
                       id: 'custom_api',
-                      label: '기타 커스텀 API',
+                      label: '커스텀 API',
                       desc: 'OpenAI · Gemini · 사설',
                     },
                   ] as const
@@ -843,26 +844,29 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </p>
             </div>
 
-            {/* Embedded Nightmare Mobile NPU */}
+            {/* Nightmare Connection */}
             <div className="p-3.5 rounded-xl border border-violet-500/30 bg-violet-500/5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-semibold text-slate-900 dark:text-white">
-                  나이트메어 (내장 NPU · 100% 한국어 UI · 한국어 CSV)
+                  나이트메어
                 </label>
                 <span className="text-[11px] font-mono text-violet-500 dark:text-violet-400">
-                  자동 연동
+                  자동 연결
                 </span>
               </div>
               <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                같은 기기에서는 별도 앱 실행이나 토큰 입력 없이 내장 나이트메어 NPU 엔진이 자동으로 연결됩니다.
-                아래 주소·토큰은 다른 기기(LAN)의 나이트메어 서버에 원격 연결할 때만 수정하세요.
+                기본값으로 자동 연결됩니다. 다른 기기(LAN)의 나이트메어에 연결할 때만 주소와 토큰을 입력하세요.
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <input
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   value={settings.nightmareBaseUrl}
                   onChange={(e) => onUpdateSettings({ nightmareBaseUrl: e.target.value })}
-                  placeholder="http://127.0.0.1:8820 (내장 기본값)"
+                  placeholder="127.0.0.1:8820"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   className={numInputClass}
                 />
                 <input
@@ -870,7 +874,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   value={settings.nightmareAccessToken}
                   onChange={(e) => onUpdateSettings({ nightmareAccessToken: e.target.value })}
                   onInput={(e) => onUpdateSettings({ nightmareAccessToken: e.currentTarget.value })}
-                  placeholder="내장 엔진은 자동 인증 (원격 연결 시에만 입력)"
+                  placeholder="원격 연결 시에만 입력 (선택)"
                   autoComplete="off"
                   spellCheck={false}
                   className={numInputClass}
@@ -920,10 +924,14 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   WebUI Forge / A1111 주소 · 인증 토큰 (선택)
                 </label>
                 <input
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   value={settings.forgeBaseUrl}
                   onChange={(e) => onUpdateSettings({ forgeBaseUrl: e.target.value })}
-                  placeholder="http://192.168.0.10:7860"
+                  placeholder="192.168.0.10:7860 (프로토콜 생략 가능)"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   className={numInputClass}
                 />
                 <input
@@ -931,7 +939,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   value={settings.forgeAccessToken}
                   onChange={(e) => onUpdateSettings({ forgeAccessToken: e.target.value })}
                   onInput={(e) => onUpdateSettings({ forgeAccessToken: e.currentTarget.value })}
-                  placeholder="Forge Bearer / 터널 인증 키 (선택)"
+                  placeholder="Forge 인증 키 (선택)"
                   autoComplete="off"
                   spellCheck={false}
                   className={numInputClass}
@@ -940,13 +948,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  PC ComfyUI 서버 주소 · 인증 토큰 (선택)
+                  ComfyUI 주소 · 인증 토큰 (선택)
                 </label>
                 <input
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   value={settings.comfyBaseUrl}
                   onChange={(e) => onUpdateSettings({ comfyBaseUrl: e.target.value })}
-                  placeholder="http://192.168.0.10:8188"
+                  placeholder="100.119.78.6:8188 (프로토콜 생략 가능)"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   className={numInputClass}
                 />
                 <input
@@ -989,10 +1001,14 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <input
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   value={settings.customImageApiUrl}
                   onChange={(e) => onUpdateSettings({ customImageApiUrl: e.target.value })}
-                  placeholder="커스텀 이미지 API 주소 (예: https://api.openai.com/v1/images/generations)"
+                  placeholder="api.openai.com/v1/images/generations (프로토콜 생략 가능)"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   className={numInputClass}
                 />
                 <input

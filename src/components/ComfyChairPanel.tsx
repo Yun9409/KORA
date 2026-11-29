@@ -489,10 +489,14 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           <input
-            type="url"
+            type="text"
+            inputMode="url"
             value={settings.comfyBaseUrl}
             onChange={(e) => onUpdateSettings({ comfyBaseUrl: e.target.value })}
-            placeholder="http://192.168.0.10:8188 (PC LAN 또는 Tailscale 주소)"
+            placeholder="100.119.78.6:8188 또는 도메인 (http/https 생략 가능)"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             className="flex-1 min-w-[200px] h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
           />
           <button

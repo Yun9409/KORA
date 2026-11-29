@@ -1,0 +1,225 @@
+import React, { useEffect, useState } from 'react';
+import { ExternalLink, Globe, RefreshCw } from 'lucide-react';
+import type { KoraCartridge } from '../types/cartridge';
+import type { EngineSettings } from '../types/studio';
+import { loadWebAppBundleFromIdb } from '../utils/cartridgeStore';
+import { normalizeUrl, sendLocalLlmChat } from '../utils/localBackends';
+import {
+  exportActiveKoreanTagCsv,
+  loadActiveKoreanTagDictionary,
+} from '../data/koreanTagCsv';
+import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
+
+interface CustomPackRunnerProps {
+  pack: KoraCartridge;
+  settings: EngineSettings;
+  onOpenModelsApp: () => void;
+  onOpenSettingsApp: () => void;
+}
+
+export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
+  pack,
+  settings,
+  onOpenModelsApp,
+  onOpenSettingsApp,
+}) => {
+  const isNative = isNativeAndroidApp();
+  const [htmlDoc, setHtmlDoc] = useState<string | null>(null);
+  const [loading, setLoading] = useState(pack.kind === 'custom_webapp');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const normalizedUrl = pack.endpointUrl ? normalizeUrl(pack.endpointUrl) : '';
+
+  useEffect(() => {
+    if (pack.kind !== 'custom_webapp') {
+      setLoading(false);
+      return;
+    }
+    let active = true;
+    setLoading(true);
+    setErrorMsg(null);
+    loadWebAppBundleFromIdb(pack.id)
+      .then((bundle) => {
+        if (!active) return;
+        if (!bundle?.entryHtml) {
+          setErrorMsg('팩 번들 데이터를 찾을 수 없습니다. 팩 보관함에서 다시 불러와 주세요.');
+        } else {
+          setHtmlDoc(bundle.entryHtml);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setErrorMsg(err instanceof Error ? err.message : '팩 로드 중 오류가 발생했습니다.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [pack.id, pack.kind, reloadNonce]);
+
+  // Lightweight offline Kora Pack Bridge (`window.postMessage`) for local .zip / .kpack.json mini-apps
+  useEffect(() => {
+    if (pack.kind !== 'custom_webapp') return;
+    const onMessage = async (event: MessageEvent) => {
+      const data = event.data as
+        | {
+            type?: string;
+            requestId?: string;
+            system?: string;
+            messages?: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
+          }
+        | undefined;
+      if (!data?.type || !data.type.startsWith('kora:')) return;
+      const source = event.source as Window | null;
+
+      if (data.type === 'kora:open-models') {
+        onOpenModelsApp();
+        return;
+      }
+      if (data.type === 'kora:open-settings') {
+        onOpenSettingsApp();
+        return;
+      }
+      if (data.type === 'kora:info' && source) {
+        source.postMessage(
+          {
+            type: 'kora:info:result',
+            requestId: data.requestId,
+            theme: settings.theme,
+            runtime: settings.activeLlmRuntime,
+            model: settings.llmModelName,
+          },
+          '*'
+        );
+        return;
+      }
+      if (data.type === 'kora:chat' && source && Array.isArray(data.messages)) {
+        try {
+          const reply = await sendLocalLlmChat(
+            settings,
+            data.system || '',
+            data.messages
+          );
+          source.postMessage(
+            {
+              type: 'kora:chat:result',
+              requestId: data.requestId,
+              ok: true,
+              text: reply.text,
+              model: reply.model,
+            },
+            '*'
+          );
+        } catch (err) {
+          source.postMessage(
+            {
+              type: 'kora:chat:result',
+              requestId: data.requestId,
+              ok: false,
+              error: err instanceof Error ? err.message : '응답 생성 실패',
+            },
+            '*'
+          );
+        }
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [pack.kind, settings, onOpenModelsApp, onOpenSettingsApp]);
+
+  const handleOpenNativeBrowser = async () => {
+    if (!normalizedUrl) return;
+    if (!isNative) return;
+    try {
+      const csvText = exportActiveKoreanTagCsv(loadActiveKoreanTagDictionary().entries);
+      await KoraOnDevice.openWebUiBrowser({
+        url: normalizedUrl,
+        title: pack.name,
+        desktopMode: pack.desktopMode ?? true,
+        autoCapture: true,
+        comfyUrl: settings.comfyBaseUrl || 'http://127.0.0.1:8188',
+        forgeUrl: settings.forgeBaseUrl || 'http://127.0.0.1:7860',
+        customUrl: normalizedUrl,
+        koreanCsv: csvText,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '전용 브라우저 실행 실패');
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-[#F6F7F9] dark:bg-[#0B0C0F] text-slate-500 dark:text-slate-400">
+        <RefreshCw className="w-5 h-5 text-[#3B9EFF] animate-spin" />
+        <p className="text-sm">{pack.name} 불러오는 중...</p>
+      </div>
+    );
+  }
+
+  if (errorMsg) {
+    return (
+      <div className="flex-1 flex items-center justify-center p-5 bg-[#F6F7F9] dark:bg-[#0B0C0F]">
+        <div className="max-w-md w-full rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] p-5 space-y-3">
+          <h2 className="text-sm font-bold text-slate-900 dark:text-white">{pack.name}</h2>
+          <p className="text-xs text-rose-500 leading-relaxed">{errorMsg}</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex-1 flex flex-col min-h-0 w-full bg-[#0B0C0F] overflow-hidden">
+      {/* Slim Utility Bar */}
+      <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-[#1E222B] bg-white dark:bg-[#111318]">
+        <div className="flex items-center gap-2 min-w-0">
+          <Globe className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+          <span className="text-xs font-mono text-slate-600 dark:text-slate-300 truncate">
+            {pack.kind === 'custom_endpoint' ? normalizedUrl : pack.subtitle}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {pack.kind === 'custom_endpoint' && isNative && normalizedUrl && (
+            <button
+              type="button"
+              onClick={() => void handleOpenNativeBrowser()}
+              className="h-8 px-2.5 rounded-lg bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              전용 브라우저
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setReloadNonce((n) => n + 1)}
+            className="h-8 w-8 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] flex items-center justify-center"
+            aria-label="새로고침"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {pack.kind === 'custom_webapp' && htmlDoc ? (
+        <iframe
+          key={`${pack.id}-${reloadNonce}`}
+          srcDoc={htmlDoc}
+          title={pack.name}
+          sandbox="allow-scripts allow-forms allow-downloads allow-modals allow-popups"
+          className="flex-1 w-full h-full border-0 bg-white dark:bg-[#0B0C0F]"
+        />
+      ) : (
+        <iframe
+          key={`${pack.id}-${normalizedUrl}-${reloadNonce}`}
+          src={normalizedUrl}
+          title={pack.name}
+          allow="clipboard-read; clipboard-write; fullscreen"
+          className="flex-1 w-full h-full border-0 bg-[#0B0C0F]"
+        />
+      )}
+    </div>
+  );
+};

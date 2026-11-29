@@ -105,8 +105,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
     public static final String GALLERY_QUEUE_DIR = "kora_browser_gallery";
 
-    private static final String DESKTOP_UA =
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    private static final String FALLBACK_CHROME_TOKEN = "Chrome/157.0.0.0";
 
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private final Set<String> downloadedHashes = new HashSet<>();
@@ -517,20 +516,47 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 String reqUrl = request != null && request.getUrl() != null ? request.getUrl().toString() : "";
                 String desc = error != null && error.getDescription() != null ? error.getDescription().toString() : "페이지 로드 실패";
                 if (request != null && request.isForMainFrame()) {
-                    // Auto-fallback from https:// -> http:// for LAN/Tailscale HTTP-only ComfyUI/Forge servers
-                    if (reqUrl.toLowerCase(Locale.ROOT).startsWith("https://") &&
-                        isPrivateOrLanHost(reqUrl) &&
-                        desc.toUpperCase(Locale.ROOT).contains("SSL_PROTOCOL_ERROR") &&
+                    String lowerUrl = reqUrl.toLowerCase(Locale.ROOT);
+                    String upperDesc = desc.toUpperCase(Locale.ROOT);
+                    boolean isTlsOrConnErr =
+                        upperDesc.contains("SSL_PROTOCOL_ERROR") ||
+                        upperDesc.contains("ERR_SSL") ||
+                        upperDesc.contains("ERR_CONNECTION_CLOSED") ||
+                        upperDesc.contains("ERR_CONNECTION_RESET") ||
+                        upperDesc.contains("ERR_CONNECTION_REFUSED");
+                    // Bidirectional auto-fallback:
+                    // 1) https:// -> http:// for LAN/Tailscale/IPv4/custom-port HTTP-only servers
+                    if (lowerUrl.startsWith("https://") &&
+                        (isPrivateOrLanHost(reqUrl) || hasExplicitNonHttpsPort(reqUrl)) &&
+                        isTlsOrConnErr &&
                         !reqUrl.equals(lastAutoFallbackUrl)) {
                         lastAutoFallbackUrl = reqUrl;
                         String httpUrl = "http://" + reqUrl.substring("https://".length());
                         runOnUiThread(() -> {
                             Toast.makeText(
                                 WebUiBrowserActivity.this,
-                                "이 서버는 HTTP 전용입니다. http:// 주소로 자동 연결합니다.",
+                                "HTTP 전용 서버로 감지되어 http:// 주소로 자동 연결합니다.",
                                 Toast.LENGTH_SHORT
                             ).show();
                             loadNormalizedUrl(httpUrl);
+                        });
+                        return;
+                    }
+                    // 2) http:// -> https:// for public HTTPS-only domains
+                    if (lowerUrl.startsWith("http://") &&
+                        !isPrivateOrLanHost(reqUrl) &&
+                        !hasExplicitNonHttpsPort(reqUrl) &&
+                        isTlsOrConnErr &&
+                        !reqUrl.equals(lastAutoFallbackUrl)) {
+                        lastAutoFallbackUrl = reqUrl;
+                        String httpsUrl = "https://" + reqUrl.substring("http://".length());
+                        runOnUiThread(() -> {
+                            Toast.makeText(
+                                WebUiBrowserActivity.this,
+                                "HTTPS 서버로 감지되어 https:// 주소로 자동 연결합니다.",
+                                Toast.LENGTH_SHORT
+                            ).show();
+                            loadNormalizedUrl(httpsUrl);
                         });
                         return;
                     }
@@ -1084,14 +1110,32 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             String host = Uri.parse(urlStr).getHost();
             if (host == null) return false;
             String h = host.toLowerCase(Locale.ROOT);
-            return h.equals("localhost") ||
+            if (h.equals("localhost") ||
                 h.equals("127.0.0.1") ||
+                h.equals("::1") ||
+                h.equals("0.0.0.0") ||
                 h.startsWith("192.168.") ||
                 h.startsWith("10.") ||
                 h.startsWith("100.") ||
                 h.startsWith("172.") ||
                 h.endsWith(".local") ||
-                h.endsWith(".ts.net");
+                h.endsWith(".lan") ||
+                h.endsWith(".home") ||
+                h.endsWith(".internal") ||
+                h.endsWith(".ts.net")) {
+                return true;
+            }
+            // Bare IPv4 address (e.g. 192.x, 100.x, direct server IP)
+            return h.matches("^\\d{1,3}(\\.\\d{1,3}){3}$");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean hasExplicitNonHttpsPort(String urlStr) {
+        try {
+            int port = Uri.parse(urlStr).getPort();
+            return port > 0 && port != 443;
         } catch (Exception e) {
             return false;
         }
@@ -1696,17 +1740,17 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         if (webView == null) return;
         WebSettings settings = webView.getSettings();
         String chromeToken = extractChromeVersion(defaultUserAgent);
-        if (!chromeToken.startsWith("Chrome/")) chromeToken = "Chrome/131.0.0.0";
+        if (!chromeToken.startsWith("Chrome/")) chromeToken = FALLBACK_CHROME_TOKEN;
+        String desktopUa = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " + chromeToken + " Safari/537.36";
         if (desktopMode) {
-            String desktopUa = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " + chromeToken + " Safari/537.36";
             settings.setUserAgentString(desktopUa);
             settings.setUseWideViewPort(true);
             settings.setLoadWithOverviewMode(true);
             if (desktopBtn != null) desktopBtn.setText("PC");
         } else {
-            String cleanMobileUa = defaultUserAgent != null
+            String cleanMobileUa = defaultUserAgent != null && !defaultUserAgent.isEmpty()
                 ? defaultUserAgent.replace("; wv)", ")").replace("Version/4.0 ", "")
-                : DESKTOP_UA;
+                : desktopUa;
             settings.setUserAgentString(cleanMobileUa);
             settings.setUseWideViewPort(true);
             settings.setLoadWithOverviewMode(false);
@@ -1726,11 +1770,20 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         if (raw == null) return "http://127.0.0.1:8188";
         String trimmed = raw.trim();
         if (trimmed.isEmpty()) return "http://127.0.0.1:8188";
+        // Fix accidental duplicate scheme prefixes (e.g. "http://https://example.com")
+        trimmed = trimmed.replaceFirst("(?i)^https?://(?=https?://)", "");
         String lower = trimmed.toLowerCase(Locale.ROOT);
-        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+        if (lower.startsWith("http://") || lower.startsWith("https://")) {
+            return trimmed;
+        }
+        if (trimmed.startsWith("//")) {
+            trimmed = trimmed.substring(2);
+        }
+        String probeUrl = "http://" + trimmed;
+        if (isPrivateOrLanHost(probeUrl) || hasExplicitNonHttpsPort(probeUrl)) {
             return "http://" + trimmed;
         }
-        return trimmed;
+        return "https://" + trimmed;
     }
 
     private TextView makeToolButton(String label, String textColorHex, String bgColorHex) {

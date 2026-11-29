@@ -83,6 +83,7 @@ import {
 } from '../data/koreanTagCsv';
 
 interface ImageStudioViewProps {
+  initialWorkspaceTab?: 'simple' | 'browser';
   settings: EngineSettings;
   models: LocalModel[];
   characters: CharacterCard[];
@@ -98,13 +99,13 @@ interface ImageStudioViewProps {
 type StudioWorkspaceTab = 'simple' | 'browser' | 'comfychair' | 'graph' | 'hub';
 
 const BACKEND_MODES: Array<{ id: ImageBackendMode; shortLabel: string; label: string }> = [
-  { id: 'nightmare', shortLabel: '나이트메어', label: '나이트메어 (내장 NPU)' },
-  { id: 'comfyui', shortLabel: 'ComfyUI', label: 'ComfyUI (웹UI · API)' },
+  { id: 'nightmare', shortLabel: '나이트메어', label: '나이트메어' },
+  { id: 'comfyui', shortLabel: 'ComfyUI', label: 'ComfyUI' },
   { id: 'forge', shortLabel: 'Forge Neo', label: 'WebUI Forge Neo' },
-  { id: 'sd_native', shortLabel: 'SD.cpp', label: '온디바이스 SD.cpp' },
-  { id: 'openrouter', shortLabel: 'OpenRouter', label: 'OpenRouter API' },
+  { id: 'sd_native', shortLabel: 'SD.cpp', label: 'SD.cpp' },
+  { id: 'openrouter', shortLabel: 'OpenRouter', label: 'OpenRouter' },
   { id: 'novelai', shortLabel: 'NovelAI', label: 'NovelAI V5' },
-  { id: 'custom_api', shortLabel: '커스텀 API', label: '기타 커스텀 API' },
+  { id: 'custom_api', shortLabel: '커스텀 API', label: '커스텀 API' },
 ];
 
 const ASPECT_PRESETS: Array<{ label: string; w: number; h: number }> = [
@@ -136,6 +137,7 @@ function isHardwareAcceleratedLabel(label?: string): boolean {
 }
 
 export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
+  initialWorkspaceTab = 'simple',
   settings,
   models,
   characters,
@@ -148,7 +150,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   onAddModel,
 }) => {
   const isNative = isNativeAndroidApp();
-  const [workspaceTab, setWorkspaceTab] = useState<StudioWorkspaceTab>('simple');
+  const [workspaceTab, setWorkspaceTab] = useState<StudioWorkspaceTab>(initialWorkspaceTab);
   const [modelSettingsOpen, setModelSettingsOpen] = useState(false);
 
   const prompt = settings.imgPositivePrompt || '';
@@ -939,16 +941,16 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                 })}
               </div>
 
-              {/* Embedded Nightmare Quick Action Strip */}
+              {/* Nightmare Quick Action Strip */}
               {settings.imageBackend === 'nightmare' && (
                 <div className="rounded-2xl border border-violet-500/35 bg-violet-500/8 p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-violet-600 dark:text-violet-300 truncate">
-                        나이트메어 내장 NPU 엔진 (100% 한국어 UI · CSV)
+                        나이트메어
                       </p>
                       <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
-                        별도 앱이나 토큰 입력 없이 코라 스튜디오 안에서 바로 실행됩니다.
+                        로컬 이미지 생성, 노드 그래프 및 한국어 태그 자동완성을 바로 사용할 수 있습니다.
                       </p>
                     </div>
                   </div>
@@ -959,7 +961,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       className="flex-1 min-h-[40px] px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
-                      나이트메어 스튜디오 열기
+                      나이트메어 열기
                     </button>
                     <button
                       type="button"
@@ -2241,7 +2243,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
               src={lightboxItem.dataUrl}
               alt={lightboxItem.prompt}
               referrerPolicy="no-referrer"
-              className="max-h-[78vh] w-auto rounded-xl object-contain"
+              className="max-h-[78dvh] max-w-full w-auto rounded-xl object-contain"
             />
             <p className="text-xs text-slate-300 max-w-2xl text-center line-clamp-3">
               {lightboxItem.prompt}
