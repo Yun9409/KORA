@@ -9,8 +9,11 @@ import {
   deriveChatCompletionsUrl,
   deriveModelsUrl,
   isLocalOrLanUrl,
+  isTlsProtocolMismatchError,
   normalizeUrl,
   parseExtraHeadersJson,
+  recordHttpFallbackForOrigin,
+  resolveEffectiveHttpUrl,
   sanitizeBearerToken,
   sendLocalLlmChat,
 } from './localBackends';
@@ -392,7 +395,7 @@ function createAbortError(): Error {
   return err;
 }
 
-async function imageFetch(
+async function imageFetchOnce(
   url: string,
   init: RequestInit,
   timeoutMs = 180000,
@@ -450,6 +453,26 @@ async function imageFetch(
   } finally {
     if (timer !== null) clearTimeout(timer);
     if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
+  }
+}
+
+async function imageFetch(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 180000,
+  externalSignal?: AbortSignal
+): Promise<Response> {
+  const effectiveUrl = resolveEffectiveHttpUrl(url);
+  try {
+    return await imageFetchOnce(effectiveUrl, init, timeoutMs, externalSignal);
+  } catch (err) {
+    if (!externalSignal?.aborted && isTlsProtocolMismatchError(err)) {
+      const fallbackUrl = recordHttpFallbackForOrigin(effectiveUrl);
+      if (fallbackUrl) {
+        return await imageFetchOnce(fallbackUrl, init, timeoutMs, externalSignal);
+      }
+    }
+    throw err;
   }
 }
 
@@ -1724,8 +1747,11 @@ async function generateViaComfyUi(
   let lastComfyTotal: number | undefined;
   if (params.onProgress && typeof WebSocket !== 'undefined') {
     try {
-      const wsBase = base.replace(/^http/i, 'ws');
+      const wsBase = resolveEffectiveHttpUrl(base).replace(/^http/i, 'ws');
       ws = new WebSocket(`${wsBase}/ws?clientId=${encodeURIComponent(clientId)}`);
+      ws.onerror = () => {
+        // Non-fatal: HTTP polling still retrieves final output cleanly
+      };
       ws.binaryType = 'arraybuffer';
       ws.onmessage = (ev) => {
         if (typeof ev.data === 'string') {

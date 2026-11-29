@@ -8,8 +8,87 @@ export interface BackendConnectionResult {
   models?: string[];
 }
 
+const httpPreferredOrigins = new Set<string>();
+
+const STRICT_HTTPS_HOSTS = [
+  'openrouter.ai',
+  'api.openai.com',
+  'generativelanguage.googleapis.com',
+  'image.novelai.net',
+  'api.novelai.net',
+  'api.anthropic.com',
+  'api.x.ai',
+  'api.together.xyz',
+  'huggingface.co',
+  'civitai.com',
+  'github.com',
+  'api.github.com',
+];
+
 export function normalizeUrl(url: string): string {
-  return url.trim().replace(/\/+$/, '');
+  const trimmed = url.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+    const looksLocalOrPort =
+      /^(localhost|127\.|0\.0\.0\.0|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/i.test(
+        trimmed
+      ) || /:\d{2,5}(\/|$)/.test(trimmed);
+    return `${looksLocalOrPort ? 'http' : 'https'}://${trimmed}`;
+  }
+  return trimmed;
+}
+
+export function canDowngradeToHttp(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (STRICT_HTTPS_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isTlsProtocolMismatchError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('unable to parse tls packet header') ||
+    msg.includes('wrong_version_number') ||
+    msg.includes('wrong version number') ||
+    msg.includes('not an ssl/tls record') ||
+    msg.includes('err_ssl_protocol_error') ||
+    msg.includes('sslhandshakeexception') ||
+    msg.includes('sslexception') ||
+    msg.includes('tls handshake')
+  );
+}
+
+export function resolveEffectiveHttpUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'https:' && httpPreferredOrigins.has(parsed.host.toLowerCase())) {
+      parsed.protocol = 'http:';
+      return parsed.toString();
+    }
+  } catch {
+    // Keep original URL
+  }
+  return rawUrl;
+}
+
+export function recordHttpFallbackForOrigin(rawUrl: string): string | null {
+  if (!canDowngradeToHttp(rawUrl)) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    httpPreferredOrigins.add(parsed.host.toLowerCase());
+    parsed.protocol = 'http:';
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }
 
 export function deriveChatCompletionsUrl(rawUrl: string): string {
@@ -63,9 +142,10 @@ function createAbortError(): Error {
 
 /**
  * CapacitorHttp's patched fetch on Android can reject AbortSignal.timeout().
- * Supports external AbortSignal cancellation on BOTH Web and Android APK.
+ * Supports external AbortSignal cancellation on BOTH Web and Android APK,
+ * plus automatic HTTPS->HTTP fallback when a self-hosted server is plain HTTP.
  */
-async function safeFetch(
+async function safeFetchOnce(
   url: string,
   init: RequestInit,
   timeoutMs = 15000,
@@ -122,6 +202,26 @@ async function safeFetch(
     if (externalSignal) {
       externalSignal.removeEventListener('abort', onExternalAbort);
     }
+  }
+}
+
+async function safeFetch(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 15000,
+  externalSignal?: AbortSignal
+): Promise<Response> {
+  const effectiveUrl = resolveEffectiveHttpUrl(url);
+  try {
+    return await safeFetchOnce(effectiveUrl, init, timeoutMs, externalSignal);
+  } catch (err) {
+    if (!externalSignal?.aborted && isTlsProtocolMismatchError(err)) {
+      const fallbackUrl = recordHttpFallbackForOrigin(effectiveUrl);
+      if (fallbackUrl) {
+        return await safeFetchOnce(fallbackUrl, init, timeoutMs, externalSignal);
+      }
+    }
+    throw err;
   }
 }
 

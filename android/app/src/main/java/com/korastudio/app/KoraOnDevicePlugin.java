@@ -1101,14 +1101,25 @@ public class KoraOnDevicePlugin extends Plugin {
 
                 cmd.add("-t");
                 cmd.add(String.valueOf(Math.max(1, threads)));
+                String convDirectVal = "auto";
+                if (diffusionConvDirect && vaeConvDirect) {
+                    convDirectVal = "on";
+                } else if (diffusionConvDirect) {
+                    convDirectVal = "auto,diffusion=on,controlnet=on";
+                } else if (vaeConvDirect) {
+                    convDirectVal = "auto,vae=on";
+                }
                 cmd.add("--conv-direct");
-                cmd.add("auto");
+                cmd.add(convDirectVal);
                 cmd.add("--auto-fit");
                 cmd.add("on");
 
                 String faMode = "auto";
-                if ("on".equalsIgnoreCase(flashAttn)) faMode = "on";
-                else if ("off".equalsIgnoreCase(flashAttn)) faMode = "off";
+                if ("on".equalsIgnoreCase(flashAttn)) {
+                    faMode = "on";
+                } else if ("off".equalsIgnoreCase(flashAttn)) {
+                    faMode = diffusionFlashAttn ? "off,diffusion=on" : "off";
+                }
                 cmd.add("--flash-attn");
                 cmd.add(faMode);
 
@@ -1152,15 +1163,6 @@ public class KoraOnDevicePlugin extends Plugin {
                     cmd.add("--lora-apply-mode");
                     cmd.add(loraApplyMode.trim().toLowerCase(Locale.ROOT));
                 }
-                if (diffusionFlashAttn && !"off".equalsIgnoreCase(flashAttn)) {
-                    cmd.add("--diffusion-fa");
-                }
-                if (diffusionConvDirect) {
-                    cmd.add("--diffusion-conv-direct");
-                }
-                if (vaeConvDirect) {
-                    cmd.add("--vae-conv-direct");
-                }
                 if (clipOnCpu) {
                     cmd.add("--clip-on-cpu");
                 }
@@ -1194,16 +1196,6 @@ public class KoraOnDevicePlugin extends Plugin {
                     );
                     cmd.add("--cache-option");
                     cmd.add(cacheOpt);
-                }
-                if (slgScale > 0.0 && slgLayers != null && !slgLayers.trim().isEmpty()) {
-                    cmd.add("--slg-scale");
-                    cmd.add(String.valueOf(slgScale));
-                    cmd.add("--skip-layers");
-                    cmd.add(slgLayers.trim());
-                    cmd.add("--skip-layer-start");
-                    cmd.add(String.valueOf(slgStart));
-                    cmd.add("--skip-layer-end");
-                    cmd.add(String.valueOf(slgEnd));
                 }
                 if (extraModelArgs != null && !extraModelArgs.trim().isEmpty()) {
                     String[] tokens = extraModelArgs.trim().split("\\s+");
