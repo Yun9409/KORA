@@ -18,6 +18,8 @@ import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -47,6 +49,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
@@ -79,6 +82,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 import org.json.JSONObject;
 
 /**
@@ -106,6 +110,8 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private final Set<String> downloadedHashes = new HashSet<>();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable splashWatchdogRunnable;
 
     private WebView webView;
     private EditText urlInput;
@@ -116,6 +122,8 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     private LinearLayout errorBanner;
     private TextView errorBannerText;
     private final List<String> pageErrorLog = new ArrayList<>();
+    private volatile String lastHtmlPatchStatus = "not-called";
+    private String lastAutoFallbackUrl = "";
 
     private boolean desktopMode = true;
     private boolean autoDownloadEnabled = true;
@@ -128,6 +136,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
     private static final Pattern HEAD_TAG_PATTERN = Pattern.compile("<head[^>]*>", Pattern.CASE_INSENSITIVE);
     private static final Pattern HTML_TAG_PATTERN = Pattern.compile("<html[^>]*>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern CHROME_VER_PATTERN = Pattern.compile("Chrome/[0-9.]+");
 
     private ValueCallback<Uri[]> filePathCallback;
 
@@ -369,6 +378,10 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         errorBannerText.setMaxLines(2);
         errorBanner.addView(errorBannerText);
 
+        TextView detailLogBtn = makeChipButton("원인 보기", "#FDE68A", "#3B2810");
+        detailLogBtn.setOnClickListener(v -> showDiagnosticDialog());
+        errorBanner.addView(detailLogBtn);
+
         TextView clearReloadBtn = makeChipButton("캐시 초기화", "#FDE68A", "#3B2810");
         clearReloadBtn.setOnClickListener(v -> {
             hideErrorBanner();
@@ -379,7 +392,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         });
         errorBanner.addView(clearReloadBtn);
 
-        TextView externalBtn = makeChipButton("외부 브라우저", "#93C5FD", "#172554");
+        TextView externalBtn = makeChipButton("크롬으로 열기", "#93C5FD", "#172554");
         externalBtn.setOnClickListener(v -> {
             String cur = webView != null && webView.getUrl() != null ? webView.getUrl() : urlInput.getText().toString();
             try {
@@ -402,6 +415,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         ));
         webView.setBackgroundColor(Color.parseColor("#0B0C0F"));
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -410,6 +424,8 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        settings.setOffscreenPreRaster(true);
         settings.setSupportZoom(true);
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
@@ -474,7 +490,10 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
-                pageErrorLog.clear();
+                cancelSplashWatchdog();
+                synchronized (pageErrorLog) {
+                    pageErrorLog.clear();
+                }
                 hideErrorBanner();
                 if (url != null && urlInput != null) {
                     urlInput.setText(url);
@@ -489,14 +508,45 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     urlInput.setText(url);
                 }
                 injectAiOutputDownloaderHook();
+                scheduleSplashWatchdog();
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
+                String reqUrl = request != null && request.getUrl() != null ? request.getUrl().toString() : "";
+                String desc = error != null && error.getDescription() != null ? error.getDescription().toString() : "페이지 로드 실패";
                 if (request != null && request.isForMainFrame()) {
-                    CharSequence desc = error != null ? error.getDescription() : "페이지 로드 실패";
-                    showErrorBanner("연결 오류: " + desc);
+                    // Auto-fallback from https:// -> http:// for LAN/Tailscale HTTP-only ComfyUI/Forge servers
+                    if (reqUrl.toLowerCase(Locale.ROOT).startsWith("https://") &&
+                        isPrivateOrLanHost(reqUrl) &&
+                        desc.toUpperCase(Locale.ROOT).contains("SSL_PROTOCOL_ERROR") &&
+                        !reqUrl.equals(lastAutoFallbackUrl)) {
+                        lastAutoFallbackUrl = reqUrl;
+                        String httpUrl = "http://" + reqUrl.substring("https://".length());
+                        runOnUiThread(() -> {
+                            Toast.makeText(
+                                WebUiBrowserActivity.this,
+                                "이 서버는 HTTP 전용입니다. http:// 주소로 자동 연결합니다.",
+                                Toast.LENGTH_SHORT
+                            ).show();
+                            loadNormalizedUrl(httpUrl);
+                        });
+                        return;
+                    }
+                    recordPageError("MAIN_ERR " + desc + " (" + reqUrl + ")", true);
+                } else if (!reqUrl.isEmpty()) {
+                    recordPageError("SUB_ERR " + desc + " (" + shortUrl(reqUrl) + ")", false);
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+                super.onReceivedHttpError(view, request, errorResponse);
+                int status = errorResponse != null ? errorResponse.getStatusCode() : 0;
+                String reqUrl = request != null && request.getUrl() != null ? request.getUrl().toString() : "";
+                if (status >= 400 && !reqUrl.endsWith("/favicon.ico")) {
+                    recordPageError("HTTP " + status + " (" + shortUrl(reqUrl) + ")", request != null && request.isForMainFrame());
                 }
             }
 
@@ -507,7 +557,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     handler.proceed();
                 } else {
                     handler.cancel();
-                    showErrorBanner("SSL 인증서 오류가 발생했습니다.");
+                    recordPageError("SSL 인증서 오류: " + url, true);
                 }
             }
         });
@@ -529,7 +579,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
                     String msg = consoleMessage.message();
                     if (msg != null && !msg.trim().isEmpty()) {
-                        recordPageError(msg);
+                        String src = consoleMessage.sourceId();
+                        String loc = (src != null && !src.isEmpty()) ? (" [" + shortUrl(src) + ":" + consoleMessage.lineNumber() + "]") : "";
+                        recordPageError("CONSOLE: " + msg.trim() + loc, false);
                     }
                 }
                 return super.onConsoleMessage(consoleMessage);
@@ -624,15 +676,27 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     }
 
     /**
-     * Polyfill injected synchronously into <head> before ES modules execute.
-     * Fixes ComfyUI / Vite / Vue3 / Forge Neo hanging on splash logo when served over plain HTTP LAN or Tailscale IPs
-     * (e.g. http://100.x.x.x:8188) where window.isSecureContext is false and crypto.randomUUID / crypto.subtle /
-     * navigator.clipboard are undefined in Android WebView.
+     * Polyfills & boot diagnostics injected synchronously into <head> before ES modules execute.
+     * Covers:
+     * 1. Insecure HTTP LAN/Tailscale origins (crypto.randomUUID, crypto.subtle SHA-256, navigator.clipboard).
+     * 2. Older Android System WebView engines vs latest Chrome (Promise.withResolvers, Object.groupBy, Map.groupBy,
+     *    Set.prototype.{union,intersection,difference,symmetricDifference,isSubsetOf,isSupersetOf,isDisjointFrom},
+     *    Array.prototype.{toSorted,toReversed,toSpliced,with,findLast,findLastIndex}, Array.fromAsync,
+     *    AbortSignal.{any,timeout}, URL.canParse, RegExp.escape, structuredClone).
+     * 3. Unfiltered diagnostic capture (console.error, window.onerror, unhandledrejection, failed fetch, WebSocket errors).
      */
     private static final String BUILD_SECURE_CONTEXT_POLYFILL_JS =
         "(function(){" +
         "if(window.__koraPolyfillInstalled)return;" +
         "window.__koraPolyfillInstalled=true;" +
+        "window.__koraDiag=[];" +
+        "function pushDiag(tag,msg){" +
+        "  try{" +
+        "    var s=tag+': '+String(msg||'');" +
+        "    if(window.__koraDiag.length<40)window.__koraDiag.push(s);" +
+        "    if(window.KoraGallery&&window.KoraGallery.onPageError)window.KoraGallery.onPageError(s);" +
+        "  }catch(e){}" +
+        "}" +
         "function makeUuid(){" +
         "  try{" +
         "    if(window.crypto&&window.crypto.getRandomValues){" +
@@ -687,11 +751,85 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         "    try{Object.defineProperty(navigator,'clipboard',{value:clipFallback,configurable:true});}catch(e){navigator.clipboard=clipFallback;}" +
         "  }" +
         "}catch(e){}" +
+        "if(typeof Promise.withResolvers!=='function'){Promise.withResolvers=function(){var res,rej;var p=new Promise(function(a,b){res=a;rej=b;});return{promise:p,resolve:res,reject:rej};};}" +
+        "if(typeof Object.groupBy!=='function'){Object.groupBy=function(it,fn){var o=Object.create(null);var idx=0;for(var v of it){var k=fn(v,idx++);(o[k]||(o[k]=[])).push(v);}return o;};}" +
+        "if(typeof Map.groupBy!=='function'){Map.groupBy=function(it,fn){var m=new Map();var idx=0;for(var v of it){var k=fn(v,idx++);var arr=m.get(k);if(!arr){arr=[];m.set(k,arr);}arr.push(v);}return m;};}" +
+        "if(typeof URL.canParse!=='function'){URL.canParse=function(u,b){try{new URL(u,b);return true;}catch(e){return false;}};}" +
+        "if(typeof RegExp.escape!=='function'){RegExp.escape=function(s){return String(s).replace(/[.*+?^${}()|[\\]\\\\]/g,'\\\\$&');};}" +
+        "if(typeof window.structuredClone!=='function'){window.structuredClone=function(v){return JSON.parse(JSON.stringify(v));};}" +
+        "if(typeof Array.prototype.toSorted!=='function'){Array.prototype.toSorted=function(fn){return this.slice().sort(fn);};}" +
+        "if(typeof Array.prototype.toReversed!=='function'){Array.prototype.toReversed=function(){return this.slice().reverse();};}" +
+        "if(typeof Array.prototype.toSpliced!=='function'){Array.prototype.toSpliced=function(){var a=this.slice();a.splice.apply(a,arguments);return a;};}" +
+        "if(typeof Array.prototype.with!=='function'){Array.prototype.with=function(i,v){var a=this.slice();var idx=i<0?a.length+i:i;a[idx]=v;return a;};}" +
+        "if(typeof Array.prototype.findLast!=='function'){Array.prototype.findLast=function(fn,t){for(var i=this.length-1;i>=0;i--){if(fn.call(t,this[i],i,this))return this[i];}return undefined;};}" +
+        "if(typeof Array.prototype.findLastIndex!=='function'){Array.prototype.findLastIndex=function(fn,t){for(var i=this.length-1;i>=0;i--){if(fn.call(t,this[i],i,this))return i;}return -1;};}" +
+        "if(typeof Set!=='undefined'&&Set.prototype){" +
+        "  if(typeof Set.prototype.union!=='function'){Set.prototype.union=function(o){var r=new Set(this);for(var v of o)r.add(v);return r;};}" +
+        "  if(typeof Set.prototype.intersection!=='function'){Set.prototype.intersection=function(o){var r=new Set();var s=o instanceof Set?o:new Set(o);for(var v of this){if(s.has(v))r.add(v);}return r;};}" +
+        "  if(typeof Set.prototype.difference!=='function'){Set.prototype.difference=function(o){var r=new Set(this);for(var v of o)r.delete(v);return r;};}" +
+        "  if(typeof Set.prototype.symmetricDifference!=='function'){Set.prototype.symmetricDifference=function(o){var r=new Set(this);for(var v of o){if(r.has(v))r.delete(v);else r.add(v);}return r;};}" +
+        "  if(typeof Set.prototype.isSubsetOf!=='function'){Set.prototype.isSubsetOf=function(o){var s=o instanceof Set?o:new Set(o);for(var v of this){if(!s.has(v))return false;}return true;};}" +
+        "  if(typeof Set.prototype.isSupersetOf!=='function'){Set.prototype.isSupersetOf=function(o){for(var v of o){if(!this.has(v))return false;}return true;};}" +
+        "  if(typeof Set.prototype.isDisjointFrom!=='function'){Set.prototype.isDisjointFrom=function(o){for(var v of o){if(this.has(v))return false;}return true;};}" +
+        "}" +
+        "if(typeof AbortSignal!=='undefined'){" +
+        "  if(typeof AbortSignal.timeout!=='function'){AbortSignal.timeout=function(ms){var c=new AbortController();setTimeout(function(){c.abort();},ms);return c.signal;};}" +
+        "  if(typeof AbortSignal.any!=='function'){AbortSignal.any=function(sigs){var c=new AbortController();for(var i=0;i<sigs.length;i++){var s=sigs[i];if(!s)continue;if(s.aborted){c.abort(s.reason);return c.signal;}s.addEventListener('abort',function(){c.abort();},{once:true});}return c.signal;};}" +
+        "}" +
+        "try{" +
+        "  var origErr=console.error;" +
+        "  console.error=function(){" +
+        "    try{" +
+        "      var parts=[];" +
+        "      for(var i=0;i<arguments.length;i++){" +
+        "        var a=arguments[i];" +
+        "        if(a instanceof Error)parts.push((a.name||'Error')+': '+a.message);" +
+        "        else if(typeof a==='object'&&a!==null){try{parts.push(JSON.stringify(a).slice(0,220));}catch(e){parts.push(String(a));}}" +
+        "        else parts.push(String(a));" +
+        "      }" +
+        "      pushDiag('CONSOLE_ERR',parts.join(' ').slice(0,300));" +
+        "    }catch(e){}" +
+        "    return origErr.apply(console,arguments);" +
+        "  };" +
+        "}catch(e){}" +
+        "try{" +
+        "  var origFetch=window.fetch;" +
+        "  if(typeof origFetch==='function'){" +
+        "    window.fetch=function(input,init){" +
+        "      var u=typeof input==='string'?input:(input&&input.url?input.url:'');" +
+        "      return origFetch.apply(this,arguments).then(function(r){" +
+        "        if(r&&r.status>=400&&u.indexOf('favicon')<0)pushDiag('FETCH_'+r.status,u.slice(0,160));" +
+        "        return r;" +
+        "      },function(err){" +
+        "        pushDiag('FETCH_FAIL',u.slice(0,120)+' -> '+(err&&err.message?err.message:err));" +
+        "        throw err;" +
+        "      });" +
+        "    };" +
+        "  }" +
+        "}catch(e){}" +
+        "try{" +
+        "  var OrigWS=window.WebSocket;" +
+        "  if(typeof OrigWS==='function'){" +
+        "    var WrappedWS=function(url,protocols){" +
+        "      var ws=protocols!==undefined?new OrigWS(url,protocols):new OrigWS(url);" +
+        "      ws.addEventListener('error',function(){pushDiag('WS_ERR',String(url||'').slice(0,160));});" +
+        "      ws.addEventListener('close',function(ev){if(ev&&ev.code!==1000)pushDiag('WS_CLOSE_'+ev.code,String(url||'').slice(0,160));});" +
+        "      return ws;" +
+        "    };" +
+        "    WrappedWS.prototype=OrigWS.prototype;" +
+        "    WrappedWS.CONNECTING=OrigWS.CONNECTING;WrappedWS.OPEN=OrigWS.OPEN;WrappedWS.CLOSING=OrigWS.CLOSING;WrappedWS.CLOSED=OrigWS.CLOSED;" +
+        "    window.WebSocket=WrappedWS;" +
+        "  }" +
+        "}catch(e){}" +
         "window.addEventListener('error',function(ev){" +
-        "  try{if(window.KoraGallery&&window.KoraGallery.onPageError){var m=(ev&&ev.message)||'Script error';if(ev&&ev.filename)m+=' ('+ev.filename.split('/').pop()+':'+(ev.lineno||0)+')';window.KoraGallery.onPageError(m);}}catch(e){}" +
+        "  var m=(ev&&ev.message)||'Script error';" +
+        "  if(ev&&ev.filename)m+=' ('+ev.filename.split('/').pop()+':'+(ev.lineno||0)+')';" +
+        "  pushDiag('JS_ERR',m);" +
         "});" +
         "window.addEventListener('unhandledrejection',function(ev){" +
-        "  try{if(window.KoraGallery&&window.KoraGallery.onPageError){var r=ev&&ev.reason;var m=(r&&r.message)?r.message:String(r||'Unhandled promise rejection');window.KoraGallery.onPageError(m);}}catch(e){}" +
+        "  var r=ev&&ev.reason;" +
+        "  var m=(r&&r.stack)?String(r.stack).split('\\n')[0]:((r&&r.message)?r.message:String(r||'Unhandled rejection'));" +
+        "  pushDiag('PROMISE_ERR',m);" +
         "});" +
         "})();";
 
@@ -720,11 +858,13 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
             int code = conn.getResponseCode();
             if (code != 200) {
+                lastHtmlPatchStatus = "passthrough-http-" + code;
                 conn.disconnect();
                 return null;
             }
             String contentType = conn.getContentType();
             if (contentType == null || !contentType.toLowerCase(Locale.ROOT).contains("text/html")) {
+                lastHtmlPatchStatus = "passthrough-mime-" + contentType;
                 conn.disconnect();
                 return null;
             }
@@ -740,14 +880,17 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 }
             }
 
+            String enc = conn.getContentEncoding();
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            try (InputStream is = conn.getInputStream()) {
+            try (InputStream rawIs = conn.getInputStream();
+                 InputStream is = ("gzip".equalsIgnoreCase(enc) ? new GZIPInputStream(rawIs) : rawIs)) {
                 byte[] buf = new byte[16384];
                 int n;
                 int total = 0;
                 while ((n = is.read(buf)) != -1) {
                     total += n;
                     if (total > 2 * 1024 * 1024) {
+                        lastHtmlPatchStatus = "passthrough-too-large";
                         conn.disconnect();
                         return null;
                     }
@@ -763,19 +906,21 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             if (headMatcher.find()) {
                 int idx = headMatcher.end();
                 patched = html.substring(0, idx) + scriptTag + html.substring(idx);
+                lastHtmlPatchStatus = "head-injected";
             } else {
                 Matcher htmlMatcher = HTML_TAG_PATTERN.matcher(html);
                 if (htmlMatcher.find()) {
                     int idx = htmlMatcher.end();
                     patched = html.substring(0, idx) + "<head>" + scriptTag + "</head>" + html.substring(idx);
+                    lastHtmlPatchStatus = "html-injected";
                 } else {
                     patched = scriptTag + html;
+                    lastHtmlPatchStatus = "prepend-injected";
                 }
             }
 
             Map<String, String> responseHeaders = new HashMap<>();
             responseHeaders.put("Cache-Control", "no-store, no-cache, must-revalidate");
-            responseHeaders.put("Access-Control-Allow-Origin", "*");
 
             byte[] outBytes = patched.getBytes(StandardCharsets.UTF_8);
             return new WebResourceResponse(
@@ -786,10 +931,145 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 responseHeaders,
                 new ByteArrayInputStream(outBytes)
             );
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            lastHtmlPatchStatus = "fallback-exc:" + e.getClass().getSimpleName() + ":" + e.getMessage();
             if (conn != null) conn.disconnect();
             return null;
         }
+    }
+
+    private void cancelSplashWatchdog() {
+        if (splashWatchdogRunnable != null) {
+            mainHandler.removeCallbacks(splashWatchdogRunnable);
+            splashWatchdogRunnable = null;
+        }
+    }
+
+    private void scheduleSplashWatchdog() {
+        cancelSplashWatchdog();
+        splashWatchdogRunnable = () -> {
+            if (webView == null || isFinishing()) return;
+            String probeJs =
+                "(function(){" +
+                "  var splash=document.getElementById('splash-loader')||document.querySelector('[class*=\"splash\"]');" +
+                "  var splashVisible=false;" +
+                "  if(splash){var cs=getComputedStyle(splash);splashVisible=(cs.display!=='none'&&cs.visibility!=='hidden'&&cs.opacity!=='0');}" +
+                "  var app=document.getElementById('vue-app')||document.getElementById('app');" +
+                "  var appKids=app?app.children.length:-1;" +
+                "  var canvasCnt=document.querySelectorAll('canvas').length;" +
+                "  return JSON.stringify({splash:splashVisible,appKids:appKids,canvas:canvasCnt,poly:!!window.__koraPolyfillInstalled,diag:(window.__koraDiag||[]).slice(0,8)});" +
+                "})()";
+            webView.evaluateJavascript(probeJs, raw -> {
+                if (raw == null || raw.equals("null")) return;
+                try {
+                    String unquoted = new JSONObject("{\"v\":" + raw + "}").getString("v");
+                    JSONObject info = new JSONObject(unquoted);
+                    boolean splashStuck = info.optBoolean("splash", false) && info.optInt("canvas", 0) == 0;
+                    int appKids = info.optInt("appKids", -1);
+                    if (splashStuck || (appKids == 0 && !pageErrorLog.isEmpty())) {
+                        String firstErr = getFirstPageError();
+                        String ver = extractChromeVersion(defaultUserAgent);
+                        String summary = firstErr.isEmpty()
+                            ? ("로딩 지연 (" + ver + " · 원인 보기를 눌러 확인)")
+                            : ("로딩 중단 (" + ver + "): " + firstErr);
+                        showErrorBanner(summary);
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        };
+        mainHandler.postDelayed(splashWatchdogRunnable, 5500);
+    }
+
+    private String getFirstPageError() {
+        synchronized (pageErrorLog) {
+            return pageErrorLog.isEmpty() ? "" : pageErrorLog.get(0);
+        }
+    }
+
+    private void showDiagnosticDialog() {
+        if (webView == null) return;
+        String probeJs =
+            "(function(){" +
+            "  var splash=document.getElementById('splash-loader');" +
+            "  var app=document.getElementById('vue-app')||document.getElementById('app');" +
+            "  return JSON.stringify({" +
+            "    href:location.href," +
+            "    secure:window.isSecureContext," +
+            "    ua:navigator.userAgent," +
+            "    poly:!!window.__koraPolyfillInstalled," +
+            "    uuid:typeof (window.crypto&&window.crypto.randomUUID)," +
+            "    subtle:typeof (window.crypto&&window.crypto.subtle&&window.crypto.subtle.digest)," +
+            "    splashExists:!!splash," +
+            "    appHtmlLen:app?app.innerHTML.length:-1," +
+            "    canvasCnt:document.querySelectorAll('canvas').length," +
+            "    scripts:document.querySelectorAll('script').length," +
+            "    diag:window.__koraDiag||[]" +
+            "  });" +
+            "})()";
+        webView.evaluateJavascript(probeJs, raw -> {
+            StringBuilder report = new StringBuilder();
+            report.append("URL: ").append(webView.getUrl()).append("\n");
+            report.append("WebView 엔진: ").append(extractChromeVersion(defaultUserAgent)).append("\n");
+            report.append("HTML 패치: ").append(lastHtmlPatchStatus).append("\n");
+            try {
+                if (raw != null && !raw.equals("null")) {
+                    String unquoted = new JSONObject("{\"v\":" + raw + "}").getString("v");
+                    JSONObject info = new JSONObject(unquoted);
+                    report.append("폴리필 적용: ").append(info.optBoolean("poly")).append(" / UUID=").append(info.optString("uuid")).append(" / Subtle=").append(info.optString("subtle")).append("\n");
+                    report.append("DOM 상태: splash=").append(info.optBoolean("splashExists")).append(", appLen=").append(info.optInt("appHtmlLen")).append(", canvas=").append(info.optInt("canvasCnt")).append(", scripts=").append(info.optInt("scripts")).append("\n");
+                }
+            } catch (Exception ignored) {
+            }
+            report.append("\n[수집된 오류 / 네트워크 로그]\n");
+            synchronized (pageErrorLog) {
+                if (pageErrorLog.isEmpty()) {
+                    report.append("(기록된 콘솔/네트워크 오류 없음)\n");
+                } else {
+                    for (String item : pageErrorLog) {
+                        report.append("• ").append(item).append("\n");
+                    }
+                }
+            }
+            final String fullText = report.toString();
+            runOnUiThread(() -> {
+                ScrollView sv = new ScrollView(this);
+                TextView tv = new TextView(this);
+                tv.setText(fullText);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                tv.setTextIsSelectable(true);
+                tv.setPadding(dp(16), dp(12), dp(16), dp(12));
+                sv.addView(tv);
+                new AlertDialog.Builder(this)
+                    .setTitle("웹UI 연결 진단 로그")
+                    .setView(sv)
+                    .setPositiveButton("로그 복사", (d, w) -> {
+                        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("kora_diag", fullText));
+                        Toast.makeText(this, "진단 로그가 클립보드에 복사되었습니다.", Toast.LENGTH_SHORT).show();
+                    })
+                    .setNegativeButton("닫기", null)
+                    .show();
+            });
+        });
+    }
+
+    private String shortUrl(String url) {
+        if (url == null) return "";
+        try {
+            Uri u = Uri.parse(url);
+            String p = u.getPath();
+            String q = u.getQuery();
+            return (p != null ? p : url) + (q != null && !q.isEmpty() ? "?" + q : "");
+        } catch (Exception e) {
+            return url;
+        }
+    }
+
+    private String extractChromeVersion(String ua) {
+        if (ua == null) return "WebView";
+        Matcher m = CHROME_VER_PATTERN.matcher(ua);
+        return m.find() ? m.group() : "WebView";
     }
 
     private boolean isPrivateOrLanHost(String urlStr) {
@@ -810,17 +1090,21 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         }
     }
 
-    private void recordPageError(String msg) {
+    private void recordPageError(String msg, boolean forceBanner) {
         if (msg == null || msg.trim().isEmpty()) return;
         String trimmed = msg.trim();
         synchronized (pageErrorLog) {
-            if (pageErrorLog.size() < 20) pageErrorLog.add(trimmed);
+            if (!pageErrorLog.contains(trimmed) && pageErrorLog.size() < 30) {
+                pageErrorLog.add(trimmed);
+            }
         }
-        // Only surface banner for real boot/JS/network failures, not noisy benign logs
         String lower = trimmed.toLowerCase(Locale.ROOT);
-        if (lower.contains("typeerror") || lower.contains("syntaxerror") || lower.contains("referenceerror") ||
-            lower.contains("failed to fetch") || lower.contains("websocket") || lower.contains("err_")) {
-            showErrorBanner("페이지 오류: " + trimmed);
+        if (forceBanner ||
+            lower.contains("typeerror") || lower.contains("syntaxerror") || lower.contains("referenceerror") ||
+            lower.contains("securityerror") || lower.contains("domexception") || lower.contains("js_err") ||
+            lower.contains("promise_err") || lower.contains("ws_err") || lower.contains("fetch_fail") ||
+            lower.contains("main_err")) {
+            showErrorBanner("오류: " + trimmed);
         }
     }
 
@@ -862,7 +1146,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void onPageError(String message) {
-            recordPageError(message);
+            recordPageError(message, false);
         }
 
         @JavascriptInterface
@@ -1385,13 +1669,19 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     private void applyViewportMode() {
         if (webView == null) return;
         WebSettings settings = webView.getSettings();
+        String chromeToken = extractChromeVersion(defaultUserAgent);
+        if (!chromeToken.startsWith("Chrome/")) chromeToken = "Chrome/131.0.0.0";
         if (desktopMode) {
-            settings.setUserAgentString(DESKTOP_UA);
+            String desktopUa = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " + chromeToken + " Safari/537.36";
+            settings.setUserAgentString(desktopUa);
             settings.setUseWideViewPort(true);
             settings.setLoadWithOverviewMode(true);
             if (desktopBtn != null) desktopBtn.setText("PC");
         } else {
-            settings.setUserAgentString(defaultUserAgent);
+            String cleanMobileUa = defaultUserAgent != null
+                ? defaultUserAgent.replace("; wv)", ")").replace("Version/4.0 ", "")
+                : DESKTOP_UA;
+            settings.setUserAgentString(cleanMobileUa);
             settings.setUseWideViewPort(true);
             settings.setLoadWithOverviewMode(false);
             if (desktopBtn != null) desktopBtn.setText("모바일");
@@ -1467,6 +1757,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        cancelSplashWatchdog();
         ioExecutor.shutdownNow();
         if (webView != null) {
             webView.destroy();
