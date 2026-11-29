@@ -416,6 +416,17 @@ export interface ComfyMissingModelItem {
   installableViaManager: boolean;
 }
 
+export interface ComfyPcCatalog {
+  checkpoints: string[];
+  unets: string[];
+  clips: string[];
+  clipTypes: string[];
+  vaes: string[];
+  loras: string[];
+  samplers: string[];
+  schedulers: string[];
+}
+
 export interface ComfyWorkflowInspection {
   format: 'api' | 'ui_graph' | 'invalid';
   nodeCount: number;
@@ -424,7 +435,97 @@ export interface ComfyWorkflowInspection {
   missingNodes: ComfyMissingNodeItem[];
   missingModels: ComfyMissingModelItem[];
   installedCheckpoints: string[];
+  installedCatalog?: ComfyPcCatalog;
   error?: string;
+}
+
+function extractComfyChoiceList(
+  objectInfo: Record<string, { input?: { required?: Record<string, unknown>; optional?: Record<string, unknown> } }>,
+  nodeName: string,
+  inputKey: string
+): string[] {
+  const node = objectInfo[nodeName];
+  const def = node?.input?.required?.[inputKey] ?? node?.input?.optional?.[inputKey];
+  return Array.isArray(def) && Array.isArray(def[0]) ? (def[0] as string[]) : [];
+}
+
+/**
+ * Fetches real installed models, text encoders, VAEs, LoRAs, and samplers directly from PC ComfyUI `/object_info/*`
+ */
+export async function fetchComfyPcCatalog(
+  settings: EngineSettings
+): Promise<ComfyPcCatalog> {
+  const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
+  const token = getEffectiveImageToken(settings, 'comfyui');
+  const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
+
+  const [ckptRes, unetRes, clipRes, vaeRes, loraRes, ksRes] = await Promise.all([
+    resolveRemoteOrJsonCall({
+      targetUrl: `${base}/object_info/CheckpointLoaderSimple`,
+      method: 'GET',
+      token,
+      extraHeaders,
+      timeoutMs: 12000,
+    }),
+    resolveRemoteOrJsonCall({
+      targetUrl: `${base}/object_info/UNETLoader`,
+      method: 'GET',
+      token,
+      extraHeaders,
+      timeoutMs: 10000,
+    }).catch(() => null),
+    resolveRemoteOrJsonCall({
+      targetUrl: `${base}/object_info/CLIPLoader`,
+      method: 'GET',
+      token,
+      extraHeaders,
+      timeoutMs: 10000,
+    }).catch(() => null),
+    resolveRemoteOrJsonCall({
+      targetUrl: `${base}/object_info/VAELoader`,
+      method: 'GET',
+      token,
+      extraHeaders,
+      timeoutMs: 10000,
+    }).catch(() => null),
+    resolveRemoteOrJsonCall({
+      targetUrl: `${base}/object_info/LoraLoader`,
+      method: 'GET',
+      token,
+      extraHeaders,
+      timeoutMs: 10000,
+    }).catch(() => null),
+    resolveRemoteOrJsonCall({
+      targetUrl: `${base}/object_info/KSampler`,
+      method: 'GET',
+      token,
+      extraHeaders,
+      timeoutMs: 10000,
+    }).catch(() => null),
+  ]);
+
+  const merged: Record<
+    string,
+    { input?: { required?: Record<string, unknown>; optional?: Record<string, unknown> } }
+  > = {
+    ...((ckptRes.data as Record<string, never>) || {}),
+    ...((unetRes?.data as Record<string, never>) || {}),
+    ...((clipRes?.data as Record<string, never>) || {}),
+    ...((vaeRes?.data as Record<string, never>) || {}),
+    ...((loraRes?.data as Record<string, never>) || {}),
+    ...((ksRes?.data as Record<string, never>) || {}),
+  };
+
+  return {
+    checkpoints: extractComfyChoiceList(merged, 'CheckpointLoaderSimple', 'ckpt_name'),
+    unets: extractComfyChoiceList(merged, 'UNETLoader', 'unet_name'),
+    clips: extractComfyChoiceList(merged, 'CLIPLoader', 'clip_name'),
+    clipTypes: extractComfyChoiceList(merged, 'CLIPLoader', 'type'),
+    vaes: extractComfyChoiceList(merged, 'VAELoader', 'vae_name'),
+    loras: extractComfyChoiceList(merged, 'LoraLoader', 'lora_name'),
+    samplers: extractComfyChoiceList(merged, 'KSampler', 'sampler_name'),
+    schedulers: extractComfyChoiceList(merged, 'KSampler', 'scheduler'),
+  };
 }
 
 export interface ParsedComfyWorkflow {
@@ -637,12 +738,18 @@ export async function inspectComfyWorkflowOnPc(
     }
   >;
 
-  // Extract installed checkpoints list
-  const ckptInfo = objectInfo.CheckpointLoaderSimple?.input?.required?.ckpt_name;
-  const installedCheckpoints =
-    Array.isArray(ckptInfo) && Array.isArray(ckptInfo[0])
-      ? (ckptInfo[0] as string[])
-      : [];
+  // Extract installed model catalogs directly from PC ComfyUI /object_info
+  const installedCatalog: ComfyPcCatalog = {
+    checkpoints: extractComfyChoiceList(objectInfo, 'CheckpointLoaderSimple', 'ckpt_name'),
+    unets: extractComfyChoiceList(objectInfo, 'UNETLoader', 'unet_name'),
+    clips: extractComfyChoiceList(objectInfo, 'CLIPLoader', 'clip_name'),
+    clipTypes: extractComfyChoiceList(objectInfo, 'CLIPLoader', 'type'),
+    vaes: extractComfyChoiceList(objectInfo, 'VAELoader', 'vae_name'),
+    loras: extractComfyChoiceList(objectInfo, 'LoraLoader', 'lora_name'),
+    samplers: extractComfyChoiceList(objectInfo, 'KSampler', 'sampler_name'),
+    schedulers: extractComfyChoiceList(objectInfo, 'KSampler', 'scheduler'),
+  };
+  const installedCheckpoints = installedCatalog.checkpoints;
 
   // 2. Check ComfyUI-Manager mappings (PC first, then fallback to official GitHub registry)
   let hasComfyManager = false;
@@ -754,6 +861,7 @@ export async function inspectComfyWorkflowOnPc(
       missingNodes: Array.from(missingNodesMap.values()),
       missingModels: [],
       installedCheckpoints,
+      installedCatalog,
     };
   }
 
@@ -837,6 +945,7 @@ export async function inspectComfyWorkflowOnPc(
     missingNodes: Array.from(missingNodesMap.values()),
     missingModels,
     installedCheckpoints,
+    installedCatalog,
   };
 }
 
@@ -1087,44 +1196,56 @@ export async function runComfyWorkflowOnPc(
   }
 }
 
-export const COMFY_WORKFLOW_TEMPLATES: Array<{
-  id: string;
-  label: string;
-  desc: string;
-  json: string;
-}> = [
-  {
-    id: 'sdxl-standard',
-    label: 'SDXL / Illustrious 기본',
-    desc: 'CheckpointLoaderSimple + KSampler 표준 API 템플릿',
-    json: JSON.stringify(
+export function buildComfyWorkflowTemplate(
+  kind: 'sdxl' | 'dit',
+  selection: {
+    checkpoint?: string;
+    unet?: string;
+    clip?: string;
+    clipType?: string;
+    vae?: string;
+    prompt?: string;
+    negativePrompt?: string;
+    width?: number;
+    height?: number;
+    steps?: number;
+    cfg?: number;
+  }
+): string {
+  const pos = (selection.prompt || 'masterpiece, best quality, anime illustration').trim();
+  const neg = (selection.negativePrompt || 'lowres, bad anatomy, blurry, worst quality').trim();
+  const width = selection.width || 832;
+  const height = selection.height || 1216;
+
+  if (kind === 'sdxl') {
+    return JSON.stringify(
       {
         '4': {
           class_type: 'CheckpointLoaderSimple',
-          inputs: { ckpt_name: 'illustrious_xl.safetensors' },
+          inputs: { ckpt_name: selection.checkpoint || '' },
           _meta: { title: 'Load Checkpoint' },
         },
         '5': {
           class_type: 'EmptyLatentImage',
-          inputs: { width: 832, height: 1216, batch_size: 1 },
+          inputs: { width, height, batch_size: 1 },
           _meta: { title: 'Empty Latent' },
         },
         '6': {
           class_type: 'CLIPTextEncode',
-          inputs: { text: 'masterpiece, best quality, anime illustration', clip: ['4', 1] },
+          inputs: { text: pos, clip: ['4', 1] },
           _meta: { title: 'Positive Prompt' },
         },
         '7': {
           class_type: 'CLIPTextEncode',
-          inputs: { text: 'lowres, bad anatomy, blurry, worst quality', clip: ['4', 1] },
+          inputs: { text: neg, clip: ['4', 1] },
           _meta: { title: 'Negative Prompt' },
         },
         '3': {
           class_type: 'KSampler',
           inputs: {
-            seed: 42,
-            steps: 28,
-            cfg: 5.5,
+            seed: -1,
+            steps: selection.steps || 28,
+            cfg: selection.cfg || 5.5,
             sampler_name: 'euler_ancestral',
             scheduler: 'karras',
             denoise: 1,
@@ -1148,73 +1269,69 @@ export const COMFY_WORKFLOW_TEMPLATES: Array<{
       },
       null,
       2
-    ),
-  },
-  {
-    id: 'moss-dit-unet',
-    label: 'MOSS / FLUX.2 / DiT 분리 로더',
-    desc: 'UNETLoader + CLIPLoader + VAELoader 분리 구조 템플릿',
-    json: JSON.stringify(
-      {
-        '1': {
-          class_type: 'UNETLoader',
-          inputs: { unet_name: 'miaomiao_harem.safetensors', weight_dtype: 'default' },
-          _meta: { title: 'Load Diffusion Model' },
-        },
-        '2': {
-          class_type: 'CLIPLoader',
-          inputs: { clip_name: 'qwen_3.5_9b.safetensors', type: 'flux2' },
-          _meta: { title: 'Load Text Encoder' },
-        },
-        '3': {
-          class_type: 'VAELoader',
-          inputs: { vae_name: 'flux2-vae.safetensors' },
-          _meta: { title: 'Load VAE' },
-        },
-        '4': {
-          class_type: 'EmptySD3LatentImage',
-          inputs: { width: 832, height: 1216, batch_size: 1 },
-          _meta: { title: 'Empty Latent' },
-        },
-        '6': {
-          class_type: 'CLIPTextEncode',
-          inputs: { text: 'masterpiece, best quality, anime illustration', clip: ['2', 0] },
-          _meta: { title: 'Positive Prompt' },
-        },
-        '7': {
-          class_type: 'CLIPTextEncode',
-          inputs: { text: 'lowres, bad anatomy, blurry', clip: ['2', 0] },
-          _meta: { title: 'Negative Prompt' },
-        },
-        '8': {
-          class_type: 'KSampler',
-          inputs: {
-            seed: 42,
-            steps: 24,
-            cfg: 4.0,
-            sampler_name: 'euler',
-            scheduler: 'simple',
-            denoise: 1,
-            model: ['1', 0],
-            positive: ['6', 0],
-            negative: ['7', 0],
-            latent_image: ['4', 0],
-          },
-          _meta: { title: 'KSampler' },
-        },
-        '9': {
-          class_type: 'VAEDecode',
-          inputs: { samples: ['8', 0], vae: ['3', 0] },
-          _meta: { title: 'VAE Decode' },
-        },
-        '10': {
-          class_type: 'SaveImage',
-          inputs: { filename_prefix: 'KoraStudio_DiT', images: ['9', 0] },
-          _meta: { title: 'Save Image' },
-        },
+    );
+  }
+
+  return JSON.stringify(
+    {
+      '1': {
+        class_type: 'UNETLoader',
+        inputs: { unet_name: selection.unet || '', weight_dtype: 'default' },
+        _meta: { title: 'Load Diffusion Model' },
       },
-      null,
-      2
-    ),
-  },
-];
+      '2': {
+        class_type: 'CLIPLoader',
+        inputs: { clip_name: selection.clip || '', type: selection.clipType || 'flux2' },
+        _meta: { title: 'Load Text Encoder' },
+      },
+      '3': {
+        class_type: 'VAELoader',
+        inputs: { vae_name: selection.vae || '' },
+        _meta: { title: 'Load VAE' },
+      },
+      '4': {
+        class_type: 'EmptySD3LatentImage',
+        inputs: { width, height, batch_size: 1 },
+        _meta: { title: 'Empty Latent' },
+      },
+      '6': {
+        class_type: 'CLIPTextEncode',
+        inputs: { text: pos, clip: ['2', 0] },
+        _meta: { title: 'Positive Prompt' },
+      },
+      '7': {
+        class_type: 'CLIPTextEncode',
+        inputs: { text: neg, clip: ['2', 0] },
+        _meta: { title: 'Negative Prompt' },
+      },
+      '8': {
+        class_type: 'KSampler',
+        inputs: {
+          seed: -1,
+          steps: selection.steps || 24,
+          cfg: selection.cfg || 4.0,
+          sampler_name: 'euler',
+          scheduler: 'simple',
+          denoise: 1,
+          model: ['1', 0],
+          positive: ['6', 0],
+          negative: ['7', 0],
+          latent_image: ['4', 0],
+        },
+        _meta: { title: 'KSampler' },
+      },
+      '9': {
+        class_type: 'VAEDecode',
+        inputs: { samples: ['8', 0], vae: ['3', 0] },
+        _meta: { title: 'VAE Decode' },
+      },
+      '10': {
+        class_type: 'SaveImage',
+        inputs: { filename_prefix: 'KoraStudio_DiT', images: ['9', 0] },
+        _meta: { title: 'Save Image' },
+      },
+    },
+    null,
+    2
+  );
+}

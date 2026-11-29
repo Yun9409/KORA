@@ -266,6 +266,7 @@ export default function App() {
       llmModelName,
       rememberTokens: remember,
       llmAccessToken: syncTokens?.llmAccessToken || '',
+      nightmareAccessToken: syncTokens?.nightmareAccessToken || '',
       imageAccessToken: syncTokens?.imageAccessToken || '',
       novelAiAccessToken: syncTokens?.novelAiAccessToken || '',
       forgeAccessToken: syncTokens?.forgeAccessToken || '',
@@ -310,6 +311,8 @@ export default function App() {
           setSettings((prev) => ({
             ...prev,
             llmAccessToken: prev.llmAccessToken || stored.llmAccessToken || '',
+            nightmareAccessToken:
+              prev.nightmareAccessToken || stored.nightmareAccessToken || '',
             imageAccessToken: prev.imageAccessToken || stored.imageAccessToken || '',
             novelAiAccessToken: prev.novelAiAccessToken || stored.novelAiAccessToken || '',
             forgeAccessToken: prev.forgeAccessToken || stored.forgeAccessToken || '',
@@ -335,6 +338,7 @@ export default function App() {
     if (settings.rememberTokens) {
       void saveTokensToDevice({
         llmAccessToken: settings.llmAccessToken,
+        nightmareAccessToken: settings.nightmareAccessToken,
         imageAccessToken: settings.imageAccessToken,
         novelAiAccessToken: settings.novelAiAccessToken,
         forgeAccessToken: settings.forgeAccessToken,
@@ -350,6 +354,7 @@ export default function App() {
     vaultReady,
     settings.rememberTokens,
     settings.llmAccessToken,
+    settings.nightmareAccessToken,
     settings.imageAccessToken,
     settings.novelAiAccessToken,
     settings.forgeAccessToken,
@@ -375,6 +380,7 @@ export default function App() {
       const sanitizedSettings: EngineSettings = {
         ...settings,
         llmAccessToken: '',
+        nightmareAccessToken: '',
         imageAccessToken: '',
         novelAiAccessToken: '',
         forgeAccessToken: '',
@@ -442,6 +448,7 @@ export default function App() {
     const safeSettings: EngineSettings = {
       ...settings,
       llmAccessToken: '',
+      nightmareAccessToken: '',
       imageAccessToken: '',
       novelAiAccessToken: '',
       forgeAccessToken: '',
@@ -515,6 +522,7 @@ export default function App() {
           ...prev,
           ...data.settings,
           llmAccessToken: prev.llmAccessToken,
+          nightmareAccessToken: prev.nightmareAccessToken,
           imageAccessToken: prev.imageAccessToken,
           novelAiAccessToken: prev.novelAiAccessToken,
           forgeAccessToken: prev.forgeAccessToken,
@@ -806,6 +814,7 @@ export default function App() {
               void clearTokensFromDevice();
               updateSettings({
                 llmAccessToken: '',
+                nightmareAccessToken: '',
                 imageAccessToken: '',
                 novelAiAccessToken: '',
                 forgeAccessToken: '',

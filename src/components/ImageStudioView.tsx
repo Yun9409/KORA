@@ -40,6 +40,7 @@ import {
   isMossOrFlux2ModelName,
   isStandaloneDitModelName,
   testImageBackendConnection,
+  type ImageBackendProbeResult,
   type ImageGenerationProgress,
 } from '../utils/imageBackends';
 import { runWithOnDeviceSdLifecycle } from '../utils/onDeviceLifecycle';
@@ -80,9 +81,10 @@ interface ImageStudioViewProps {
 type StudioWorkspaceTab = 'simple' | 'comfychair' | 'graph' | 'hub';
 
 const BACKEND_MODES: Array<{ id: ImageBackendMode; shortLabel: string; label: string }> = [
-  { id: 'sd_native', shortLabel: 'SD.cpp', label: '온디바이스 SD.cpp' },
+  { id: 'nightmare', shortLabel: 'Nightmare', label: 'Nightmare (로컬 NPU)' },
   { id: 'comfyui', shortLabel: 'ComfyUI', label: 'ComfyUI (ComfyChair)' },
   { id: 'forge', shortLabel: 'Forge Neo', label: 'WebUI Forge Neo' },
+  { id: 'sd_native', shortLabel: 'SD.cpp', label: '온디바이스 SD.cpp' },
   { id: 'openrouter', shortLabel: 'OpenRouter', label: 'OpenRouter API' },
   { id: 'novelai', shortLabel: 'NovelAI', label: 'NovelAI V5' },
   { id: 'custom_api', shortLabel: '커스텀 API', label: '기타 커스텀 API' },
@@ -143,6 +145,8 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   const [enhancing, setEnhancing] = useState<'natural' | 'danbooru' | null>(null);
   const [probing, setProbing] = useState(false);
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [fetchedFlows, setFetchedFlows] = useState<string[]>([]);
+  const [comfyCatalog, setComfyCatalog] = useState<ImageBackendProbeResult['comfyCatalog']>(undefined);
   const [dynamicSamplers, setDynamicSamplers] = useState<string[]>([]);
   const [dynamicSchedulers, setDynamicSchedulers] = useState<string[]>([]);
   const [probeNotice, setProbeNotice] = useState<string | null>(null);
@@ -218,6 +222,10 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
 
   const activeModelSummary = useMemo(() => {
     switch (settings.imageBackend) {
+      case 'nightmare':
+        return settings.nightmareModelName
+          ? `${settings.nightmareModelName}${settings.nightmareFlow && settings.nightmareFlow !== 'txt2img' ? ` · ${settings.nightmareFlow}` : ''}`
+          : 'Nightmare NPU (127.0.0.1:8820)';
       case 'sd_native':
         return activeLocalImageModel?.fileName || '로컬 모델 미선택';
       case 'comfyui':
@@ -381,11 +389,36 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
       const res = await testImageBackendConnection(settings);
       if (res.models && res.models.length > 0) {
         setFetchedModels(res.models);
+        if (settings.imageBackend === 'nightmare' && !settings.nightmareModelName && res.models[0]) {
+          onUpdateSettings({ nightmareModelName: res.models[0] });
+        }
         if (settings.imageBackend === 'forge' && !settings.forgeModelName && res.models[0]) {
           onUpdateSettings({ forgeModelName: res.models[0] });
         }
         if (settings.imageBackend === 'comfyui' && !settings.comfyModelName && res.models[0]) {
           onUpdateSettings({ comfyModelName: res.models[0] });
+        }
+      }
+      if (res.flows && res.flows.length > 0) {
+        setFetchedFlows(res.flows);
+      }
+      if (res.comfyCatalog) {
+        setComfyCatalog(res.comfyCatalog);
+        if (settings.imageBackend === 'comfyui') {
+          const patch: Partial<EngineSettings> = {};
+          if (res.comfyCatalog.checkpoints.length === 0 && res.comfyCatalog.unets.length > 0) {
+            patch.comfyModelLoader = 'unet';
+            if (!settings.comfyModelName) patch.comfyModelName = res.comfyCatalog.unets[0];
+          }
+          if (!settings.comfyClipName && res.comfyCatalog.clips[0]) {
+            patch.comfyClipName = res.comfyCatalog.clips[0];
+          }
+          if (!settings.comfyVaeName && res.comfyCatalog.vaes[0]) {
+            patch.comfyVaeName = res.comfyCatalog.vaes[0];
+          }
+          if (Object.keys(patch).length > 0) {
+            onUpdateSettings(patch);
+          }
         }
       }
       if (res.samplers && res.samplers.length > 0) setDynamicSamplers(res.samplers);
@@ -1838,6 +1871,8 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
         isNative={isNative}
         probing={probing}
         fetchedModels={fetchedModels}
+        fetchedFlows={fetchedFlows}
+        comfyCatalog={comfyCatalog}
         probeNotice={probeNotice}
         onUpdateSettings={onUpdateSettings}
         onPickSlotFile={handlePickSlotFile}

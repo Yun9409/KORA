@@ -5,6 +5,8 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Eye,
+  EyeOff,
   FolderOpen,
   KeyRound,
   Layers,
@@ -27,6 +29,7 @@ import {
   isStandaloneDitModelName,
   LATEST_NOVELAI_MODELS,
   LATEST_OPENROUTER_IMAGE_MODELS,
+  type ImageBackendProbeResult,
 } from '../utils/imageBackends';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { NumericInput } from './NumericInput';
@@ -49,6 +52,8 @@ interface ImageModelSettingsModalProps {
   isNative: boolean;
   probing: boolean;
   fetchedModels: string[];
+  fetchedFlows?: string[];
+  comfyCatalog?: ImageBackendProbeResult['comfyCatalog'];
   probeNotice: string | null;
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onPickSlotFile: (slot: PickSlotType) => Promise<void>;
@@ -64,13 +69,17 @@ interface ImageModelSettingsModalProps {
 }
 
 const TOOL_TITLES: Record<ImageBackendMode, { name: string; sub: string }> = {
+  nightmare: {
+    name: '모델 설정 · Nightmare (로컬 NPU)',
+    sub: '기기에 설치된 Nightmare 앱의 로컬 API(127.0.0.1:8820)로 Hexagon NPU 고속 생성을 직접 연동합니다.',
+  },
   sd_native: {
     name: '모델 설정 · SD.cpp',
     sub: '변경 사항은 다음 생성부터 자동 적용되며, 완료 후 메모리가 자동 해제됩니다.',
   },
   comfyui: {
     name: '모델 · 워크플로우 설정 · ComfyUI',
-    sub: 'PC ComfyUI 체크포인트 또는 ComfyChair JSON 워크플로우를 연결합니다.',
+    sub: 'PC ComfyUI 체크포인트·UNET 또는 ComfyChair JSON 워크플로우를 연결합니다.',
   },
   forge: {
     name: '모델 설정 · WebUI Forge Neo',
@@ -119,6 +128,8 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
   isNative,
   probing,
   fetchedModels,
+  fetchedFlows = [],
+  comfyCatalog,
   probeNotice,
   onUpdateSettings,
   onPickSlotFile,
@@ -132,6 +143,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
 }) => {
   const [showLegacyEncoders, setShowLegacyEncoders] = useState(false);
   const [showExtraHardware, setShowExtraHardware] = useState(false);
+  const [showNightmareToken, setShowNightmareToken] = useState(false);
   const [newPresetName, setNewPresetName] = useState('');
 
   useOverlayBackHandler(open, onClose);
@@ -247,6 +259,127 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
 
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
+          {/* ===================== 0. NIGHTMARE MOBILE (LOCAL NPU API) ===================== */}
+          {settings.imageBackend === 'nightmare' && (
+            <div className="space-y-4">
+              <div className="p-3.5 rounded-xl border border-[#3B9EFF]/30 bg-[#3B9EFF]/8 text-xs text-slate-700 dark:text-slate-200 space-y-1.5 leading-relaxed">
+                <p className="font-semibold text-[#3B9EFF]">
+                  Nightmare 앱 연결 방법 (Hexagon NPU 풀가속)
+                </p>
+                <p>
+                  1. 기기에서 <strong>Nightmare</strong> 앱을 열고{' '}
+                  <span className="font-mono">Settings → Advanced → API</span>에서{' '}
+                  <strong>Listen on the local network</strong>를 켜주세요.
+                </p>
+                <p>
+                  2. Nightmare 화면에 표시된 <strong>API 토큰</strong>을 아래에 붙여넣고{' '}
+                  <strong>연결 확인</strong>을 누르면 설치된 모델과 플로우를 바로 불러옵니다.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                  Nightmare API 주소 (같은 폰 기본값: http://127.0.0.1:8820)
+                </label>
+                <input
+                  type="url"
+                  value={settings.nightmareBaseUrl}
+                  onChange={(e) => onUpdateSettings({ nightmareBaseUrl: e.target.value })}
+                  placeholder="http://127.0.0.1:8820"
+                  className={fieldClass}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                  Nightmare API 토큰 (Bearer Token)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type={showNightmareToken ? 'text' : 'password'}
+                    value={settings.nightmareAccessToken}
+                    onChange={(e) => onUpdateSettings({ nightmareAccessToken: e.target.value })}
+                    onInput={(e) => onUpdateSettings({ nightmareAccessToken: e.currentTarget.value })}
+                    placeholder="Nightmare API 설정에서 복사한 토큰 붙여넣기"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className={fieldClass}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNightmareToken((v) => !v)}
+                    className={folderBtnClass}
+                    aria-label={showNightmareToken ? '토큰 숨기기' : '토큰 보기'}
+                  >
+                    {showNightmareToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                  Nightmare 설치 모델 (비우면 Nightmare 현재 선택 모델 사용)
+                </label>
+                {fetchedModels.length > 0 && (
+                  <select
+                    value={settings.nightmareModelName}
+                    onChange={(e) => onUpdateSettings({ nightmareModelName: e.target.value })}
+                    className={fieldClass}
+                  >
+                    <option value="">Nightmare 기본 / 현재 모델 유지</option>
+                    {fetchedModels.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <input
+                  type="text"
+                  value={settings.nightmareModelName}
+                  onChange={(e) => onUpdateSettings({ nightmareModelName: e.target.value })}
+                  placeholder="연결 확인 후 자동 선택 또는 모델 ID 입력"
+                  className={compactFieldClass}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                  실행 플로우 (Flow)
+                </label>
+                <select
+                  value={settings.nightmareFlow || 'txt2img'}
+                  onChange={(e) => onUpdateSettings({ nightmareFlow: e.target.value })}
+                  className={fieldClass}
+                >
+                  {Array.from(new Set(['txt2img', 'img2img', 'current', ...fetchedFlows])).map(
+                    (f) => (
+                      <option key={f} value={f}>
+                        {f === 'txt2img'
+                          ? 'txt2img (표준 텍스트→이미지 · 자동 호환)'
+                          : f === 'img2img'
+                            ? 'img2img (참조 이미지 기반)'
+                            : f === 'current'
+                              ? 'current (Nightmare 현재 캔버스 그대로 실행)'
+                              : f}
+                      </option>
+                    )
+                  )}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                disabled={probing}
+                onClick={() => void onProbeBackend()}
+                className="w-full min-h-[44px] px-4 rounded-xl border border-[#3B9EFF] bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${probing ? 'animate-spin' : ''}`} />
+                {probing ? 'Nightmare 연결 확인 중...' : '연결 확인 · 설치된 모델/플로우 불러오기'}
+              </button>
+            </div>
+          )}
+
           {/* ===================== 1. ON-DEVICE SD.CPP ===================== */}
           {settings.imageBackend === 'sd_native' && (
             <>
@@ -999,29 +1132,127 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
-                  기본 체크포인트 (커스텀 JSON 미사용 시)
+                  로더 방식 (커스텀 워크플로우 JSON 미사용 시)
                 </label>
-                {fetchedModels.length > 0 && (
-                  <select
-                    value={settings.comfyModelName}
-                    onChange={(e) => onUpdateSettings({ comfyModelName: e.target.value })}
-                    className={fieldClass}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ comfyModelLoader: 'checkpoint' })}
+                    className={`min-h-[38px] rounded-xl border text-xs font-semibold ${
+                      settings.comfyModelLoader !== 'unet'
+                        ? 'border-[#3B9EFF] bg-[#3B9EFF]/15 text-[#3B9EFF]'
+                        : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-slate-600 dark:text-slate-300'
+                    }`}
                   >
-                    {fetchedModels.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-                )}
+                    체크포인트 (SDXL 등)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ comfyModelLoader: 'unet' })}
+                    className={`min-h-[38px] rounded-xl border text-xs font-semibold ${
+                      settings.comfyModelLoader === 'unet'
+                        ? 'border-[#3B9EFF] bg-[#3B9EFF]/15 text-[#3B9EFF]'
+                        : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    UNET 분리 (MOSS/FLUX)
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                  {settings.comfyModelLoader === 'unet'
+                    ? 'PC UNET / DiT 모델 (UNETLoader)'
+                    : 'PC 체크포인트 모델 (CheckpointLoaderSimple)'}
+                </label>
+                {(() => {
+                  const list =
+                    settings.comfyModelLoader === 'unet'
+                      ? comfyCatalog?.unets || fetchedModels
+                      : comfyCatalog?.checkpoints || fetchedModels;
+                  return list.length > 0 ? (
+                    <select
+                      value={settings.comfyModelName}
+                      onChange={(e) => onUpdateSettings({ comfyModelName: e.target.value })}
+                      className={fieldClass}
+                    >
+                      {!list.includes(settings.comfyModelName) && settings.comfyModelName && (
+                        <option value={settings.comfyModelName}>{settings.comfyModelName}</option>
+                      )}
+                      {list.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  ) : null;
+                })()}
                 <input
                   type="text"
                   value={settings.comfyModelName}
                   onChange={(e) => onUpdateSettings({ comfyModelName: e.target.value })}
-                  placeholder="예: illustrious_xl.safetensors"
+                  placeholder="아래 [연결 확인]을 눌러 PC 실제 모델 목록을 불러오세요"
                   className={compactFieldClass}
                 />
               </div>
+
+              {settings.comfyModelLoader === 'unet' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                      Text Encoder (CLIPLoader)
+                    </label>
+                    {comfyCatalog && comfyCatalog.clips.length > 0 ? (
+                      <select
+                        value={settings.comfyClipName}
+                        onChange={(e) => onUpdateSettings({ comfyClipName: e.target.value })}
+                        className={compactFieldClass}
+                      >
+                        {comfyCatalog.clips.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={settings.comfyClipName}
+                        onChange={(e) => onUpdateSettings({ comfyClipName: e.target.value })}
+                        placeholder="연결 확인 후 자동 선택"
+                        className={compactFieldClass}
+                      />
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                      VAE (VAELoader)
+                    </label>
+                    {comfyCatalog && comfyCatalog.vaes.length > 0 ? (
+                      <select
+                        value={settings.comfyVaeName}
+                        onChange={(e) => onUpdateSettings({ comfyVaeName: e.target.value })}
+                        className={compactFieldClass}
+                      >
+                        {comfyCatalog.vaes.map((v) => (
+                          <option key={v} value={v}>
+                            {v}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={settings.comfyVaeName}
+                        onChange={(e) => onUpdateSettings({ comfyVaeName: e.target.value })}
+                        placeholder="연결 확인 후 자동 선택"
+                        className={compactFieldClass}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
 
               <div className="py-3 border-y border-slate-100 dark:border-[#1E222B] flex items-center justify-between gap-3">
                 <div className="min-w-0">
@@ -1031,7 +1262,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     {settings.comfyCustomWorkflowJson.trim()
                       ? '활성화됨 · 채팅 및 스튜디오 생성 시 이 워크플로우에 프롬프트를 자동 주입합니다.'
-                      : '미설정 · 기본 Checkpoint + KSampler 그래프를 사용합니다.'}
+                      : '미설정 · 위에서 선택한 PC 실제 모델로 그래프를 자동 구성합니다.'}
                   </p>
                 </div>
                 <button
@@ -1054,7 +1285,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                 className="w-full min-h-[44px] px-4 rounded-xl border border-[#3B9EFF] bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 <RefreshCw className={`w-4 h-4 ${probing ? 'animate-spin' : ''}`} />
-                {probing ? 'ComfyUI 연결 확인 중...' : '연결 확인 · 모델/샘플러 불러오기'}
+                {probing ? 'ComfyUI 연결 확인 중...' : '연결 확인 · PC 모델/샘플러 불러오기'}
               </button>
             </div>
           )}

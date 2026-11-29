@@ -739,6 +739,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           subtitle={
             (
               {
+                nightmare: '기본 툴: Nightmare (로컬 NPU)',
                 sd_native: '기본 툴: 온디바이스 SD.cpp',
                 comfyui: '기본 툴: ComfyUI (ComfyChair)',
                 forge: '기본 툴: WebUI Forge Neo',
@@ -772,9 +773,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 {(
                   [
                     {
-                      id: 'sd_native',
-                      label: '온디바이스 SD.cpp',
-                      desc: '기기 내장 자동 로드/해제',
+                      id: 'nightmare',
+                      label: 'Nightmare (로컬 NPU)',
+                      desc: 'Nightmare 앱 API 직접 전송',
                     },
                     {
                       id: 'comfyui',
@@ -785,6 +786,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       id: 'forge',
                       label: 'WebUI Forge Neo',
                       desc: 'PC Forge / A1111 API',
+                    },
+                    {
+                      id: 'sd_native',
+                      label: '온디바이스 SD.cpp',
+                      desc: '기기 내장 자동 로드/해제',
                     },
                     {
                       id: 'openrouter',
@@ -835,6 +841,35 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                 채팅방에서 [장면 생성] 버튼을 누르면 위에서 지정한 기본 툴로 생성 명령이 전송되며, 완성된 이미지가 채팅방에 바로 표시됩니다. 모든 API 키는 아래에서 한 번만 저장해 두면 자동 적용됩니다.
               </p>
+            </div>
+
+            {/* Nightmare Mobile Local NPU API */}
+            <div className="p-3.5 rounded-xl border border-[#3B9EFF]/30 bg-[#3B9EFF]/5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Nightmare Mobile 로컬 NPU API 주소 · 토큰
+                </label>
+                <span className="text-[11px] font-mono text-[#3B9EFF]">127.0.0.1:8820</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="url"
+                  value={settings.nightmareBaseUrl}
+                  onChange={(e) => onUpdateSettings({ nightmareBaseUrl: e.target.value })}
+                  placeholder="http://127.0.0.1:8820"
+                  className={numInputClass}
+                />
+                <input
+                  type={showImageTokens ? 'text' : 'password'}
+                  value={settings.nightmareAccessToken}
+                  onChange={(e) => onUpdateSettings({ nightmareAccessToken: e.target.value })}
+                  onInput={(e) => onUpdateSettings({ nightmareAccessToken: e.currentTarget.value })}
+                  placeholder="Nightmare → Settings → Advanced → API 토큰"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={numInputClass}
+                />
+              </div>
             </div>
 
             {/* OpenRouter Image Override + NovelAI V5 */}

@@ -100,6 +100,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile int sdCurrentStep = 0;
     private volatile int sdTotalSteps = 0;
     private volatile double sdSecPerStep = 0.0;
+    private volatile boolean sdSamplingActive = false;
     private volatile String sdLastLogLine = "";
     private volatile int sdPort = 8081;
     private final Deque<String> sdLogRing = new ArrayDeque<>();
@@ -987,6 +988,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 sdCurrentStep = 0;
                 sdTotalSteps = 0;
                 sdSecPerStep = 0.0;
+                sdSamplingActive = false;
                 sdLastLogLine = "";
                 synchronized (sdLogRing) {
                     sdLogRing.clear();
@@ -1303,6 +1305,7 @@ public class KoraOnDevicePlugin extends Plugin {
         sdCurrentStep = 0;
         sdTotalSteps = 0;
         sdSecPerStep = 0.0;
+        sdSamplingActive = false;
         sdLastLogLine = "";
         if (p != null) {
             try {
@@ -1324,20 +1327,28 @@ public class KoraOnDevicePlugin extends Plugin {
 
         String lower = trimmed.toLowerCase(Locale.ROOT);
         if (lower.contains("loading model") || lower.contains("load_from_file") || lower.contains("loading tensors")) {
+            sdSamplingActive = false;
             sdPhase = "모델 가중치 로드 중...";
         } else if (lower.contains("get_learned_condition") || lower.contains("encoding") || lower.contains("tokenize")) {
+            sdSamplingActive = false;
             sdPhase = "텍스트 프롬프트 인코딩 중...";
             sdCurrentStep = 0;
+            sdTotalSteps = 0;
         } else if (lower.contains("sampling using") || lower.contains("start sampling")) {
+            sdSamplingActive = true;
             sdPhase = "이미지 디노이징 샘플링 중...";
             sdCurrentStep = 0;
-        } else if (lower.contains("decoding") || lower.contains("decode_first_stage") || lower.contains("vae")) {
-            if (lower.contains("decod")) {
-                sdPhase = "VAE 최종 이미지 디코딩 중...";
-            }
+            sdTotalSteps = 0;
+        } else if (lower.contains("sampling completed")) {
+            sdSamplingActive = false;
+            sdPhase = "VAE 최종 이미지 디코딩 준비 중...";
+        } else if (lower.contains("decoding") || lower.contains("decode_first_stage")) {
+            sdSamplingActive = false;
+            sdPhase = "VAE 최종 이미지 디코딩 중...";
         }
 
         // Parse stable-diffusion.cpp progress bar: "| 4/24 - 5.12s/it" or "4/24 - 1.25it/s"
+        // Gate behind sdSamplingActive so tensor-loading bars (e.g. "| 378/378") never overwrite denoising steps.
         try {
             java.util.regex.Matcher m = java.util.regex.Pattern
                 .compile("(?:\\|\\s*|step\\s*)(\\d+)\\s*/\\s*(\\d+)(?:\\s*[-,]\\s*([0-9.]+)\\s*(s/it|it/s))?", java.util.regex.Pattern.CASE_INSENSITIVE)
@@ -1345,12 +1356,13 @@ public class KoraOnDevicePlugin extends Plugin {
             if (m.find()) {
                 int st = Integer.parseInt(m.group(1));
                 int tot = Integer.parseInt(m.group(2));
-                if (tot > 0 && tot <= 500 && st >= 0 && st <= tot) {
+                String speedVal = m.group(3);
+                String speedUnit = m.group(4);
+                boolean looksLikeTensorLoad = lower.contains("tensor") || lower.contains("model_loader") || lower.contains("loading");
+                if (sdSamplingActive && !looksLikeTensorLoad && tot > 0 && tot <= 200 && st >= 0 && st <= tot) {
                     sdCurrentStep = st;
                     sdTotalSteps = tot;
                     sdPhase = "이미지 디노이징 샘플링 중 (" + st + "/" + tot + ")";
-                    String speedVal = m.group(3);
-                    String speedUnit = m.group(4);
                     if (speedVal != null && speedUnit != null) {
                         double v = Double.parseDouble(speedVal);
                         if ("s/it".equalsIgnoreCase(speedUnit)) {
@@ -1359,6 +1371,8 @@ public class KoraOnDevicePlugin extends Plugin {
                             sdSecPerStep = 1.0 / v;
                         }
                     }
+                } else if (!sdSamplingActive && tot > 0 && st >= 0 && st <= tot) {
+                    sdPhase = "모델 가중치 로드 중 (" + st + "/" + tot + ")";
                 }
             }
         } catch (Exception ignored) {

@@ -85,6 +85,8 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
 
   const activeImageBackendLabel = useMemo(() => {
     switch (settings.imageBackend) {
+      case 'nightmare':
+        return `Nightmare NPU · ${settings.nightmareModelName || settings.nightmareBaseUrl || '127.0.0.1:8820'}`;
       case 'openrouter':
         return `OpenRouter · ${settings.openRouterImageModel || 'google/gemini-nano-banana-2.1'}`;
       case 'novelai':
@@ -104,7 +106,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
         return `기타 API (${host}) · ${settings.customImageApiModel || '커스텀'}`;
       }
       default:
-        return 'OpenRouter · NovelAI V5 · SD.cpp · 기타 API';
+        return 'Nightmare NPU · ComfyUI · OpenRouter · SD.cpp';
     }
   }, [settings, engineStatus]);
 

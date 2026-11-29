@@ -8,6 +8,7 @@
 
 export interface StoredTokens {
   llmAccessToken: string;
+  nightmareAccessToken?: string;
   imageAccessToken?: string;
   novelAiAccessToken?: string;
   customImageAccessToken?: string;
@@ -170,6 +171,7 @@ function mergeNonEmptyTokens(
 ): Partial<StoredTokens> {
   const keys: Array<keyof StoredTokens> = [
     'llmAccessToken',
+    'nightmareAccessToken',
     'imageAccessToken',
     'novelAiAccessToken',
     'customImageAccessToken',

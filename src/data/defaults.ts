@@ -164,6 +164,9 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   sdNativeAccelerator: 'auto',
   activeLoras: [],
 
+  nightmareBaseUrl: 'http://127.0.0.1:8820',
+  nightmareModelName: '',
+  nightmareFlow: 'txt2img',
   openRouterImageBaseUrl: 'https://openrouter.ai/api/v1',
   openRouterImageModel: 'google/gemini-nano-banana-2.1',
   novelAiBaseUrl: 'https://image.novelai.net',
@@ -173,6 +176,9 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   comfyBaseUrl: 'http://127.0.0.1:8188',
   comfyModelName: '',
   comfyModelLoader: 'checkpoint',
+  comfyClipName: '',
+  comfyVaeName: '',
+  comfyClipType: 'flux2',
   comfyCustomWorkflowJson: '',
 
   customImageApiUrl: '',
@@ -180,6 +186,7 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   customImageApiProtocol: 'openai_images',
   customImageExtraHeadersJson: '',
   customImageApiPresets: [],
+  nightmareAccessToken: '',
   imageAccessToken: '',
   novelAiAccessToken: '',
   forgeAccessToken: '',

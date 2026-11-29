@@ -76,6 +76,7 @@ export type ChatTemplatePreset =
   | 'custom';
 
 export type ImageBackendMode =
+  | 'nightmare'
   | 'sd_native'
   | 'openrouter'
   | 'novelai'
@@ -441,6 +442,9 @@ export interface EngineSettings {
   sdNativeAccelerator: 'auto' | 'vulkan' | 'hexagon' | 'cpu';
   activeLoras: ActiveLoraItem[];
 
+  nightmareBaseUrl: string;
+  nightmareModelName: string;
+  nightmareFlow: string;
   openRouterImageBaseUrl: string;
   openRouterImageModel: string;
   novelAiBaseUrl: string;
@@ -450,6 +454,9 @@ export interface EngineSettings {
   comfyBaseUrl: string;
   comfyModelName: string;
   comfyModelLoader: 'checkpoint' | 'unet';
+  comfyClipName: string;
+  comfyVaeName: string;
+  comfyClipType: string;
   comfyCustomWorkflowJson: string;
 
   customImageApiUrl: string;
@@ -458,6 +465,7 @@ export interface EngineSettings {
   customImageExtraHeadersJson: string;
   customImageApiPresets: CustomApiEndpointPreset[];
   /** Centralized API keys managed exclusively in API · 설정 */
+  nightmareAccessToken: string;
   imageAccessToken: string;
   novelAiAccessToken: string;
   forgeAccessToken: string;
