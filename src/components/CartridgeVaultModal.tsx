@@ -45,6 +45,7 @@ const ICON_OPTIONS: Array<{ key: CartridgeIconKey; label: string }> = [
   { key: 'sparkles', label: '생성' },
   { key: 'layers', label: '채팅' },
   { key: 'image', label: '이미지' },
+  { key: 'book', label: '공방' },
   { key: 'wand', label: '도구' },
   { key: 'terminal', label: '터미널' },
   { key: 'box', label: '팩' },

@@ -1,0 +1,1515 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  BookOpen,
+  Copy,
+  Download,
+  Image as ImageIcon,
+  Languages,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  Search,
+  Sliders,
+  Sparkles,
+  Square,
+  Trash2,
+  Upload,
+  UserPlus,
+  Wand2,
+} from 'lucide-react';
+import type {
+  CharacterCard,
+  EngineSettings,
+  LorebookEntry,
+  RisuPreset,
+} from '../types/studio';
+import { parseCharacterFile, parseRisuPresetFile } from '../utils/fileParsers';
+import { sendLocalLlmChat } from '../utils/localBackends';
+import {
+  applyPresetSampling,
+  buildPresetGuidanceText,
+  extractJsonFromLlm,
+} from '../utils/presetUtils';
+import {
+  exportCharacterCardJson,
+  exportCharacterCardPng,
+  exportLorebookJson,
+  parseLorebookJsonText,
+} from '../utils/cardExport';
+
+interface CharacterWorkshopViewProps {
+  characters: CharacterCard[];
+  activeCharId: string;
+  onSelectChar: (id: string) => void;
+  onAddCharacter: (card: CharacterCard) => void;
+  onUpdateCharacter: (card: CharacterCard) => void;
+  onDeleteCharacter: (id: string) => void;
+  presets: RisuPreset[];
+  activePresetId: string;
+  onSelectPreset: (id: string) => void;
+  onAddPreset: (preset: RisuPreset) => void;
+  settings: EngineSettings;
+  onOpenChat: () => void;
+  onOpenSettings: () => void;
+  onOpenModels: () => void;
+}
+
+type WorkshopTab = 'character' | 'lorebook' | 'ai_builder';
+
+interface GeneratedCharacterDraft {
+  name?: string;
+  subtitle?: string;
+  personality?: string;
+  description?: string;
+  scenario?: string;
+  firstMessage?: string;
+  alternateGreetings?: string[];
+  mesExample?: string;
+  tags?: string[];
+  lorebook?: Array<{
+    name?: string;
+    keys?: string[];
+    content?: string;
+    alwaysActive?: boolean;
+  }>;
+}
+
+interface GeneratedLoreDraft {
+  name?: string;
+  keys?: string[];
+  content?: string;
+  alwaysActive?: boolean;
+}
+
+function createBlankCharacter(): CharacterCard {
+  const id = `char-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+  return {
+    id,
+    spec: 'chara_card_v2',
+    name: '새 캐릭터',
+    subtitle: '',
+    creator: '사용자',
+    creatorNotes: '',
+    version: '1.0',
+    avatar: '',
+    description: '',
+    personality: '',
+    scenario: '',
+    firstMessage: '',
+    alternateGreetings: [],
+    mesExample: '',
+    systemPrompt: '',
+    postHistoryInstructions: '',
+    tags: [],
+    lorebook: [],
+    loreSettings: {
+      scanDepth: 4,
+      tokenBudget: 1024,
+      recursiveScanning: true,
+      fullWordMatching: false,
+    },
+    regexScripts: [],
+    assets: [],
+    responseLang: '한국어',
+    auxStatusMode: 'off',
+  };
+}
+
+function createBlankLoreEntry(order: number): LorebookEntry {
+  return {
+    id: `lore-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    name: '새 로어북 항목',
+    keys: [],
+    secondaryKeys: [],
+    content: '',
+    enabled: true,
+    alwaysActive: false,
+    constant: false,
+    insertionOrder: order,
+  };
+}
+
+export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
+  characters,
+  activeCharId,
+  onSelectChar,
+  onAddCharacter,
+  onUpdateCharacter,
+  onDeleteCharacter,
+  presets,
+  activePresetId,
+  onSelectPreset,
+  onAddPreset,
+  settings,
+  onOpenChat,
+  onOpenSettings,
+  onOpenModels,
+}) => {
+  const activeChar = useMemo(
+    () => characters.find((c) => c.id === activeCharId) || characters[0],
+    [characters, activeCharId]
+  );
+  const activePreset = useMemo(
+    () => presets.find((p) => p.id === activePresetId) || presets[0] || null,
+    [presets, activePresetId]
+  );
+
+  const [tab, setTab] = useState<WorkshopTab>('character');
+  const [usePresetForAi, setUsePresetForAi] = useState(true);
+  const [loreSearch, setLoreSearch] = useState('');
+  const [aiConcept, setAiConcept] = useState('');
+  const [aiTone, setAiTone] = useState('자연스러운 한국어 롤플레잉');
+  const [aiLoreCount, setAiLoreCount] = useState(3);
+  const [aiDraft, setAiDraft] = useState<GeneratedCharacterDraft | null>(null);
+  const [aiLoreTopic, setAiLoreTopic] = useState('');
+  const [aiLoreBatchCount, setAiLoreBatchCount] = useState(3);
+
+  const [aiBusyKey, setAiBusyKey] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const cardImportRef = useRef<HTMLInputElement>(null);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+  const loreImportRef = useRef<HTMLInputElement>(null);
+  const presetImportRef = useRef<HTMLInputElement>(null);
+
+  const filteredLorebook = useMemo(() => {
+    const list = activeChar?.lorebook || [];
+    const q = loreSearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (entry) =>
+        entry.name.toLowerCase().includes(q) ||
+        entry.content.toLowerCase().includes(q) ||
+        entry.keys.some((k) => k.toLowerCase().includes(q))
+    );
+  }, [activeChar, loreSearch]);
+
+  const activeModelSummary = useMemo(() => {
+    if (settings.activeLlmRuntime === 'litert_native') {
+      return `LiteRT-LM · ${settings.llmModelName || '로컬 모델'}`;
+    }
+    if (settings.activeLlmRuntime === 'llama_native') {
+      return `llama.cpp · ${settings.llmModelName || '로컬 모델'}`;
+    }
+    if (settings.llmBaseUrl.trim()) {
+      return settings.llmModelName || settings.llmBaseUrl.replace(/^https?:\/\//, '').split('/')[0];
+    }
+    return '연결된 모델 없음';
+  }, [settings]);
+
+  const hasLlmReady =
+    settings.activeLlmRuntime === 'litert_native' ||
+    settings.activeLlmRuntime === 'llama_native' ||
+    Boolean(settings.llmBaseUrl.trim());
+
+  const updateCharField = (patch: Partial<CharacterCard>) => {
+    if (!activeChar) return;
+    onUpdateCharacter({ ...activeChar, ...patch });
+  };
+
+  const handleCreateNewChar = () => {
+    const fresh = createBlankCharacter();
+    onAddCharacter(fresh);
+    onSelectChar(fresh.id);
+    setTab('character');
+    setNotice('새 캐릭터를 만들었습니다.');
+    setErrorMsg(null);
+  };
+
+  const handleImportCardFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const card = await parseCharacterFile(file);
+      onAddCharacter(card);
+      onSelectChar(card.id);
+      setTab('character');
+      setNotice(`"${card.name}" 카드를 불러왔습니다 (로어북 ${card.lorebook.length}개).`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '캐릭터 카드를 불러오지 못했습니다.');
+    }
+  };
+
+  const handleImportPresetFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const preset = await parseRisuPresetFile(file);
+      onAddPreset(preset);
+      onSelectPreset(preset.id);
+      setNotice(`전역 프리셋 "${preset.name}"을 불러와 적용했습니다.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '프리셋 파일을 읽지 못했습니다.');
+    }
+  };
+
+  const handleAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeChar) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        updateCharField({ avatar: reader.result });
+        setNotice('캐릭터 아바타를 변경했습니다.');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleExportPng = async () => {
+    if (!activeChar) return;
+    setErrorMsg(null);
+    try {
+      await exportCharacterCardPng(activeChar);
+      setNotice(`"${activeChar.name}.png" 카드를 저장했습니다.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'PNG 내보내기에 실패했습니다.');
+    }
+  };
+
+  const handleImportLorebookFile = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeChar) return;
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const text = await file.text();
+      const imported = parseLorebookJsonText(text);
+      if (imported.length === 0) {
+        setErrorMsg('가져올 수 있는 로어북 항목이 없습니다.');
+        return;
+      }
+      updateCharField({ lorebook: [...activeChar.lorebook, ...imported] });
+      setNotice(`로어북 항목 ${imported.length}개를 추가했습니다.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '로어북 JSON을 해석하지 못했습니다.');
+    }
+  };
+
+  const buildEffectiveAiRequest = (taskSystemPrompt: string) => {
+    const effectiveSettings = usePresetForAi
+      ? applyPresetSampling(settings, activePreset)
+      : settings;
+    const presetGuidance =
+      usePresetForAi && activePreset
+        ? buildPresetGuidanceText(activePreset, {
+            charName: activeChar?.name || '캐릭터',
+            userName: settings.userPersonaName || '사용자',
+            modelName: settings.llmModelName,
+            maxContext: settings.contextSize,
+          })
+        : '';
+
+    const combinedSystem = presetGuidance
+      ? `${taskSystemPrompt}\n\n[참고: 전역 RisuP 프리셋 문체/지침 (${activePreset?.name})]\n${presetGuidance}`
+      : taskSystemPrompt;
+
+    return { effectiveSettings, combinedSystem };
+  };
+
+  const runAiTask = async <T,>(
+    busyKey: string,
+    taskSystemPrompt: string,
+    userPrompt: string,
+    onResult: (text: string) => T
+  ) => {
+    if (!hasLlmReady) {
+      setErrorMsg('연결된 AI 모델이 없습니다. API · 설정이나 로컬 모델에서 먼저 연결해 주세요.');
+      return;
+    }
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setAiBusyKey(busyKey);
+    setErrorMsg(null);
+    setNotice(null);
+
+    try {
+      const { effectiveSettings, combinedSystem } =
+        buildEffectiveAiRequest(taskSystemPrompt);
+      const res = await sendLocalLlmChat(
+        effectiveSettings,
+        combinedSystem,
+        [{ role: 'user', content: userPrompt }],
+        controller.signal,
+        settings.userPersonaName || '사용자'
+      );
+      onResult(res.text);
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        setNotice('AI 생성을 중단했습니다.');
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'AI 생성 중 오류가 발생했습니다.');
+      }
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      setAiBusyKey(null);
+    }
+  };
+
+  const handleCancelAi = () => {
+    abortRef.current?.abort();
+  };
+
+  const handleGenerateFullCharacter = async () => {
+    const concept = aiConcept.trim();
+    if (!concept) {
+      setErrorMsg('생성할 캐릭터 컨셉이나 키워드를 입력해 주세요.');
+      return;
+    }
+    const sys = [
+      '당신은 RisuAI · SillyTavern 캐릭터 카드 및 로어북 전문 작가입니다.',
+      '사용자의 컨셉을 바탕으로 완성도 높은 캐릭터 카드와 로어북 초안을 반드시 유효한 JSON 객체 하나로만 출력하세요.',
+      'JSON 외의 설명 문장이나 마크다운 해설은 쓰지 마세요.',
+      '스키는 다음 키를 포함하세요:',
+      '{"name":"이름","subtitle":"한 줄 소개","personality":"성격 키워드 및 말투 요약","description":"외형·배경·관계·행동 습관 등 상세 프로필","scenario":"현재 상황과 만남의 배경","firstMessage":"{{user}}에게 건네는 생생한 첫 대사 및 지문","alternateGreetings":["대체 첫 상황 1"],"mesExample":"{{user}}: ...\\n{{char}}: ...","tags":["태그1","태그2"],"lorebook":[{"name":"항목 제목","keys":["키워드1","키워드2"],"content":"세계관/장소/인물 설정 본문","alwaysActive":false}]}',
+    ].join('\n');
+
+    const userMsg = [
+      `[캐릭터 컨셉] ${concept}`,
+      `[문체/언어] ${aiTone}`,
+      `[생성할 로어북 항목 수] ${aiLoreCount}개`,
+      '대사와 지문에는 {{char}}, {{user}} 매크로를 자연스럽게 활용해 주세요.',
+    ].join('\n');
+
+    await runAiTask('full-char', sys, userMsg, (raw) => {
+      const parsed = extractJsonFromLlm<GeneratedCharacterDraft>(raw);
+      setAiDraft(parsed);
+      setNotice(`"${parsed.name || '새 캐릭터'}" 초안을 생성했습니다. 아래에서 검토 후 적용하세요.`);
+    });
+  };
+
+  const applyAiDraftToCard = (mode: 'new' | 'overwrite') => {
+    if (!aiDraft) return;
+    const base = mode === 'new' || !activeChar ? createBlankCharacter() : activeChar;
+    const nextLore: LorebookEntry[] = Array.isArray(aiDraft.lorebook)
+      ? aiDraft.lorebook
+          .filter((l) => l && (l.content || l.name))
+          .map((l, idx) => ({
+            id: `lore-ai-${Date.now()}-${idx}`,
+            name: (l.name || `로어북 ${idx + 1}`).trim(),
+            keys: Array.isArray(l.keys)
+              ? l.keys.map((k) => String(k).trim()).filter(Boolean)
+              : [],
+            secondaryKeys: [],
+            content: String(l.content || '').trim(),
+            enabled: true,
+            alwaysActive: Boolean(l.alwaysActive),
+            constant: Boolean(l.alwaysActive),
+            insertionOrder: (idx + 1) * 10,
+          }))
+      : base.lorebook;
+
+    const built: CharacterCard = {
+      ...base,
+      name: (aiDraft.name || base.name || '새 캐릭터').trim(),
+      subtitle: (aiDraft.subtitle ?? base.subtitle).trim(),
+      personality: (aiDraft.personality ?? base.personality).trim(),
+      description: (aiDraft.description ?? base.description).trim(),
+      scenario: (aiDraft.scenario ?? base.scenario).trim(),
+      firstMessage: (aiDraft.firstMessage ?? base.firstMessage).trim(),
+      alternateGreetings: Array.isArray(aiDraft.alternateGreetings)
+        ? aiDraft.alternateGreetings.map((g) => String(g).trim()).filter(Boolean)
+        : base.alternateGreetings,
+      mesExample: (aiDraft.mesExample ?? base.mesExample).trim(),
+      tags: Array.isArray(aiDraft.tags)
+        ? aiDraft.tags.map((t) => String(t).trim()).filter(Boolean)
+        : base.tags,
+      lorebook: mode === 'new' ? nextLore : [...base.lorebook, ...nextLore],
+    };
+
+    if (mode === 'new') {
+      onAddCharacter(built);
+      onSelectChar(built.id);
+      setNotice(`"${built.name}"을 새 캐릭터로 추가했습니다.`);
+    } else {
+      onUpdateCharacter(built);
+      setNotice(`"${built.name}"에 AI 초안을 반영했습니다.`);
+    }
+    setTab('character');
+  };
+
+  const handleAiAssistField = async (
+    field: 'description' | 'personality' | 'scenario' | 'firstMessage' | 'mesExample',
+    mode: 'write' | 'translate'
+  ) => {
+    if (!activeChar) return;
+    const labels: Record<typeof field, string> = {
+      description: '캐릭터 상세 설명(외형·배경·성격·습관)',
+      personality: '성격 및 말투 요약',
+      scenario: '초기 시나리오',
+      firstMessage: '첫 메시지(대사 및 지문)',
+      mesExample: '예시 대화({{user}} / {{char}})',
+    };
+    const currentVal = activeChar[field] || '';
+    const sys =
+      mode === 'translate'
+        ? '당신은 롤플레잉 캐릭터 카드 전문 번역가입니다. {{char}}, {{user}} 매크로와 서식을 유지하며 자연스러운 한국어로 번역된 본문만 출력하세요.'
+        : `당신은 RisuAI 캐릭터 카드 전문 작가입니다. 요청한 "${labels[field]}" 항목의 본문 텍스트만 깔끔하게 출력하세요. 설명이나 따옴표 래핑은 넣지 마세요.`;
+
+    const userMsg =
+      mode === 'translate'
+        ? `다음 [${labels[field]}] 내용을 자연스러운 한국어로 번역하세요:\n\n${currentVal}`
+        : [
+            `캐릭터 이름: ${activeChar.name}`,
+            activeChar.subtitle ? `한 줄 소개: ${activeChar.subtitle}` : '',
+            activeChar.personality ? `성격: ${activeChar.personality}` : '',
+            activeChar.description && field !== 'description'
+              ? `캐릭터 설명:\n${activeChar.description.slice(0, 1200)}`
+              : '',
+            activeChar.scenario && field !== 'scenario'
+              ? `시나리오: ${activeChar.scenario.slice(0, 600)}`
+              : '',
+            currentVal.trim()
+              ? `\n기존 내용(이를 바탕으로 더 구체적이고 몰입감 있게 다듬고 확장해 주세요):\n${currentVal}`
+              : `\n위 캐릭터 설정에 어울리는 [${labels[field]}]을 ${activeChar.responseLang === '자동 (원문 유지)' ? '한국어' : activeChar.responseLang}로 새로 작성해 주세요.`,
+          ]
+            .filter(Boolean)
+            .join('\n');
+
+    await runAiTask(`${field}-${mode}`, sys, userMsg, (text) => {
+      updateCharField({ [field]: text.trim() });
+      setNotice(
+        `${labels[field]}을 ${mode === 'translate' ? '번역' : 'AI로 작성'}했습니다.`
+      );
+    });
+  };
+
+  const handleAiGenerateLoreEntries = async () => {
+    if (!activeChar) return;
+    const topic = aiLoreTopic.trim();
+    if (!topic) {
+      setErrorMsg('생성할 로어북 주제(지역, 세력, 인물, 규칙 등)를 입력해 주세요.');
+      return;
+    }
+    const sys = [
+      '당신은 롤플레잉 세계관 로어북 설계자입니다.',
+      '요청한 주제에 맞는 로어북 항목들을 반드시 유효한 JSON 배열로만 출력하세요.',
+      '형식: [{"name":"항목 제목","keys":["트리거키워드1","키워드2"],"content":"상세 세계관 설정","alwaysActive":false}]',
+    ].join('\n');
+
+    const userMsg = [
+      `캐릭터: ${activeChar.name}`,
+      activeChar.description ? `배경 설정: ${activeChar.description.slice(0, 900)}` : '',
+      activeChar.scenario ? `시나리오: ${activeChar.scenario.slice(0, 500)}` : '',
+      `기존 로어북 제목들: ${activeChar.lorebook.map((l) => l.name).join(', ') || '없음'}`,
+      `[추가할 로어북 주제] ${topic}`,
+      `[항목 수] ${aiLoreBatchCount}개`,
+      '기존 로어북과 겹치지 않으면서 대화에서 키워드로 잘 발동되도록 작성해 주세요.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    await runAiTask('lore-gen', sys, userMsg, (raw) => {
+      const parsed = extractJsonFromLlm<GeneratedLoreDraft[] | { entries?: GeneratedLoreDraft[]; lorebook?: GeneratedLoreDraft[] }>(raw);
+      const list = Array.isArray(parsed)
+        ? parsed
+        : parsed.entries || parsed.lorebook || [];
+      const baseOrder = (activeChar.lorebook.length + 1) * 10;
+      const newEntries: LorebookEntry[] = list
+        .filter((item) => item && (item.content || item.name))
+        .map((item, idx) => ({
+          id: `lore-ai-${Date.now()}-${idx}`,
+          name: String(item.name || `로어북 ${activeChar.lorebook.length + idx + 1}`).trim(),
+          keys: Array.isArray(item.keys)
+            ? item.keys.map((k) => String(k).trim()).filter(Boolean)
+            : [],
+          secondaryKeys: [],
+          content: String(item.content || '').trim(),
+          enabled: true,
+          alwaysActive: Boolean(item.alwaysActive),
+          constant: Boolean(item.alwaysActive),
+          insertionOrder: baseOrder + idx * 10,
+        }));
+      if (newEntries.length === 0) {
+        setErrorMsg('생성된 로어북 항목이 비어 있습니다.');
+        return;
+      }
+      updateCharField({ lorebook: [...activeChar.lorebook, ...newEntries] });
+      setAiLoreTopic('');
+      setNotice(`AI가 로어북 항목 ${newEntries.length}개를 추가했습니다.`);
+    });
+  };
+
+  const handleAiExpandLoreEntry = async (entry: LorebookEntry) => {
+    if (!activeChar) return;
+    const sys =
+      '당신은 롤플레잉 로어북 작가입니다. 기존 로어북 항목의 세계관 설정을 더 구체적이고 입체적으로 다듬은 본문 텍스트만 출력하세요.';
+    const userMsg = [
+      `캐릭터: ${activeChar.name}`,
+      `항목 제목: ${entry.name}`,
+      `트리거 키워드: ${entry.keys.join(', ') || '없음'}`,
+      entry.content.trim()
+        ? `기존 본문:\n${entry.content}\n\n위 내용을 유지하면서 디테일과 설정을 보강해 주세요.`
+        : '위 제목과 키워드에 맞는 상세한 로어북 설정 본문을 작성해 주세요.',
+    ].join('\n');
+
+    await runAiTask(`lore-expand-${entry.id}`, sys, userMsg, (text) => {
+      updateLoreEntry(entry.id, { content: text.trim() });
+      setNotice(`"${entry.name}" 로어북 내용을 AI로 보강했습니다.`);
+    });
+  };
+
+  const updateLoreEntry = (entryId: string, patch: Partial<LorebookEntry>) => {
+    if (!activeChar) return;
+    updateCharField({
+      lorebook: activeChar.lorebook.map((item) =>
+        item.id === entryId ? { ...item, ...patch } : item
+      ),
+    });
+  };
+
+  const handleAddLoreEntry = () => {
+    if (!activeChar) return;
+    const nextOrder = (activeChar.lorebook.length + 1) * 10;
+    updateCharField({
+      lorebook: [createBlankLoreEntry(nextOrder), ...activeChar.lorebook],
+    });
+  };
+
+  const handleDuplicateLoreEntry = (entry: LorebookEntry) => {
+    if (!activeChar) return;
+    const copy: LorebookEntry = {
+      ...entry,
+      id: `lore-copy-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: `${entry.name} (복사)`,
+    };
+    updateCharField({ lorebook: [...activeChar.lorebook, copy] });
+  };
+
+  const handleDeleteLoreEntry = (entryId: string) => {
+    if (!activeChar) return;
+    updateCharField({
+      lorebook: activeChar.lorebook.filter((item) => item.id !== entryId),
+    });
+  };
+
+  if (!activeChar) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-6 gap-3 bg-[#F5F6F8] dark:bg-[#0B0C0F]">
+        <p className="text-sm text-slate-600 dark:text-slate-300">등록된 캐릭터가 없습니다.</p>
+        <button
+          type="button"
+          onClick={handleCreateNewChar}
+          className="min-h-[44px] px-4 rounded-xl bg-[#3B9EFF] text-white text-xs font-semibold flex items-center gap-1.5"
+        >
+          <UserPlus className="w-4 h-4" />
+          새 캐릭터 만들기
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex-1 overflow-y-auto overscroll-contain bg-[#F5F6F8] dark:bg-[#0B0C0F]">
+      <input
+        ref={cardImportRef}
+        type="file"
+        accept=".png,.charx,.json,.risum"
+        onChange={(e) => void handleImportCardFile(e)}
+        className="hidden"
+      />
+      <input
+        ref={avatarInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleAvatarUpload}
+        className="hidden"
+      />
+      <input
+        ref={loreImportRef}
+        type="file"
+        accept=".json"
+        onChange={(e) => void handleImportLorebookFile(e)}
+        className="hidden"
+      />
+      <input
+        ref={presetImportRef}
+        type="file"
+        accept=".risup,.risupreset,.json"
+        onChange={(e) => void handleImportPresetFile(e)}
+        className="hidden"
+      />
+
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-4 pb-[max(2rem,var(--safe-bottom))] space-y-4">
+        {/* Top Bar: Character Switcher & Card Import/Export */}
+        <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B] p-3.5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            <div className="flex items-center gap-2 flex-1 min-w-0">
+              <select
+                value={activeChar.id}
+                onChange={(e) => onSelectChar(e.target.value)}
+                aria-label="편집할 캐릭터 선택"
+                className="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-[#3B9EFF]"
+              >
+                {characters.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} (로어북 {c.lorebook.length})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleCreateNewChar}
+                className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <UserPlus className="w-4 h-4 text-[#3B9EFF]" />
+                새 캐릭터
+              </button>
+              {characters.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => onDeleteCharacter(activeChar.id)}
+                  className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-[#262B36] text-slate-400 hover:text-rose-500 hover:border-rose-500/50 flex items-center justify-center shrink-0"
+                  aria-label="현재 캐릭터 삭제"
+                  title="현재 캐릭터 삭제"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => cardImportRef.current?.click()}
+                className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                카드 열기
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleExportPng()}
+                className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                PNG
+              </button>
+              <button
+                type="button"
+                onClick={() => exportCharacterCardJson(activeChar)}
+                className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 text-slate-400" />
+                JSON
+              </button>
+              <button
+                type="button"
+                onClick={onOpenChat}
+                className="min-h-[40px] px-3.5 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                채팅 열기
+              </button>
+            </div>
+          </div>
+
+          {/* Connected Global RisuP Preset & AI Engine Strip */}
+          <div className="pt-2.5 border-t border-slate-100 dark:border-[#1B1F29] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <Sliders className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+              <span className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0">
+                전역 프리셋
+              </span>
+              <select
+                value={activePreset?.id || ''}
+                onChange={(e) => onSelectPreset(e.target.value)}
+                aria-label="전역 RisuP 프리셋 선택"
+                className="flex-1 min-w-0 h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+              >
+                {presets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.sourceFormat})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => presetImportRef.current?.click()}
+                className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] whitespace-nowrap shrink-0"
+              >
+                .risup
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between sm:justify-end gap-3 text-xs">
+              <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap">
+                <input
+                  type="checkbox"
+                  checked={usePresetForAi}
+                  onChange={(e) => setUsePresetForAi(e.target.checked)}
+                  className="accent-[#3B9EFF]"
+                />
+                AI 입력에 프리셋 반영
+              </label>
+              <button
+                type="button"
+                onClick={hasLlmReady ? onOpenSettings : onOpenModels}
+                className="text-[11px] font-mono text-slate-500 dark:text-slate-400 hover:text-[#3B9EFF] truncate max-w-[170px]"
+                title={activeModelSummary}
+              >
+                {activeModelSummary}
+              </button>
+            </div>
+          </div>
+
+          {(notice || errorMsg || aiBusyKey) && (
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <div className="min-w-0">
+                {aiBusyKey && (
+                  <p className="text-xs text-[#3B9EFF] flex items-center gap-1.5">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    AI가 내용을 작성하고 있습니다...
+                  </p>
+                )}
+                {!aiBusyKey && notice && (
+                  <p className="text-xs text-emerald-600 dark:text-emerald-400">{notice}</p>
+                )}
+                {!aiBusyKey && errorMsg && (
+                  <p className="text-xs text-rose-600 dark:text-rose-400">{errorMsg}</p>
+                )}
+              </div>
+              {aiBusyKey && (
+                <button
+                  type="button"
+                  onClick={handleCancelAi}
+                  className="h-8 px-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-500 text-xs font-semibold flex items-center gap-1 shrink-0"
+                >
+                  <Square className="w-3 h-3" />
+                  중단
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* Single-line Workspace Tab Strip */}
+        <div className="flex items-center gap-1 border-b border-slate-200 dark:border-[#1E222B] px-1">
+          {(
+            [
+              { id: 'character', label: '캐릭터 편집', icon: Wand2 },
+              {
+                id: 'lorebook',
+                label: `로어북 (${activeChar.lorebook.length})`,
+                icon: BookOpen,
+              },
+              { id: 'ai_builder', label: 'AI 전체 생성', icon: Sparkles },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const selected = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`min-h-[42px] px-3.5 text-xs sm:text-sm font-semibold border-b-2 flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  selected
+                    ? 'border-[#3B9EFF] text-slate-900 dark:text-white'
+                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* TAB 1: Direct Character Editing + Inline Field-level AI Assist */}
+        {tab === 'character' && (
+          <div className="space-y-4">
+            {/* Avatar + Basic Metadata */}
+            <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B] p-4 space-y-4">
+              <div className="flex flex-col sm:flex-row gap-4">
+                {/* Avatar Picker */}
+                <div className="flex sm:flex-col items-center gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => avatarInputRef.current?.click()}
+                    className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl border border-slate-200 dark:border-[#262B36] bg-slate-100 dark:bg-[#171A22] overflow-hidden flex items-center justify-center hover:border-[#3B9EFF] transition-colors"
+                    title="아바타 이미지 선택"
+                  >
+                    {activeChar.avatar ? (
+                      <img
+                        src={activeChar.avatar}
+                        alt={activeChar.name}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex flex-col items-center gap-1 text-slate-400">
+                        <ImageIcon className="w-6 h-6" />
+                        <span className="text-[11px]">이미지</span>
+                      </div>
+                    )}
+                  </button>
+                  <div className="flex sm:w-full items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => avatarInputRef.current?.click()}
+                      className="flex-1 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF]"
+                    >
+                      변경
+                    </button>
+                    {activeChar.avatar && (
+                      <button
+                        type="button"
+                        onClick={() => updateCharField({ avatar: '' })}
+                        className="h-8 px-2 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-400 hover:text-rose-500"
+                      >
+                        제거
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Basic Fields */}
+                <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      캐릭터 이름
+                    </label>
+                    <input
+                      type="text"
+                      value={activeChar.name}
+                      onChange={(e) => updateCharField({ name: e.target.value })}
+                      className="w-full h-11 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#3B9EFF]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      한 줄 소개
+                    </label>
+                    <input
+                      type="text"
+                      value={activeChar.subtitle}
+                      onChange={(e) => updateCharField({ subtitle: e.target.value })}
+                      placeholder="예: 왕립 도서관의 까칠한 사서"
+                      className="w-full h-11 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#3B9EFF]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      응답 언어
+                    </label>
+                    <select
+                      value={activeChar.responseLang}
+                      onChange={(e) =>
+                        updateCharField({
+                          responseLang: e.target.value as CharacterCard['responseLang'],
+                        })
+                      }
+                      className="w-full h-11 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#3B9EFF]"
+                    >
+                      <option value="한국어">한국어</option>
+                      <option value="English">English</option>
+                      <option value="日本語">日本語</option>
+                      <option value="简体中文">简体中文</option>
+                      <option value="자동 (원문 유지)">자동 (원문 유지)</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      태그 (쉼표 구분)
+                    </label>
+                    <input
+                      type="text"
+                      value={activeChar.tags.join(', ')}
+                      onChange={(e) =>
+                        updateCharField({
+                          tags: e.target.value
+                            .split(',')
+                            .map((t) => t.trim())
+                            .filter(Boolean),
+                        })
+                      }
+                      placeholder="판타지, 일상, 한국어"
+                      className="w-full h-11 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#3B9EFF]"
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Editable Sections with Inline AI Write/Expand & Translate */}
+            {(
+              [
+                {
+                  key: 'personality',
+                  label: '성격 · 말투 요약',
+                  rows: 3,
+                  placeholder: '성격 키워드, 말버릇, 태도 등을 직접 적거나 AI로 작성하세요.',
+                },
+                {
+                  key: 'description',
+                  label: '상세 설정 (외형 · 배경 · 관계)',
+                  rows: 7,
+                  placeholder: '캐릭터의 외형, 배경 스토리, 능력, 습관 등을 자유롭게 작성하세요.',
+                },
+                {
+                  key: 'scenario',
+                  label: '시나리오 (초기 상황)',
+                  rows: 4,
+                  placeholder: '{{user}}와 {{char}}가 처음 마주치는 장소와 상황을 적어주세요.',
+                },
+                {
+                  key: 'firstMessage',
+                  label: '첫 메시지',
+                  rows: 6,
+                  placeholder: '채팅 시작 시 캐릭터가 먼저 출력할 지문과 대사를 입력하세요.',
+                },
+                {
+                  key: 'mesExample',
+                  label: '예시 대화 (선택)',
+                  rows: 4,
+                  placeholder: '{{user}}: 안녕?\n{{char}}: ...무슨 일이지?',
+                },
+              ] as const
+            ).map((sec) => (
+              <section
+                key={sec.key}
+                className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B] p-4 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    {sec.label}
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={Boolean(aiBusyKey)}
+                      onClick={() => void handleAiAssistField(sec.key, 'write')}
+                      className="min-h-[34px] px-2.5 rounded-lg bg-[#3B9EFF]/12 text-[#3B9EFF] hover:bg-[#3B9EFF]/20 text-[11px] font-semibold flex items-center gap-1 disabled:opacity-45 whitespace-nowrap"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      {activeChar[sec.key]?.trim() ? 'AI 보강' : 'AI 작성'}
+                    </button>
+                    {Boolean(activeChar[sec.key]?.trim()) && (
+                      <button
+                        type="button"
+                        disabled={Boolean(aiBusyKey)}
+                        onClick={() => void handleAiAssistField(sec.key, 'translate')}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] text-[11px] font-medium flex items-center gap-1 disabled:opacity-45 whitespace-nowrap"
+                      >
+                        <Languages className="w-3 h-3" />
+                        한국어 번역
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <textarea
+                  rows={sec.rows}
+                  value={activeChar[sec.key] || ''}
+                  onChange={(e) => updateCharField({ [sec.key]: e.target.value })}
+                  placeholder={sec.placeholder}
+                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] p-3 text-sm text-slate-900 dark:text-slate-100 leading-relaxed focus:outline-none focus:border-[#3B9EFF]"
+                />
+              </section>
+            ))}
+
+            {/* Alternate Greetings */}
+            <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                  대체 첫 메시지 ({activeChar.alternateGreetings.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateCharField({
+                      alternateGreetings: [...activeChar.alternateGreetings, ''],
+                    })
+                  }
+                  className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                  인사말 추가
+                </button>
+              </div>
+              {activeChar.alternateGreetings.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  다른 시작 상황을 추가하면 채팅 시작 시 좌우로 스와이프해 선택할 수 있습니다.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {activeChar.alternateGreetings.map((greet, idx) => (
+                    <div key={idx} className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-slate-500">
+                        <span>대체 인사말 #{idx + 1}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateCharField({
+                              alternateGreetings: activeChar.alternateGreetings.filter(
+                                (_, i) => i !== idx
+                              ),
+                            })
+                          }
+                          className="text-rose-500 hover:underline"
+                        >
+                          삭제
+                        </button>
+                      </div>
+                      <textarea
+                        rows={3}
+                        value={greet}
+                        onChange={(e) => {
+                          const next = [...activeChar.alternateGreetings];
+                          next[idx] = e.target.value;
+                          updateCharField({ alternateGreetings: next });
+                        }}
+                        className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] p-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* System Prompt & Creator Notes */}
+            <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B] p-4 space-y-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-800 dark:text-slate-100">
+                  캐릭터 전용 시스템 프롬프트 (선택)
+                </label>
+                <textarea
+                  rows={3}
+                  value={activeChar.systemPrompt}
+                  onChange={(e) => updateCharField({ systemPrompt: e.target.value })}
+                  placeholder="비워두면 전역 RisuP 프리셋의 시스템 프롬프트를 그대로 사용합니다."
+                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] p-3 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-800 dark:text-slate-100">
+                  제작자 메모 (대화 전송 안 됨)
+                </label>
+                <textarea
+                  rows={2}
+                  value={activeChar.creatorNotes || ''}
+                  onChange={(e) => updateCharField({ creatorNotes: e.target.value })}
+                  placeholder="권장 프리셋, 주의사항, 버전 기록 등을 남겨두세요."
+                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] p-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                />
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* TAB 2: Lorebook Direct + AI Editor */}
+        {tab === 'lorebook' && (
+          <div className="space-y-4">
+            {/* AI Quick Lorebook Generator */}
+            <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                  AI로 로어북 항목 추가
+                </h2>
+                <select
+                  value={aiLoreBatchCount}
+                  onChange={(e) => setAiLoreBatchCount(Number(e.target.value))}
+                  aria-label="생성할 로어북 개수"
+                  className="h-8 px-2 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-xs text-slate-800 dark:text-slate-200"
+                >
+                  <option value={1}>1개 생성</option>
+                  <option value={3}>3개 생성</option>
+                  <option value={5}>5개 생성</option>
+                </select>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={aiLoreTopic}
+                  onChange={(e) => setAiLoreTopic(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !aiBusyKey) {
+                      e.preventDefault();
+                      void handleAiGenerateLoreEntries();
+                    }
+                  }}
+                  placeholder="예: 마법 아카데미 3대 세력, 주요 장소, 주변 NPC..."
+                  className="flex-1 h-11 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#3B9EFF]"
+                />
+                <button
+                  type="button"
+                  disabled={Boolean(aiBusyKey)}
+                  onClick={() => void handleAiGenerateLoreEntries()}
+                  className="h-11 px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  AI 로어북 생성
+                </button>
+              </div>
+            </section>
+
+            {/* Lorebook Toolbar */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={loreSearch}
+                  onChange={(e) => setLoreSearch(e.target.value)}
+                  placeholder="로어북 제목 · 키워드 · 내용 검색..."
+                  className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#12141B] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#3B9EFF]"
+                />
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleAddLoreEntry}
+                  className="min-h-[40px] px-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  직접 추가
+                </button>
+                <button
+                  type="button"
+                  onClick={() => loreImportRef.current?.click()}
+                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#12141B] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                  JSON 열기
+                </button>
+                <button
+                  type="button"
+                  disabled={activeChar.lorebook.length === 0}
+                  onClick={() =>
+                    exportLorebookJson(activeChar.lorebook, activeChar.name)
+                  }
+                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#12141B] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                  내보내기
+                </button>
+              </div>
+            </div>
+
+            {/* Lorebook Entries List */}
+            {filteredLorebook.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-300 dark:border-[#2A303D] bg-white/70 dark:bg-[#12141B]/70 p-8 text-center space-y-2">
+                <BookOpen className="w-7 h-7 mx-auto text-slate-400" />
+                <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                  {activeChar.lorebook.length === 0
+                    ? '로어북 항목이 아직 없습니다'
+                    : '검색 결과가 없습니다'}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  위에서 직접 추가하거나 AI로 세계관 로어북을 자동 생성해 보세요.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredLorebook.map((entry) => (
+                  <article
+                    key={entry.id}
+                    className={`rounded-2xl border p-4 space-y-3 transition-colors ${
+                      entry.enabled
+                        ? 'border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B]'
+                        : 'border-slate-200/60 dark:border-[#1A1D26] bg-slate-50/70 dark:bg-[#101218] opacity-70'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                      <input
+                        type="text"
+                        value={entry.name}
+                        onChange={(e) =>
+                          updateLoreEntry(entry.id, { name: e.target.value })
+                        }
+                        placeholder="항목 이름"
+                        className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-[#3B9EFF]"
+                      />
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <label className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-xs flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200">
+                          <input
+                            type="checkbox"
+                            checked={entry.enabled}
+                            onChange={(e) =>
+                              updateLoreEntry(entry.id, { enabled: e.target.checked })
+                            }
+                            className="accent-[#3B9EFF]"
+                          />
+                          활성
+                        </label>
+                        <label className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-xs flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(entry.alwaysActive || entry.constant)}
+                            onChange={(e) =>
+                              updateLoreEntry(entry.id, {
+                                alwaysActive: e.target.checked,
+                                constant: e.target.checked,
+                              })
+                            }
+                            className="accent-[#3B9EFF]"
+                          />
+                          항상 포함
+                        </label>
+                        <button
+                          type="button"
+                          disabled={Boolean(aiBusyKey)}
+                          onClick={() => void handleAiExpandLoreEntry(entry)}
+                          className="h-9 px-2.5 rounded-lg bg-[#3B9EFF]/12 text-[#3B9EFF] hover:bg-[#3B9EFF]/20 text-xs font-semibold flex items-center gap-1 disabled:opacity-45 whitespace-nowrap"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          AI 보강
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDuplicateLoreEntry(entry)}
+                          className="h-9 w-9 rounded-lg border border-slate-200 dark:border-[#262B36] text-slate-500 hover:text-[#3B9EFF] flex items-center justify-center"
+                          title="항목 복제"
+                          aria-label="항목 복제"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteLoreEntry(entry.id)}
+                          className="h-9 w-9 rounded-lg border border-slate-200 dark:border-[#262B36] text-slate-400 hover:text-rose-500 flex items-center justify-center"
+                          title="항목 삭제"
+                          aria-label="항목 삭제"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                      <div className="sm:col-span-3 space-y-1">
+                        <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                          발동 키워드 (쉼표 구분)
+                        </label>
+                        <input
+                          type="text"
+                          value={entry.keys.join(', ')}
+                          onChange={(e) =>
+                            updateLoreEntry(entry.id, {
+                              keys: e.target.value
+                                .split(',')
+                                .map((k) => k.trim())
+                                .filter(Boolean),
+                            })
+                          }
+                          placeholder="예: 왕립 도서관, 아카이브, 금지 구역"
+                          className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                          삽입 순서
+                        </label>
+                        <input
+                          type="number"
+                          value={entry.insertionOrder}
+                          onChange={(e) =>
+                            updateLoreEntry(entry.id, {
+                              insertionOrder: Number(e.target.value) || 0,
+                            })
+                          }
+                          className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                        />
+                      </div>
+                    </div>
+
+                    <textarea
+                      rows={4}
+                      value={entry.content}
+                      onChange={(e) =>
+                        updateLoreEntry(entry.id, { content: e.target.value })
+                      }
+                      placeholder="키워드가 대화에 등장할 때 AI 컨텍스트에 주입될 설정 내용을 입력하세요."
+                      className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] p-3 text-sm text-slate-900 dark:text-slate-100 leading-relaxed focus:outline-none focus:border-[#3B9EFF]"
+                    />
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: Full AI Character + Lorebook Generator */}
+        {tab === 'ai_builder' && (
+          <div className="space-y-4">
+            <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B] p-4 space-y-4">
+              <div className="space-y-1">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  AI 캐릭터 · 로어북 일괄 생성
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  컨셉과 분위기만 적어주면 이름, 상세 프로필, 시나리오, 첫 메시지, 초기 로어북까지 한 번에 생성합니다.
+                  생성 후 원하는 부분만 직접 수정할 수 있습니다.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  캐릭터 · 세계관 컨셉
+                </label>
+                <textarea
+                  rows={4}
+                  value={aiConcept}
+                  onChange={(e) => setAiConcept(e.target.value)}
+                  placeholder="예: 비 오는 밤에만 열리는 심야 골동품 가게의 주인. 겉으로는 무심하고 차갑지만 손님의 사연을 잘 들어주는 신비로운 인물. 현대 판타지 분위기."
+                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] p-3 text-sm text-slate-900 dark:text-white leading-relaxed focus:outline-none focus:border-[#3B9EFF]"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    문체 · 언어
+                  </label>
+                  <input
+                    type="text"
+                    value={aiTone}
+                    onChange={(e) => setAiTone(e.target.value)}
+                    placeholder="자연스러운 한국어 소설체"
+                    className="w-full h-11 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#3B9EFF]"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    함께 생성할 로어북 항목 수
+                  </label>
+                  <select
+                    value={aiLoreCount}
+                    onChange={(e) => setAiLoreCount(Number(e.target.value))}
+                    className="w-full h-11 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#3B9EFF]"
+                  >
+                    <option value={0}>로어북 없이 캐릭터만</option>
+                    <option value={2}>2개</option>
+                    <option value={3}>3개 (권장)</option>
+                    <option value={5}>5개</option>
+                  </select>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={Boolean(aiBusyKey)}
+                onClick={() => void handleGenerateFullCharacter()}
+                className="w-full h-12 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50 transition-colors"
+              >
+                <Sparkles className="w-4 h-4" />
+                {aiBusyKey === 'full-char'
+                  ? 'AI 초안 생성 중...'
+                  : 'AI로 캐릭터 + 로어북 초안 생성'}
+              </button>
+            </section>
+
+            {/* Generated Draft Preview & Apply */}
+            {aiDraft && (
+              <section className="rounded-2xl border border-[#3B9EFF]/40 bg-white dark:bg-[#12141B] p-4 space-y-3.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-[#1E222B]">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                      {aiDraft.name || '생성된 캐릭터'}
+                    </h3>
+                    {aiDraft.subtitle && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {aiDraft.subtitle}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => applyAiDraftToCard('new')}
+                      className="min-h-[40px] px-3.5 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold whitespace-nowrap"
+                    >
+                      새 캐릭터로 추가
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyAiDraftToCard('overwrite')}
+                      className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 dark:border-[#262B36] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] whitespace-nowrap"
+                    >
+                      현재 캐릭터에 덮어쓰기
+                    </button>
+                  </div>
+                </div>
+
+                {aiDraft.personality && (
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-semibold text-slate-500">성격</span>
+                    <p className="text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                      {aiDraft.personality}
+                    </p>
+                  </div>
+                )}
+                {aiDraft.description && (
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-semibold text-slate-500">상세 설정</span>
+                    <p className="text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                      {aiDraft.description}
+                    </p>
+                  </div>
+                )}
+                {aiDraft.scenario && (
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-semibold text-slate-500">시나리오</span>
+                    <p className="text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                      {aiDraft.scenario}
+                    </p>
+                  </div>
+                )}
+                {aiDraft.firstMessage && (
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-semibold text-slate-500">첫 메시지</span>
+                    <p className="text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed rounded-xl bg-slate-50 dark:bg-[#171A22] p-3">
+                      {aiDraft.firstMessage}
+                    </p>
+                  </div>
+                )}
+                {Array.isArray(aiDraft.lorebook) && aiDraft.lorebook.length > 0 && (
+                  <div className="space-y-2">
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      생성된 로어북 ({aiDraft.lorebook.length}개)
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {aiDraft.lorebook.map((item, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded-xl border border-slate-200/80 dark:border-[#232734] bg-slate-50 dark:bg-[#171A22] p-3 space-y-1"
+                        >
+                          <p className="text-xs font-bold text-slate-900 dark:text-white">
+                            {item.name || `항목 ${idx + 1}`}
+                          </p>
+                          {Array.isArray(item.keys) && item.keys.length > 0 && (
+                            <p className="text-[11px] font-mono text-[#3B9EFF] truncate">
+                              {item.keys.join(', ')}
+                            </p>
+                          )}
+                          <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-3 leading-relaxed">
+                            {item.content}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

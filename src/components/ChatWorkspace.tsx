@@ -47,6 +47,7 @@ import {
 } from '../utils/fileParsers';
 import { retrieveLocalContext } from '../utils/localRag';
 import { sendLocalLlmChat, testLocalLlmConnection } from '../utils/localBackends';
+import { applyPresetSampling } from '../utils/presetUtils';
 import {
   buildScenePromptFromChat,
   combineImagePrompt,
@@ -884,8 +885,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         });
       }
 
+      const effectiveChatSettings = applyPresetSampling(settings, activePreset);
       const localRes = await sendLocalLlmChat(
-        settings,
+        effectiveChatSettings,
         compiledSystemPrompt,
         apiMessages,
         controller.signal

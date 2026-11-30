@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  BookOpen,
   Box,
   Globe,
   ImagePlus,
@@ -31,6 +32,8 @@ export const CartridgeIcon: React.FC<CartridgeIconProps> = ({
       return <MessageSquare className={className} />;
     case 'globe':
       return <Globe className={className} />;
+    case 'book':
+      return <BookOpen className={className} />;
     case 'terminal':
       return <Terminal className={className} />;
     case 'wand':

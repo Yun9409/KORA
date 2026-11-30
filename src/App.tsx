@@ -25,6 +25,7 @@ import { HomeLauncher } from './components/HomeLauncher';
 import { RisuFullMiniApp } from './components/RisuFullMiniApp';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { ImageStudioView } from './components/ImageStudioView';
+import { CharacterWorkshopView } from './components/CharacterWorkshopView';
 import { LocalModelsView } from './components/LocalModelsView';
 import { EngineSettingsView } from './components/EngineSettingsView';
 import { CartridgeVaultModal } from './components/CartridgeVaultModal';
@@ -128,6 +129,7 @@ const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
   risu: 'RisuAI',
   chat: '라이트 채팅',
   image: '이미지 스튜디오',
+  workshop: '캐릭터 공방',
   models: '로컬 모델',
   settings: 'API · 설정',
 };
@@ -476,6 +478,9 @@ export default function App() {
           setImageInitialTab('browser');
           navigateToTab('image');
           return;
+        case 'builtin_workshop':
+          navigateToTab('workshop');
+          return;
         case 'builtin_nightmare':
           if (isNativeAndroidApp()) {
             try {
@@ -699,7 +704,7 @@ export default function App() {
 
   // Dynamic desktop nav built from mounted cartridges + core system routes
   const mountedNavPacks = useMemo(
-    () => cartridges.filter((c) => c.mounted).slice(0, 4),
+    () => cartridges.filter((c) => c.mounted).slice(0, 5),
     [cartridges]
   );
 
@@ -763,6 +768,7 @@ export default function App() {
                 (pack.kind === 'builtin_webui' &&
                   activeTab === 'image' &&
                   imageInitialTab === 'browser') ||
+                (pack.kind === 'builtin_workshop' && activeTab === 'workshop') ||
                 ((pack.kind === 'custom_endpoint' || pack.kind === 'custom_webapp') &&
                   activeTab === 'pack' &&
                   activePackId === pack.id);
@@ -996,6 +1002,39 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'workshop' && (
+          <CharacterWorkshopView
+            characters={characters}
+            activeCharId={activeCharId}
+            onSelectChar={setActiveCharId}
+            onAddCharacter={handleAddCharacter}
+            onUpdateCharacter={(card) => {
+              setCharacters((prev) =>
+                prev.map((c) => (c.id === card.id ? card : c))
+              );
+              if (card.assets.length > 0 || card.avatar.length > 50_000) {
+                void saveCharAssetsToIdb(card.id, card.assets, card.avatar);
+              }
+            }}
+            onDeleteCharacter={(id) => {
+              void deleteCharAssetsFromIdb(id);
+              setCharacters((prev) => {
+                const next = prev.filter((c) => c.id !== id);
+                if (activeCharId === id && next[0]) setActiveCharId(next[0].id);
+                return next;
+              });
+            }}
+            presets={presets}
+            activePresetId={activePresetId}
+            onSelectPreset={setActivePresetId}
+            onAddPreset={(p) => setPresets((prev) => [p, ...prev])}
+            settings={settings}
+            onOpenChat={() => navigateToTab('chat')}
+            onOpenSettings={() => navigateToTab('settings')}
+            onOpenModels={() => navigateToTab('models')}
+          />
+        )}
+
         {activeTab === 'pack' && activeCustomPack && (
           <CustomPackRunner
             pack={activeCustomPack}
@@ -1029,6 +1068,20 @@ export default function App() {
           <EngineSettingsView
             settings={settings}
             models={models}
+            presets={presets}
+            activePresetId={activePresetId}
+            onSelectPreset={setActivePresetId}
+            onAddPreset={(p) => setPresets((prev) => [p, ...prev])}
+            onUpdatePreset={(p) =>
+              setPresets((prev) => prev.map((x) => (x.id === p.id ? p : x)))
+            }
+            onDeletePreset={(id) => {
+              setPresets((prev) => {
+                const next = prev.filter((x) => x.id !== id);
+                if (activePresetId === id && next[0]) setActivePresetId(next[0].id);
+                return next;
+              });
+            }}
             onUpdateSettings={updateSettings}
             onExportBackup={handleExportBackup}
             onImportBackup={handleImportBackup}

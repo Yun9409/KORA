@@ -8,8 +8,10 @@ import {
   Download,
   Eye,
   EyeOff,
+  Plus,
   RefreshCw,
   RotateCcw,
+  Sliders,
   Trash2,
   Upload,
   X,
@@ -19,9 +21,10 @@ import type {
   EngineSettings,
   KvCacheQuantType,
   LocalModel,
+  RisuPreset,
 } from '../types/studio';
 import { DEFAULT_ENGINE_SETTINGS } from '../data/defaults';
-import { estimateKvCacheMB } from '../utils/fileParsers';
+import { estimateKvCacheMB, parseRisuPresetFile } from '../utils/fileParsers';
 import {
   sanitizeBearerToken,
   testLocalLlmConnection,
@@ -42,6 +45,12 @@ import { NumericInput } from './NumericInput';
 interface EngineSettingsViewProps {
   settings: EngineSettings;
   models: LocalModel[];
+  presets: RisuPreset[];
+  activePresetId: string;
+  onSelectPreset: (id: string) => void;
+  onAddPreset: (preset: RisuPreset) => void;
+  onUpdatePreset: (preset: RisuPreset) => void;
+  onDeletePreset: (id: string) => void;
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onExportBackup: () => void;
   onImportBackup: (jsonText: string) => void;
@@ -94,6 +103,12 @@ const CHAT_TEMPLATE_PRESETS: Array<{ value: ChatTemplatePreset; label: string }>
 export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   settings,
   models,
+  presets,
+  activePresetId,
+  onSelectPreset,
+  onAddPreset,
+  onUpdatePreset,
+  onDeletePreset,
   onUpdateSettings,
   onExportBackup,
   onImportBackup,
@@ -105,6 +120,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const isNative = isNativeAndroidApp();
   const [openBlocks, setOpenBlocks] = useState({
     api: true,
+    risuPreset: true,
     imageApi: true,
     loader: true,
     template: false,
@@ -121,6 +137,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [reloadingLocal, setReloadingLocal] = useState(false);
   const [apiNotice, setApiNotice] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [presetNotice, setPresetNotice] = useState<string | null>(null);
+  const [presetError, setPresetError] = useState<string | null>(null);
   const [loaderNotice, setLoaderNotice] = useState<string | null>(null);
   const [loaderError, setLoaderError] = useState<string | null>(null);
   const [modelSearch, setModelSearch] = useState('');
@@ -130,8 +148,53 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [clearingCache, setClearingCache] = useState(false);
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
+  const risupInputRef = useRef<HTMLInputElement>(null);
   const baseUrlInputRef = useRef<HTMLInputElement>(null);
   const tokenInputRef = useRef<HTMLInputElement>(null);
+
+  const activePreset = useMemo(
+    () => presets.find((p) => p.id === activePresetId) || presets[0] || null,
+    [presets, activePresetId]
+  );
+
+  const handleImportGlobalRisuPreset = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPresetNotice(null);
+    setPresetError(null);
+    try {
+      const parsed = await parseRisuPresetFile(file);
+      onAddPreset(parsed);
+      onSelectPreset(parsed.id);
+      setPresetNotice(
+        `전역 프리셋 "${parsed.name}"을 불러와 기본 채팅과 캐릭터 공방에 적용했습니다.`
+      );
+    } catch (err) {
+      setPresetError(
+        err instanceof Error ? err.message : 'RisuP 프리셋 파일을 읽지 못했습니다.'
+      );
+    }
+  };
+
+  const handleCreateCustomRisuPreset = () => {
+    const fresh: RisuPreset = {
+      id: `preset-${Date.now()}`,
+      name: `사용자 프리셋 ${presets.length + 1}`,
+      sourceFormat: 'json',
+      description: '기본 채팅과 캐릭터 공방에서 공용으로 사용하는 프리셋',
+      systemTemplate: '',
+      postHistory: '',
+      toggles: [],
+      regexScripts: [],
+    };
+    onAddPreset(fresh);
+    onSelectPreset(fresh.id);
+    setPresetNotice(`새 전역 프리셋 "${fresh.name}"을 만들었습니다.`);
+    setPresetError(null);
+  };
 
   useEffect(() => {
     if (!isNative) return;
@@ -146,6 +209,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     const next = !allOpen;
     setOpenBlocks({
       api: next,
+      risuPreset: next,
       imageApi: next,
       loader: next,
       template: next,
@@ -731,6 +795,317 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
               />
             </div>
+          </div>
+        </CollapsibleBlock>
+
+        {/* Block 1A: Global RisuP Preset (Shared across Default Chat & Character/Lorebook Workshop) */}
+        <CollapsibleBlock
+          title="RisuP 프리셋 (전역 · 채팅 · 캐릭터 공방 연동)"
+          subtitle={
+            activePreset
+              ? `활성: ${activePreset.name} (${activePreset.sourceFormat}) · 보유 ${presets.length}개`
+              : '기본 프리셋'
+          }
+          open={openBlocks.risuPreset}
+          onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, risuPreset: v }))}
+        >
+          <div className="space-y-3.5 pt-2">
+            <input
+              ref={risupInputRef}
+              type="file"
+              accept=".risup,.risupreset,.json"
+              onChange={(e) => void handleImportGlobalRisuPreset(e)}
+              className="hidden"
+            />
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              여기서 선택하거나 불러온 <code className="font-mono">.risup</code> 프리셋은{' '}
+              <strong className="text-slate-700 dark:text-slate-200">기본 채팅</strong>과{' '}
+              <strong className="text-slate-700 dark:text-slate-200">캐릭터 · 로어북 공방</strong>에
+              동시에 적용됩니다.
+            </p>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <select
+                value={activePreset?.id || ''}
+                onChange={(e) => {
+                  onSelectPreset(e.target.value);
+                  setPresetNotice('전역 활성 프리셋을 변경했습니다.');
+                  setPresetError(null);
+                }}
+                aria-label="전역 RisuP 프리셋 선택"
+                className="flex-1 min-w-0 h-11 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+              >
+                {presets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.sourceFormat})
+                  </option>
+                ))}
+              </select>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => risupInputRef.current?.click()}
+                  className="h-11 px-3.5 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  .risup 가져오기
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCreateCustomRisuPreset}
+                  className="h-11 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                  새 프리셋
+                </button>
+                {presets.length > 1 && activePreset && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeletePreset(activePreset.id);
+                      setPresetNotice(`"${activePreset.name}" 프리셋을 삭제했습니다.`);
+                    }}
+                    className="h-11 w-11 rounded-xl border border-slate-200 dark:border-[#262B36] text-slate-400 hover:text-rose-500 hover:border-rose-500/50 flex items-center justify-center"
+                    aria-label="선택된 프리셋 삭제"
+                    title="선택된 프리셋 삭제"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {presetNotice && (
+              <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                {presetNotice}
+              </p>
+            )}
+            {presetError && (
+              <p className="text-xs text-rose-600 dark:text-rose-400">{presetError}</p>
+            )}
+
+            {activePreset && (
+              <div className="rounded-xl border border-slate-200/80 dark:border-[#232734] bg-slate-50/70 dark:bg-[#151821] p-3.5 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                      프리셋 이름
+                    </label>
+                    <input
+                      type="text"
+                      value={activePreset.name}
+                      onChange={(e) =>
+                        onUpdatePreset({ ...activePreset, name: e.target.value })
+                      }
+                      className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                    />
+                  </div>
+                  <div className="flex items-end justify-between gap-2">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
+                      <p className="flex items-center gap-1">
+                        <Sliders className="w-3 h-3 text-[#3B9EFF]" />
+                        프롬프트 블록 {activePreset.promptBlocks?.length || 0} · 토글{' '}
+                        {
+                          (activePreset.toggles || []).filter(
+                            (t) =>
+                              t.kind !== 'divider' &&
+                              t.kind !== 'group' &&
+                              t.kind !== 'caption'
+                          ).length
+                        }{' '}
+                        · 정규식 {activePreset.regexScripts?.length || 0}
+                      </p>
+                      {activePreset.samplingOverrides && (
+                        <p className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                          {activePreset.samplingOverrides.temperature !== undefined
+                            ? `Temp ${activePreset.samplingOverrides.temperature} `
+                            : ''}
+                          {activePreset.samplingOverrides.topP !== undefined
+                            ? `TopP ${activePreset.samplingOverrides.topP} `
+                            : ''}
+                          {activePreset.samplingOverrides.repeatPenalty !== undefined
+                            ? `Rep ${activePreset.samplingOverrides.repeatPenalty}`
+                            : ''}
+                        </p>
+                      )}
+                    </div>
+                    {activePreset.samplingOverrides && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const ov = activePreset.samplingOverrides;
+                          if (!ov) return;
+                          onUpdateSettings({
+                            ...(ov.temperature !== undefined
+                              ? { temperature: ov.temperature }
+                              : {}),
+                            ...(ov.topP !== undefined ? { topP: ov.topP } : {}),
+                            ...(ov.repeatPenalty !== undefined
+                              ? { repeatPenalty: ov.repeatPenalty }
+                              : {}),
+                          });
+                          setPresetNotice(
+                            '프리셋의 샘플링 값을 전역 샘플링 설정에 반영했습니다.'
+                          );
+                        }}
+                        className="h-9 px-2.5 rounded-lg border border-[#3B9EFF]/40 bg-[#3B9EFF]/10 text-[#3B9EFF] text-[11px] font-semibold whitespace-nowrap shrink-0"
+                      >
+                        샘플링 전역 반영
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    시스템 템플릿 (System Prompt)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={activePreset.systemTemplate}
+                    onChange={(e) =>
+                      onUpdatePreset({
+                        ...activePreset,
+                        systemTemplate: e.target.value,
+                      })
+                    }
+                    placeholder="비워두면 프리셋 내장 프롬프트 블록이나 기본 지침을 사용합니다."
+                    className="w-full rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    글로벌 노트 · 포스트 히스토리 (Post-History)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={activePreset.postHistory}
+                    onChange={(e) =>
+                      onUpdatePreset({
+                        ...activePreset,
+                        postHistory: e.target.value,
+                      })
+                    }
+                    placeholder="대화 및 생성 지시 끝에 덧붙일 공통 규칙을 입력하세요."
+                    className="w-full rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                  />
+                </div>
+
+                {activePreset.toggles.some(
+                  (t) =>
+                    t.kind !== 'divider' &&
+                    t.kind !== 'group' &&
+                    t.kind !== 'caption'
+                ) && (
+                  <div className="pt-2 border-t border-slate-200/70 dark:border-[#232734] space-y-2">
+                    <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                      프리셋 토글 옵션
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
+                      {activePreset.toggles
+                        .filter(
+                          (t) =>
+                            t.kind !== 'divider' &&
+                            t.kind !== 'group' &&
+                            t.kind !== 'caption'
+                        )
+                        .map((t) => {
+                          const updateToggle = (
+                            patch: Partial<RisuPreset['toggles'][number]>,
+                            valForMap?: string
+                          ) => {
+                            const nextToggles = activePreset.toggles.map((item) =>
+                              item.id === t.id ? { ...item, ...patch } : item
+                            );
+                            const nextValues = {
+                              ...(activePreset.toggleValues || {}),
+                              ...(t.key && valForMap !== undefined
+                                ? { [t.key]: valForMap }
+                                : {}),
+                            };
+                            onUpdatePreset({
+                              ...activePreset,
+                              toggles: nextToggles,
+                              toggleValues: nextValues,
+                            });
+                          };
+
+                          if (t.kind === 'select' && t.options && t.options.length > 0) {
+                            return (
+                              <div
+                                key={t.id}
+                                className="rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] p-2 space-y-1"
+                              >
+                                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate">
+                                  {t.label}
+                                </label>
+                                <select
+                                  value={t.value ?? '0'}
+                                  onChange={(e) =>
+                                    updateToggle({ value: e.target.value }, e.target.value)
+                                  }
+                                  className="w-full h-8 px-2 rounded-md border border-slate-200 dark:border-[#2A303D] bg-slate-50 dark:bg-[#12141B] text-xs text-slate-900 dark:text-slate-100"
+                                >
+                                  {t.options.map((opt, i) => (
+                                    <option key={i} value={String(i)}>
+                                      {opt}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            );
+                          }
+
+                          if (t.kind === 'text' || t.kind === 'number') {
+                            return (
+                              <div
+                                key={t.id}
+                                className="rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] p-2 space-y-1"
+                              >
+                                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate">
+                                  {t.label}
+                                </label>
+                                <input
+                                  type={t.kind === 'number' ? 'number' : 'text'}
+                                  value={t.value ?? ''}
+                                  onChange={(e) =>
+                                    updateToggle({ value: e.target.value }, e.target.value)
+                                  }
+                                  className="w-full h-8 px-2 rounded-md border border-slate-200 dark:border-[#2A303D] bg-slate-50 dark:bg-[#12141B] text-xs text-slate-900 dark:text-slate-100"
+                                />
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <label
+                              key={t.id}
+                              className="rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] px-2.5 py-2 flex items-center justify-between gap-2 cursor-pointer"
+                            >
+                              <span className="text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate">
+                                {t.label}
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={t.enabled}
+                                onChange={(e) =>
+                                  updateToggle(
+                                    { enabled: e.target.checked },
+                                    e.target.checked ? '1' : '0'
+                                  )
+                                }
+                                className="accent-[#3B9EFF] shrink-0"
+                              />
+                            </label>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </CollapsibleBlock>
 

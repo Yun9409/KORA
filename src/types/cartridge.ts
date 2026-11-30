@@ -4,6 +4,7 @@ export type CartridgeKind =
   | 'builtin_image'
   | 'builtin_chat'
   | 'builtin_webui'
+  | 'builtin_workshop'
   | 'custom_endpoint'
   | 'custom_webapp';
 
@@ -13,6 +14,7 @@ export type CartridgeIconKey =
   | 'image'
   | 'message'
   | 'globe'
+  | 'book'
   | 'box'
   | 'terminal'
   | 'wand';
