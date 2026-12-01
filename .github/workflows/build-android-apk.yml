@@ -416,7 +416,6 @@ jobs:
           node scripts/patch-risuai-for-kora.mjs /tmp/risuai-build public/kora-risu-bridge.js
           pnpm --dir /tmp/risuai-build install --frozen-lockfile --ignore-scripts
           VITE_RISU_LEGAL_CONFIGURED=TRUE pnpm --dir /tmp/risuai-build exec vite build --base=/risu/ --outDir /tmp/risuai-dist
-          rm -f /tmp/risuai-dist/logo_typo_trans_bg.png
           find /tmp/risuai-dist -name "*.map" -delete
 
           # Embed build metadata inside /risu/kora-risu-meta.json & prepare OTA zip + manifest

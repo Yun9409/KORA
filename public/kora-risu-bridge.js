@@ -29,9 +29,8 @@
     '/ss3.webp',
     '/ss4.webp',
     '/colors.txt',
-    '/favicon.png',
-    '/logo_',
-    '/logo2.png',
+    '/favicon',
+    '/logo',
     '/discord-mark-white.svg',
     '/manifest.json',
   ];
@@ -105,6 +104,104 @@
     }
     return originalWindowFetch(rewritten, init);
   };
+
+  // Rewrite root-relative <img src="/logo_..."> / <source> / <link> static assets into /risu/...
+  try {
+    var origSetAttribute = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function (name, value) {
+      if (
+        typeof name === 'string' &&
+        typeof value === 'string' &&
+        (name === 'src' || name === 'href' || name === 'poster')
+      ) {
+        var nextVal = rewriteRisuStaticUrl(value);
+        if (typeof nextVal === 'string') {
+          return origSetAttribute.call(this, name, nextVal);
+        }
+      }
+      return origSetAttribute.call(this, name, value);
+    };
+
+    var imgSrcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+    if (imgSrcDesc && imgSrcDesc.set && imgSrcDesc.get) {
+      Object.defineProperty(HTMLImageElement.prototype, 'src', {
+        configurable: true,
+        enumerable: imgSrcDesc.enumerable,
+        get: function () {
+          return imgSrcDesc.get.call(this);
+        },
+        set: function (val) {
+          var nextVal = typeof val === 'string' ? rewriteRisuStaticUrl(val) : val;
+          imgSrcDesc.set.call(this, nextVal);
+        },
+      });
+    }
+
+    var fixImgElement = function (el) {
+      if (!el || el.nodeType !== 1) return;
+      var rawSrc = el.getAttribute && el.getAttribute('src');
+      if (rawSrc) {
+        var nextSrc = rewriteRisuStaticUrl(rawSrc);
+        if (typeof nextSrc === 'string' && nextSrc !== rawSrc) {
+          origSetAttribute.call(el, 'src', nextSrc);
+        }
+      }
+    };
+
+    var scanImages = function (root) {
+      if (!root || !root.querySelectorAll) return;
+      var imgs = root.querySelectorAll('img[src]');
+      for (var i = 0; i < imgs.length; i++) {
+        fixImgElement(imgs[i]);
+      }
+    };
+
+    // Fallback: if any same-origin root image still fails with 404, retry once under /risu/
+    window.addEventListener(
+      'error',
+      function (ev) {
+        var target = ev && ev.target;
+        if (!target || target.tagName !== 'IMG' || target.dataset.koraRisuRetried) return;
+        var rawAttr = target.getAttribute('src') || '';
+        if (
+          rawAttr.charAt(0) === '/' &&
+          rawAttr.charAt(1) !== '/' &&
+          rawAttr.indexOf(RISU_PREFIX + '/') !== 0
+        ) {
+          target.dataset.koraRisuRetried = '1';
+          origSetAttribute.call(target, 'src', RISU_PREFIX + rawAttr);
+        }
+      },
+      true
+    );
+
+    var startObserver = function () {
+      scanImages(document);
+      if (typeof MutationObserver === 'function' && document.documentElement) {
+        var obs = new MutationObserver(function (mutations) {
+          for (var i = 0; i < mutations.length; i++) {
+            var added = mutations[i].addedNodes;
+            for (var j = 0; j < added.length; j++) {
+              var node = added[j];
+              if (node && node.nodeType === 1) {
+                if (node.tagName === 'IMG') fixImgElement(node);
+                else scanImages(node);
+              }
+            }
+          }
+        });
+        obs.observe(document.documentElement, { childList: true, subtree: true });
+      }
+    };
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', startObserver, { once: true });
+    } else {
+      startObserver();
+    }
+  } catch (e) {
+    // Ignore DOM hook restrictions
+  }
 
   function getHostNativeFetch() {
     try {

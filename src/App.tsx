@@ -192,15 +192,16 @@ export default function App() {
         accent: accent || '#3B9EFF',
       });
 
+      // Switch right as the droplet splashes and the first bright ripple clears the card
       dropletNavTimerRef.current = window.setTimeout(() => {
         dropletNavTimerRef.current = null;
         action();
-      }, 240);
+      }, 195);
 
       dropletClearTimerRef.current = window.setTimeout(() => {
         dropletClearTimerRef.current = null;
         setDropletEvent(null);
-      }, 760);
+      }, 780);
     },
     []
   );
@@ -778,9 +779,12 @@ export default function App() {
         : activeTab;
 
   return (
-    <div className="kora-studio-canvas flex flex-col h-[100dvh] w-full overflow-hidden text-[#111318] dark:text-[#ECEFF4]">
+    <div className="relative flex flex-col h-[100dvh] w-full overflow-hidden text-[#111318] dark:text-[#ECEFF4]">
+      {/* Fixed Luminous Ambient Light Backdrop (refracts cleanly through all scrolling Liquid Glass layers) */}
+      <div aria-hidden="true" className="kora-ambient-backdrop" />
+
       {/* Liquid Glass 3-Zone Top Bar with Safe-Area Support */}
-      <header className="kora-header shrink-0 pt-[var(--safe-top)] z-30">
+      <header className="kora-header relative shrink-0 pt-[var(--safe-top)] z-30">
         <div className="h-[54px] flex items-center justify-between gap-4 lg:gap-8 px-3 sm:px-4 lg:px-6">
           {/* Zone 1: Brand Wordmark or Back + Active Title */}
           <div className="flex items-center gap-2 min-w-0 shrink-0">
@@ -943,38 +947,33 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content Viewport with Snappy Liquid Glass View Transition */}
-      <main className="flex-1 flex min-h-0 overflow-hidden pb-[var(--safe-bottom)]">
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            key={mainViewKey}
-            initial={{ opacity: 0, scale: 0.992 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.996 }}
-            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-            className="flex-1 flex min-h-0 w-full"
-          >
-            {activeTab === 'home' && (
-              <HomeLauncher
-                models={models}
-                settings={settings}
-                cartridges={cartridges}
-                onUpdateSettings={updateSettings}
-                onOpenApp={(app, origin, accent) =>
-                  triggerHomeDropletLaunch(origin, accent || '#3B9EFF', () =>
-                    navigateToTab(app)
-                  )
-                }
-                onLaunchCartridge={(pack, origin) =>
-                  triggerHomeDropletLaunch(origin, pack.accent || '#3B9EFF', () => {
-                    void handleLaunchCartridge(pack);
-                  })
-                }
-                onEjectCartridge={handleEjectCartridge}
-                onMoveCartridge={handleMoveCartridge}
-                onOpenVault={() => setVaultOpen(true)}
-              />
-            )}
+      {/* Main Content Viewport — Zero Blank-Frame Flicker (no mode="wait" unmount gap) */}
+      <main className="relative z-10 flex-1 flex min-h-0 overflow-hidden pb-[var(--safe-bottom)]">
+        <div
+          key={mainViewKey}
+          className="kora-view-enter flex-1 flex min-h-0 w-full"
+        >
+          {activeTab === 'home' && (
+            <HomeLauncher
+              models={models}
+              settings={settings}
+              cartridges={cartridges}
+              onUpdateSettings={updateSettings}
+              onOpenApp={(app, origin, accent) =>
+                triggerHomeDropletLaunch(origin, accent || '#3B9EFF', () =>
+                  navigateToTab(app)
+                )
+              }
+              onLaunchCartridge={(pack, origin) =>
+                triggerHomeDropletLaunch(origin, pack.accent || '#3B9EFF', () => {
+                  void handleLaunchCartridge(pack);
+                })
+              }
+              onEjectCartridge={handleEjectCartridge}
+              onMoveCartridge={handleMoveCartridge}
+              onOpenVault={() => setVaultOpen(true)}
+            />
+          )}
 
         {activeTab === 'risu' && (
           <RisuFullMiniApp
@@ -1230,8 +1229,7 @@ export default function App() {
             modelCount={models.length}
           />
         )}
-          </motion.div>
-        </AnimatePresence>
+        </div>
       </main>
 
       {/* Cartridge Vault Modal (Offline Mount / Eject / Import / Create) */}

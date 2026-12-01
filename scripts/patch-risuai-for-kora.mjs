@@ -225,3 +225,29 @@ console.log(`[patch-risuai] Patched src/ts/globalApi.svelte.ts (${patchCount} pa
 if (patchCount < 5) {
   console.warn('[patch-risuai] Warning: fewer than 5 patches matched globalApi.svelte.ts; upstream layout may have changed.');
 }
+
+// 7. Rewrite hardcoded root-relative static image paths (/logo*, /icon/*, /welcome/*, etc.) in Svelte/TS files to /risu/*
+const srcRoot = path.join(risuDir, 'src');
+let rewrittenStaticFiles = 0;
+const rootImgPattern =
+  /(\bsrc\s*=\s*["']|url\(\s*["']?)\/(logo[^"'()]*|icon\/[^"'()]*|welcome\/[^"'()]*|none\.webp|bg\.webp|sun\.webp|birthday\.png|santa\.png|discord-mark-white\.svg)/g;
+
+function walkAndPatchStaticPaths(dir) {
+  if (!fs.existsSync(dir)) return;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkAndPatchStaticPaths(full);
+    } else if (/\.(svelte|ts|js)$/.test(entry.name)) {
+      const orig = fs.readFileSync(full, 'utf8');
+      const next = orig.replace(rootImgPattern, '$1/risu/$2');
+      if (next !== orig) {
+        fs.writeFileSync(full, next, 'utf8');
+        rewrittenStaticFiles++;
+      }
+    }
+  }
+}
+walkAndPatchStaticPaths(srcRoot);
+console.log(`[patch-risuai] Rewrote root static image paths in ${rewrittenStaticFiles} source files`);
+
