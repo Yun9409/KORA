@@ -3,9 +3,10 @@ name: Build Android APK (Kora Studio)
 on:
   push:
   workflow_dispatch:
-  schedule:
-    # Daily auto-rebuild at 03:00 KST (18:00 UTC) so RisuAI, llama.cpp, and LiteRT-LM stay up-to-date
-    - cron: '0 18 * * *'
+
+concurrency:
+  group: build-android-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
