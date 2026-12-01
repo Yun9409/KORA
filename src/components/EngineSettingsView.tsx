@@ -5,17 +5,22 @@ import {
   Check,
   ChevronsDownUp,
   ChevronsUpDown,
+  Cpu,
   Download,
   Eye,
   EyeOff,
+  Moon,
   Plus,
   RefreshCw,
   RotateCcw,
+  Settings,
   Sliders,
+  Sun,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import type {
   ChatTemplatePreset,
   EngineSettings,
@@ -40,11 +45,17 @@ import {
   type OnDeviceEngineStatus,
 } from '../utils/nativeBridge';
 import { CollapsibleBlock } from './CollapsibleBlock';
+import { LocalModelsView } from './LocalModelsView';
 import { NumericInput } from './NumericInput';
+
+export type SettingsSectionTab = 'inference' | 'system' | 'advanced';
 
 interface EngineSettingsViewProps {
   settings: EngineSettings;
   models: LocalModel[];
+  onAddModel: (model: LocalModel) => void;
+  onUpdateModel: (model: LocalModel) => void;
+  onDeleteModel: (id: string) => void;
   presets: RisuPreset[];
   activePresetId: string;
   onSelectPreset: (id: string) => void;
@@ -56,6 +67,9 @@ interface EngineSettingsViewProps {
   onImportBackup: (jsonText: string) => void;
   onClearHistory: () => void;
   onClearSavedTokens: () => void;
+  onOpenChat: () => void;
+  onOpenImageStudio: () => void;
+  initialSection?: SettingsSectionTab;
   messageCount: number;
   modelCount: number;
 }
@@ -103,6 +117,9 @@ const CHAT_TEMPLATE_PRESETS: Array<{ value: ChatTemplatePreset; label: string }>
 export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   settings,
   models,
+  onAddModel,
+  onUpdateModel,
+  onDeleteModel,
   presets,
   activePresetId,
   onSelectPreset,
@@ -114,19 +131,31 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   onImportBackup,
   onClearHistory,
   onClearSavedTokens,
+  onOpenChat,
+  onOpenImageStudio,
+  initialSection,
   messageCount,
   modelCount,
 }) => {
   const isNative = isNativeAndroidApp();
+  const [activeSection, setActiveSection] = useState<SettingsSectionTab>(
+    initialSection || 'inference'
+  );
+  useEffect(() => {
+    if (initialSection) setActiveSection(initialSection);
+  }, [initialSection]);
+
   const [openBlocks, setOpenBlocks] = useState({
+    localModels: true,
     api: true,
-    risuPreset: true,
     imageApi: true,
+    systemPrefs: true,
+    risuPreset: true,
+    backup: true,
     loader: true,
     template: false,
     samplingBasic: true,
     samplingAdv: false,
-    backup: false,
   });
   const [showToken, setShowToken] = useState(false);
   const [showImageTokens, setShowImageTokens] = useState(false);
@@ -203,19 +232,23 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       .catch(() => {});
   }, [isNative]);
 
-  const allOpen = Object.values(openBlocks).every(Boolean);
+  const sectionBlockKeys: Record<SettingsSectionTab, Array<keyof typeof openBlocks>> = {
+    inference: ['localModels', 'api', 'imageApi'],
+    system: ['systemPrefs', 'risuPreset', 'backup'],
+    advanced: ['samplingBasic', 'loader', 'template', 'samplingAdv'],
+  };
+
+  const currentKeys = sectionBlockKeys[activeSection];
+  const allOpen = currentKeys.every((k) => openBlocks[k]);
 
   const toggleAllBlocks = () => {
     const next = !allOpen;
-    setOpenBlocks({
-      api: next,
-      risuPreset: next,
-      imageApi: next,
-      loader: next,
-      template: next,
-      samplingBasic: next,
-      samplingAdv: next,
-      backup: next,
+    setOpenBlocks((prev) => {
+      const updated = { ...prev };
+      for (const k of currentKeys) {
+        updated[k] = next;
+      }
+      return updated;
     });
   };
 
@@ -435,10 +468,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         <div className="flex items-center justify-between gap-3 px-1">
           <div>
             <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-              API · 엔진 상세 설정
+              설정
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Layla · LM Studio · Unsloth · llama.cpp · LiteRT-LM 파라미터를 직접 제어합니다.
+              추론 설정(로컬 모델 · API), 시스템 설정, 고급 채팅 파라미터를 한곳에서 관리합니다.
             </p>
           </div>
           <button
@@ -460,7 +493,148 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           </button>
         </div>
 
-        {/* Block 1: API Connection */}
+        {/* 3-Tab Liquid Glass Switcher: 추론 설정 / 시스템 설정 / 고급 설정 */}
+        <div className="kora-surface inline-flex items-center gap-1 p-1 rounded-2xl overflow-x-auto max-w-full">
+          {(
+            [
+              { id: 'inference', label: '추론 설정', icon: Cpu },
+              { id: 'system', label: '시스템 설정', icon: Settings },
+              { id: 'advanced', label: '고급 설정', icon: Sliders },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const selected = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveSection(item.id)}
+                className={`relative z-0 min-h-[40px] px-4 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  selected
+                    ? 'text-slate-900 dark:text-white'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                {selected && (
+                  <motion.span
+                    layoutId="settings-section-pill"
+                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                    className="kora-glass-pill absolute inset-0 rounded-xl -z-10"
+                  />
+                )}
+                <Icon className="w-3.5 h-3.5" />
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* INFERENCE TAB — Local Models Management */}
+        {activeSection === 'inference' && (
+          <CollapsibleBlock
+            title="로컬 모델 관리 (LLM · 이미지)"
+            subtitle={`등록된 로컬 모델 ${models.length}개`}
+            open={openBlocks.localModels}
+            onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, localModels: v }))}
+          >
+            <div className="pt-2">
+              <LocalModelsView
+                embedded
+                models={models}
+                onAddModel={onAddModel}
+                onUpdateModel={onUpdateModel}
+                onDeleteModel={onDeleteModel}
+                settings={settings}
+                onUpdateSettings={onUpdateSettings}
+                onOpenChat={onOpenChat}
+                onOpenImageStudio={onOpenImageStudio}
+              />
+            </div>
+          </CollapsibleBlock>
+        )}
+
+        {/* SYSTEM TAB — Core App & Theme Preferences */}
+        {activeSection === 'system' && (
+          <CollapsibleBlock
+            title="시스템 환경 · 기본 설정"
+            subtitle={`테마: ${settings.theme === 'dark' ? '다크' : '라이트'} · 기본 사용자: ${settings.userPersonaName || '사용자'}`}
+            open={openBlocks.systemPrefs}
+            onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, systemPrefs: v }))}
+          >
+            <div className="space-y-4 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    화면 테마
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings({ theme: 'light' })}
+                      className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                        settings.theme === 'light'
+                          ? 'border-[#3B9EFF] bg-[#3B9EFF]/14 text-[#2B8AEF] dark:text-[#78C2FF]'
+                          : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <Sun className="w-3.5 h-3.5 text-amber-400" />
+                      라이트
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings({ theme: 'dark' })}
+                      className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                        settings.theme === 'dark'
+                          ? 'border-[#3B9EFF] bg-[#3B9EFF]/14 text-[#2B8AEF] dark:text-[#78C2FF]'
+                          : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <Moon className="w-3.5 h-3.5 text-slate-400" />
+                      다크
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    기본 사용자 이름
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.userPersonaName}
+                    onChange={(e) =>
+                      onUpdateSettings({ userPersonaName: e.target.value })
+                    }
+                    placeholder="사용자"
+                    className="kora-input w-full h-[42px] px-3 rounded-xl text-sm text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.03] cursor-pointer">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    API 토큰 기기에 안전하게 보관
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    해제하면 앱 종료 시 저장된 API 키가 기기에서 자동으로 지워집니다.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.rememberTokens}
+                  onChange={(e) =>
+                    onUpdateSettings({ rememberTokens: e.target.checked })
+                  }
+                  className="accent-[#3B9EFF] w-4 h-4 shrink-0"
+                />
+              </label>
+            </div>
+          </CollapsibleBlock>
+        )}
+
+        {/* Block 1: API Connection (Inference Tab) */}
+        {activeSection === 'inference' && (
         <CollapsibleBlock
           title="API 연결 (OpenRouter · OpenAI 호환)"
           subtitle={
@@ -797,8 +971,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             </div>
           </div>
         </CollapsibleBlock>
+        )}
 
-        {/* Block 1A: Global RisuP Preset (Shared across Default Chat & Character/Lorebook Workshop) */}
+        {/* Block 1A: Global RisuP Preset (System Tab) */}
+        {activeSection === 'system' && (
         <CollapsibleBlock
           title="RisuP 프리셋 (전역 · 채팅 · 캐릭터 공방 연동)"
           subtitle={
@@ -1108,8 +1284,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             )}
           </div>
         </CollapsibleBlock>
+        )}
 
-        {/* Block 1B: Default Image Generation Tool & Centralized API Keys */}
+        {/* Block 1B: Default Image Generation Tool & Centralized API Keys (Inference Tab) */}
+        {activeSection === 'inference' && (
         <CollapsibleBlock
           title="기본 이미지 생성 툴 지정 · API 키 관리"
           subtitle={
@@ -1493,10 +1671,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             )}
           </div>
         </CollapsibleBlock>
+        )}
 
-        {/* Block 2: On-Device Loader, KV Cache Quantization & Hardware Acceleration */}
+        {/* Block 2: On-Device Loader, Context Size, KV Cache Quantization & Hardware Acceleration (Advanced Tab) */}
+        {activeSection === 'advanced' && (
         <CollapsibleBlock
-          title="온디바이스 로더 · KV 캐시 양자화 · 가속"
+          title="컨텍스트 · 온디바이스 로더 · KV 캐시 · 가속"
           subtitle={`컨텍스트 ${settings.contextSize} · KV(${settings.kvCacheTypeK}/${settings.kvCacheTypeV}, ~${estimatedKvMB}MB) · FA ${settings.flashAttn.toUpperCase()}`}
           open={openBlocks.loader}
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, loader: v }))}
@@ -1886,8 +2066,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             )}
           </div>
         </CollapsibleBlock>
+        )}
 
-        {/* Block 3: Chat Template & Reasoning / Thinking Controls */}
+        {/* Block 3: Chat Template & Reasoning / Thinking Controls (Advanced Tab) */}
+        {activeSection === 'advanced' && (
         <CollapsibleBlock
           title="챗 템플릿 · 시스템 역할 · 추론(Thinking) 제어"
           subtitle={`템플릿: ${settings.chatTemplateMode} · Jinja ${settings.useJinja ? 'ON' : 'OFF'} · Thinking ${settings.enableThinking ? 'ON' : 'OFF'}`}
@@ -2042,10 +2224,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             </div>
           </div>
         </CollapsibleBlock>
+        )}
 
-        {/* Block 4: Core Sampling & Max Output Tokens */}
+        {/* Block 4: Core Sampling & Max Output Tokens (Advanced Tab) */}
+        {activeSection === 'advanced' && (
         <CollapsibleBlock
-          title="기본 샘플링 · 최대 출력 토큰"
+          title="온도 · 기본 샘플링 · 최대 출력 토큰"
           subtitle={`최대 토큰: ${
             settings.maxTokens <= 0 ? '제한없음(-1)' : settings.maxTokens
           } · Temp ${settings.temperature} · Top-P ${settings.topP} · Min-P ${settings.minP}`}
@@ -2280,8 +2464,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             </div>
           </div>
         </CollapsibleBlock>
+        )}
 
-        {/* Block 5: Advanced Samplers (DRY / XTC / Dynamic Temp / Mirostat / Sampler Order / Stop Strings) */}
+        {/* Block 5: Advanced Samplers (Advanced Tab) */}
+        {activeSection === 'advanced' && (
         <CollapsibleBlock
           title="고급 샘플링 (DRY · XTC · Dynatemp · Mirostat · 중단어)"
           subtitle={`DRY ${settings.dryMultiplier} · XTC ${settings.xtcProbability} · Mirostat ${settings.mirostat}`}
@@ -2511,8 +2697,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             </div>
           </div>
         </CollapsibleBlock>
+        )}
 
-        {/* Block 6: Backup & Data Management */}
+        {/* Block 6: Backup & Data Management (System Tab) */}
+        {activeSection === 'system' && (
         <CollapsibleBlock
           title="백업 · 데이터 관리"
           subtitle={`대화 ${messageCount}건 · 등록 모델 ${modelCount}개`}
@@ -2581,6 +2769,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             </div>
           </div>
         </CollapsibleBlock>
+        )}
       </div>
     </div>
   );

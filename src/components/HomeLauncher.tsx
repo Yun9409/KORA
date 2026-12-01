@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
-  Cpu,
   HardDrive,
   PackagePlus,
   RefreshCw,
@@ -257,18 +256,12 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
 
   return (
     <div
-      className={`kora-studio-canvas flex-1 overflow-y-auto overscroll-contain ${
-        isLaunching ? 'kora-home-leaving' : ''
-      }`}
+      className="kora-studio-canvas flex-1 overflow-y-auto overscroll-contain"
+      data-launching={isLaunching ? 'true' : undefined}
     >
       <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-5 pb-[max(2rem,var(--safe-bottom))] sm:py-7 space-y-6">
         {/* Liquid Glass Active Model Console Bar */}
-        <motion.section
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-          className="kora-surface relative overflow-hidden rounded-2xl p-4 space-y-3"
-        >
+        <section className="kora-surface relative overflow-hidden rounded-2xl p-4 space-y-3">
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-x-0 top-0 h-[1px]"
@@ -290,17 +283,11 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={(e) => onOpenApp('models', getClickOrigin(e), '#10B981')}
-                className="kora-btn-glass min-h-[40px] px-3.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 whitespace-nowrap"
+                onClick={(e) => onOpenApp('settings', getClickOrigin(e), '#3B9EFF')}
+                className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
               >
-                모델
-              </button>
-              <button
-                type="button"
-                onClick={(e) => onOpenApp('settings', getClickOrigin(e), '#94A3B8')}
-                className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap"
-              >
-                API
+                <Settings className="w-3.5 h-3.5" />
+                설정
               </button>
             </div>
           </div>
@@ -366,7 +353,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               {statusError}
             </p>
           )}
-        </motion.section>
+        </section>
 
         {/* Modular Liquid Glass Cartridge Deck */}
         <section className="space-y-3">
@@ -426,12 +413,8 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                 <motion.div
                   key={pack.id}
                   layout
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
                   transition={{
-                    duration: 0.18,
-                    delay: idx * 0.02,
-                    ease: [0.16, 1, 0.3, 1],
+                    layout: { duration: 0.22, ease: [0.22, 1, 0.36, 1] },
                   }}
                   style={{ '--pack-accent': pack.accent } as React.CSSProperties}
                   className="kora-cartridge group rounded-2xl flex flex-col"
@@ -526,58 +509,33 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
           )}
         </section>
 
-        {/* Core System Utilities */}
+        {/* Core System Utility — Unified Settings Entry */}
         <section className="space-y-2.5">
           <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-0.5">
             시스템
           </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <button
-              type="button"
-              onClick={(e) => onOpenApp('models', getClickOrigin(e), '#10B981')}
-              style={{ '--pack-accent': '#10B981' } as React.CSSProperties}
-              className="kora-surface-interactive group text-left rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 min-h-[72px]"
-            >
-              <div className="relative z-10 flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-emerald-500/12 border border-emerald-400/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
-                  <Cpu className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    로컬 모델
-                  </h3>
-                  <p className="text-xs text-slate-600 dark:text-slate-300/85 truncate tabular-nums">
-                    LLM {realLocalLlms.length} · 이미지/보조 {realLocalImageModels.length}
-                  </p>
-                </div>
+          <button
+            type="button"
+            onClick={(e) => onOpenApp('settings', getClickOrigin(e), '#64748B')}
+            style={{ '--pack-accent': '#64748B' } as React.CSSProperties}
+            className="kora-surface-interactive group w-full text-left rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 min-h-[74px]"
+          >
+            <div className="relative z-10 flex items-center gap-3.5 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-slate-400/14 border border-slate-400/30 text-slate-600 dark:text-slate-200 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
+                <Settings className="w-5 h-5" />
               </div>
-              <ArrowRight className="relative z-10 w-4 h-4 text-slate-400 group-hover:text-emerald-400 group-hover:translate-x-0.5 transition-all shrink-0" />
-              <div aria-hidden="true" className="kora-bottom-light-bar" />
-            </button>
-
-            <button
-              type="button"
-              onClick={(e) => onOpenApp('settings', getClickOrigin(e), '#94A3B8')}
-              style={{ '--pack-accent': '#94A3B8' } as React.CSSProperties}
-              className="kora-surface-interactive group text-left rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 min-h-[72px]"
-            >
-              <div className="relative z-10 flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-slate-400/14 border border-slate-400/30 text-slate-600 dark:text-slate-200 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
-                  <Settings className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    API · 설정
-                  </h3>
-                  <p className="text-xs text-slate-600 dark:text-slate-300/85 truncate">
-                    {apiHostLabel} · 온도 {settings.temperature}
-                  </p>
-                </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  설정
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300/85 truncate tabular-nums">
+                  추론 설정 (로컬 모델 {realLocalLlms.length + realLocalImageModels.length} · {apiHostLabel}) · 시스템 · 고급 (온도 {settings.temperature})
+                </p>
               </div>
-              <ArrowRight className="relative z-10 w-4 h-4 text-slate-400 group-hover:text-slate-600 dark:group-hover:text-slate-200 group-hover:translate-x-0.5 transition-all shrink-0" />
-              <div aria-hidden="true" className="kora-bottom-light-bar" />
-            </button>
-          </div>
+            </div>
+            <ArrowRight className="relative z-10 w-4 h-4 text-slate-400 group-hover:text-slate-600 dark:group-hover:text-slate-200 group-hover:translate-x-0.5 transition-all shrink-0" />
+            <div aria-hidden="true" className="kora-bottom-light-bar" />
+          </button>
         </section>
 
         {/* Collapsible Device & Engine Status */}

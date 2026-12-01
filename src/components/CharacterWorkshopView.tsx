@@ -1,8 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Copy,
   Download,
+  Globe2,
   Image as ImageIcon,
   Languages,
   MessageSquare,
@@ -15,12 +16,14 @@ import {
   Trash2,
   Upload,
   UserPlus,
+  Users,
   Wand2,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import type {
   CharacterCard,
   EngineSettings,
+  GroupWorldview,
   LorebookEntry,
   RisuPreset,
 } from '../types/studio';
@@ -38,6 +41,8 @@ import {
   parseLorebookJsonText,
 } from '../utils/cardExport';
 
+export type WorkshopTab = 'character' | 'lorebook' | 'group_world' | 'ai_builder';
+
 interface CharacterWorkshopViewProps {
   characters: CharacterCard[];
   activeCharId: string;
@@ -45,17 +50,23 @@ interface CharacterWorkshopViewProps {
   onAddCharacter: (card: CharacterCard) => void;
   onUpdateCharacter: (card: CharacterCard) => void;
   onDeleteCharacter: (id: string) => void;
+  worldviews: GroupWorldview[];
+  activeWorldviewId: string;
+  onSelectWorldview: (id: string) => void;
+  onAddWorldview: (worldview: GroupWorldview) => void;
+  onUpdateWorldview: (worldview: GroupWorldview) => void;
+  onDeleteWorldview: (id: string) => void;
   presets: RisuPreset[];
   activePresetId: string;
   onSelectPreset: (id: string) => void;
   onAddPreset: (preset: RisuPreset) => void;
   settings: EngineSettings;
+  initialTab?: WorkshopTab;
   onOpenChat: () => void;
+  onOpenGroupChat: () => void;
   onOpenSettings: () => void;
   onOpenModels: () => void;
 }
-
-type WorkshopTab = 'character' | 'lorebook' | 'ai_builder';
 
 interface GeneratedCharacterDraft {
   name?: string;
@@ -137,12 +148,20 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   onAddCharacter,
   onUpdateCharacter,
   onDeleteCharacter,
+  worldviews,
+  activeWorldviewId,
+  onSelectWorldview,
+  onAddWorldview,
+  onUpdateWorldview,
+  onDeleteWorldview,
   presets,
   activePresetId,
   onSelectPreset,
   onAddPreset,
   settings,
+  initialTab,
   onOpenChat,
+  onOpenGroupChat,
   onOpenSettings,
   onOpenModels,
 }) => {
@@ -150,14 +169,25 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     () => characters.find((c) => c.id === activeCharId) || characters[0],
     [characters, activeCharId]
   );
+  const activeWorldview = useMemo(
+    () => worldviews.find((w) => w.id === activeWorldviewId) || worldviews[0] || null,
+    [worldviews, activeWorldviewId]
+  );
   const activePreset = useMemo(
     () => presets.find((p) => p.id === activePresetId) || presets[0] || null,
     [presets, activePresetId]
   );
 
-  const [tab, setTab] = useState<WorkshopTab>('character');
+  const [tab, setTab] = useState<WorkshopTab>(initialTab || 'character');
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
+
   const [usePresetForAi, setUsePresetForAi] = useState(true);
   const [loreSearch, setLoreSearch] = useState('');
+  const [worldLoreSearch, setWorldLoreSearch] = useState('');
+  const [worldAiTopic, setWorldAiTopic] = useState('');
+  const [worldAiLoreCount, setWorldAiLoreCount] = useState(4);
   const [aiConcept, setAiConcept] = useState('');
   const [aiTone, setAiTone] = useState('자연스러운 한국어 롤플레잉');
   const [aiLoreCount, setAiLoreCount] = useState(3);
@@ -173,7 +203,189 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const cardImportRef = useRef<HTMLInputElement>(null);
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const loreImportRef = useRef<HTMLInputElement>(null);
+  const worldLoreImportRef = useRef<HTMLInputElement>(null);
   const presetImportRef = useRef<HTMLInputElement>(null);
+
+  const filteredWorldLorebook = useMemo(() => {
+    const list = activeWorldview?.lorebook || [];
+    const q = worldLoreSearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (entry) =>
+        entry.name.toLowerCase().includes(q) ||
+        entry.content.toLowerCase().includes(q) ||
+        entry.keys.some((k) => k.toLowerCase().includes(q))
+    );
+  }, [activeWorldview, worldLoreSearch]);
+
+  const updateWorldviewField = (patch: Partial<GroupWorldview>) => {
+    if (!activeWorldview) return;
+    onUpdateWorldview({
+      ...activeWorldview,
+      ...patch,
+      updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    });
+  };
+
+  const handleCreateNewWorldview = () => {
+    const fresh: GroupWorldview = {
+      id: `world-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: `새 그룹 세계관 ${worldviews.length + 1}`,
+      description: '',
+      scenario: '',
+      lorebook: [
+        {
+          id: `wlore-${Date.now()}`,
+          name: '공유 세계관 핵심 규칙',
+          keys: ['세계관', '배경', '규칙'],
+          secondaryKeys: [],
+          content: '',
+          enabled: true,
+          alwaysActive: true,
+          constant: true,
+          insertionOrder: 10,
+        },
+      ],
+      updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    };
+    onAddWorldview(fresh);
+    onSelectWorldview(fresh.id);
+    setNotice('새 그룹 세계관을 만들었습니다.');
+    setErrorMsg(null);
+  };
+
+  const handleAddWorldLoreEntry = () => {
+    if (!activeWorldview) return;
+    const nextOrder = (activeWorldview.lorebook.length + 1) * 10;
+    const entry = createBlankLoreEntry(nextOrder);
+    entry.name = '공유 로어북 항목';
+    updateWorldviewField({
+      lorebook: [...activeWorldview.lorebook, entry],
+    });
+  };
+
+  const handleUpdateWorldLoreEntry = (id: string, patch: Partial<LorebookEntry>) => {
+    if (!activeWorldview) return;
+    updateWorldviewField({
+      lorebook: activeWorldview.lorebook.map((item) =>
+        item.id === id ? { ...item, ...patch } : item
+      ),
+    });
+  };
+
+  const handleDeleteWorldLoreEntry = (id: string) => {
+    if (!activeWorldview) return;
+    updateWorldviewField({
+      lorebook: activeWorldview.lorebook.filter((item) => item.id !== id),
+    });
+  };
+
+  const handleImportWorldLoreJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeWorldview) return;
+    try {
+      const text = await file.text();
+      const imported = parseLorebookJsonText(text);
+      updateWorldviewField({
+        lorebook: [...activeWorldview.lorebook, ...imported],
+      });
+      setNotice(`공유 로어북 항목 ${imported.length}개를 추가했습니다.`);
+      setErrorMsg(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '로어북 JSON을 읽지 못했습니다.');
+    }
+  };
+
+  const handleGenerateWorldviewWithAi = async (mode: 'full' | 'lore_only') => {
+    if (!activeWorldview) return;
+    const topic = worldAiTopic.trim() || activeWorldview.name || '판타지 학원 도시';
+    if (mode === 'full') {
+      const sys = [
+        '당신은 다인 그룹 롤플레잉(그룹 채팅)용 세계관 및 공유 로어북 전문 작가입니다.',
+        '모든 캐릭터가 함께 공유할 수 있는 세계관 설정과 로어북 항목을 반드시 유효한 JSON 객체 하나로만 출력하세요.',
+        '스키마: {"name":"세계관 이름","description":"세계관 핵심 개요(3~5문장)","scenario":"그룹 캐릭터들이 함께 모이는 기본 시나리오","lorebook":[{"name":"항목 제목","keys":["키워드1","키워드2"],"content":"상세 설정 본문","alwaysActive":false}]}',
+      ].join('\n');
+      const userMsg = [
+        `[세계관 컨셉/주제] ${topic}`,
+        `[생성할 공유 로어북 수] ${worldAiLoreCount}개 (첫 항목은 alwaysActive: true로 핵심 배경 요약)`,
+        '한국어로 자연스럽고 구체적으로 작성하세요.',
+      ].join('\n');
+      await runAiTask('world-full', sys, userMsg, (raw) => {
+        const parsed = extractJsonFromLlm<{
+          name?: string;
+          description?: string;
+          scenario?: string;
+          lorebook?: GeneratedLoreDraft[];
+        }>(raw);
+        const generatedLore: LorebookEntry[] = Array.isArray(parsed.lorebook)
+          ? parsed.lorebook
+              .filter((l) => l && (l.name || l.content))
+              .map((l, idx) => ({
+                id: `wlore-ai-${Date.now()}-${idx}`,
+                name: String(l.name || `공유 설정 ${idx + 1}`).trim(),
+                keys: Array.isArray(l.keys)
+                  ? l.keys.map((k) => String(k).trim()).filter(Boolean)
+                  : [],
+                secondaryKeys: [],
+                content: String(l.content || '').trim(),
+                enabled: true,
+                alwaysActive: Boolean(l.alwaysActive),
+                constant: Boolean(l.alwaysActive),
+                insertionOrder: (idx + 1) * 10,
+              }))
+          : [];
+        updateWorldviewField({
+          name: parsed.name?.trim() || activeWorldview.name,
+          description: parsed.description?.trim() || activeWorldview.description,
+          scenario: parsed.scenario?.trim() || activeWorldview.scenario,
+          lorebook:
+            generatedLore.length > 0 ? generatedLore : activeWorldview.lorebook,
+        });
+        setNotice(
+          `AI가 그룹 세계관과 공유 로어북 ${generatedLore.length}개를 생성해 반영했습니다.`
+        );
+      });
+    } else {
+      const sys = [
+        '당신은 다인 그룹 채팅용 공유 로어북 작가입니다.',
+        '현재 세계관에 자연스럽게 이어지는 새 공유 로어북 항목을 JSON 배열로만 출력하세요.',
+        '스키마: [{"name":"항목 제목","keys":["키워드1","키워드2"],"content":"상세 설정 본문","alwaysActive":false}]',
+      ].join('\n');
+      const userMsg = [
+        `[현재 세계관] ${activeWorldview.name}`,
+        activeWorldview.description ? `[세계관 개요] ${activeWorldview.description}` : '',
+        `[추가할 로어북 주제] ${topic}`,
+        `[생성 개수] ${worldAiLoreCount}개`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+      await runAiTask('world-lore', sys, userMsg, (raw) => {
+        const parsed = extractJsonFromLlm<GeneratedLoreDraft[]>(raw);
+        const list = Array.isArray(parsed) ? parsed : [];
+        const baseOrder = activeWorldview.lorebook.length * 10;
+        const added: LorebookEntry[] = list
+          .filter((l) => l && (l.name || l.content))
+          .map((l, idx) => ({
+            id: `wlore-ai-${Date.now()}-${idx}`,
+            name: String(l.name || `공유 설정 ${idx + 1}`).trim(),
+            keys: Array.isArray(l.keys)
+              ? l.keys.map((k) => String(k).trim()).filter(Boolean)
+              : [],
+            secondaryKeys: [],
+            content: String(l.content || '').trim(),
+            enabled: true,
+            alwaysActive: Boolean(l.alwaysActive),
+            constant: Boolean(l.alwaysActive),
+            insertionOrder: baseOrder + (idx + 1) * 10,
+          }));
+        updateWorldviewField({
+          lorebook: [...activeWorldview.lorebook, ...added],
+        });
+        setNotice(`공유 로어북 ${added.length}개를 추가했습니다.`);
+      });
+    }
+  };
 
   const filteredLorebook = useMemo(() => {
     const list = activeChar?.lorebook || [];
@@ -808,6 +1020,11 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 id: 'lorebook',
                 label: `로어북 (${activeChar.lorebook.length})`,
                 icon: BookOpen,
+              },
+              {
+                id: 'group_world',
+                label: `그룹 세계관 (${worldviews.length})`,
+                icon: Globe2,
               },
               { id: 'ai_builder', label: 'AI 전체 생성', icon: Sparkles },
             ] as const
@@ -1509,6 +1726,320 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                         </div>
                       ))}
                     </div>
+                  </div>
+                )}
+              </section>
+            )}
+          </div>
+        )}
+
+        {/* TAB 4: Group Chat Shared Worldview & Lorebook Studio */}
+        {tab === 'group_world' && (
+          <div className="space-y-4">
+            <input
+              ref={worldLoreImportRef}
+              type="file"
+              accept=".json"
+              className="hidden"
+              onChange={(e) => void handleImportWorldLoreJson(e)}
+            />
+
+            {/* Worldview Selector & Quick Actions */}
+            <section className="kora-surface rounded-2xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Globe2 className="w-4 h-4 text-[#14B8A6] shrink-0" />
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                    그룹 채팅 공유 세계관
+                  </h2>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleCreateNewWorldview}
+                    className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-[#14B8A6]" />
+                    새 세계관
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenGroupChat}
+                    className="kora-btn-primary min-h-[36px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    그룹 채팅 열기
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <select
+                  value={activeWorldview?.id || ''}
+                  onChange={(e) => onSelectWorldview(e.target.value)}
+                  aria-label="편집할 그룹 세계관 선택"
+                  className="kora-input flex-1 min-w-0 min-h-[42px] px-3 rounded-xl text-sm font-semibold text-slate-900 dark:text-white"
+                >
+                  {worldviews.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name} (공유 로어북 {w.lorebook.length}개)
+                    </option>
+                  ))}
+                </select>
+                {activeWorldview && worldviews.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeleteWorldview(activeWorldview.id);
+                      setNotice(`"${activeWorldview.name}" 세계관을 삭제했습니다.`);
+                    }}
+                    className="kora-btn-glass min-h-[42px] min-w-[42px] rounded-xl text-rose-500 flex items-center justify-center shrink-0"
+                    aria-label="현재 세계관 삭제"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {activeWorldview && (
+                <div className="space-y-3 pt-1">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        세계관 이름
+                      </span>
+                      <input
+                        type="text"
+                        value={activeWorldview.name}
+                        onChange={(e) => updateWorldviewField({ name: e.target.value })}
+                        placeholder="예: 네오 서울 아카데미, 별빛 여관"
+                        className="kora-input w-full min-h-[42px] px-3 rounded-xl text-sm text-slate-900 dark:text-white"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        기본 그룹 시나리오
+                      </span>
+                      <input
+                        type="text"
+                        value={activeWorldview.scenario}
+                        onChange={(e) => updateWorldviewField({ scenario: e.target.value })}
+                        placeholder="캐릭터들이 함께 모이는 상황·분위기"
+                        className="kora-input w-full min-h-[42px] px-3 rounded-xl text-sm text-slate-900 dark:text-white"
+                      />
+                    </label>
+                  </div>
+
+                  <label className="block space-y-1">
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      공통 세계관 설명 (그룹 채팅 모든 캐릭터에 자동 공유)
+                    </span>
+                    <textarea
+                      value={activeWorldview.description}
+                      onChange={(e) => updateWorldviewField({ description: e.target.value })}
+                      rows={3}
+                      placeholder="시대 배경, 장소, 공통 규칙, 세력 관계 등 모든 참가 캐릭터가 알아야 할 핵심 설정을 적어 주세요."
+                      className="kora-input w-full p-3 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-white leading-relaxed"
+                    />
+                  </label>
+                </div>
+              )}
+            </section>
+
+            {/* AI Worldview & Shared Lorebook Generator */}
+            {activeWorldview && (
+              <section className="kora-surface rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-[#14B8A6]" />
+                    AI 세계관 · 공유 로어북 생성
+                  </h3>
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    {activeModelSummary}
+                  </span>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={worldAiTopic}
+                    onChange={(e) => setWorldAiTopic(e.target.value)}
+                    placeholder="예: 마법과 사이버펑크가 공존하는 심야 탐정 사무소, 각자 비밀을 가진 용병단"
+                    className="kora-input flex-1 min-w-0 min-h-[42px] px-3 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-white"
+                  />
+                  <select
+                    value={worldAiLoreCount}
+                    onChange={(e) => setWorldAiLoreCount(Number(e.target.value))}
+                    aria-label="생성할 공유 로어북 수"
+                    className="kora-input min-h-[42px] px-2.5 rounded-xl text-xs text-slate-800 dark:text-slate-100"
+                  >
+                    {[2, 3, 4, 5, 6].map((n) => (
+                      <option key={n} value={n}>
+                        로어 {n}개
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={Boolean(aiBusyKey)}
+                    onClick={() => void handleGenerateWorldviewWithAi('full')}
+                    className="kora-btn-primary min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    세계관 + 로어북 전체 생성
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(aiBusyKey)}
+                    onClick={() => void handleGenerateWorldviewWithAi('lore_only')}
+                    className="kora-btn-glass min-h-[38px] px-3.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-[#14B8A6]" />
+                    공유 로어북만 추가 생성
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {/* Shared Lorebook Entries */}
+            {activeWorldview && (
+              <section className="kora-surface rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <BookOpen className="w-4 h-4 text-[#14B8A6]" />
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      공유 로어북 ({activeWorldview.lorebook.length})
+                    </h3>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => worldLoreImportRef.current?.click()}
+                      className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      가져오기
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exportLorebookJson(
+                          activeWorldview.lorebook,
+                          activeWorldview.name || 'group-world'
+                        )
+                      }
+                      className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      JSON 내보내기
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAddWorldLoreEntry}
+                      className="kora-btn-primary min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      항목 추가
+                    </button>
+                  </div>
+                </div>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={worldLoreSearch}
+                    onChange={(e) => setWorldLoreSearch(e.target.value)}
+                    placeholder="공유 로어북 제목·키워드·내용 검색..."
+                    className="kora-input w-full min-h-[38px] pl-8 pr-3 rounded-xl text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                {filteredWorldLorebook.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-300/70 dark:border-white/10 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                    등록된 공유 로어북 항목이 없습니다. 항목을 추가하거나 AI로 생성해 보세요.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {filteredWorldLorebook.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="rounded-xl border border-slate-200/80 dark:border-white/10 bg-white/40 dark:bg-white/[0.03] p-3.5 space-y-2.5"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={entry.name}
+                            onChange={(e) =>
+                              handleUpdateWorldLoreEntry(entry.id, { name: e.target.value })
+                            }
+                            placeholder="로어북 항목 이름"
+                            className="kora-input flex-1 min-w-[160px] min-h-[36px] px-2.5 rounded-lg text-xs font-semibold text-slate-900 dark:text-white"
+                          />
+                          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none px-1.5">
+                            <input
+                              type="checkbox"
+                              checked={entry.enabled}
+                              onChange={(e) =>
+                                handleUpdateWorldLoreEntry(entry.id, {
+                                  enabled: e.target.checked,
+                                })
+                              }
+                              className="accent-[#14B8A6]"
+                            />
+                            활성
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none px-1.5">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(entry.alwaysActive || entry.constant)}
+                              onChange={(e) =>
+                                handleUpdateWorldLoreEntry(entry.id, {
+                                  alwaysActive: e.target.checked,
+                                  constant: e.target.checked,
+                                })
+                              }
+                              className="accent-[#14B8A6]"
+                            />
+                            항상 활성화
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteWorldLoreEntry(entry.id)}
+                            className="min-h-[34px] min-w-[34px] rounded-lg text-rose-500 hover:bg-rose-500/10 flex items-center justify-center"
+                            aria-label="로어북 항목 삭제"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <input
+                          type="text"
+                          value={entry.keys.join(', ')}
+                          onChange={(e) =>
+                            handleUpdateWorldLoreEntry(entry.id, {
+                              keys: e.target.value
+                                .split(',')
+                                .map((k) => k.trim())
+                                .filter(Boolean),
+                            })
+                          }
+                          placeholder="트리거 키워드 (쉼표로 구분: 예: 마법탑, 기사단, 아카데미)"
+                          className="kora-input w-full min-h-[36px] px-2.5 rounded-lg text-xs font-mono text-slate-700 dark:text-slate-200"
+                        />
+
+                        <textarea
+                          value={entry.content}
+                          onChange={(e) =>
+                            handleUpdateWorldLoreEntry(entry.id, { content: e.target.value })
+                          }
+                          rows={3}
+                          placeholder="그룹 채팅에서 키워드가 등장하거나 항상 활성화일 때 모든 캐릭터에게 주입되는 세계관 설정"
+                          className="kora-input w-full p-2.5 rounded-lg text-xs text-slate-800 dark:text-slate-100 leading-relaxed"
+                        />
+                      </div>
+                    ))}
                   </div>
                 )}
               </section>

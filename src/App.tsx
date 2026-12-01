@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Moon, Sun } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { KoraCartridge } from './types/cartridge';
@@ -8,7 +8,11 @@ import type {
   ChatMessage,
   ChatSession,
   EngineSettings,
+  GroupChatSession,
+  GroupWorldview,
   LocalModel,
+  LtmMemoryNode,
+  LtmSettings,
   RisuPreset,
   UserPersona,
 } from './types/studio';
@@ -25,16 +29,27 @@ import {
 import { HomeLauncher, type LaunchOrigin } from './components/HomeLauncher';
 import { RisuFullMiniApp } from './components/RisuFullMiniApp';
 import { ChatWorkspace } from './components/ChatWorkspace';
+import { GroupChatView } from './components/GroupChatView';
+import { LtmConstellationView } from './components/LtmConstellationView';
 import { ImageStudioView } from './components/ImageStudioView';
-import { CharacterWorkshopView } from './components/CharacterWorkshopView';
-import { LocalModelsView } from './components/LocalModelsView';
-import { EngineSettingsView } from './components/EngineSettingsView';
+import {
+  CharacterWorkshopView,
+  type WorkshopTab,
+} from './components/CharacterWorkshopView';
+import {
+  EngineSettingsView,
+  type SettingsSectionTab,
+} from './components/EngineSettingsView';
 import { CartridgeVaultModal } from './components/CartridgeVaultModal';
 import { CustomPackRunner } from './components/CustomPackRunner';
 import {
   DropletTransitionOverlay,
   type DropletLaunchEvent,
 } from './components/DropletTransitionOverlay';
+import {
+  DEFAULT_LTM_SETTINGS,
+  INITIAL_GROUP_WORLDVIEWS,
+} from './utils/ltmEngine';
 import {
   clearTokensFromDevice,
   loadTokensFromDevice,
@@ -62,6 +77,20 @@ declare global {
 }
 
 const STORAGE_KEY = 'kora_studio_state_v1';
+const GROUP_WORLDVIEWS_KEY = 'kora_group_worldviews_v1';
+const GROUP_SESSIONS_KEY = 'kora_group_sessions_v1';
+const LTM_MEMORIES_KEY = 'kora_ltm_memories_v1';
+const LTM_SETTINGS_KEY = 'kora_ltm_settings_v1';
+
+function loadStandaloneJson<T>(storageKey: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return fallback;
+    return (JSON.parse(raw) as T) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 function loadSavedState<T>(key: string, fallback: T): T {
   try {
@@ -133,16 +162,22 @@ const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
   home: '코라 스튜디오',
   risu: 'RisuAI',
   chat: '라이트 채팅',
+  group: '그룹 채팅',
+  ltm: '장기기억 (LTM)',
   image: '이미지 스튜디오',
   workshop: '캐릭터 공방',
-  models: '로컬 모델',
-  settings: 'API · 설정',
+  models: '설정',
+  settings: '설정',
 };
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [activePackId, setActivePackId] = useState<string | null>(null);
   const [imageInitialTab, setImageInitialTab] = useState<'simple' | 'browser'>('simple');
+  const [workshopInitialTab, setWorkshopInitialTab] = useState<WorkshopTab>('character');
+  const [settingsInitialSection, setSettingsInitialSection] =
+    useState<SettingsSectionTab>('inference');
+  const [ltmInitialSessionId, setLtmInitialSessionId] = useState<string | null>(null);
   const [vaultOpen, setVaultOpen] = useState(false);
   const [dropletEvent, setDropletEvent] = useState<DropletLaunchEvent | null>(null);
   const [homeLaunching, setHomeLaunching] = useState(false);
@@ -194,41 +229,52 @@ export default function App() {
         accent: accent || '#3B9EFF',
       });
 
-      // Cross-dissolve smoothly right as the touch ripple sweeps outward
+      // Begin overlapping cross-dissolve right as the touch ripple opens (zero blank gap)
       dropletNavTimerRef.current = window.setTimeout(() => {
         dropletNavTimerRef.current = null;
-        setHomeLaunching(false);
-        action();
-      }, 155);
+        startTransition(() => {
+          setHomeLaunching(false);
+          action();
+        });
+      }, 85);
 
       dropletClearTimerRef.current = window.setTimeout(() => {
         dropletClearTimerRef.current = null;
         setDropletEvent(null);
-      }, 880);
+      }, 860);
     },
     []
   );
 
   const navigateToTab = useCallback((nextTab: AppTab) => {
-    if (nextTab !== 'image') {
-      setImageInitialTab('simple');
-    }
-    setActiveTab((prev) => {
-      if (prev === nextTab) return prev;
-      if (nextTab === 'home') {
-        tabStackRef.current = ['home'];
-      } else {
-        const stack = tabStackRef.current;
-        if (stack[stack.length - 1] !== nextTab) {
-          tabStackRef.current = [...stack, nextTab];
+    startTransition(() => {
+      const resolvedTab: AppTab = nextTab === 'models' ? 'settings' : nextTab;
+      if (nextTab === 'models') {
+        setSettingsInitialSection('inference');
+      }
+      if (resolvedTab !== 'image') {
+        setImageInitialTab('simple');
+      }
+      if (resolvedTab !== 'ltm') {
+        setLtmInitialSessionId(null);
+      }
+      setActiveTab((prev) => {
+        if (prev === resolvedTab) return prev;
+        if (resolvedTab === 'home') {
+          tabStackRef.current = ['home'];
+        } else {
+          const stack = tabStackRef.current;
+          if (stack[stack.length - 1] !== resolvedTab) {
+            tabStackRef.current = [...stack, resolvedTab];
+          }
         }
-      }
-      try {
-        window.history.pushState({ koraTab: nextTab }, '');
-      } catch {
-        // Ignore history state restrictions in sandboxed frames
-      }
-      return nextTab;
+        try {
+          window.history.pushState({ koraTab: resolvedTab }, '');
+        } catch {
+          // Ignore history state restrictions in sandboxed frames
+        }
+        return resolvedTab;
+      });
     });
   }, []);
 
@@ -243,12 +289,16 @@ export default function App() {
       const nextStack = stack.slice(0, -1);
       const target = nextStack[nextStack.length - 1] || 'home';
       tabStackRef.current = nextStack;
-      setActiveTab(target);
+      startTransition(() => {
+        setActiveTab(target);
+      });
       return 'handled';
     }
     if (activeTabRef.current !== 'home') {
       tabStackRef.current = ['home'];
-      setActiveTab('home');
+      startTransition(() => {
+        setActiveTab('home');
+      });
       return 'handled';
     }
     // 3. Already at root Home Launcher with zero overlays open
@@ -332,6 +382,67 @@ export default function App() {
   const [models, setModels] = useState<LocalModel[]>(() =>
     sanitizeLoadedModels(loadSavedState<unknown>('models', INITIAL_MODELS))
   );
+
+  // Group Chat Worldviews, Group Chat Sessions, and Constellation LTM State (dedicated keys for fast serialization)
+  const [groupWorldviews, setGroupWorldviews] = useState<GroupWorldview[]>(() => {
+    const loaded = loadStandaloneJson<GroupWorldview[]>(
+      GROUP_WORLDVIEWS_KEY,
+      INITIAL_GROUP_WORLDVIEWS
+    );
+    return Array.isArray(loaded) && loaded.length > 0
+      ? loaded
+      : INITIAL_GROUP_WORLDVIEWS;
+  });
+  const [activeWorldviewId, setActiveWorldviewId] = useState<string>(
+    () => groupWorldviews[0]?.id || INITIAL_GROUP_WORLDVIEWS[0].id
+  );
+  const [groupSessions, setGroupSessions] = useState<GroupChatSession[]>(() => {
+    const loaded = loadStandaloneJson<GroupChatSession[]>(GROUP_SESSIONS_KEY, []);
+    return Array.isArray(loaded) ? loaded : [];
+  });
+  const [activeGroupId, setActiveGroupId] = useState<string>(
+    () => groupSessions[0]?.id || ''
+  );
+  const [ltmMemories, setLtmMemories] = useState<LtmMemoryNode[]>(() => {
+    const loaded = loadStandaloneJson<LtmMemoryNode[]>(LTM_MEMORIES_KEY, []);
+    return Array.isArray(loaded) ? loaded : [];
+  });
+  const [ltmSettings, setLtmSettings] = useState<LtmSettings>(() => ({
+    ...DEFAULT_LTM_SETTINGS,
+    ...loadStandaloneJson<Partial<LtmSettings>>(LTM_SETTINGS_KEY, {}),
+  }));
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(GROUP_WORLDVIEWS_KEY, JSON.stringify(groupWorldviews));
+    } catch {
+      // Ignore quota exceeded
+    }
+  }, [groupWorldviews]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(GROUP_SESSIONS_KEY, JSON.stringify(groupSessions));
+    } catch {
+      // Ignore quota exceeded
+    }
+  }, [groupSessions]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LTM_MEMORIES_KEY, JSON.stringify(ltmMemories));
+    } catch {
+      // Ignore quota exceeded
+    }
+  }, [ltmMemories]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LTM_SETTINGS_KEY, JSON.stringify(ltmSettings));
+    } catch {
+      // Ignore quota exceeded
+    }
+  }, [ltmSettings]);
 
   const [settings, setSettings] = useState<EngineSettings>(() => {
     const saved = loadSavedState<Partial<EngineSettings>>('settings', {});
@@ -538,7 +649,15 @@ export default function App() {
           navigateToTab('image');
           return;
         case 'builtin_workshop':
+          setWorkshopInitialTab('character');
           navigateToTab('workshop');
+          return;
+        case 'builtin_group':
+          navigateToTab('group');
+          return;
+        case 'builtin_ltm':
+          setLtmInitialSessionId(null);
+          navigateToTab('ltm');
           return;
         case 'builtin_nightmare':
           if (isNativeAndroidApp()) {
@@ -681,6 +800,10 @@ export default function App() {
             activePersonaId,
             sessionsByChar,
             activeSessionByChar,
+            groupWorldviews,
+            groupSessions,
+            ltmMemories,
+            ltmSettings,
             models,
             cartridges,
             settings: safeSettings,
@@ -709,6 +832,10 @@ export default function App() {
         sessionsByChar: Record<string, ChatSession[]>;
         activeSessionByChar: Record<string, string>;
         messagesByChar: Record<string, ChatMessage[]>;
+        groupWorldviews: GroupWorldview[];
+        groupSessions: GroupChatSession[];
+        ltmMemories: LtmMemoryNode[];
+        ltmSettings: LtmSettings;
         models: LocalModel[];
         cartridges: KoraCartridge[];
         settings: EngineSettings;
@@ -730,6 +857,20 @@ export default function App() {
         if (data.activeSessionByChar) setActiveSessionByChar(data.activeSessionByChar);
       } else if (data.messagesByChar && Array.isArray(data.characters)) {
         setSessionsByChar(buildInitialSessionsMap(data.characters, data.messagesByChar));
+      }
+      if (Array.isArray(data.groupWorldviews) && data.groupWorldviews.length > 0) {
+        setGroupWorldviews(data.groupWorldviews);
+        setActiveWorldviewId(data.groupWorldviews[0].id);
+      }
+      if (Array.isArray(data.groupSessions)) {
+        setGroupSessions(data.groupSessions);
+        if (data.groupSessions[0]) setActiveGroupId(data.groupSessions[0].id);
+      }
+      if (Array.isArray(data.ltmMemories)) {
+        setLtmMemories(data.ltmMemories);
+      }
+      if (data.ltmSettings) {
+        setLtmSettings((prev) => ({ ...prev, ...data.ltmSettings }));
       }
       if (Array.isArray(data.models)) setModels(sanitizeLoadedModels(data.models));
       if (Array.isArray(data.cartridges) && data.cartridges.length > 0) {
@@ -763,9 +904,16 @@ export default function App() {
 
   // Dynamic desktop nav built from mounted cartridges + core system routes
   const mountedNavPacks = useMemo(
-    () => cartridges.filter((c) => c.mounted).slice(0, 5),
+    () => cartridges.filter((c) => c.mounted).slice(0, 7),
     [cartridges]
   );
+
+  const activePersona = useMemo(
+    () => personas.find((p) => p.id === activePersonaId) || personas[0],
+    [personas, activePersonaId]
+  );
+  const effectiveUserName =
+    activePersona?.name?.trim() || settings.userPersonaName || '사용자';
 
   const currentHeaderTitle =
     activeTab === 'pack'
@@ -845,6 +993,8 @@ export default function App() {
                   activeTab === 'image' &&
                   imageInitialTab === 'browser') ||
                 (pack.kind === 'builtin_workshop' && activeTab === 'workshop') ||
+                (pack.kind === 'builtin_group' && activeTab === 'group') ||
+                (pack.kind === 'builtin_ltm' && activeTab === 'ltm') ||
                 ((pack.kind === 'custom_endpoint' || pack.kind === 'custom_webapp') &&
                   activeTab === 'pack' &&
                   activePackId === pack.id);
@@ -872,32 +1022,17 @@ export default function App() {
             })}
             <button
               type="button"
-              onClick={() => navigateToTab('models')}
+              onClick={() => {
+                setSettingsInitialSection('inference');
+                navigateToTab('settings');
+              }}
               className={`relative z-0 px-3 py-1.5 rounded-xl text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
-                activeTab === 'models'
+                activeTab === 'settings' || activeTab === 'models'
                   ? 'text-slate-900 dark:text-white font-semibold'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
-              {activeTab === 'models' && (
-                <motion.span
-                  layoutId="kora-nav-pill"
-                  transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                  className="kora-glass-pill absolute inset-0 rounded-xl -z-10"
-                />
-              )}
-              로컬 모델
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateToTab('settings')}
-              className={`relative z-0 px-3 py-1.5 rounded-xl text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
-                activeTab === 'settings'
-                  ? 'text-slate-900 dark:text-white font-semibold'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-              }`}
-            >
-              {activeTab === 'settings' && (
+              {(activeTab === 'settings' || activeTab === 'models') && (
                 <motion.span
                   layoutId="kora-nav-pill"
                   transition={{ type: 'spring', stiffness: 460, damping: 36 }}
@@ -950,290 +1085,393 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content Viewport — Zero Blank-Frame Flicker (no mode="wait" unmount gap) */}
-      <main className="relative z-10 flex-1 flex min-h-0 overflow-hidden pb-[var(--safe-bottom)]">
+      {/* Main Content Viewport — Persistent Home Layer + Overlapping GPU-Composited Mini-App Layer */}
+      <main className="relative z-10 flex-1 min-h-0 overflow-hidden pb-[var(--safe-bottom)]">
+        {/* Persistent Home Launcher stays mounted behind active apps for zero-jank silky return & recede */}
         <div
-          key={mainViewKey}
-          className="kora-view-enter flex-1 flex min-h-0 w-full"
+          aria-hidden={activeTab !== 'home'}
+          className={`kora-layer-home ${
+            activeTab !== 'home' || homeLaunching ? 'kora-layer-home-hidden' : ''
+          }`}
         >
-          {activeTab === 'home' && (
-            <HomeLauncher
-              models={models}
-              settings={settings}
-              cartridges={cartridges}
-              isLaunching={homeLaunching}
-              onUpdateSettings={updateSettings}
-              onOpenApp={(app, origin, accent) =>
-                triggerHomeDropletLaunch(origin, accent || '#3B9EFF', () =>
-                  navigateToTab(app)
-                )
-              }
-              onLaunchCartridge={(pack, origin) =>
-                triggerHomeDropletLaunch(origin, pack.accent || '#3B9EFF', () => {
-                  void handleLaunchCartridge(pack);
-                })
-              }
-              onEjectCartridge={handleEjectCartridge}
-              onMoveCartridge={handleMoveCartridge}
-              onOpenVault={() => setVaultOpen(true)}
-            />
-          )}
-
-        {activeTab === 'risu' && (
-          <RisuFullMiniApp
-            settings={settings}
-            models={models}
-            onUpdateSettings={updateSettings}
-            onOpenModelsApp={() => navigateToTab('models')}
-            onOpenLiteChat={() => navigateToTab('chat')}
-          />
-        )}
-
-        {activeTab === 'chat' && (
-          <ChatWorkspace
-            characters={characters}
-            activeCharId={activeCharId}
-            onSelectChar={setActiveCharId}
-            onAddCharacter={handleAddCharacter}
-            onUpdateCharacter={(card) => {
-              setCharacters((prev) =>
-                prev.map((c) => (c.id === card.id ? card : c))
-              );
-              if (card.assets.length > 0 || card.avatar.length > 50_000) {
-                void saveCharAssetsToIdb(card.id, card.assets, card.avatar);
-              }
-            }}
-            onDeleteCharacter={(id) => {
-              void deleteCharAssetsFromIdb(id);
-              setCharacters((prev) => {
-                const next = prev.filter((c) => c.id !== id);
-                if (activeCharId === id && next[0]) setActiveCharId(next[0].id);
-                return next;
-              });
-            }}
-            presets={presets}
-            activePresetId={activePresetId}
-            onSelectPreset={setActivePresetId}
-            onAddPreset={(p) => setPresets((prev) => [p, ...prev])}
-            onUpdatePreset={(p) =>
-              setPresets((prev) => prev.map((x) => (x.id === p.id ? p : x)))
-            }
-            onDeletePreset={(id) => {
-              setPresets((prev) => {
-                const next = prev.filter((x) => x.id !== id);
-                if (activePresetId === id && next[0]) setActivePresetId(next[0].id);
-                return next;
-              });
-            }}
-            sessionsByChar={sessionsByChar}
-            activeSessionByChar={activeSessionByChar}
-            onSelectSession={(charId, sessionId) =>
-              setActiveSessionByChar((prev) => ({ ...prev, [charId]: sessionId }))
-            }
-            onUpdateSessions={(charId, nextSessions, nextActiveId) => {
-              setSessionsByChar((prev) => ({ ...prev, [charId]: nextSessions }));
-              if (nextActiveId) {
-                setActiveSessionByChar((prev) => ({
-                  ...prev,
-                  [charId]: nextActiveId,
-                }));
-              }
-            }}
-            personas={personas}
-            activePersonaId={activePersonaId}
-            onSelectPersona={setActivePersonaId}
-            onAddPersona={(p) => {
-              setPersonas((prev) => [p, ...prev]);
-              setActivePersonaId(p.id);
-            }}
-            onUpdatePersona={(p) =>
-              setPersonas((prev) => prev.map((x) => (x.id === p.id ? p : x)))
-            }
-            onDeletePersona={(id) => {
-              setPersonas((prev) => {
-                const next = prev.filter((x) => x.id !== id);
-                if (next.length === 0) {
-                  const fallback: UserPersona = {
-                    id: 'persona-default',
-                    name: '사용자',
-                    memo: '기본 프로필',
-                    description: '',
-                    updatedAt: '기본값',
-                  };
-                  setActivePersonaId(fallback.id);
-                  return [fallback];
-                }
-                if (activePersonaId === id) setActivePersonaId(next[0].id);
-                return next;
-              });
-            }}
+          <HomeLauncher
             models={models}
             settings={settings}
+            cartridges={cartridges}
+            isLaunching={homeLaunching}
             onUpdateSettings={updateSettings}
-            onOpenModelsApp={() => navigateToTab('models')}
-            onOpenSettingsApp={() => navigateToTab('settings')}
-            onOpenImageStudio={() => {
-              setImageInitialTab('simple');
-              navigateToTab('image');
-            }}
-            onOpenFullRisu={() => navigateToTab('risu')}
-          />
-        )}
-
-        {activeTab === 'image' && (
-          <ImageStudioView
-            key={`img-${imageInitialTab}`}
-            initialWorkspaceTab={imageInitialTab}
-            settings={settings}
-            models={models}
-            characters={characters}
-            activeCharId={activeCharId}
-            onUpdateSettings={updateSettings}
-            onSetCharacterAvatar={(charId, dataUrl) => {
-              setCharacters((prev) =>
-                prev.map((c) => {
-                  if (c.id !== charId) return c;
-                  const updated = { ...c, avatar: dataUrl };
-                  void saveCharAssetsToIdb(c.id, updated.assets, updated.avatar);
-                  return updated;
-                })
-              );
-            }}
-            onAddCharacterAsset={(charId, assetName, dataUrl) => {
-              setCharacters((prev) =>
-                prev.map((c) => {
-                  if (c.id !== charId) return c;
-                  const newAsset = {
-                    id: `asset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                    name: assetName,
-                    type: 'emotion' as const,
-                    ext: 'png',
-                    dataUrl,
-                  };
-                  const nextAssets = [
-                    ...c.assets.filter(
-                      (a) => a.name.toLowerCase() !== assetName.toLowerCase()
-                    ),
-                    newAsset,
-                  ];
-                  const updated = { ...c, assets: nextAssets };
-                  void saveCharAssetsToIdb(c.id, updated.assets, updated.avatar);
-                  return updated;
-                })
-              );
-            }}
-            onOpenModelsApp={() => navigateToTab('models')}
-            onOpenSettingsApp={() => navigateToTab('settings')}
-            onAddModel={(m) => setModels((prev) => [m, ...prev])}
-          />
-        )}
-
-        {activeTab === 'workshop' && (
-          <CharacterWorkshopView
-            characters={characters}
-            activeCharId={activeCharId}
-            onSelectChar={setActiveCharId}
-            onAddCharacter={handleAddCharacter}
-            onUpdateCharacter={(card) => {
-              setCharacters((prev) =>
-                prev.map((c) => (c.id === card.id ? card : c))
-              );
-              if (card.assets.length > 0 || card.avatar.length > 50_000) {
-                void saveCharAssetsToIdb(card.id, card.assets, card.avatar);
-              }
-            }}
-            onDeleteCharacter={(id) => {
-              void deleteCharAssetsFromIdb(id);
-              setCharacters((prev) => {
-                const next = prev.filter((c) => c.id !== id);
-                if (activeCharId === id && next[0]) setActiveCharId(next[0].id);
-                return next;
-              });
-            }}
-            presets={presets}
-            activePresetId={activePresetId}
-            onSelectPreset={setActivePresetId}
-            onAddPreset={(p) => setPresets((prev) => [p, ...prev])}
-            settings={settings}
-            onOpenChat={() => navigateToTab('chat')}
-            onOpenSettings={() => navigateToTab('settings')}
-            onOpenModels={() => navigateToTab('models')}
-          />
-        )}
-
-        {activeTab === 'pack' && activeCustomPack && (
-          <CustomPackRunner
-            pack={activeCustomPack}
-            settings={settings}
-            onOpenModelsApp={() => navigateToTab('models')}
-            onOpenSettingsApp={() => navigateToTab('settings')}
-          />
-        )}
-
-        {activeTab === 'models' && (
-          <LocalModelsView
-            models={models}
-            onAddModel={(m) => setModels((prev) => [m, ...prev])}
-            onUpdateModel={(m) =>
-              setModels((prev) => prev.map((x) => (x.id === m.id ? m : x)))
+            onOpenApp={(app, origin, accent) =>
+              triggerHomeDropletLaunch(origin, accent || '#3B9EFF', () =>
+                navigateToTab(app)
+              )
             }
-            onDeleteModel={(id) =>
-              setModels((prev) => prev.filter((x) => x.id !== id))
+            onLaunchCartridge={(pack, origin) =>
+              triggerHomeDropletLaunch(origin, pack.accent || '#3B9EFF', () => {
+                void handleLaunchCartridge(pack);
+              })
             }
-            settings={settings}
-            onUpdateSettings={updateSettings}
-            onOpenChat={() => navigateToTab('chat')}
-            onOpenImageStudio={() => {
-              setImageInitialTab('simple');
-              navigateToTab('image');
-            }}
+            onEjectCartridge={handleEjectCartridge}
+            onMoveCartridge={handleMoveCartridge}
+            onOpenVault={() => setVaultOpen(true)}
           />
-        )}
-
-        {activeTab === 'settings' && (
-          <EngineSettingsView
-            settings={settings}
-            models={models}
-            presets={presets}
-            activePresetId={activePresetId}
-            onSelectPreset={setActivePresetId}
-            onAddPreset={(p) => setPresets((prev) => [p, ...prev])}
-            onUpdatePreset={(p) =>
-              setPresets((prev) => prev.map((x) => (x.id === p.id ? p : x)))
-            }
-            onDeletePreset={(id) => {
-              setPresets((prev) => {
-                const next = prev.filter((x) => x.id !== id);
-                if (activePresetId === id && next[0]) setActivePresetId(next[0].id);
-                return next;
-              });
-            }}
-            onUpdateSettings={updateSettings}
-            onExportBackup={handleExportBackup}
-            onImportBackup={handleImportBackup}
-            onClearHistory={() => {
-              const reset = buildInitialSessionsMap(characters);
-              setSessionsByChar(reset);
-            }}
-            onClearSavedTokens={() => {
-              void clearTokensFromDevice();
-              updateSettings({
-                llmAccessToken: '',
-                nightmareAccessToken: '',
-                imageAccessToken: '',
-                novelAiAccessToken: '',
-                forgeAccessToken: '',
-                comfyAccessToken: '',
-                customImageAccessToken: '',
-                hfToken: '',
-                civitaiToken: '',
-              });
-            }}
-            messageCount={totalMessages}
-            modelCount={models.length}
-          />
-        )}
         </div>
+
+        {activeTab !== 'home' && (
+          <div key={mainViewKey} className="kora-layer-app">
+            {activeTab === 'risu' && (
+              <RisuFullMiniApp
+                settings={settings}
+                models={models}
+                onUpdateSettings={updateSettings}
+                onOpenModelsApp={() => navigateToTab('models')}
+                onOpenLiteChat={() => navigateToTab('chat')}
+              />
+            )}
+
+            {activeTab === 'chat' && (
+              <ChatWorkspace
+                characters={characters}
+                activeCharId={activeCharId}
+                onSelectChar={setActiveCharId}
+                onAddCharacter={handleAddCharacter}
+                onUpdateCharacter={(card) => {
+                  setCharacters((prev) =>
+                    prev.map((c) => (c.id === card.id ? card : c))
+                  );
+                  if (card.assets.length > 0 || card.avatar.length > 50_000) {
+                    void saveCharAssetsToIdb(card.id, card.assets, card.avatar);
+                  }
+                }}
+                onDeleteCharacter={(id) => {
+                  void deleteCharAssetsFromIdb(id);
+                  setCharacters((prev) => {
+                    const next = prev.filter((c) => c.id !== id);
+                    if (activeCharId === id && next[0]) setActiveCharId(next[0].id);
+                    return next;
+                  });
+                }}
+                presets={presets}
+                activePresetId={activePresetId}
+                onSelectPreset={setActivePresetId}
+                onAddPreset={(p) => setPresets((prev) => [p, ...prev])}
+                onUpdatePreset={(p) =>
+                  setPresets((prev) => prev.map((x) => (x.id === p.id ? p : x)))
+                }
+                onDeletePreset={(id) => {
+                  setPresets((prev) => {
+                    const next = prev.filter((x) => x.id !== id);
+                    if (activePresetId === id && next[0]) setActivePresetId(next[0].id);
+                    return next;
+                  });
+                }}
+                sessionsByChar={sessionsByChar}
+                activeSessionByChar={activeSessionByChar}
+                onSelectSession={(charId, sessionId) =>
+                  setActiveSessionByChar((prev) => ({ ...prev, [charId]: sessionId }))
+                }
+                onUpdateSessions={(charId, nextSessions, nextActiveId) => {
+                  setSessionsByChar((prev) => ({ ...prev, [charId]: nextSessions }));
+                  if (nextActiveId) {
+                    setActiveSessionByChar((prev) => ({
+                      ...prev,
+                      [charId]: nextActiveId,
+                    }));
+                  }
+                }}
+                personas={personas}
+                activePersonaId={activePersonaId}
+                onSelectPersona={setActivePersonaId}
+                onAddPersona={(p) => {
+                  setPersonas((prev) => [p, ...prev]);
+                  setActivePersonaId(p.id);
+                }}
+                onUpdatePersona={(p) =>
+                  setPersonas((prev) => prev.map((x) => (x.id === p.id ? p : x)))
+                }
+                onDeletePersona={(id) => {
+                  setPersonas((prev) => {
+                    const next = prev.filter((x) => x.id !== id);
+                    if (next.length === 0) {
+                      const fallback: UserPersona = {
+                        id: 'persona-default',
+                        name: '사용자',
+                        memo: '기본 프로필',
+                        description: '',
+                        updatedAt: '기본값',
+                      };
+                      setActivePersonaId(fallback.id);
+                      return [fallback];
+                    }
+                    if (activePersonaId === id) setActivePersonaId(next[0].id);
+                    return next;
+                  });
+                }}
+                models={models}
+                settings={settings}
+                onUpdateSettings={updateSettings}
+                onOpenModelsApp={() => navigateToTab('models')}
+                onOpenSettingsApp={() => navigateToTab('settings')}
+                onOpenImageStudio={() => {
+                  setImageInitialTab('simple');
+                  navigateToTab('image');
+                }}
+                onOpenFullRisu={() => navigateToTab('risu')}
+                ltmMemories={ltmMemories}
+                ltmSettings={ltmSettings}
+                onAddLtmMemory={(node) => setLtmMemories((prev) => [node, ...prev])}
+                onOpenGroupChat={() => navigateToTab('group')}
+                onOpenLtm={(sessionId) => {
+                  setLtmInitialSessionId(sessionId || null);
+                  navigateToTab('ltm');
+                }}
+              />
+            )}
+
+            {activeTab === 'group' && (
+              <GroupChatView
+                characters={characters}
+                worldviews={groupWorldviews}
+                groupSessions={groupSessions}
+                activeGroupId={activeGroupId}
+                onSelectGroup={setActiveGroupId}
+                onAddGroup={(session) => {
+                  setGroupSessions((prev) => [session, ...prev]);
+                  setActiveGroupId(session.id);
+                }}
+                onUpdateGroup={(session) =>
+                  setGroupSessions((prev) =>
+                    prev.map((g) => (g.id === session.id ? session : g))
+                  )
+                }
+                onDeleteGroup={(id) => {
+                  setGroupSessions((prev) => {
+                    const next = prev.filter((g) => g.id !== id);
+                    if (activeGroupId === id) setActiveGroupId(next[0]?.id || '');
+                    return next;
+                  });
+                }}
+                ltmMemories={ltmMemories}
+                ltmSettings={ltmSettings}
+                onAddLtmMemory={(node) => setLtmMemories((prev) => [node, ...prev])}
+                presets={presets}
+                activePresetId={activePresetId}
+                personas={personas}
+                activePersonaId={activePersonaId}
+                models={models}
+                settings={settings}
+                onOpenWorldviewEditor={() => {
+                  setWorkshopInitialTab('group_world');
+                  navigateToTab('workshop');
+                }}
+                onOpenLtmView={(sessionId) => {
+                  setLtmInitialSessionId(sessionId || null);
+                  navigateToTab('ltm');
+                }}
+                onOpenSettings={() => navigateToTab('settings')}
+                onOpenModels={() => navigateToTab('models')}
+              />
+            )}
+
+            {activeTab === 'ltm' && (
+              <LtmConstellationView
+                memories={ltmMemories}
+                ltmSettings={ltmSettings}
+                characters={characters}
+                userName={effectiveUserName}
+                initialFilterSessionId={ltmInitialSessionId}
+                onUpdateLtmSettings={(patch) =>
+                  setLtmSettings((prev) => ({ ...prev, ...patch }))
+                }
+                onAddMemory={(node) => setLtmMemories((prev) => [node, ...prev])}
+                onUpdateMemory={(node) =>
+                  setLtmMemories((prev) =>
+                    prev.map((m) => (m.id === node.id ? node : m))
+                  )
+                }
+                onDeleteMemory={(id) =>
+                  setLtmMemories((prev) => prev.filter((m) => m.id !== id))
+                }
+                onImportMemories={(nodes) =>
+                  setLtmMemories((prev) => {
+                    const existing = new Set(prev.map((m) => m.id));
+                    const fresh = nodes.filter((n) => !existing.has(n.id));
+                    return [...fresh, ...prev];
+                  })
+                }
+                onOpenGroupChat={() => navigateToTab('group')}
+                onOpenSoloChat={() => navigateToTab('chat')}
+              />
+            )}
+
+            {activeTab === 'image' && (
+              <ImageStudioView
+                key={`img-${imageInitialTab}`}
+                initialWorkspaceTab={imageInitialTab}
+                settings={settings}
+                models={models}
+                characters={characters}
+                activeCharId={activeCharId}
+                onUpdateSettings={updateSettings}
+                onSetCharacterAvatar={(charId, dataUrl) => {
+                  setCharacters((prev) =>
+                    prev.map((c) => {
+                      if (c.id !== charId) return c;
+                      const updated = { ...c, avatar: dataUrl };
+                      void saveCharAssetsToIdb(c.id, updated.assets, updated.avatar);
+                      return updated;
+                    })
+                  );
+                }}
+                onAddCharacterAsset={(charId, assetName, dataUrl) => {
+                  setCharacters((prev) =>
+                    prev.map((c) => {
+                      if (c.id !== charId) return c;
+                      const newAsset = {
+                        id: `asset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                        name: assetName,
+                        type: 'emotion' as const,
+                        ext: 'png',
+                        dataUrl,
+                      };
+                      const nextAssets = [
+                        ...c.assets.filter(
+                          (a) => a.name.toLowerCase() !== assetName.toLowerCase()
+                        ),
+                        newAsset,
+                      ];
+                      const updated = { ...c, assets: nextAssets };
+                      void saveCharAssetsToIdb(c.id, updated.assets, updated.avatar);
+                      return updated;
+                    })
+                  );
+                }}
+                onOpenModelsApp={() => navigateToTab('models')}
+                onOpenSettingsApp={() => navigateToTab('settings')}
+                onAddModel={(m) => setModels((prev) => [m, ...prev])}
+              />
+            )}
+
+            {activeTab === 'workshop' && (
+              <CharacterWorkshopView
+                characters={characters}
+                activeCharId={activeCharId}
+                onSelectChar={setActiveCharId}
+                onAddCharacter={handleAddCharacter}
+                onUpdateCharacter={(card) => {
+                  setCharacters((prev) =>
+                    prev.map((c) => (c.id === card.id ? card : c))
+                  );
+                  if (card.assets.length > 0 || card.avatar.length > 50_000) {
+                    void saveCharAssetsToIdb(card.id, card.assets, card.avatar);
+                  }
+                }}
+                onDeleteCharacter={(id) => {
+                  void deleteCharAssetsFromIdb(id);
+                  setCharacters((prev) => {
+                    const next = prev.filter((c) => c.id !== id);
+                    if (activeCharId === id && next[0]) setActiveCharId(next[0].id);
+                    return next;
+                  });
+                }}
+                worldviews={groupWorldviews}
+                activeWorldviewId={activeWorldviewId}
+                onSelectWorldview={setActiveWorldviewId}
+                onAddWorldview={(w) => setGroupWorldviews((prev) => [w, ...prev])}
+                onUpdateWorldview={(w) =>
+                  setGroupWorldviews((prev) =>
+                    prev.map((x) => (x.id === w.id ? w : x))
+                  )
+                }
+                onDeleteWorldview={(id) => {
+                  setGroupWorldviews((prev) => {
+                    const next = prev.filter((x) => x.id !== id);
+                    if (next.length === 0) return prev;
+                    if (activeWorldviewId === id && next[0]) {
+                      setActiveWorldviewId(next[0].id);
+                    }
+                    return next;
+                  });
+                }}
+                presets={presets}
+                activePresetId={activePresetId}
+                onSelectPreset={setActivePresetId}
+                onAddPreset={(p) => setPresets((prev) => [p, ...prev])}
+                settings={settings}
+                initialTab={workshopInitialTab}
+                onOpenChat={() => navigateToTab('chat')}
+                onOpenGroupChat={() => navigateToTab('group')}
+                onOpenSettings={() => navigateToTab('settings')}
+                onOpenModels={() => navigateToTab('models')}
+              />
+            )}
+
+            {activeTab === 'pack' && activeCustomPack && (
+              <CustomPackRunner
+                pack={activeCustomPack}
+                settings={settings}
+                onOpenModelsApp={() => navigateToTab('models')}
+                onOpenSettingsApp={() => navigateToTab('settings')}
+              />
+            )}
+
+            {(activeTab === 'settings' || activeTab === 'models') && (
+              <EngineSettingsView
+                settings={settings}
+                models={models}
+                onAddModel={(m) => setModels((prev) => [m, ...prev])}
+                onUpdateModel={(m) =>
+                  setModels((prev) => prev.map((x) => (x.id === m.id ? m : x)))
+                }
+                onDeleteModel={(id) =>
+                  setModels((prev) => prev.filter((x) => x.id !== id))
+                }
+                presets={presets}
+                activePresetId={activePresetId}
+                onSelectPreset={setActivePresetId}
+                onAddPreset={(p) => setPresets((prev) => [p, ...prev])}
+                onUpdatePreset={(p) =>
+                  setPresets((prev) => prev.map((x) => (x.id === p.id ? p : x)))
+                }
+                onDeletePreset={(id) => {
+                  setPresets((prev) => {
+                    const next = prev.filter((x) => x.id !== id);
+                    if (activePresetId === id && next[0]) setActivePresetId(next[0].id);
+                    return next;
+                  });
+                }}
+                onUpdateSettings={updateSettings}
+                onExportBackup={handleExportBackup}
+                onImportBackup={handleImportBackup}
+                onClearHistory={() => {
+                  const reset = buildInitialSessionsMap(characters);
+                  setSessionsByChar(reset);
+                }}
+                onClearSavedTokens={() => {
+                  void clearTokensFromDevice();
+                  updateSettings({
+                    llmAccessToken: '',
+                    nightmareAccessToken: '',
+                    imageAccessToken: '',
+                    novelAiAccessToken: '',
+                    forgeAccessToken: '',
+                    comfyAccessToken: '',
+                    customImageAccessToken: '',
+                    hfToken: '',
+                    civitaiToken: '',
+                  });
+                }}
+                onOpenChat={() => navigateToTab('chat')}
+                onOpenImageStudio={() => {
+                  setImageInitialTab('simple');
+                  navigateToTab('image');
+                }}
+                initialSection={settingsInitialSection}
+                messageCount={totalMessages}
+                modelCount={models.length}
+              />
+            )}
+          </div>
+        )}
       </main>
 
       {/* Cartridge Vault Modal (Offline Mount / Eject / Import / Create) */}

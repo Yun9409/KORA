@@ -39,6 +39,7 @@ interface LocalModelsViewProps {
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onOpenChat: () => void;
   onOpenImageStudio: () => void;
+  embedded?: boolean;
 }
 
 type ModelFilterTab = 'all' | 'llm' | 'image';
@@ -172,6 +173,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
   onUpdateSettings,
   onOpenChat,
   onOpenImageStudio,
+  embedded = false,
 }) => {
   const isNative = isNativeAndroidApp();
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
@@ -523,7 +525,13 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
   );
 
   return (
-    <div className="kora-studio-canvas flex-1 overflow-y-auto overscroll-contain">
+    <div
+      className={
+        embedded
+          ? 'w-full'
+          : 'kora-studio-canvas flex-1 overflow-y-auto overscroll-contain'
+      }
+    >
       <input
         ref={webFileInputRef}
         type="file"
@@ -531,7 +539,13 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
         onChange={handleWebFileSelected}
       />
 
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-5 pb-10">
+      <div
+        className={
+          embedded
+            ? 'space-y-4'
+            : 'max-w-4xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-5 pb-10'
+        }
+      >
         {/* Action Bar */}
         <section className="kora-surface rounded-2xl p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">

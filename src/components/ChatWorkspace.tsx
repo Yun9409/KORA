@@ -22,10 +22,12 @@ import {
   Send,
   Settings2,
   Sliders,
+  Sparkles,
   Square,
   Trash2,
   Upload,
   User,
+  Users,
   Wand2,
   X,
 } from 'lucide-react';
@@ -36,6 +38,8 @@ import type {
   ChatSession,
   EngineSettings,
   LocalModel,
+  LtmMemoryNode,
+  LtmSettings,
   PresetToggle,
   RisuPreset,
   UserPersona,
@@ -48,6 +52,12 @@ import {
 import { retrieveLocalContext } from '../utils/localRag';
 import { sendLocalLlmChat, testLocalLlmConnection } from '../utils/localBackends';
 import { applyPresetSampling } from '../utils/presetUtils';
+import {
+  formatLtmPromptBlock,
+  retrieveRelevantLtmNodes,
+  summarizeTurnsToLtmNode,
+  type LtmTurnInput,
+} from '../utils/ltmEngine';
 import {
   buildScenePromptFromChat,
   combineImagePrompt,
@@ -108,6 +118,11 @@ interface ChatWorkspaceProps {
   onOpenSettingsApp: () => void;
   onOpenImageStudio?: () => void;
   onOpenFullRisu?: () => void;
+  ltmMemories?: LtmMemoryNode[];
+  ltmSettings?: LtmSettings;
+  onAddLtmMemory?: (node: LtmMemoryNode) => void;
+  onOpenGroupChat?: () => void;
+  onOpenLtm?: (sessionId?: string) => void;
 }
 
 function isImageAsset(asset: CharxAsset): boolean {
@@ -158,6 +173,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onOpenSettingsApp,
   onOpenImageStudio,
   onOpenFullRisu,
+  ltmMemories = [],
+  ltmSettings,
+  onAddLtmMemory,
+  onOpenGroupChat,
+  onOpenLtm,
 }) => {
   const activeChar =
     characters.find((c) => c.id === activeCharId) || characters[0];
@@ -402,6 +422,36 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     return Math.max(explicitCount, cbsFirstMsgCount);
   }, [activeChar]);
 
+  const ltmSummarizedCountRef = useRef<Record<string, number>>({});
+  const ltmBusyRef = useRef(false);
+  const [ltmSummarizing, setLtmSummarizing] = useState(false);
+
+  const relevantLtmNodes = useMemo(() => {
+    if (!activeChar || !ltmSettings?.enabled || ltmMemories.length === 0) return [];
+    const recentText = [
+      inputText,
+      ...messages.slice(-4).map((m) => m.content),
+    ]
+      .filter(Boolean)
+      .join(' ');
+    return retrieveRelevantLtmNodes({
+      memories: ltmMemories,
+      query: recentText,
+      sessionId: activeSession?.id,
+      participantCharIds: [activeChar.id],
+      maxHits: ltmSettings.maxInjectedMemories,
+      includeCharToCharInSolo: ltmSettings.includeCharToCharInSolo,
+      scope: 'solo',
+    });
+  }, [activeChar, activeSession?.id, inputText, ltmMemories, ltmSettings, messages]);
+
+  const ltmCountForChar = useMemo(() => {
+    if (!activeChar) return 0;
+    return ltmMemories.filter((m) =>
+      m.participants.some((p) => p.id === activeChar.id)
+    ).length;
+  }, [activeChar, ltmMemories]);
+
   const compiledSystemPrompt = useMemo(() => {
     if (!activeChar) return '';
     const cbsVars: Record<string, string> = {
@@ -466,6 +516,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       )
       .join('\n\n');
 
+    const ltmPromptBlock = formatLtmPromptBlock(relevantLtmNodes);
+
     const personaDesc = activePersona?.description?.trim()
       ? evalPromptCbs(activePersona.description)
       : '';
@@ -494,6 +546,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       activeSession?.memorySummary?.trim()
         ? `[장기기억 · 이전 대화 요약]\n${evalPromptCbs(activeSession.memorySummary)}`
         : '',
+      ltmPromptBlock,
       activeChar.responseLang && activeChar.responseLang !== '자동 (원문 유지)'
         ? `[응답 언어] ${activeChar.responseLang}`
         : '',
@@ -514,6 +567,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     effectiveCharName,
     effectiveUserName,
     ragHits,
+    relevantLtmNodes,
     mergedToggleValues,
     messages.length,
     firstMsgGreetingIdx,
@@ -954,10 +1008,71 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         modelUsed: localRes.model,
       };
 
-      updateMessagesInActiveSession(
-        [...historyToSend, assistantMsg],
-        cleanMutatedVars
-      );
+      const nextMessages = [...historyToSend, assistantMsg];
+      updateMessagesInActiveSession(nextMessages, cleanMutatedVars);
+
+      // Auto-crystallize LTM every 3-5 turns in the background
+      if (
+        onAddLtmMemory &&
+        ltmSettings?.enabled &&
+        ltmSettings.autoSummarize &&
+        activeSession &&
+        !ltmBusyRef.current
+      ) {
+        const dialogMsgs = nextMessages.filter((m) => m.role !== 'system');
+        const prevCount =
+          ltmSummarizedCountRef.current[activeSession.id] ??
+          Math.max(
+            0,
+            ...ltmMemories
+              .filter((n) => n.sessionId === activeSession.id)
+              .map((n) => n.turnRange[1])
+          );
+        const interval = ltmSettings.turnInterval || 4;
+        if (dialogMsgs.length - prevCount >= interval) {
+          const chunk = dialogMsgs.slice(prevCount);
+          const turnStart = prevCount + 1;
+          const turnEnd = dialogMsgs.length;
+          ltmSummarizedCountRef.current[activeSession.id] = turnEnd;
+          ltmBusyRef.current = true;
+          setLtmSummarizing(true);
+          const turns: LtmTurnInput[] = chunk.map((m) => ({
+            speakerId: m.role === 'user' ? 'user' : activeChar.id,
+            speakerName: m.role === 'user' ? effectiveUserName : effectiveCharName,
+            speakerKind: m.role === 'user' ? 'user' : 'char',
+            content: m.content,
+          }));
+          void summarizeTurnsToLtmNode({
+            settings: effectiveChatSettings,
+            activePreset,
+            scope: 'solo',
+            sessionId: activeSession.id,
+            sessionName: `${effectiveCharName} · ${activeSession.name}`,
+            primaryCharId: activeChar.id,
+            turnRange: [turnStart, turnEnd],
+            turns,
+            participants: [
+              { id: 'user', name: effectiveUserName, kind: 'user' },
+              {
+                id: activeChar.id,
+                name: effectiveCharName,
+                kind: 'char',
+              },
+            ],
+            userName: effectiveUserName,
+          })
+            .then((node) => {
+              onAddLtmMemory(node);
+            })
+            .catch(() => {
+              // Ignore silent background errors
+            })
+            .finally(() => {
+              ltmBusyRef.current = false;
+              setLtmSummarizing(false);
+            });
+        }
+      }
     } catch (err) {
       if (
         runId !== generationRunIdRef.current ||
@@ -975,6 +1090,66 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         setLlmStatusMsg(null);
         setIsSending(false);
       }
+    }
+  };
+
+  const handleManualSoloLtmSummarize = async () => {
+    if (!activeChar || !activeSession || !onAddLtmMemory || ltmBusyRef.current) return;
+    const dialogMsgs = messages.filter((m) => m.role !== 'system');
+    if (dialogMsgs.length < 2) {
+      setImportNotice('최소 2개 이상의 대화가 있어야 장기기억으로 요약할 수 있습니다.');
+      setTimeout(() => setImportNotice(null), 3000);
+      return;
+    }
+    const prevCount =
+      ltmSummarizedCountRef.current[activeSession.id] ??
+      Math.max(
+        0,
+        ...ltmMemories
+          .filter((n) => n.sessionId === activeSession.id)
+          .map((n) => n.turnRange[1])
+      );
+    const interval = ltmSettings?.turnInterval || 4;
+    const sliceStart =
+      dialogMsgs.length - prevCount >= 2
+        ? prevCount
+        : Math.max(0, dialogMsgs.length - interval);
+    const chunk = dialogMsgs.slice(sliceStart);
+    ltmBusyRef.current = true;
+    setLtmSummarizing(true);
+    try {
+      const turns: LtmTurnInput[] = chunk.map((m) => ({
+        speakerId: m.role === 'user' ? 'user' : activeChar.id,
+        speakerName: m.role === 'user' ? effectiveUserName : effectiveCharName,
+        speakerKind: m.role === 'user' ? 'user' : 'char',
+        content: m.content,
+      }));
+      const node = await summarizeTurnsToLtmNode({
+        settings: applyPresetSampling(settings, activePreset),
+        activePreset,
+        scope: 'solo',
+        sessionId: activeSession.id,
+        sessionName: `${effectiveCharName} · ${activeSession.name}`,
+        primaryCharId: activeChar.id,
+        turnRange: [sliceStart + 1, dialogMsgs.length],
+        turns,
+        participants: [
+          { id: 'user', name: effectiveUserName, kind: 'user' },
+          {
+            id: activeChar.id,
+            name: effectiveCharName,
+            kind: 'char',
+          },
+        ],
+        userName: effectiveUserName,
+      });
+      ltmSummarizedCountRef.current[activeSession.id] = dialogMsgs.length;
+      onAddLtmMemory(node);
+      setImportNotice(`장기기억 별자리 노드를 생성했습니다: "${node.title}"`);
+      setTimeout(() => setImportNotice(null), 3500);
+    } finally {
+      ltmBusyRef.current = false;
+      setLtmSummarizing(false);
     }
   };
 
@@ -1979,6 +2154,47 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               >
                 <ImageIcon className="w-3.5 h-3.5 text-[#3B9EFF]" />
                 에셋 {activeChar.assets.length}
+              </button>
+            )}
+
+            {onAddLtmMemory && (
+              <button
+                type="button"
+                disabled={ltmSummarizing}
+                onClick={() => void handleManualSoloLtmSummarize()}
+                className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400/70 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
+                title="최근 대화를 장기기억(LTM) 별자리로 즉시 요약"
+              >
+                <Sparkles
+                  className={`w-3.5 h-3.5 text-indigo-400 ${
+                    ltmSummarizing ? 'animate-spin' : ''
+                  }`}
+                />
+                {ltmSummarizing ? '요약 중' : '기억 요약'}
+              </button>
+            )}
+
+            {onOpenLtm && (
+              <button
+                type="button"
+                onClick={() => onOpenLtm(activeSession?.id)}
+                className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400/70 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums"
+                title="장기기억(LTM) 별자리 그래프 보기"
+              >
+                <Database className="w-3.5 h-3.5 text-indigo-400" />
+                LTM {ltmCountForChar > 0 ? ltmCountForChar : ''}
+              </button>
+            )}
+
+            {onOpenGroupChat && (
+              <button
+                type="button"
+                onClick={onOpenGroupChat}
+                className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#161920] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-teal-400/70 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
+                title="그룹 채팅 열기"
+              >
+                <Users className="w-3.5 h-3.5 text-teal-400" />
+                그룹
               </button>
             )}
 

@@ -1,4 +1,14 @@
-export type AppTab = 'home' | 'risu' | 'chat' | 'image' | 'workshop' | 'models' | 'settings' | 'pack';
+export type AppTab =
+  | 'home'
+  | 'risu'
+  | 'chat'
+  | 'group'
+  | 'ltm'
+  | 'image'
+  | 'workshop'
+  | 'models'
+  | 'settings'
+  | 'pack';
 
 export type ModelFormat =
   | 'GGUF'
@@ -550,3 +560,102 @@ export interface EngineSettings {
   autoStopRoleTurns: boolean;
   stopStrings: string;
 }
+
+/**
+ * Shared Worldview & Lorebook edited in Character Workshop and attached to Group Chats
+ */
+export interface GroupWorldview {
+  id: string;
+  name: string;
+  description: string;
+  scenario: string;
+  lorebook: LorebookEntry[];
+  loreSettings?: LorebookSettings;
+  updatedAt: string;
+}
+
+export interface GroupChatMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  /** CharacterCard id for character utterances */
+  speakerCharId?: string;
+  speakerName: string;
+  content: string;
+  createdAt: string;
+  modelUsed?: string;
+  disabled?: boolean;
+}
+
+export interface GroupChatSession {
+  id: string;
+  name: string;
+  memberCharIds: string[];
+  worldviewId?: string;
+  customScenario: string;
+  authorNote: string;
+  turnMode: 'auto' | 'round_robin' | 'manual';
+  autoChainReplies: number;
+  messages: GroupChatMessage[];
+  /** Number of non-system turns already crystallized into LTM */
+  ltmLastSummarizedCount: number;
+  updatedAt: string;
+}
+
+export type LtmRelationType =
+  | 'trust'
+  | 'affection'
+  | 'conflict'
+  | 'promise'
+  | 'secret'
+  | 'event'
+  | 'neutral';
+
+export interface LtmEntityRef {
+  id: string;
+  name: string;
+  kind: 'user' | 'char';
+}
+
+export interface LtmInteractionLink {
+  fromId: string;
+  fromName: string;
+  toId: string;
+  toName: string;
+  relationType: LtmRelationType;
+  label: string;
+  /** -1.0 (hostile) to +1.0 (warm) */
+  sentiment: number;
+  /** True when interaction occurred between two characters in group chat */
+  isCharToChar: boolean;
+}
+
+export interface LtmMemoryNode {
+  id: string;
+  scope: 'solo' | 'group';
+  sessionId: string;
+  sessionName: string;
+  primaryCharId?: string;
+  turnRange: [number, number];
+  title: string;
+  summary: string;
+  detail: string;
+  keywords: string[];
+  emotion: string;
+  importance: 1 | 2 | 3 | 4 | 5;
+  participants: LtmEntityRef[];
+  interactions: LtmInteractionLink[];
+  sourceExcerpt: string;
+  pinned?: boolean;
+  createdAt: string;
+}
+
+export interface LtmSettings {
+  enabled: boolean;
+  autoSummarize: boolean;
+  /** Summarize every 3, 4, or 5 turns */
+  turnInterval: 3 | 4 | 5;
+  /** Max retrieved LTM nodes injected into prompt context */
+  maxInjectedMemories: number;
+  includeCharToCharInSolo: boolean;
+}
+

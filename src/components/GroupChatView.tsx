@@ -1,0 +1,1289 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookOpen,
+  Check,
+  Edit3,
+  Globe2,
+  Plus,
+  RefreshCw,
+  Send,
+  Sliders,
+  Sparkles,
+  Square,
+  Trash2,
+  UserMinus,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import type {
+  CharacterCard,
+  EngineSettings,
+  GroupChatMessage,
+  GroupChatSession,
+  GroupWorldview,
+  LocalModel,
+  LtmEntityRef,
+  LtmMemoryNode,
+  LtmSettings,
+  RisuPreset,
+  UserPersona,
+} from '../types/studio';
+import { retrieveLocalContext } from '../utils/localRag';
+import { sendLocalLlmChat } from '../utils/localBackends';
+import { ensureLocalLlmLoaded } from '../utils/onDeviceLifecycle';
+import { applyPresetSampling, buildPresetGuidanceText } from '../utils/presetUtils';
+import {
+  formatLtmPromptBlock,
+  retrieveRelevantLtmNodes,
+  summarizeTurnsToLtmNode,
+  type LtmTurnInput,
+} from '../utils/ltmEngine';
+
+interface GroupChatViewProps {
+  characters: CharacterCard[];
+  worldviews: GroupWorldview[];
+  groupSessions: GroupChatSession[];
+  activeGroupId: string;
+  onSelectGroup: (id: string) => void;
+  onAddGroup: (session: GroupChatSession) => void;
+  onUpdateGroup: (session: GroupChatSession) => void;
+  onDeleteGroup: (id: string) => void;
+  ltmMemories: LtmMemoryNode[];
+  ltmSettings: LtmSettings;
+  onAddLtmMemory: (node: LtmMemoryNode) => void;
+  presets: RisuPreset[];
+  activePresetId: string;
+  personas: UserPersona[];
+  activePersonaId: string;
+  models: LocalModel[];
+  settings: EngineSettings;
+  onOpenWorldviewEditor: () => void;
+  onOpenLtmView: (sessionId?: string) => void;
+  onOpenSettings: () => void;
+  onOpenModels: () => void;
+}
+
+function nowTimeLabel(): string {
+  return new Date().toLocaleTimeString('ko-KR', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function nowStamp(): string {
+  return new Date().toISOString().slice(0, 16).replace('T', ' ');
+}
+
+export const GroupChatView: React.FC<GroupChatViewProps> = ({
+  characters,
+  worldviews,
+  groupSessions,
+  activeGroupId,
+  onSelectGroup,
+  onAddGroup,
+  onUpdateGroup,
+  onDeleteGroup,
+  ltmMemories,
+  ltmSettings,
+  onAddLtmMemory,
+  presets,
+  activePresetId,
+  personas,
+  activePersonaId,
+  models,
+  settings,
+  onOpenWorldviewEditor,
+  onOpenLtmView,
+  onOpenSettings,
+  onOpenModels,
+}) => {
+  const activeGroup = useMemo(
+    () => groupSessions.find((g) => g.id === activeGroupId) || groupSessions[0] || null,
+    [groupSessions, activeGroupId]
+  );
+  const activePreset = useMemo(
+    () => presets.find((p) => p.id === activePresetId) || presets[0] || null,
+    [presets, activePresetId]
+  );
+  const activePersona = useMemo(
+    () => personas.find((p) => p.id === activePersonaId) || personas[0],
+    [personas, activePersonaId]
+  );
+  const userName = activePersona?.name?.trim() || settings.userPersonaName || '사용자';
+
+  const [inputText, setInputText] = useState('');
+  const [isSending, setIsSending] = useState(false);
+  const [speakingCharName, setSpeakingCharName] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [ltmBusy, setLtmBusy] = useState(false);
+  const [ltmNotice, setLtmNotice] = useState<string | null>(null);
+
+  // Drawers / Panels
+  const [createPanelOpen, setCreatePanelOpen] = useState(groupSessions.length === 0);
+  const [rosterOpen, setRosterOpen] = useState(false);
+  const [roomConfigOpen, setRoomConfigOpen] = useState(false);
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingContent, setEditingContent] = useState('');
+
+  // New Room Form
+  const [newRoomName, setNewRoomName] = useState('');
+  const [newRoomMembers, setNewRoomMembers] = useState<string[]>(() =>
+    characters.slice(0, Math.min(2, characters.length)).map((c) => c.id)
+  );
+  const [newRoomWorldId, setNewRoomWorldId] = useState<string>(
+    worldviews[0]?.id || ''
+  );
+  const [newRoomScenario, setNewRoomScenario] = useState('');
+
+  const abortRef = useRef<AbortController | null>(null);
+  const scrollEndRef = useRef<HTMLDivElement>(null);
+  const roundRobinCursorRef = useRef(0);
+
+  const charById = useMemo(
+    () => new Map(characters.map((c) => [c.id, c])),
+    [characters]
+  );
+
+  const activeMembers = useMemo(() => {
+    if (!activeGroup) return [];
+    return activeGroup.memberCharIds
+      .map((id) => charById.get(id))
+      .filter((c): c is CharacterCard => Boolean(c));
+  }, [activeGroup, charById]);
+
+  const activeWorldview = useMemo(
+    () => worldviews.find((w) => w.id === activeGroup?.worldviewId) || null,
+    [worldviews, activeGroup?.worldviewId]
+  );
+
+  const roomLtmCount = useMemo(
+    () =>
+      activeGroup
+        ? ltmMemories.filter((m) => m.sessionId === activeGroup.id).length
+        : 0,
+    [ltmMemories, activeGroup]
+  );
+
+  const nonSystemCount = useMemo(
+    () =>
+      (activeGroup?.messages || []).filter((m) => m.role !== 'system' && !m.disabled)
+        .length,
+    [activeGroup?.messages]
+  );
+
+  const unsummarizedCount = Math.max(
+    0,
+    nonSystemCount - (activeGroup?.ltmLastSummarizedCount || 0)
+  );
+
+  useEffect(() => {
+    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [activeGroup?.messages.length, isSending]);
+
+  const hasLlmReady =
+    settings.activeLlmRuntime === 'litert_native' ||
+    settings.activeLlmRuntime === 'llama_native' ||
+    Boolean(settings.llmBaseUrl.trim());
+
+  const handleCreateRoom = () => {
+    const picked = newRoomMembers.filter((id) => charById.has(id));
+    if (picked.length === 0) {
+      setErrorMsg('최소 1명 이상의 캐릭터를 선택해 주세요.');
+      return;
+    }
+    const world = worldviews.find((w) => w.id === newRoomWorldId) || null;
+    const memberNames = picked
+      .map((id) => charById.get(id)?.name)
+      .filter(Boolean)
+      .join(', ');
+    const roomName = newRoomName.trim() || `${memberNames} 그룹`;
+
+    const openingMessages: GroupChatMessage[] = [
+      {
+        id: `gmsg-sys-${Date.now()}`,
+        role: 'system',
+        speakerName: '시스템',
+        content: world
+          ? `[${world.name}] 세계관에서 ${memberNames}과(와)의 그룹 대화가 시작되었습니다.`
+          : `${memberNames}과(와)의 그룹 대화가 시작되었습니다.`,
+        createdAt: '시작',
+      },
+    ];
+
+    const created: GroupChatSession = {
+      id: `group-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: roomName,
+      memberCharIds: picked,
+      worldviewId: world?.id,
+      customScenario: newRoomScenario.trim(),
+      authorNote: '',
+      turnMode: 'auto',
+      autoChainReplies: picked.length >= 2 ? 2 : 1,
+      messages: openingMessages,
+      ltmLastSummarizedCount: 0,
+      updatedAt: nowStamp(),
+    };
+
+    onAddGroup(created);
+    onSelectGroup(created.id);
+    setCreatePanelOpen(false);
+    setNewRoomName('');
+    setNewRoomScenario('');
+    setErrorMsg(null);
+  };
+
+  /** Add or remove a character mid-conversation! */
+  const handleToggleMemberMidChat = (charId: string) => {
+    if (!activeGroup) return;
+    const targetChar = charById.get(charId);
+    if (!targetChar) return;
+    const exists = activeGroup.memberCharIds.includes(charId);
+
+    const nextIds = exists
+      ? activeGroup.memberCharIds.filter((id) => id !== charId)
+      : [...activeGroup.memberCharIds, charId];
+
+    const eventMsg: GroupChatMessage = {
+      id: `gmsg-roster-${Date.now()}`,
+      role: 'system',
+      speakerName: '시스템',
+      content: exists
+        ? `${targetChar.name}이(가) 대화에서 자리를 비웠습니다.`
+        : `${targetChar.name}이(가) 대화에 합류했습니다.`,
+      createdAt: nowTimeLabel(),
+    };
+
+    onUpdateGroup({
+      ...activeGroup,
+      memberCharIds: nextIds,
+      messages: [...activeGroup.messages, eventMsg],
+      updatedAt: nowStamp(),
+    });
+  };
+
+  const pickNextSpeaker = (
+    members: CharacterCard[],
+    history: GroupChatMessage[],
+    turnMode: GroupChatSession['turnMode'],
+    excludeCharId?: string
+  ): CharacterCard | null => {
+    if (members.length === 0) return null;
+    const pool =
+      members.length > 1 && excludeCharId
+        ? members.filter((m) => m.id !== excludeCharId)
+        : members;
+    if (pool.length === 0) return members[0];
+
+    // Check if the latest message directly mentions one of the characters
+    const lastText = (history[history.length - 1]?.content || '').toLowerCase();
+    if (turnMode === 'auto' && lastText) {
+      const mentioned = pool.find(
+        (c) =>
+          lastText.includes(c.name.toLowerCase()) ||
+          (c.nickname && lastText.includes(c.nickname.toLowerCase()))
+      );
+      if (mentioned) return mentioned;
+    }
+
+    if (turnMode === 'round_robin') {
+      const chosen = pool[roundRobinCursorRef.current % pool.length];
+      roundRobinCursorRef.current += 1;
+      return chosen;
+    }
+
+    // Auto: prefer member who hasn't spoken recently
+    const recentSpeakerIds = history
+      .slice(-4)
+      .map((m) => m.speakerCharId)
+      .filter(Boolean);
+    const leastRecent = pool.find((c) => !recentSpeakerIds.includes(c.id));
+    if (leastRecent) return leastRecent;
+
+    const chosen = pool[roundRobinCursorRef.current % pool.length];
+    roundRobinCursorRef.current += 1;
+    return chosen;
+  };
+
+  const triggerLtmSummaryForGroup = async (
+    groupSnapshot: GroupChatSession,
+    forceAllRecent = false
+  ) => {
+    if (ltmBusy) return;
+    const activeMsgs = groupSnapshot.messages.filter(
+      (m) => m.role !== 'system' && !m.disabled
+    );
+    const alreadyDone = groupSnapshot.ltmLastSummarizedCount || 0;
+    const interval = ltmSettings.turnInterval;
+
+    const sliceStart = forceAllRecent
+      ? Math.max(0, Math.min(alreadyDone, activeMsgs.length - interval))
+      : alreadyDone;
+    const slice = activeMsgs.slice(sliceStart);
+
+    if (slice.length < (forceAllRecent ? 2 : interval)) return;
+
+    const targetSlice = forceAllRecent ? slice.slice(-5) : slice.slice(0, interval);
+    const turnStart = sliceStart + 1;
+    const turnEnd = sliceStart + targetSlice.length;
+
+    const turns: LtmTurnInput[] = targetSlice.map((m) => ({
+      speakerId: m.role === 'user' ? 'user' : m.speakerCharId || `npc:${m.speakerName}`,
+      speakerName: m.role === 'user' ? userName : m.speakerName,
+      speakerKind: m.role === 'user' ? 'user' : 'char',
+      content: m.content,
+    }));
+
+    const participantMap = new Map<string, LtmEntityRef>();
+    participantMap.set('user', { id: 'user', name: userName, kind: 'user' });
+    for (const id of groupSnapshot.memberCharIds) {
+      const c = charById.get(id);
+      if (c) participantMap.set(c.id, { id: c.id, name: c.name, kind: 'char' });
+    }
+    for (const t of turns) {
+      if (!participantMap.has(t.speakerId)) {
+        participantMap.set(t.speakerId, {
+          id: t.speakerId,
+          name: t.speakerName,
+          kind: t.speakerKind,
+        });
+      }
+    }
+
+    setLtmBusy(true);
+    setLtmNotice(null);
+    try {
+      const node = await summarizeTurnsToLtmNode({
+        turns,
+        scope: 'group',
+        sessionId: groupSnapshot.id,
+        sessionName: groupSnapshot.name,
+        turnRange: [turnStart, turnEnd],
+        participants: [...participantMap.values()],
+        userName,
+        settings,
+        activePreset,
+      });
+      onAddLtmMemory(node);
+      onUpdateGroup({
+        ...groupSnapshot,
+        ltmLastSummarizedCount: activeMsgs.length,
+        updatedAt: nowStamp(),
+      });
+      setLtmNotice(`별자리 기억 저장됨: "${node.title}" (상호작용 ${node.interactions.length}건)`);
+    } finally {
+      setLtmBusy(false);
+    }
+  };
+
+  const generateCharacterReply = async (
+    groupSnapshot: GroupChatSession,
+    speaker: CharacterCard,
+    controller: AbortController
+  ): Promise<GroupChatMessage> => {
+    const members = groupSnapshot.memberCharIds
+      .map((id) => charById.get(id))
+      .filter((c): c is CharacterCard => Boolean(c));
+    const world = worldviews.find((w) => w.id === groupSnapshot.worldviewId) || null;
+
+    // 1. Shared Worldview Lorebook + Speaker Lorebook RAG
+    const mergedLorebook = [
+      ...(world?.lorebook || []),
+      ...(speaker.lorebook || []),
+    ];
+    const pseudoChatHistory = groupSnapshot.messages.map((m) => ({
+      id: m.id,
+      role: m.role,
+      content: `${m.speakerName}: ${m.content}`,
+      createdAt: m.createdAt,
+      disabled: m.disabled,
+    }));
+    const latestContent =
+      groupSnapshot.messages[groupSnapshot.messages.length - 1]?.content || '';
+    const loreHits = retrieveLocalContext(
+      latestContent,
+      mergedLorebook,
+      pseudoChatHistory,
+      world?.loreSettings || speaker.loreSettings,
+      0
+    );
+
+    // 2. Relevant Constellation LTM Memories (includes user<->char AND char<->char!)
+    const relevantLtm = ltmSettings.enabled
+      ? retrieveRelevantLtmNodes({
+          memories: ltmMemories,
+          query: groupSnapshot.messages
+            .slice(-4)
+            .map((m) => m.content)
+            .join('\n'),
+          sessionId: groupSnapshot.id,
+          participantCharIds: members.map((m) => m.id),
+          maxHits: ltmSettings.maxInjectedMemories,
+          scope: 'group',
+        })
+      : [];
+    const ltmBlock = formatLtmPromptBlock(relevantLtm);
+
+    // 3. Roster Profile Block so speaker knows every other character in the room
+    const otherCharsSummary = members
+      .filter((c) => c.id !== speaker.id)
+      .map(
+        (c) =>
+          `- ${c.name}: ${c.personality || c.subtitle || c.description.slice(0, 140) || '동석한 인물'}`
+      )
+      .join('\n');
+
+    const presetGuide = buildPresetGuidanceText(activePreset);
+    const loreBlock = loreHits
+      .map((h) => `[공유 로어북: ${h.title}]\n${h.content}`)
+      .join('\n\n');
+
+    const systemPrompt = [
+      presetGuide ? `[적용 프리셋]\n${presetGuide}` : '',
+      `[그룹 롤플레잉 규칙]`,
+      `당신은 지금 다중 캐릭터 그룹 채팅에서 오직 "${speaker.name}"의 시점과 말투로만 응답합니다.`,
+      `다른 캐릭터나 ${userName}(사용자)의 대사를 대신 작성하지 마세요. 이름 접두사("${speaker.name}:")를 붙이지 말고 자연스러운 서술과 대사만 출력하세요.`,
+      `상황에 따라 ${userName}에게 답하거나, 방금 말한 다른 캐릭터에게 직접 말을 걸어 자연스러운 캐릭터 간 상호작용을 만들어 주세요.`,
+      `[사용자 페르소나]\n이름: ${userName}${activePersona?.description ? `\n${activePersona.description}` : ''}`,
+      world
+        ? `[공유 세계관: ${world.name}]\n${world.description}${world.scenario ? `\n기본 상황: ${world.scenario}` : ''}`
+        : '',
+      groupSnapshot.customScenario.trim()
+        ? `[현재 그룹 시나리오]\n${groupSnapshot.customScenario.trim()}`
+        : '',
+      `[현재 발언 캐릭터: ${speaker.name}]\n${speaker.description || ''}${
+        speaker.personality ? `\n성격: ${speaker.personality}` : ''
+      }${speaker.scenario ? `\n배경: ${speaker.scenario}` : ''}`,
+      otherCharsSummary ? `[함께 있는 다른 캐릭터들]\n${otherCharsSummary}` : '',
+      ltmBlock,
+      loreBlock ? `[활성 세계관 · 로어북]\n${loreBlock}` : '',
+      groupSnapshot.authorNote.trim()
+        ? `[작가의 노트]\n${groupSnapshot.authorNote.trim()}`
+        : '',
+      speaker.responseLang && speaker.responseLang !== '자동 (원문 유지)'
+        ? `[응답 언어] ${speaker.responseLang}`
+        : '[응답 언어] 자연스러운 한국어',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const apiMessages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }> =
+      groupSnapshot.messages
+        .filter((m) => !m.disabled)
+        .slice(-26)
+        .map((m) => {
+          if (m.role === 'system') {
+            return { role: 'system', content: `[상황 알림] ${m.content}` };
+          }
+          if (m.role === 'assistant' && m.speakerCharId === speaker.id) {
+            return { role: 'assistant', content: m.content };
+          }
+          return {
+            role: 'user',
+            content: `[${m.speakerName}]: ${m.content}`,
+          };
+        });
+
+    apiMessages.push({
+      role: 'user',
+      content: `(지금 "${speaker.name}"의 차례입니다. 직전 흐름에 이어 ${speaker.name}답게 자연스럽게 반응해 주세요.)`,
+    });
+
+    const effectiveSettings = applyPresetSampling(settings, activePreset || undefined);
+    const res = await sendLocalLlmChat(
+      effectiveSettings,
+      systemPrompt,
+      apiMessages,
+      controller.signal
+    );
+
+    // Strip accidental leading speaker prefix if model emitted "Name: "
+    const cleaned = res.text
+      .trim()
+      .replace(new RegExp(`^\\[?${speaker.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]?\\s*[:：]\\s*`), '');
+
+    return {
+      id: `gmsg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      role: 'assistant',
+      speakerCharId: speaker.id,
+      speakerName: speaker.name,
+      content: cleaned || res.text.trim(),
+      createdAt: nowTimeLabel(),
+      modelUsed: res.model,
+    };
+  };
+
+  const runCharacterTurns = async (
+    baseGroup: GroupChatSession,
+    forcedSpeakerId?: string,
+    replyCount = 1
+  ) => {
+    if (isSending) return;
+    const members = baseGroup.memberCharIds
+      .map((id) => charById.get(id))
+      .filter((c): c is CharacterCard => Boolean(c));
+
+    if (members.length === 0) {
+      setErrorMsg('대화방에 참여 중인 캐릭터가 없습니다. 상단에서 캐릭터를 추가해 주세요.');
+      return;
+    }
+
+    setErrorMsg(null);
+    setIsSending(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    let currentGroup = baseGroup;
+    try {
+      await ensureLocalLlmLoaded(settings, models, (m) => setStatusMsg(m));
+      if (controller.signal.aborted) return;
+      setStatusMsg(null);
+
+      let lastSpeakerId: string | undefined =
+        currentGroup.messages[currentGroup.messages.length - 1]?.speakerCharId;
+
+      const totalSteps = forcedSpeakerId ? 1 : Math.min(replyCount, members.length);
+
+      for (let step = 0; step < totalSteps; step++) {
+        if (controller.signal.aborted) break;
+        const speaker = forcedSpeakerId
+          ? charById.get(forcedSpeakerId) || null
+          : pickNextSpeaker(members, currentGroup.messages, currentGroup.turnMode, lastSpeakerId);
+        if (!speaker) break;
+
+        setSpeakingCharName(speaker.name);
+        const replyMsg = await generateCharacterReply(currentGroup, speaker, controller);
+        if (controller.signal.aborted) break;
+
+        currentGroup = {
+          ...currentGroup,
+          messages: [...currentGroup.messages, replyMsg],
+          updatedAt: nowStamp(),
+        };
+        onUpdateGroup(currentGroup);
+        lastSpeakerId = speaker.id;
+      }
+
+      // Check automatic 3~5 turn LTM crystallization (non-blocking after reply finishes)
+      if (ltmSettings.enabled && ltmSettings.autoSummarize && !controller.signal.aborted) {
+        const countNow = currentGroup.messages.filter(
+          (m) => m.role !== 'system' && !m.disabled
+        ).length;
+        if (countNow - (currentGroup.ltmLastSummarizedCount || 0) >= ltmSettings.turnInterval) {
+          void triggerLtmSummaryForGroup(currentGroup, false);
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      setErrorMsg(
+        err instanceof Error ? err.message : '그룹 응답 생성 중 오류가 발생했습니다.'
+      );
+    } finally {
+      abortRef.current = null;
+      setIsSending(false);
+      setSpeakingCharName(null);
+      setStatusMsg(null);
+    }
+  };
+
+  const handleSendUserMessage = async () => {
+    if (!activeGroup || !inputText.trim() || isSending) return;
+    const text = inputText.trim();
+    setInputText('');
+
+    const userMsg: GroupChatMessage = {
+      id: `gmsg-u-${Date.now()}`,
+      role: 'user',
+      speakerName: userName,
+      content: text,
+      createdAt: nowTimeLabel(),
+    };
+
+    const updated: GroupChatSession = {
+      ...activeGroup,
+      messages: [...activeGroup.messages, userMsg],
+      updatedAt: nowStamp(),
+    };
+    onUpdateGroup(updated);
+
+    if (activeGroup.turnMode !== 'manual') {
+      await runCharacterTurns(updated, undefined, Math.max(1, activeGroup.autoChainReplies || 1));
+    }
+  };
+
+  const handleStop = () => {
+    abortRef.current?.abort();
+  };
+
+  const handleDeleteMsg = (msgId: string) => {
+    if (!activeGroup) return;
+    onUpdateGroup({
+      ...activeGroup,
+      messages: activeGroup.messages.filter((m) => m.id !== msgId),
+      updatedAt: nowStamp(),
+    });
+  };
+
+  const handleSaveEditMsg = (msgId: string) => {
+    if (!activeGroup) return;
+    onUpdateGroup({
+      ...activeGroup,
+      messages: activeGroup.messages.map((m) =>
+        m.id === msgId ? { ...m, content: editingContent } : m
+      ),
+      updatedAt: nowStamp(),
+    });
+    setEditingMsgId(null);
+  };
+
+  return (
+    <div className="kora-studio-canvas flex-1 flex flex-col min-h-0 overflow-hidden">
+      <div className="max-w-5xl w-full mx-auto flex-1 flex flex-col min-h-0 px-3 sm:px-6 pt-3 pb-2 gap-2.5">
+        {/* Top Room Bar & Quick Actions */}
+        <section className="kora-surface rounded-2xl p-3 space-y-2.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-1 min-w-0">
+              {groupSessions.length > 0 && activeGroup ? (
+                <select
+                  value={activeGroup.id}
+                  onChange={(e) => onSelectGroup(e.target.value)}
+                  aria-label="그룹 대화방 선택"
+                  className="kora-input flex-1 min-w-0 h-10 px-3 rounded-xl text-xs sm:text-sm font-bold text-slate-900 dark:text-white"
+                >
+                  {groupSessions.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name} ({g.memberCharIds.length}명)
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                  <Users className="w-4 h-4 text-teal-500" />
+                  그룹 채팅
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setCreatePanelOpen((v) => !v)}
+                className="kora-btn-primary h-10 px-3 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                새 방
+              </button>
+            </div>
+
+            {activeGroup && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRosterOpen((v) => !v);
+                    setRoomConfigOpen(false);
+                  }}
+                  className={`min-h-[36px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap ${
+                    rosterOpen
+                      ? 'border border-teal-500/50 bg-teal-500/15 text-teal-600 dark:text-teal-300'
+                      : 'kora-btn-glass text-slate-700 dark:text-slate-100'
+                  }`}
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  참여자 ({activeMembers.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRoomConfigOpen((v) => !v);
+                    setRosterOpen(false);
+                  }}
+                  className={`min-h-[36px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap ${
+                    roomConfigOpen
+                      ? 'border border-[#3B9EFF]/50 bg-[#3B9EFF]/15 text-[#3B9EFF]'
+                      : 'kora-btn-glass text-slate-700 dark:text-slate-100'
+                  }`}
+                >
+                  <Sliders className="w-3.5 h-3.5" />
+                  세계관 · 규칙
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenLtmView(activeGroup.id)}
+                  className="kora-btn-glass min-h-[36px] px-2.5 rounded-xl text-xs font-semibold text-indigo-600 dark:text-indigo-300 flex items-center gap-1 whitespace-nowrap tabular-nums"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  LTM ({roomLtmCount})
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Active Roster Tap-to-Speak Strip + Linked Worldview Info */}
+          {activeGroup && (
+            <div className="pt-2 border-t border-slate-200/60 dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto max-w-full pb-0.5">
+                {activeMembers.map((char) => (
+                  <button
+                    key={char.id}
+                    type="button"
+                    disabled={isSending}
+                    onClick={() => void runCharacterTurns(activeGroup, char.id, 1)}
+                    title={`${char.name} 바로 발언시키기`}
+                    className="kora-btn-glass h-8 pl-1.5 pr-2.5 rounded-xl text-xs font-medium text-slate-800 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-45"
+                  >
+                    {char.avatar ? (
+                      <img
+                        src={char.avatar}
+                        alt={char.name}
+                        referrerPolicy="no-referrer"
+                        className="w-5 h-5 rounded-lg object-cover shrink-0"
+                      />
+                    ) : (
+                      <span className="w-5 h-5 rounded-lg bg-teal-500/20 text-teal-600 dark:text-teal-300 text-[10px] font-bold flex items-center justify-center shrink-0">
+                        {char.name.slice(0, 1)}
+                      </span>
+                    )}
+                    <span>{char.name}</span>
+                  </button>
+                ))}
+                {activeMembers.length >= 2 && (
+                  <button
+                    type="button"
+                    disabled={isSending}
+                    onClick={() => void runCharacterTurns(activeGroup, undefined, 1)}
+                    className="h-8 px-2.5 rounded-xl border border-teal-500/40 bg-teal-500/12 text-teal-700 dark:text-teal-300 text-[11px] font-semibold whitespace-nowrap shrink-0 disabled:opacity-45"
+                  >
+                    + 캐릭터끼리 이어 말하기
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <span className="truncate max-w-[160px]">
+                  세계관: {activeWorldview ? activeWorldview.name : '미지정'}
+                </span>
+                <span>·</span>
+                <button
+                  type="button"
+                  disabled={ltmBusy || nonSystemCount < 2}
+                  onClick={() => void triggerLtmSummaryForGroup(activeGroup, true)}
+                  className="font-semibold text-indigo-600 dark:text-indigo-300 hover:underline disabled:opacity-40 whitespace-nowrap tabular-nums"
+                >
+                  {ltmBusy
+                    ? 'LTM 요약 중...'
+                    : `지금 기억 요약 (${unsummarizedCount}/${ltmSettings.turnInterval}턴)`}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Mid-Chat Dynamic Roster Drawer (Add / Remove Characters Anytime!) */}
+          {activeGroup && rosterOpen && (
+            <div className="pt-2.5 border-t border-slate-200/60 dark:border-white/[0.08] space-y-2">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  대화 중 참여 캐릭터 추가 · 제거
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setRosterOpen(false)}
+                  className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                >
+                  닫기
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {characters.map((char) => {
+                  const joined = activeGroup.memberCharIds.includes(char.id);
+                  return (
+                    <button
+                      key={char.id}
+                      type="button"
+                      onClick={() => handleToggleMemberMidChat(char.id)}
+                      className={`min-h-[42px] px-3 py-2 rounded-xl border text-left text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${
+                        joined
+                          ? 'border-teal-500/55 bg-teal-500/14 text-teal-800 dark:text-teal-200'
+                          : 'border-white/45 dark:border-white/[0.10] bg-white/20 dark:bg-white/[0.03] text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <span className="truncate">{char.name}</span>
+                      {joined ? (
+                        <UserMinus className="w-3.5 h-3.5 shrink-0 text-teal-500" />
+                      ) : (
+                        <UserPlus className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Room Worldview & Turn Settings Drawer */}
+          {activeGroup && roomConfigOpen && (
+            <div className="pt-2.5 border-t border-slate-200/60 dark:border-white/[0.08] space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-between">
+                    <span>공유 세계관 (로어북)</span>
+                    <button
+                      type="button"
+                      onClick={onOpenWorldviewEditor}
+                      className="text-[#3B9EFF] hover:underline font-normal"
+                    >
+                      공방에서 편집
+                    </button>
+                  </label>
+                  <select
+                    value={activeGroup.worldviewId || ''}
+                    onChange={(e) =>
+                      onUpdateGroup({
+                        ...activeGroup,
+                        worldviewId: e.target.value || undefined,
+                        updatedAt: nowStamp(),
+                      })
+                    }
+                    className="kora-input w-full h-9 px-2.5 rounded-xl text-xs text-slate-900 dark:text-white"
+                  >
+                    <option value="">선택 안 함 (개별 로어북만 사용)</option>
+                    {worldviews.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name} (로어북 {w.lorebook.length})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    발언 순서 방식
+                  </label>
+                  <select
+                    value={activeGroup.turnMode}
+                    onChange={(e) =>
+                      onUpdateGroup({
+                        ...activeGroup,
+                        turnMode: e.target.value as GroupChatSession['turnMode'],
+                      })
+                    }
+                    className="kora-input w-full h-9 px-2.5 rounded-xl text-xs text-slate-900 dark:text-white"
+                  >
+                    <option value="auto">자동 추천 (언급 우선)</option>
+                    <option value="round_robin">순차 발언</option>
+                    <option value="manual">직접 캐릭터 탭해서 발언</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    한 턴에 이어 말할 캐릭터 수
+                  </label>
+                  <select
+                    value={activeGroup.autoChainReplies}
+                    onChange={(e) =>
+                      onUpdateGroup({
+                        ...activeGroup,
+                        autoChainReplies: Number(e.target.value),
+                      })
+                    }
+                    className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
+                  >
+                    <option value={1}>1명 (빠른 응답)</option>
+                    <option value={2}>2명 (캐릭터 간 반응 포함)</option>
+                    <option value={3}>3명 (활발한 다자 대화)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <textarea
+                  rows={2}
+                  value={activeGroup.customScenario}
+                  onChange={(e) =>
+                    onUpdateGroup({ ...activeGroup, customScenario: e.target.value })
+                  }
+                  placeholder="이 그룹방만의 추가 시나리오 / 현재 상황..."
+                  className="kora-input w-full rounded-xl p-2.5 text-xs text-slate-900 dark:text-white"
+                />
+                <textarea
+                  rows={2}
+                  value={activeGroup.authorNote}
+                  onChange={(e) =>
+                    onUpdateGroup({ ...activeGroup, authorNote: e.target.value })
+                  }
+                  placeholder="작가의 노트 (분위기, 연출 지시 등)..."
+                  className="kora-input w-full rounded-xl p-2.5 text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteGroup(activeGroup.id);
+                    setRoomConfigOpen(false);
+                  }}
+                  className="text-xs font-semibold text-rose-500 hover:underline flex items-center gap-1"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  현재 그룹방 삭제
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRoomConfigOpen(false)}
+                  className="kora-btn-glass h-8 px-3 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-100"
+                >
+                  완료
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Create New Group Room Panel */}
+          {createPanelOpen && (
+            <div className="pt-2.5 border-t border-slate-200/60 dark:border-white/[0.08] space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  새 그룹 채팅방 만들기
+                </h2>
+                {groupSessions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCreatePanelOpen(false)}
+                    className="text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  value={newRoomName}
+                  onChange={(e) => setNewRoomName(e.target.value)}
+                  placeholder="그룹방 이름 (비워두면 캐릭터 이름으로 자동 지정)"
+                  className="kora-input h-10 px-3 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-white"
+                />
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={newRoomWorldId}
+                    onChange={(e) => setNewRoomWorldId(e.target.value)}
+                    className="kora-input flex-1 h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-white"
+                  >
+                    <option value="">공유 세계관 없음</option>
+                    {worldviews.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        [세계관] {w.name} (로어북 {w.lorebook.length})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={onOpenWorldviewEditor}
+                    className="kora-btn-glass h-10 px-2.5 rounded-xl text-xs font-semibold text-amber-600 dark:text-amber-300 flex items-center gap-1 whitespace-nowrap shrink-0"
+                    title="캐릭터 공방에서 그룹 세계관 관리"
+                  >
+                    <Globe2 className="w-3.5 h-3.5" />
+                    세계관
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  초기 참여 캐릭터 선택 (대화 중 언제든 추가·제거 가능)
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {characters.map((c) => {
+                    const checked = newRoomMembers.includes(c.id);
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() =>
+                          setNewRoomMembers((prev) =>
+                            prev.includes(c.id)
+                              ? prev.filter((id) => id !== c.id)
+                              : [...prev, c.id]
+                          )
+                        }
+                        className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                          checked
+                            ? 'border-teal-500/60 bg-teal-500/15 text-teal-700 dark:text-teal-200'
+                            : 'border-white/45 dark:border-white/[0.10] bg-white/20 dark:bg-white/[0.03] text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {checked && <Check className="w-3 h-3" />}
+                        {c.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <textarea
+                rows={2}
+                value={newRoomScenario}
+                onChange={(e) => setNewRoomScenario(e.target.value)}
+                placeholder="초기 상황/장면 설명 (선택 · 공유 세계관 시나리오와 함께 적용)"
+                className="kora-input w-full rounded-xl p-2.5 text-xs text-slate-900 dark:text-white"
+              />
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleCreateRoom}
+                  className="kora-btn-primary min-h-[40px] px-4 rounded-xl text-xs font-semibold"
+                >
+                  그룹 채팅 시작
+                </button>
+              </div>
+            </div>
+          )}
+
+          {(ltmNotice || errorMsg) && (
+            <div className="flex items-center justify-between gap-2 text-xs pt-1">
+              {ltmNotice && (
+                <p className="text-indigo-600 dark:text-indigo-300 font-medium truncate">
+                  {ltmNotice}
+                </p>
+              )}
+              {errorMsg && (
+                <p className="text-rose-600 dark:text-rose-400 font-medium">{errorMsg}</p>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setLtmNotice(null);
+                  setErrorMsg(null);
+                }}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </section>
+
+        {/* Scrollable Message Stream */}
+        <section className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-3 px-1 py-1">
+          {!activeGroup ? (
+            <div className="kora-surface rounded-2xl p-8 text-center space-y-2.5">
+              <Users className="w-8 h-8 mx-auto text-teal-500/80" />
+              <p className="text-sm font-bold text-slate-900 dark:text-white">
+                아직 생성된 그룹 채팅방이 없습니다
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
+                여러 캐릭터를 한 공간에 초대하고 공유 세계관 로어북과 별자리 장기기억(LTM)으로 캐릭터 간의 상호작용까지 자연스럽게 이어가 보세요.
+              </p>
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setCreatePanelOpen(true)}
+                  className="kora-btn-primary min-h-[40px] px-4 rounded-xl text-xs font-semibold"
+                >
+                  첫 그룹방 만들기
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenWorldviewEditor}
+                  className="kora-btn-glass min-h-[40px] px-4 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1.5"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-amber-500" />
+                  그룹 세계관 설정
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {activeGroup.messages.map((msg) => {
+                if (msg.role === 'system') {
+                  return (
+                    <div
+                      key={msg.id}
+                      className="text-center py-1 text-[11px] text-slate-500 dark:text-slate-400"
+                    >
+                      {msg.content} · {msg.createdAt}
+                    </div>
+                  );
+                }
+
+                const isUser = msg.role === 'user';
+                const speakerCard = msg.speakerCharId
+                  ? charById.get(msg.speakerCharId)
+                  : undefined;
+
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}
+                  >
+                    {!isUser && (
+                      <div className="shrink-0 mt-0.5">
+                        {speakerCard?.avatar ? (
+                          <img
+                            src={speakerCard.avatar}
+                            alt={msg.speakerName}
+                            referrerPolicy="no-referrer"
+                            className="w-9 h-9 rounded-xl object-cover border border-white/40 dark:border-white/15"
+                          />
+                        ) : (
+                          <div className="w-9 h-9 rounded-xl bg-teal-500/18 border border-teal-400/35 text-teal-700 dark:text-teal-200 text-xs font-bold flex items-center justify-center">
+                            {msg.speakerName.slice(0, 2)}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div
+                      className={`max-w-[85%] sm:max-w-[74%] kora-surface rounded-2xl px-3.5 py-2.5 space-y-1.5 ${
+                        isUser
+                          ? '!border-[#3B9EFF]/40 bg-[#3B9EFF]/10'
+                          : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-3 text-[11px]">
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {msg.speakerName}
+                        </span>
+                        <div className="flex items-center gap-1.5 text-slate-400">
+                          <span className="tabular-nums">{msg.createdAt}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingMsgId(msg.id);
+                              setEditingContent(msg.content);
+                            }}
+                            className="hover:text-[#3B9EFF]"
+                            aria-label="메시지 편집"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteMsg(msg.id)}
+                            className="hover:text-rose-500"
+                            aria-label="메시지 삭제"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {editingMsgId === msg.id ? (
+                        <div className="space-y-2">
+                          <textarea
+                            rows={3}
+                            value={editingContent}
+                            onChange={(e) => setEditingContent(e.target.value)}
+                            className="kora-input w-full rounded-xl p-2 text-xs sm:text-sm text-slate-900 dark:text-white"
+                          />
+                          <div className="flex justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditingMsgId(null)}
+                              className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px]"
+                            >
+                              취소
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSaveEditMsg(msg.id)}
+                              className="kora-btn-primary h-7 px-2.5 rounded-lg text-[11px]"
+                            >
+                              저장
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-100 leading-relaxed whitespace-pre-wrap break-words">
+                          {msg.content}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {isSending && (
+                <div className="flex items-center gap-2 px-2 text-xs text-teal-600 dark:text-teal-300">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span>
+                    {statusMsg ||
+                      (speakingCharName
+                        ? `${speakingCharName}이(가) 응답을 작성하고 있습니다...`
+                        : '응답 생성 중...')}
+                  </span>
+                </div>
+              )}
+              <div ref={scrollEndRef} />
+            </>
+          )}
+        </section>
+
+        {/* Bottom Composer */}
+        {activeGroup && (
+          <section className="kora-surface rounded-2xl p-2.5 shrink-0 space-y-2">
+            {!hasLlmReady && (
+              <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-amber-600 dark:text-amber-300">
+                <span>연결된 LLM 모델이 없습니다. API 또는 로컬 모델을 연결해 주세요.</span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={onOpenModels}
+                    className="underline font-semibold"
+                  >
+                    로컬 모델
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="underline font-semibold"
+                  >
+                    API 설정
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="flex items-end gap-2">
+              <textarea
+                rows={1}
+                value={inputText}
+                onChange={(e) => setInputText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSendUserMessage();
+                  }
+                }}
+                placeholder={`${activeGroup.name}에 메시지 입력 (Enter 전송 · Shift+Enter 줄바꿈)...`}
+                className="kora-input flex-1 min-h-[44px] max-h-32 px-3.5 py-2.5 rounded-xl text-sm text-slate-900 dark:text-white resize-none"
+              />
+              {isSending ? (
+                <button
+                  type="button"
+                  onClick={handleStop}
+                  className="min-h-[44px] px-4 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  중단
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleSendUserMessage()}
+                  disabled={!inputText.trim()}
+                  className="kora-btn-primary min-h-[44px] px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 disabled:opacity-45"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  전송
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+      </div>
+    </div>
+  );
+};
