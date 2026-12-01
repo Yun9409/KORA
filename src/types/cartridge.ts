@@ -7,6 +7,7 @@ export type CartridgeKind =
   | 'builtin_ltm'
   | 'builtin_webui'
   | 'builtin_workshop'
+  | 'builtin_rpgmaker'
   | 'custom_endpoint'
   | 'custom_webapp';
 
@@ -21,7 +22,8 @@ export type CartridgeIconKey =
   | 'book'
   | 'box'
   | 'terminal'
-  | 'wand';
+  | 'wand'
+  | 'gamepad';
 
 export interface KoraCartridge {
   id: string;

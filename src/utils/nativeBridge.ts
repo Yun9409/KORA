@@ -278,6 +278,20 @@ export interface EmbeddedNightmareStatus {
   koreanTagCount: number;
 }
 
+export interface RpgMakerNativeGame {
+  id: string;
+  title: string;
+  engine: 'MV' | 'MZ';
+  locale?: string;
+  rootPath: string;
+  managedCopy: boolean;
+  managedDirPath?: string;
+  coverDataUrl?: string;
+  launchUrl: string;
+  addedAt: number;
+  exists?: boolean;
+}
+
 export interface KoraOnDevicePlugin {
   getEngineStatus(): Promise<OnDeviceEngineStatus>;
   requestStoragePermission(): Promise<{ granted: boolean; openedSettings?: boolean }>;
@@ -356,6 +370,17 @@ export interface KoraOnDevicePlugin {
       createdAt?: string;
     }>;
   }>;
+  pickRpgMakerFolder(): Promise<RpgMakerNativeGame>;
+  importRpgMakerZip(): Promise<RpgMakerNativeGame>;
+  registerRpgMakerGamePath(options: { path: string }): Promise<RpgMakerNativeGame>;
+  scanRpgMakerGames(): Promise<{
+    games: RpgMakerNativeGame[];
+    scannedRoots: string[];
+    hasAllFilesAccess: boolean;
+    addedCount: number;
+  }>;
+  listRpgMakerGames(): Promise<{ games: RpgMakerNativeGame[] }>;
+  deleteRpgMakerGame(options: { id: string }): Promise<{ ok: boolean; removed: boolean }>;
 }
 
 export const KoraOnDevice = registerPlugin<KoraOnDevicePlugin>('KoraOnDevice');

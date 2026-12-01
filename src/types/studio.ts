@@ -6,6 +6,7 @@ export type AppTab =
   | 'ltm'
   | 'image'
   | 'workshop'
+  | 'rpgmaker'
   | 'models'
   | 'settings'
   | 'pack';
@@ -679,4 +680,33 @@ export interface LtmSettings {
   maxInjectedMemories: number;
   includeCharToCharInSolo: boolean;
 }
+
+export type RpgMakerEngine = 'MV' | 'MZ';
+
+export interface RpgMakerGameEntry {
+  id: string;
+  title: string;
+  engine: RpgMakerEngine;
+  locale?: string;
+  /** Native Android filesystem root OR 'web-idb' for browser-imported games */
+  source: 'native' | 'web_idb';
+  rootPath?: string;
+  managedCopy?: boolean;
+  launchUrl?: string;
+  coverDataUrl?: string;
+  addedAt: number;
+  lastPlayedAt?: number;
+  exists?: boolean;
+}
+
+export interface RpgMakerPlayerPrefs {
+  showGamepad: boolean;
+  gamepadOpacity: number;
+  fitMode: 'contain' | 'fill';
+  speed: 1 | 1.5 | 2;
+  muted: boolean;
+  aiTranslate: boolean;
+  translateTargetLang: '한국어' | 'English' | '日本語';
+}
+
 

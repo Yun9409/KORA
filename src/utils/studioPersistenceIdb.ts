@@ -33,6 +33,9 @@ export const PERSIST_KEYS = {
   WEBUI_PREFS: 'webui_prefs',
   KOREAN_TAG_CSV: 'korean_tag_csv',
   UI_SELECTION: 'ui_selection',
+  RPGMAKER_LIBRARY: 'rpgmaker_library',
+  RPGMAKER_PREFS: 'rpgmaker_prefs',
+  RPGMAKER_TR_CACHE: 'rpgmaker_tr_cache',
 } as const;
 
 let dbPromise: Promise<IDBDatabase> | null = null;

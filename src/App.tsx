@@ -42,6 +42,7 @@ import {
 } from './components/EngineSettingsView';
 import { CartridgeVaultModal } from './components/CartridgeVaultModal';
 import { CustomPackRunner } from './components/CustomPackRunner';
+import { RpgMakerPlayerView } from './components/RpgMakerPlayerView';
 import {
   DropletTransitionOverlay,
   type DropletLaunchEvent,
@@ -174,6 +175,7 @@ const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
   ltm: '장기기억 (LTM)',
   image: '이미지 스튜디오',
   workshop: '캐릭터 공방',
+  rpgmaker: '쯔꾸르 플레이어',
   models: '설정',
   settings: '설정',
 };
@@ -854,6 +856,9 @@ export default function App() {
           setImageInitialTab('simple');
           navigateToTab('image');
           return;
+        case 'builtin_rpgmaker':
+          navigateToTab('rpgmaker');
+          return;
         case 'custom_endpoint':
           if (pack.openInNativeBrowser && isNativeAndroidApp() && pack.endpointUrl) {
             try {
@@ -1104,7 +1109,7 @@ export default function App() {
 
   // Dynamic desktop nav built from mounted cartridges + core system routes
   const mountedNavPacks = useMemo(
-    () => cartridges.filter((c) => c.mounted).slice(0, 7),
+    () => cartridges.filter((c) => c.mounted).slice(0, 8),
     [cartridges]
   );
 
@@ -1195,6 +1200,7 @@ export default function App() {
                 (pack.kind === 'builtin_workshop' && activeTab === 'workshop') ||
                 (pack.kind === 'builtin_group' && activeTab === 'group') ||
                 (pack.kind === 'builtin_ltm' && activeTab === 'ltm') ||
+                (pack.kind === 'builtin_rpgmaker' && activeTab === 'rpgmaker') ||
                 ((pack.kind === 'custom_endpoint' || pack.kind === 'custom_webapp') &&
                   activeTab === 'pack' &&
                   activePackId === pack.id);
@@ -1615,6 +1621,10 @@ export default function App() {
                 onOpenSettings={() => navigateToTab('settings')}
                 onOpenModels={() => navigateToTab('models')}
               />
+            )}
+
+            {activeTab === 'rpgmaker' && (
+              <RpgMakerPlayerView settings={settings} models={models} />
             )}
 
             {activeTab === 'pack' && activeCustomPack && (

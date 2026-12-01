@@ -17,14 +17,25 @@ import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
+    private volatile long rpgRegistryLastMod = -1L;
+    private final Map<String, String> rpgRootPathById = new ConcurrentHashMap<>();
+    private final Map<String, File> rpgResolvedFileCache = new ConcurrentHashMap<>();
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(KoraOnDevicePlugin.class);
@@ -68,6 +79,7 @@ public class MainActivity extends BridgeActivity {
                     ws.setDomStorageEnabled(true);
                     ws.setDatabaseEnabled(true);
                     ws.setAllowFileAccess(true);
+                    ws.setMediaPlaybackRequiresUserGesture(false);
                 }
                 bridgeWebView.post(() -> {
                     if (bridgeWebView.getParent() instanceof View) {
@@ -82,6 +94,10 @@ public class MainActivity extends BridgeActivity {
             bridge.setWebViewClient(new BridgeWebViewClient(bridge) {
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                    WebResourceResponse rpgMaker = tryServeRpgMakerFile(request);
+                    if (rpgMaker != null) {
+                        return rpgMaker;
+                    }
                     WebResourceResponse risuOta = tryServeRisuOtaFile(request);
                     if (risuOta != null) {
                         return risuOta;
@@ -164,8 +180,8 @@ public class MainActivity extends BridgeActivity {
 
         String path = uri.getPath();
         if (path == null) return null;
-        // RisuAI lives under /risu/ and has its own independent OTA store
-        if (path.equals("/risu") || path.startsWith("/risu/")) {
+        // RisuAI (/risu/*) and RPG Maker MV/MZ games (/rpgmaker/*) have dedicated interceptors
+        if (path.equals("/risu") || path.startsWith("/risu/") || path.equals("/rpgmaker") || path.startsWith("/rpgmaker/")) {
             return null;
         }
         // Capacitor internal bridge endpoints must pass through untouched
@@ -269,6 +285,197 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private synchronized void refreshRpgMakerRegistryIfNeeded() {
+        File regFile = new File(getFilesDir(), "rpgmaker_registry.json");
+        long lastMod = regFile.isFile() ? regFile.lastModified() : 0L;
+        if (lastMod == rpgRegistryLastMod) {
+            return;
+        }
+        rpgRegistryLastMod = lastMod;
+        rpgRootPathById.clear();
+        rpgResolvedFileCache.clear();
+        if (!regFile.isFile()) return;
+        try (InputStream in = new FileInputStream(regFile)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            JSONArray arr = new JSONArray(out.toString("UTF-8"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                String id = item.optString("id", "").trim();
+                String rootPath = item.optString("rootPath", "").trim();
+                if (!id.isEmpty() && !rootPath.isEmpty()) {
+                    rpgRootPathById.put(id, rootPath);
+                }
+            }
+        } catch (Exception ignored) {
+            // Keep partial map safely
+        }
+    }
+
+    private File resolveRpgMakerGameRoot(String gameId) {
+        if (gameId == null || gameId.isEmpty() || gameId.contains("..") || gameId.contains("/")) {
+            return null;
+        }
+        refreshRpgMakerRegistryIfNeeded();
+        String registered = rpgRootPathById.get(gameId);
+        if (registered != null && !registered.isEmpty()) {
+            File f = new File(registered);
+            if (f.isDirectory()) return f;
+        }
+        File managed = new File(new File(getFilesDir(), "rpgmaker_games"), gameId);
+        if (managed.isDirectory()) {
+            File wwwDir = new File(managed, "www");
+            if (new File(wwwDir, "index.html").isFile() && !new File(managed, "index.html").isFile()) {
+                return wwwDir;
+            }
+            return managed;
+        }
+        return null;
+    }
+
+    private File resolveFileCaseInsensitive(File canonicalRoot, String relPath) {
+        String cacheKey = canonicalRoot.getPath() + "::" + relPath.toLowerCase(Locale.ROOT);
+        File cached = rpgResolvedFileCache.get(cacheKey);
+        if (cached != null && cached.isFile()) {
+            return cached;
+        }
+        File direct = new File(canonicalRoot, relPath);
+        if (direct.isFile()) {
+            if (rpgResolvedFileCache.size() > 4000) rpgResolvedFileCache.clear();
+            rpgResolvedFileCache.put(cacheKey, direct);
+            return direct;
+        }
+        String[] segments = relPath.split("/");
+        File cur = canonicalRoot;
+        for (String seg : segments) {
+            if (seg == null || seg.isEmpty() || ".".equals(seg)) continue;
+            if ("..".equals(seg)) return null;
+            File exact = new File(cur, seg);
+            if (exact.exists()) {
+                cur = exact;
+                continue;
+            }
+            File[] children = cur.listFiles();
+            if (children == null) return null;
+            File matched = null;
+            for (File child : children) {
+                if (child.getName().equalsIgnoreCase(seg)) {
+                    matched = child;
+                    break;
+                }
+            }
+            if (matched == null) return null;
+            cur = matched;
+        }
+        if (cur.isFile()) {
+            if (rpgResolvedFileCache.size() > 4000) rpgResolvedFileCache.clear();
+            rpgResolvedFileCache.put(cacheKey, cur);
+            return cur;
+        }
+        return null;
+    }
+
+    private WebResourceResponse tryServeRpgMakerFile(WebResourceRequest request) {
+        if (request == null) return null;
+        Uri uri = request.getUrl();
+        if (uri == null) return null;
+        String host = uri.getHost();
+        if (!"localhost".equalsIgnoreCase(host)) return null;
+
+        String path = uri.getPath();
+        if (path == null || !path.startsWith("/rpgmaker/")) {
+            return null;
+        }
+
+        String remainder = path.substring("/rpgmaker/".length());
+        int slashIdx = remainder.indexOf('/');
+        String gameId;
+        String relPath;
+        if (slashIdx < 0) {
+            gameId = remainder;
+            relPath = "index.html";
+        } else {
+            gameId = remainder.substring(0, slashIdx);
+            relPath = remainder.substring(slashIdx + 1);
+            if (relPath.isEmpty() || relPath.endsWith("/")) {
+                relPath = relPath + "index.html";
+            }
+        }
+
+        File gameRoot = resolveRpgMakerGameRoot(gameId);
+        if (gameRoot == null || !gameRoot.isDirectory()) {
+            return null;
+        }
+
+        try {
+            File canonicalRoot = gameRoot.getCanonicalFile();
+            File resolved = resolveFileCaseInsensitive(canonicalRoot, relPath);
+            if (resolved == null) {
+                return null;
+            }
+            File target = resolved.getCanonicalFile();
+            String rootPrefix = canonicalRoot.getPath() + File.separator;
+            if (!target.getPath().startsWith(rootPrefix) && !target.equals(canonicalRoot)) {
+                return null;
+            }
+            if (!target.isFile()) {
+                return null;
+            }
+
+            String mime = guessMimeType(target.getName());
+            String encoding = isTextMime(mime) ? "UTF-8" : null;
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-cache");
+            headers.put("Access-Control-Allow-Origin", "*");
+
+            // Auto-inject Kora RPG Maker MV/MZ Runtime Bridge into index.html without modifying files on disk
+            if ("text/html".equals(mime) && target.getName().equalsIgnoreCase("index.html")) {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                try (InputStream is = new FileInputStream(target)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
+                }
+                String html = baos.toString("UTF-8");
+                String safeGameIdJson = JSONObject.quote(gameId);
+                String bridgeTag =
+                    "<script>window.__KORA_RPG_GAME_ID__=" + safeGameIdJson + ";</script>" +
+                    "<script src=\"/kora-rpgmaker-bridge.js\"></script>";
+                if (!html.contains("kora-rpgmaker-bridge.js")) {
+                    int headClose = html.toLowerCase(Locale.ROOT).indexOf("</head>");
+                    if (headClose >= 0) {
+                        html = html.substring(0, headClose) + bridgeTag + html.substring(headClose);
+                    } else {
+                        html = bridgeTag + html;
+                    }
+                }
+                byte[] outBytes = html.getBytes(StandardCharsets.UTF_8);
+                return new WebResourceResponse(
+                    "text/html",
+                    "UTF-8",
+                    200,
+                    "OK",
+                    headers,
+                    new ByteArrayInputStream(outBytes)
+                );
+            }
+
+            return new WebResourceResponse(
+                mime,
+                encoding,
+                200,
+                "OK",
+                headers,
+                new FileInputStream(target)
+            );
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
     private static boolean isTextMime(String mime) {
         return mime.startsWith("text/")
             || mime.equals("application/javascript")
@@ -292,9 +499,13 @@ public class MainActivity extends BridgeActivity {
         if (lower.endsWith(".woff2")) return "font/woff2";
         if (lower.endsWith(".woff")) return "font/woff";
         if (lower.endsWith(".ttf")) return "font/ttf";
+        if (lower.endsWith(".otf")) return "font/otf";
         if (lower.endsWith(".mp3")) return "audio/mpeg";
         if (lower.endsWith(".wav")) return "audio/wav";
         if (lower.endsWith(".ogg")) return "audio/ogg";
+        if (lower.endsWith(".m4a")) return "audio/mp4";
+        if (lower.endsWith(".webm")) return "video/webm";
+        if (lower.endsWith(".mp4")) return "video/mp4";
         if (lower.endsWith(".txt") || lower.endsWith(".lua")) return "text/plain";
         return "application/octet-stream";
     }

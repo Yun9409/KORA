@@ -2,6 +2,7 @@ import React from 'react';
 import {
   BookOpen,
   Box,
+  Gamepad2,
   Globe,
   ImagePlus,
   Layers,
@@ -62,6 +63,8 @@ export const CartridgeIcon: React.FC<CartridgeIconProps> = ({
       return <Terminal className={className} />;
     case 'wand':
       return <Wand2 className={className} />;
+    case 'gamepad':
+      return <Gamepad2 className={className} />;
     case 'box':
     default:
       return <Box className={className} />;

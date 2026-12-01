@@ -8,6 +8,8 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -48,6 +50,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -3289,6 +3292,621 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.resolve(ret);
             } catch (Exception e) {
                 call.reject("웹UI 자동 저장 이미지 동기화 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    // ==================== 7. RPG Maker MV / MZ Native Player & Game Manager ====================
+
+    private File getRpgMakerRegistryFile() {
+        return new File(getContext().getFilesDir(), "rpgmaker_registry.json");
+    }
+
+    private File getRpgMakerManagedGamesDir() {
+        File dir = new File(getContext().getFilesDir(), "rpgmaker_games");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private synchronized JSONArray loadRpgMakerRegistry() {
+        File regFile = getRpgMakerRegistryFile();
+        if (!regFile.isFile()) return new JSONArray();
+        try {
+            return new JSONArray(readFileUtf8(regFile));
+        } catch (Exception ignored) {
+            return new JSONArray();
+        }
+    }
+
+    private synchronized void saveRpgMakerRegistry(JSONArray arr) throws IOException {
+        File regFile = getRpgMakerRegistryFile();
+        try (FileOutputStream fos = new FileOutputStream(regFile, false)) {
+            fos.write(arr.toString().getBytes(StandardCharsets.UTF_8));
+            fos.flush();
+        }
+    }
+
+    private String detectRpgMakerEngine(File gameRoot) {
+        if (gameRoot == null || !gameRoot.isDirectory()) return null;
+        if (!new File(gameRoot, "index.html").isFile() && findChildIgnoreCase(gameRoot, "index.html") == null) {
+            return null;
+        }
+        File jsDir = findChildIgnoreCase(gameRoot, "js");
+        if (jsDir == null || !jsDir.isDirectory()) return null;
+        if (findChildIgnoreCase(jsDir, "rmmz_core.js") != null) return "MZ";
+        if (findChildIgnoreCase(jsDir, "rpg_core.js") != null) return "MV";
+        // Fallback: MV/MZ games always have data/System.json + js/main.js
+        File dataDir = findChildIgnoreCase(gameRoot, "data");
+        if (dataDir != null && dataDir.isDirectory() && findChildIgnoreCase(dataDir, "System.json") != null
+                && findChildIgnoreCase(jsDir, "main.js") != null) {
+            return findChildIgnoreCase(jsDir, "libs") != null ? "MV" : "MZ";
+        }
+        return null;
+    }
+
+    private File findChildIgnoreCase(File parent, String targetName) {
+        if (parent == null || !parent.isDirectory()) return null;
+        File exact = new File(parent, targetName);
+        if (exact.exists()) return exact;
+        File[] children = parent.listFiles();
+        if (children == null) return null;
+        for (File child : children) {
+            if (child.getName().equalsIgnoreCase(targetName)) {
+                return child;
+            }
+        }
+        return null;
+    }
+
+    private File findRpgMakerGameRoot(File baseDir, int maxDepth) {
+        if (baseDir == null || !baseDir.isDirectory() || maxDepth < 0) return null;
+        if (detectRpgMakerEngine(baseDir) != null) {
+            return baseDir;
+        }
+        // Fast path for RPG Maker MV outer folder (`www/index.html`)
+        File wwwDir = findChildIgnoreCase(baseDir, "www");
+        if (wwwDir != null && wwwDir.isDirectory() && detectRpgMakerEngine(wwwDir) != null) {
+            return wwwDir;
+        }
+        if (maxDepth == 0) return null;
+        File[] children = baseDir.listFiles();
+        if (children == null) return null;
+        for (File child : children) {
+            if (!child.isDirectory() || child.getName().startsWith(".")) continue;
+            File found = findRpgMakerGameRoot(child, maxDepth - 1);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private String encodeThumbnailDataUrl(File imageFile) {
+        if (imageFile == null || !imageFile.isFile() || imageFile.length() <= 0) return "";
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(imageFile.getAbsolutePath(), opts);
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return "";
+            int maxDim = 420;
+            int sample = 1;
+            while ((opts.outWidth / sample) > maxDim * 2 || (opts.outHeight / sample) > maxDim * 2) {
+                sample *= 2;
+            }
+            BitmapFactory.Options decOpts = new BitmapFactory.Options();
+            decOpts.inSampleSize = sample;
+            Bitmap bmp = BitmapFactory.decodeFile(imageFile.getAbsolutePath(), decOpts);
+            if (bmp == null) return "";
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            Bitmap scaled = bmp;
+            if (w > maxDim || h > maxDim) {
+                float ratio = Math.min((float) maxDim / w, (float) maxDim / h);
+                scaled = Bitmap.createScaledBitmap(bmp, Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio)), true);
+                if (scaled != bmp) bmp.recycle();
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos);
+            scaled.recycle();
+            String b64 = android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP);
+            return "data:image/jpeg;base64," + b64;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private String extractRpgMakerCover(File gameRoot, String title1Name) {
+        File imgDir = findChildIgnoreCase(gameRoot, "img");
+        if (imgDir != null && imgDir.isDirectory()) {
+            File titles1 = findChildIgnoreCase(imgDir, "titles1");
+            if (titles1 != null && titles1.isDirectory()) {
+                if (title1Name != null && !title1Name.trim().isEmpty()) {
+                    String[] exts = new String[] { ".png", ".webp", ".jpg", ".jpeg" };
+                    for (String ext : exts) {
+                        File cand = findChildIgnoreCase(titles1, title1Name.trim() + ext);
+                        if (cand != null && cand.isFile()) {
+                            String dataUrl = encodeThumbnailDataUrl(cand);
+                            if (!dataUrl.isEmpty()) return dataUrl;
+                        }
+                    }
+                }
+                File[] titleFiles = titles1.listFiles();
+                if (titleFiles != null) {
+                    for (File tf : titleFiles) {
+                        String n = tf.getName().toLowerCase(Locale.ROOT);
+                        if (tf.isFile() && (n.endsWith(".png") || n.endsWith(".webp") || n.endsWith(".jpg") || n.endsWith(".jpeg"))) {
+                            String dataUrl = encodeThumbnailDataUrl(tf);
+                            if (!dataUrl.isEmpty()) return dataUrl;
+                        }
+                    }
+                }
+            }
+        }
+        File iconDir = findChildIgnoreCase(gameRoot, "icon");
+        if (iconDir != null && iconDir.isDirectory()) {
+            File iconPng = findChildIgnoreCase(iconDir, "icon.png");
+            if (iconPng != null && iconPng.isFile()) {
+                return encodeThumbnailDataUrl(iconPng);
+            }
+        }
+        return "";
+    }
+
+    private JSONObject inspectAndBuildRpgGameJson(String gameId, File gameRoot, String fallbackName, boolean managedCopy, String managedDirPath) {
+        String engine = detectRpgMakerEngine(gameRoot);
+        if (engine == null) return null;
+
+        String gameTitle = fallbackName != null ? fallbackName.trim() : "";
+        String locale = "";
+        String title1Name = "";
+        File dataDir = findChildIgnoreCase(gameRoot, "data");
+        if (dataDir != null && dataDir.isDirectory()) {
+            File sysFile = findChildIgnoreCase(dataDir, "System.json");
+            if (sysFile != null && sysFile.isFile()) {
+                try {
+                    String raw = readFileUtf8(sysFile);
+                    // Strip UTF-8 BOM if present
+                    if (raw.startsWith("\uFEFF")) raw = raw.substring(1);
+                    JSONObject sys = new JSONObject(raw);
+                    String t = sys.optString("gameTitle", "").trim();
+                    if (!t.isEmpty()) gameTitle = t;
+                    locale = sys.optString("locale", "").trim();
+                    title1Name = sys.optString("title1Name", "").trim();
+                } catch (Exception ignored) {
+                    // Use fallback title
+                }
+            }
+        }
+        if (gameTitle.isEmpty()) {
+            File displayDir = gameRoot.getName().equalsIgnoreCase("www") && gameRoot.getParentFile() != null
+                ? gameRoot.getParentFile()
+                : gameRoot;
+            gameTitle = displayDir.getName();
+        }
+        String coverDataUrl = extractRpgMakerCover(gameRoot, title1Name);
+
+        JSONObject obj = new JSONObject();
+        try {
+            obj.put("id", gameId);
+            obj.put("title", gameTitle);
+            obj.put("engine", engine);
+            obj.put("locale", locale);
+            obj.put("rootPath", gameRoot.getCanonicalPath());
+            obj.put("managedCopy", managedCopy);
+            obj.put("managedDirPath", managedDirPath != null ? managedDirPath : "");
+            obj.put("coverDataUrl", coverDataUrl);
+            obj.put("launchUrl", "/rpgmaker/" + gameId + "/index.html");
+            obj.put("addedAt", System.currentTimeMillis());
+            obj.put("exists", true);
+        } catch (Exception ignored) {
+            // ignore
+        }
+        return obj;
+    }
+
+    private synchronized JSONObject upsertRpgMakerGame(JSONObject entry) throws IOException {
+        JSONArray reg = loadRpgMakerRegistry();
+        String newRoot = entry.optString("rootPath", "");
+        String newId = entry.optString("id", "");
+        for (int i = 0; i < reg.length(); i++) {
+            JSONObject existing = reg.optJSONObject(i);
+            if (existing == null) continue;
+            if (!newRoot.isEmpty() && newRoot.equals(existing.optString("rootPath", ""))) {
+                // Keep existing gameId so save data stays linked!
+                try {
+                    String keepId = existing.optString("id", newId);
+                    entry.put("id", keepId);
+                    entry.put("launchUrl", "/rpgmaker/" + keepId + "/index.html");
+                    reg.put(i, entry);
+                    saveRpgMakerRegistry(reg);
+                    return entry;
+                } catch (Exception ignored) {
+                    // ignore
+                }
+            }
+        }
+        reg.put(entry);
+        saveRpgMakerRegistry(reg);
+        return entry;
+    }
+
+    private String resolveTreeUriToPath(Uri treeUri) {
+        if (treeUri == null) return null;
+        try {
+            String docId = DocumentsContract.getTreeDocumentId(treeUri);
+            if (docId == null) return null;
+            String[] parts = docId.split(":", 2);
+            if (parts.length == 2) {
+                if ("primary".equalsIgnoreCase(parts[0])) {
+                    return Environment.getExternalStorageDirectory().getAbsolutePath()
+                        + (parts[1].isEmpty() ? "" : ("/" + parts[1]));
+                }
+                File sd = new File("/storage/" + parts[0] + "/" + parts[1]);
+                if (sd.exists()) return sd.getAbsolutePath();
+            } else if ("primary".equalsIgnoreCase(docId)) {
+                return Environment.getExternalStorageDirectory().getAbsolutePath();
+            }
+        } catch (Exception ignored) {
+            // ignore
+        }
+        return null;
+    }
+
+    private void unzipRpgMakerStream(Context ctx, Uri uri, File destDir) throws IOException {
+        Charset[] charsets;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            List<Charset> list = new ArrayList<>();
+            list.add(StandardCharsets.UTF_8);
+            try { list.add(Charset.forName("MS932")); } catch (Exception ignored) {}
+            try { list.add(Charset.forName("EUC-KR")); } catch (Exception ignored) {}
+            charsets = list.toArray(new Charset[0]);
+        } else {
+            charsets = new Charset[] { StandardCharsets.UTF_8 };
+        }
+
+        IOException lastIo = null;
+        for (Charset cs : charsets) {
+            deleteDirContents(destDir);
+            destDir.mkdirs();
+            try (InputStream rawIn = ctx.getContentResolver().openInputStream(uri)) {
+                if (rawIn == null) {
+                    throw new IOException("ZIP 파일 스트림을 열 수 없습니다.");
+                }
+                ZipInputStream zis = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                    ? new ZipInputStream(new BufferedInputStream(rawIn, 65536), cs)
+                    : new ZipInputStream(new BufferedInputStream(rawIn, 65536));
+                try {
+                    File canonicalDest = destDir.getCanonicalFile();
+                    String destPrefix = canonicalDest.getPath() + File.separator;
+                    byte[] buf = new byte[65536];
+                    ZipEntry entry;
+                    while ((entry = zis.getNextEntry()) != null) {
+                        String rawName = entry.getName();
+                        if (rawName == null || rawName.isEmpty()) continue;
+                        String normName = rawName.replace('\\', '/');
+                        while (normName.startsWith("/")) normName = normName.substring(1);
+                        if (normName.isEmpty() || normName.contains("../")) {
+                            zis.closeEntry();
+                            continue;
+                        }
+                        File outFile = new File(canonicalDest, normName).getCanonicalFile();
+                        if (!outFile.getPath().startsWith(destPrefix) && !outFile.equals(canonicalDest)) {
+                            throw new IOException("잘못된 ZIP 경로가 감지되었습니다: " + normName);
+                        }
+                        if (entry.isDirectory() || normName.endsWith("/")) {
+                            outFile.mkdirs();
+                        } else {
+                            File parent = outFile.getParentFile();
+                            if (parent != null && !parent.exists()) {
+                                parent.mkdirs();
+                            }
+                            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                                int len;
+                                while ((len = zis.read(buf)) > 0) {
+                                    fos.write(buf, 0, len);
+                                }
+                            }
+                        }
+                        zis.closeEntry();
+                    }
+                    return; // Success!
+                } finally {
+                    try { zis.close(); } catch (Exception ignored) {}
+                }
+            } catch (IllegalArgumentException charsetErr) {
+                // Retry with next charset (e.g. Shift-JIS / EUC-KR Windows RPG Maker archive)
+                lastIo = new IOException("ZIP 파일명 인코딩 변환 실패: " + charsetErr.getMessage());
+            } catch (IOException ioErr) {
+                lastIo = ioErr;
+                break;
+            }
+        }
+        if (lastIo != null) throw lastIo;
+    }
+
+    @PluginMethod
+    public void pickRpgMakerFolder(PluginCall call) {
+        if (!hasAllFilesAccess()) {
+            call.reject("외부 폴더의 게임을 직접 실행하려면 먼저 '모든 파일 접근 권한'을 허용해 주세요. (또는 ZIP 가져오기 사용)");
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(call, intent, "handlePickRpgMakerFolder");
+    }
+
+    @ActivityCallback
+    private void handlePickRpgMakerFolder(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            call.reject("폴더 선택이 취소되었습니다.");
+            return;
+        }
+        Uri treeUri = result.getData().getData();
+        if (treeUri == null) {
+            call.reject("선택된 폴더 URI가 비어 있습니다.");
+            return;
+        }
+
+        IO_EXECUTOR.execute(() -> {
+            try {
+                String realPath = resolveTreeUriToPath(treeUri);
+                if (realPath == null || realPath.trim().isEmpty()) {
+                    call.reject("선택한 폴더의 실제 저장소 경로를 확인할 수 없습니다. 내부 저장소의 폴더를 선택하거나 ZIP으로 가져와 주세요.");
+                    return;
+                }
+                File pickedDir = new File(realPath);
+                if (!pickedDir.isDirectory() || !pickedDir.canRead()) {
+                    call.reject("폴더에 접근할 수 없습니다: " + realPath + " (모든 파일 접근 권한을 확인해 주세요)");
+                    return;
+                }
+                File gameRoot = findRpgMakerGameRoot(pickedDir, 2);
+                if (gameRoot == null) {
+                    call.reject("선택한 폴더에서 RPG Maker MV/MZ 게임(index.html 및 js/rpg_core.js 또는 js/rmmz_core.js)을 찾지 못했습니다.");
+                    return;
+                }
+                String gameId = "rm_" + System.currentTimeMillis() + "_" + Math.abs(gameRoot.getAbsolutePath().hashCode() % 10000);
+                JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, pickedDir.getName(), false, "");
+                if (built == null) {
+                    call.reject("RPG Maker MV/MZ 메타데이터 분석에 실패했습니다.");
+                    return;
+                }
+                JSONObject saved = upsertRpgMakerGame(built);
+                call.resolve(new JSObject(saved.toString()));
+            } catch (Exception e) {
+                call.reject("게임 폴더 등록 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void importRpgMakerZip(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/zip", "application/x-zip-compressed", "application/octet-stream" });
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivityForResult(call, intent, "handleImportRpgMakerZip");
+    }
+
+    @ActivityCallback
+    private void handleImportRpgMakerZip(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            call.reject("ZIP 선택이 취소되었습니다.");
+            return;
+        }
+        Uri uri = result.getData().getData();
+        if (uri == null) {
+            call.reject("선택된 파일 URI가 비어 있습니다.");
+            return;
+        }
+
+        IO_EXECUTOR.execute(() -> {
+            String gameId = "rm_" + System.currentTimeMillis();
+            File extractDir = new File(getRpgMakerManagedGamesDir(), gameId);
+            try {
+                String displayName = queryDisplayName(getContext(), uri);
+                String fallbackTitle = displayName != null
+                    ? displayName.replaceFirst("(?i)\\.zip$", "")
+                    : "RPG Maker Game";
+
+                unzipRpgMakerStream(getContext(), uri, extractDir);
+
+                File gameRoot = findRpgMakerGameRoot(extractDir, 3);
+                if (gameRoot == null) {
+                    deleteDirRecursive(extractDir);
+                    call.reject("ZIP 압축 안에 RPG Maker MV/MZ 게임(index.html + js/rpg_core.js 또는 rmmz_core.js)이 없습니다.");
+                    return;
+                }
+                JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, fallbackTitle, true, extractDir.getAbsolutePath());
+                if (built == null) {
+                    deleteDirRecursive(extractDir);
+                    call.reject("RPG Maker MV/MZ 게임 구조를 인식하지 못했습니다.");
+                    return;
+                }
+                JSONObject saved = upsertRpgMakerGame(built);
+                call.resolve(new JSObject(saved.toString()));
+            } catch (Exception e) {
+                deleteDirRecursive(extractDir);
+                call.reject("ZIP 게임 가져오기 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void registerRpgMakerGamePath(PluginCall call) {
+        String rawPath = call.getString("path", "");
+        if (rawPath == null || rawPath.trim().isEmpty()) {
+            call.reject("게임 폴더 경로를 입력해 주세요.");
+            return;
+        }
+        IO_EXECUTOR.execute(() -> {
+            try {
+                File dir = new File(rawPath.trim());
+                if (!dir.exists() || !dir.isDirectory() || !dir.canRead()) {
+                    call.reject("폴더에 접근할 수 없습니다: " + rawPath.trim());
+                    return;
+                }
+                File gameRoot = findRpgMakerGameRoot(dir, 2);
+                if (gameRoot == null) {
+                    call.reject("해당 경로에서 RPG Maker MV/MZ 게임을 찾지 못했습니다.");
+                    return;
+                }
+                String gameId = "rm_" + System.currentTimeMillis() + "_" + Math.abs(gameRoot.getAbsolutePath().hashCode() % 10000);
+                JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, dir.getName(), false, "");
+                if (built == null) {
+                    call.reject("RPG Maker MV/MZ 게임 구조를 분석할 수 없습니다.");
+                    return;
+                }
+                JSONObject saved = upsertRpgMakerGame(built);
+                call.resolve(new JSObject(saved.toString()));
+            } catch (Exception e) {
+                call.reject("경로 등록 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void scanRpgMakerGames(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                List<File> roots = new ArrayList<>();
+                File ext = Environment.getExternalStorageDirectory();
+                if (ext != null && ext.exists()) {
+                    roots.add(new File(ext, "Download"));
+                    roots.add(new File(ext, "Games"));
+                    roots.add(new File(ext, "RPGMaker"));
+                    roots.add(new File(ext, "JoiPlay"));
+                    roots.add(new File(ext, "KoraStudio"));
+                    roots.add(new File(ext, "Documents"));
+                }
+                File appExt = getContext().getExternalFilesDir(null);
+                if (appExt != null && appExt.exists()) {
+                    roots.add(appExt);
+                }
+
+                JSArray scannedArr = new JSArray();
+                Set<String> foundRoots = new HashSet<>();
+                for (File root : roots) {
+                    if (root.exists() && root.isDirectory() && root.canRead()) {
+                        scannedArr.put(root.getAbsolutePath());
+                        scanRpgMakerRecursive(root, 0, 3, foundRoots);
+                    }
+                }
+
+                int addedCount = 0;
+                JSONArray reg = loadRpgMakerRegistry();
+                Set<String> existingPaths = new HashSet<>();
+                for (int i = 0; i < reg.length(); i++) {
+                    JSONObject item = reg.optJSONObject(i);
+                    if (item != null) existingPaths.add(item.optString("rootPath", ""));
+                }
+
+                for (String canonicalPath : foundRoots) {
+                    if (existingPaths.contains(canonicalPath)) continue;
+                    File gameRoot = new File(canonicalPath);
+                    String gameId = "rm_" + System.currentTimeMillis() + "_" + Math.abs(canonicalPath.hashCode() % 100000);
+                    JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, "", false, "");
+                    if (built != null) {
+                        upsertRpgMakerGame(built);
+                        existingPaths.add(canonicalPath);
+                        addedCount++;
+                    }
+                }
+
+                JSObject ret = new JSObject();
+                ret.put("games", new JSArray(loadRpgMakerRegistry().toString()));
+                ret.put("scannedRoots", scannedArr);
+                ret.put("hasAllFilesAccess", hasAllFilesAccess());
+                ret.put("addedCount", addedCount);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("게임 자동 스캔 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    private void scanRpgMakerRecursive(File dir, int depth, int maxDepth, Set<String> foundRoots) {
+        if (depth > maxDepth || dir == null || !dir.isDirectory()) return;
+        String engine = detectRpgMakerEngine(dir);
+        if (engine != null) {
+            try {
+                foundRoots.add(dir.getCanonicalPath());
+            } catch (Exception e) {
+                foundRoots.add(dir.getAbsolutePath());
+            }
+            return; // Don't recurse inside an already-found game root
+        }
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            if (!child.isDirectory()) continue;
+            String n = child.getName();
+            if (n.startsWith(".") || n.equalsIgnoreCase("Android") || n.equalsIgnoreCase("node_modules")) continue;
+            scanRpgMakerRecursive(child, depth + 1, maxDepth, foundRoots);
+        }
+    }
+
+    @PluginMethod
+    public void listRpgMakerGames(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                JSONArray reg = loadRpgMakerRegistry();
+                JSArray out = new JSArray();
+                for (int i = 0; i < reg.length(); i++) {
+                    JSONObject item = reg.optJSONObject(i);
+                    if (item == null) continue;
+                    String rp = item.optString("rootPath", "");
+                    boolean exists = !rp.isEmpty() && new File(rp).isDirectory();
+                    item.put("exists", exists);
+                    out.put(new JSObject(item.toString()));
+                }
+                JSObject ret = new JSObject();
+                ret.put("games", out);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("게임 목록 조회 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void deleteRpgMakerGame(PluginCall call) {
+        String id = call.getString("id", "");
+        if (id == null || id.trim().isEmpty()) {
+            call.reject("삭제할 게임 ID가 필요합니다.");
+            return;
+        }
+        IO_EXECUTOR.execute(() -> {
+            try {
+                JSONArray reg = loadRpgMakerRegistry();
+                JSONArray next = new JSONArray();
+                boolean removed = false;
+                for (int i = 0; i < reg.length(); i++) {
+                    JSONObject item = reg.optJSONObject(i);
+                    if (item == null) continue;
+                    if (id.equals(item.optString("id", ""))) {
+                        removed = true;
+                        if (item.optBoolean("managedCopy", false)) {
+                            String managedDir = item.optString("managedDirPath", "");
+                            if (!managedDir.isEmpty()) {
+                                File f = new File(managedDir);
+                                File managedRoot = getRpgMakerManagedGamesDir().getCanonicalFile();
+                                if (f.getCanonicalPath().startsWith(managedRoot.getPath() + File.separator)) {
+                                    deleteDirRecursive(f);
+                                }
+                            }
+                        }
+                    } else {
+                        next.put(item);
+                    }
+                }
+                saveRpgMakerRegistry(next);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("removed", removed);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("게임 제거 실패: " + e.getMessage());
             }
         });
     }

@@ -3294,7 +3294,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   <span>앱 데이터 (영구 보존 · 캐시 삭제 시 절대 유지)</span>
                 </div>
                 <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                  RisuAI DB · 1:1 및 그룹 채팅 기록 · 장기기억(LTM) · 캐릭터 카드·에셋·로어북 · 세계관 · 프리셋·페르소나 · 통합 갤러리 · 커스텀 CSV · 카트리지 · API 키
+                  RisuAI DB · 1:1 및 그룹 채팅 기록 · 장기기억(LTM) · 캐릭터 카드·에셋·로어북 · 세계관 · 프리셋·페르소나 · 통합 갤러리 · 쯔꾸르 MV/MZ 게임·세이브 · 커스텀 CSV · 카트리지 · API 키
                 </p>
               </div>
               <div className="p-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.025] space-y-1">
