@@ -64,8 +64,16 @@ import {
 import {
   deleteWebAppBundleFromIdb,
   loadCartridges,
+  loadCartridgesAsync,
   saveCartridges,
 } from './utils/cartridgeStore';
+import {
+  flushAllPendingPersistedWrites,
+  idbGetMany,
+  installGlobalPersistenceLifecycle,
+  PERSIST_KEYS,
+  schedulePersistedWrite,
+} from './utils/studioPersistenceIdb';
 import { normalizeUrl } from './utils/localBackends';
 import { isNativeAndroidApp, KoraOnDevice } from './utils/nativeBridge';
 import { consumeTopOverlayBackHandler } from './utils/backNavigation';
@@ -183,6 +191,8 @@ export default function App() {
   const [homeLaunching, setHomeLaunching] = useState(false);
 
   const [cartridges, setCartridges] = useState<KoraCartridge[]>(() => loadCartridges());
+  const [storageHydrated, setStorageHydrated] = useState(false);
+  const [risuVisited, setRisuVisited] = useState(false);
 
   const tabStackRef = useRef<AppTab[]>(['home']);
   const activeTabRef = useRef<AppTab>('home');
@@ -191,8 +201,19 @@ export default function App() {
   activeTabRef.current = activeTab;
 
   useEffect(() => {
+    installGlobalPersistenceLifecycle();
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'risu') {
+      setRisuVisited(true);
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!storageHydrated) return;
     saveCartridges(cartridges);
-  }, [cartridges]);
+  }, [cartridges, storageHydrated]);
 
   useEffect(() => {
     return () => {
@@ -413,36 +434,52 @@ export default function App() {
   }));
 
   useEffect(() => {
+    if (!storageHydrated) return;
+    schedulePersistedWrite(PERSIST_KEYS.GROUP_WORLDVIEWS, groupWorldviews);
     try {
       localStorage.setItem(GROUP_WORLDVIEWS_KEY, JSON.stringify(groupWorldviews));
     } catch {
-      // Ignore quota exceeded
+      // IndexedDB holds the unlimited primary copy
     }
-  }, [groupWorldviews]);
+  }, [groupWorldviews, storageHydrated]);
 
   useEffect(() => {
+    if (!storageHydrated) return;
+    schedulePersistedWrite(PERSIST_KEYS.GROUP_SESSIONS, groupSessions);
     try {
       localStorage.setItem(GROUP_SESSIONS_KEY, JSON.stringify(groupSessions));
     } catch {
-      // Ignore quota exceeded
+      // IndexedDB holds the unlimited primary copy
     }
-  }, [groupSessions]);
+  }, [groupSessions, storageHydrated]);
 
   useEffect(() => {
+    if (!storageHydrated) return;
+    schedulePersistedWrite(PERSIST_KEYS.LTM_MEMORIES, ltmMemories);
     try {
       localStorage.setItem(LTM_MEMORIES_KEY, JSON.stringify(ltmMemories));
     } catch {
-      // Ignore quota exceeded
+      // IndexedDB holds the unlimited primary copy
     }
-  }, [ltmMemories]);
+  }, [ltmMemories, storageHydrated]);
 
   useEffect(() => {
+    if (!storageHydrated) return;
+    schedulePersistedWrite(PERSIST_KEYS.LTM_SETTINGS, ltmSettings);
     try {
       localStorage.setItem(LTM_SETTINGS_KEY, JSON.stringify(ltmSettings));
     } catch {
-      // Ignore quota exceeded
+      // IndexedDB holds the unlimited primary copy
     }
-  }, [ltmSettings]);
+  }, [ltmSettings, storageHydrated]);
+
+  useEffect(() => {
+    if (!storageHydrated) return;
+    schedulePersistedWrite(PERSIST_KEYS.UI_SELECTION, {
+      activeWorldviewId,
+      activeGroupId,
+    });
+  }, [activeWorldviewId, activeGroupId, storageHydrated]);
 
   const [settings, setSettings] = useState<EngineSettings>(() => {
     const saved = loadSavedState<Partial<EngineSettings>>('settings', {});
@@ -464,6 +501,10 @@ export default function App() {
     return {
       ...DEFAULT_ENGINE_SETTINGS,
       ...saved,
+      chatTextColors: {
+        ...DEFAULT_ENGINE_SETTINGS.chatTextColors,
+        ...(saved.chatTextColors || {}),
+      },
       llmBaseUrl,
       llmModelName,
       rememberTokens: remember,
@@ -480,23 +521,151 @@ export default function App() {
   });
   const [vaultReady, setVaultReady] = useState(false);
 
-  // Hydrate full-resolution CharX/PNG/.risum assets & avatars from IndexedDB on startup
+  // Hydrate unlimited App Data & full-resolution CharX/PNG/.risum assets from IndexedDB on startup
   useEffect(() => {
     let active = true;
     (async () => {
-      const storedMap = await loadAllCharAssetsFromIdb();
-      if (!active || Object.keys(storedMap).length === 0) return;
-      setCharacters((prev) =>
-        prev.map((c) => {
-          const media = storedMap[c.id];
-          if (!media) return c;
-          return {
-            ...c,
-            avatar: media.avatar || c.avatar,
-            assets: media.assets.length > 0 ? media.assets : c.assets,
-          };
-        })
-      );
+      try {
+        const [idbValues, storedMediaMap, idbCartridges] = await Promise.all([
+          idbGetMany([
+            PERSIST_KEYS.STUDIO_CORE,
+            PERSIST_KEYS.GROUP_WORLDVIEWS,
+            PERSIST_KEYS.GROUP_SESSIONS,
+            PERSIST_KEYS.LTM_MEMORIES,
+            PERSIST_KEYS.LTM_SETTINGS,
+            PERSIST_KEYS.UI_SELECTION,
+          ]),
+          loadAllCharAssetsFromIdb(),
+          loadCartridgesAsync(),
+        ]);
+
+        if (!active) return;
+
+        const core = idbValues[PERSIST_KEYS.STUDIO_CORE] as
+          | Partial<{
+              characters: CharacterCard[];
+              activeCharId: string;
+              presets: RisuPreset[];
+              activePresetId: string;
+              personas: UserPersona[];
+              activePersonaId: string;
+              sessionsByChar: Record<string, ChatSession[]>;
+              activeSessionByChar: Record<string, string>;
+              models: LocalModel[];
+              settings: Partial<EngineSettings>;
+            }>
+          | undefined;
+
+        const mergeMedia = (list: CharacterCard[]) => {
+          if (Object.keys(storedMediaMap).length === 0) return list;
+          return list.map((c) => {
+            const media = storedMediaMap[c.id];
+            if (!media) return c;
+            return {
+              ...c,
+              avatar: media.avatar || c.avatar,
+              assets: media.assets.length > 0 ? media.assets : c.assets,
+            };
+          });
+        };
+
+        if (core) {
+          if (Array.isArray(core.characters) && core.characters.length > 0) {
+            setCharacters(mergeMedia(core.characters));
+          } else if (Object.keys(storedMediaMap).length > 0) {
+            setCharacters((prev) => mergeMedia(prev));
+          }
+          if (typeof core.activeCharId === 'string' && core.activeCharId) {
+            setActiveCharId(core.activeCharId);
+          }
+          if (Array.isArray(core.presets) && core.presets.length > 0) {
+            setPresets(core.presets);
+          }
+          if (typeof core.activePresetId === 'string' && core.activePresetId) {
+            setActivePresetId(core.activePresetId);
+          }
+          if (Array.isArray(core.personas) && core.personas.length > 0) {
+            setPersonas(core.personas);
+          }
+          if (typeof core.activePersonaId === 'string' && core.activePersonaId) {
+            setActivePersonaId(core.activePersonaId);
+          }
+          if (
+            core.sessionsByChar &&
+            typeof core.sessionsByChar === 'object' &&
+            Object.keys(core.sessionsByChar).length > 0
+          ) {
+            setSessionsByChar(core.sessionsByChar);
+          }
+          if (
+            core.activeSessionByChar &&
+            typeof core.activeSessionByChar === 'object'
+          ) {
+            setActiveSessionByChar(core.activeSessionByChar);
+          }
+          if (Array.isArray(core.models)) {
+            setModels(sanitizeLoadedModels(core.models));
+          }
+          if (core.settings && typeof core.settings === 'object') {
+            const savedSettings = core.settings;
+            setSettings((prev) => ({
+              ...DEFAULT_ENGINE_SETTINGS,
+              ...savedSettings,
+              chatTextColors: {
+                ...DEFAULT_ENGINE_SETTINGS.chatTextColors,
+                ...(savedSettings.chatTextColors || {}),
+              },
+              llmAccessToken: prev.llmAccessToken,
+              nightmareAccessToken: prev.nightmareAccessToken,
+              imageAccessToken: prev.imageAccessToken,
+              novelAiAccessToken: prev.novelAiAccessToken,
+              forgeAccessToken: prev.forgeAccessToken,
+              comfyAccessToken: prev.comfyAccessToken,
+              customImageAccessToken: prev.customImageAccessToken,
+              hfToken: prev.hfToken,
+              civitaiToken: prev.civitaiToken,
+            }));
+          }
+        } else if (Object.keys(storedMediaMap).length > 0) {
+          setCharacters((prev) => mergeMedia(prev));
+        }
+
+        const savedWorldviews = idbValues[PERSIST_KEYS.GROUP_WORLDVIEWS];
+        if (Array.isArray(savedWorldviews) && savedWorldviews.length > 0) {
+          setGroupWorldviews(savedWorldviews as GroupWorldview[]);
+        }
+        const savedGroupSessions = idbValues[PERSIST_KEYS.GROUP_SESSIONS];
+        if (Array.isArray(savedGroupSessions) && savedGroupSessions.length > 0) {
+          setGroupSessions(savedGroupSessions as GroupChatSession[]);
+        }
+        const savedLtm = idbValues[PERSIST_KEYS.LTM_MEMORIES];
+        if (Array.isArray(savedLtm) && savedLtm.length > 0) {
+          setLtmMemories(savedLtm as LtmMemoryNode[]);
+        }
+        const savedLtmSettings = idbValues[PERSIST_KEYS.LTM_SETTINGS];
+        if (savedLtmSettings && typeof savedLtmSettings === 'object') {
+          setLtmSettings((prev) => ({
+            ...prev,
+            ...(savedLtmSettings as Partial<LtmSettings>),
+          }));
+        }
+        const savedUiSel = idbValues[PERSIST_KEYS.UI_SELECTION] as
+          | { activeWorldviewId?: string; activeGroupId?: string }
+          | undefined;
+        if (savedUiSel) {
+          if (typeof savedUiSel.activeWorldviewId === 'string' && savedUiSel.activeWorldviewId) {
+            setActiveWorldviewId(savedUiSel.activeWorldviewId);
+          }
+          if (typeof savedUiSel.activeGroupId === 'string' && savedUiSel.activeGroupId) {
+            setActiveGroupId(savedUiSel.activeGroupId);
+          }
+        }
+        if (Array.isArray(idbCartridges) && idbCartridges.length > 0) {
+          setCartridges(idbCartridges);
+        }
+      } finally {
+        if (active) setStorageHydrated(true);
+      }
     })();
     return () => {
       active = false;
@@ -576,21 +745,39 @@ export default function App() {
     }
   }, [settings.theme]);
 
-  // Auto-save to localStorage (strip volatile API tokens for safety)
+  // Auto-save FULL unstripped App Data to unlimited IndexedDB + compact fast-boot localStorage mirror
   useEffect(() => {
+    if (!storageHydrated) return;
+    const sanitizedSettings: EngineSettings = {
+      ...settings,
+      llmAccessToken: '',
+      nightmareAccessToken: '',
+      imageAccessToken: '',
+      novelAiAccessToken: '',
+      forgeAccessToken: '',
+      comfyAccessToken: '',
+      customImageAccessToken: '',
+      hfToken: '',
+      civitaiToken: '',
+    };
+
+    // 1. Primary unlimited persistence in IndexedDB (zero avatar/asset/history caps)
+    const fullPayload = {
+      characters,
+      activeCharId,
+      presets,
+      activePresetId,
+      personas,
+      activePersonaId,
+      sessionsByChar,
+      activeSessionByChar,
+      models,
+      settings: sanitizedSettings,
+    };
+    schedulePersistedWrite(PERSIST_KEYS.STUDIO_CORE, fullPayload);
+
+    // 2. Best-effort lightweight localStorage mirror for instant first-paint sync
     try {
-      const sanitizedSettings: EngineSettings = {
-        ...settings,
-        llmAccessToken: '',
-        nightmareAccessToken: '',
-        imageAccessToken: '',
-        novelAiAccessToken: '',
-        forgeAccessToken: '',
-        comfyAccessToken: '',
-        customImageAccessToken: '',
-        hfToken: '',
-        civitaiToken: '',
-      };
       const compactCharacters = characters.map((c) => ({
         ...c,
         avatar: c.avatar.length > 220_000 ? '' : c.avatar,
@@ -598,23 +785,18 @@ export default function App() {
           .filter((a) => !a.dataUrl.startsWith('blob:') && a.dataUrl.length <= 50_000)
           .slice(0, 20),
       }));
-      const payload = {
-        characters: compactCharacters,
-        activeCharId,
-        presets,
-        activePresetId,
-        personas,
-        activePersonaId,
-        sessionsByChar,
-        activeSessionByChar,
-        models,
-        settings: sanitizedSettings,
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          ...fullPayload,
+          characters: compactCharacters,
+        })
+      );
     } catch {
-      // Ignore quota exceeded if huge data URLs are uploaded
+      // IndexedDB safely holds the full unlimited dataset regardless of localStorage size
     }
   }, [
+    storageHydrated,
     characters,
     activeCharId,
     presets,
@@ -801,7 +983,9 @@ export default function App() {
             sessionsByChar,
             activeSessionByChar,
             groupWorldviews,
+            activeWorldviewId,
             groupSessions,
+            activeGroupId,
             ltmMemories,
             ltmSettings,
             models,
@@ -833,7 +1017,9 @@ export default function App() {
         activeSessionByChar: Record<string, string>;
         messagesByChar: Record<string, ChatMessage[]>;
         groupWorldviews: GroupWorldview[];
+        activeWorldviewId: string;
         groupSessions: GroupChatSession[];
+        activeGroupId: string;
         ltmMemories: LtmMemoryNode[];
         ltmSettings: LtmSettings;
         models: LocalModel[];
@@ -843,6 +1029,11 @@ export default function App() {
       if (Array.isArray(data.characters) && data.characters.length > 0) {
         setCharacters(data.characters);
         setActiveCharId(data.characters[0].id);
+        for (const card of data.characters) {
+          if (card.assets.length > 0 || card.avatar.length > 50_000) {
+            void saveCharAssetsToIdb(card.id, card.assets, card.avatar);
+          }
+        }
       }
       if (Array.isArray(data.presets) && data.presets.length > 0) {
         setPresets(data.presets);
@@ -860,11 +1051,12 @@ export default function App() {
       }
       if (Array.isArray(data.groupWorldviews) && data.groupWorldviews.length > 0) {
         setGroupWorldviews(data.groupWorldviews);
-        setActiveWorldviewId(data.groupWorldviews[0].id);
+        setActiveWorldviewId(data.activeWorldviewId || data.groupWorldviews[0].id);
       }
       if (Array.isArray(data.groupSessions)) {
         setGroupSessions(data.groupSessions);
-        if (data.groupSessions[0]) setActiveGroupId(data.groupSessions[0].id);
+        if (data.activeGroupId) setActiveGroupId(data.activeGroupId);
+        else if (data.groupSessions[0]) setActiveGroupId(data.groupSessions[0].id);
       }
       if (Array.isArray(data.ltmMemories)) {
         setLtmMemories(data.ltmMemories);
@@ -880,6 +1072,11 @@ export default function App() {
         setSettings((prev) => ({
           ...prev,
           ...data.settings,
+          chatTextColors: {
+            ...DEFAULT_ENGINE_SETTINGS.chatTextColors,
+            ...(prev.chatTextColors || {}),
+            ...(data.settings?.chatTextColors || {}),
+          },
           llmAccessToken: prev.llmAccessToken,
           nightmareAccessToken: prev.nightmareAccessToken,
           imageAccessToken: prev.imageAccessToken,
@@ -891,6 +1088,9 @@ export default function App() {
           civitaiToken: prev.civitaiToken,
         }));
       }
+      window.setTimeout(() => {
+        flushAllPendingPersistedWrites();
+      }, 160);
     } catch {
       // Ignore malformed JSON silently
     }
@@ -1116,17 +1316,29 @@ export default function App() {
           />
         </div>
 
-        {activeTab !== 'home' && (
+        {/* Persistent RisuAI Layer: stays mounted after first launch so DB writes never abort on tab switch */}
+        {risuVisited && (
+          <div
+            aria-hidden={activeTab !== 'risu'}
+            className={
+              activeTab === 'risu'
+                ? 'kora-layer-app'
+                : 'invisible opacity-0 pointer-events-none absolute inset-0 -z-10'
+            }
+          >
+            <RisuFullMiniApp
+              isActive={activeTab === 'risu'}
+              settings={settings}
+              models={models}
+              onUpdateSettings={updateSettings}
+              onOpenModelsApp={() => navigateToTab('models')}
+              onOpenLiteChat={() => navigateToTab('chat')}
+            />
+          </div>
+        )}
+
+        {activeTab !== 'home' && activeTab !== 'risu' && (
           <div key={mainViewKey} className="kora-layer-app">
-            {activeTab === 'risu' && (
-              <RisuFullMiniApp
-                settings={settings}
-                models={models}
-                onUpdateSettings={updateSettings}
-                onOpenModelsApp={() => navigateToTab('models')}
-                onOpenLiteChat={() => navigateToTab('chat')}
-              />
-            )}
 
             {activeTab === 'chat' && (
               <ChatWorkspace

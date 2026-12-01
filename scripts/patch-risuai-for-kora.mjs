@@ -219,6 +219,50 @@ if (usFetchJsonRegex.test(globalApi)) {
   patchCount++;
 }
 
+// 6g. Shorten RisuAI saveDb debounce & expose instant window.__koraFlushRisuDb() for zero data loss
+const saveDbDebounceRegex = /let\s+debounceTime\s*=\s*500\b/;
+if (saveDbDebounceRegex.test(globalApi)) {
+  globalApi = globalApi.replace(saveDbDebounceRegex, 'let debounceTime = 180');
+  patchCount++;
+}
+
+const saveDbLoopRegex = /while\s*\(\s*true\s*\)\s*\{\s*try\s*\{\s*if\s*\(\s*!changed\s*\)\s*\{\s*await\s+sleep\s*\(\s*500\s*\)\s*continue\s*\}/;
+if (saveDbLoopRegex.test(globalApi)) {
+  globalApi = globalApi.replace(
+    saveDbLoopRegex,
+    `let koraWakeSave: (() => void) | null = null;
+    const koraSleepOrWake = (ms: number) =>
+        new Promise<void>((resolve) => {
+            const t = setTimeout(() => {
+                koraWakeSave = null;
+                resolve();
+            }, ms);
+            koraWakeSave = () => {
+                clearTimeout(t);
+                koraWakeSave = null;
+                resolve();
+            };
+        });
+    (window as any).__koraFlushRisuDb = () => {
+        try {
+            if (typeof debounceTimer !== 'undefined' && debounceTimer) {
+                clearTimeout(debounceTimer);
+                debounceTimer = null;
+            }
+        } catch {}
+        changed = true;
+        if (koraWakeSave) koraWakeSave();
+    };
+    while (true) {
+        try {
+            if (!changed) {
+                await koraSleepOrWake(250);
+                continue;
+            }`
+  );
+  patchCount++;
+}
+
 fs.writeFileSync(globalApiPath, globalApi, 'utf8');
 console.log(`[patch-risuai] Patched src/ts/globalApi.svelte.ts (${patchCount} patches applied)`);
 

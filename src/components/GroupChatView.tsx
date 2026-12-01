@@ -39,6 +39,7 @@ import {
   summarizeTurnsToLtmNode,
   type LtmTurnInput,
 } from '../utils/ltmEngine';
+import { ChatFormattedText } from './ChatFormattedText';
 
 interface GroupChatViewProps {
   characters: CharacterCard[];
@@ -1198,7 +1199,12 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                         </div>
                       ) : (
                         <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-100 leading-relaxed whitespace-pre-wrap break-words">
-                          {msg.content}
+                          <ChatFormattedText
+                            text={msg.content}
+                            colors={settings.chatTextColors}
+                            theme={settings.theme}
+                            isUser={isUser}
+                          />
                         </p>
                       )}
                     </div>

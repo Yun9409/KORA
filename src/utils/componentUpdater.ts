@@ -1,0 +1,547 @@
+import {
+  isNativeAndroidApp,
+  KoraOnDevice,
+  type InstalledAppVersionInfo,
+} from './nativeBridge';
+import {
+  loadActiveKoreanTagDictionaryAsync,
+  saveCustomKoreanTagCsv,
+} from '../data/koreanTagCsv';
+
+export const DEFAULT_COMPONENT_MANIFEST_URL =
+  'https://github.com/Yun9409/KORA/releases/download/kora-latest/kora-components.json';
+export const DEFAULT_RISU_OTA_MANIFEST_URL =
+  'https://github.com/Yun9409/KORA/releases/download/risu-latest/risu-version.json';
+
+export interface RemoteComponentManifest {
+  appVersion?: string;
+  versionCode?: number;
+  builtAt?: string;
+  apkUrl?: string;
+  webBundle?: {
+    sha: string;
+    shortSha: string;
+    builtAt: string;
+    bundleUrl: string;
+  };
+  risu?: {
+    sha: string;
+    shortSha: string;
+    commitDate: string;
+    commitMessage: string;
+    manifestUrl?: string;
+    bundleUrl?: string;
+  };
+  llamaCpp?: {
+    sha: string;
+    shortSha: string;
+    commitDate?: string;
+    commitMessage?: string;
+  };
+  sdCpp?: {
+    sha: string;
+    shortSha: string;
+    commitDate?: string;
+    commitMessage?: string;
+  };
+  liteRtLm?: {
+    version: string;
+  };
+  nightmare?: {
+    version: string;
+    versionCode?: number;
+  };
+  koreanTagCsv?: {
+    version?: string;
+    url?: string;
+  };
+}
+
+export type ComponentUpdateState =
+  | 'up_to_date'
+  | 'updated_ota'
+  | 'apk_ready'
+  | 'upstream_newer'
+  | 'unknown';
+
+export interface ComponentStatusRow {
+  id: 'app' | 'risu' | 'llama' | 'sd' | 'nightmare' | 'litert' | 'tags';
+  name: string;
+  category: 'ota' | 'native' | 'data';
+  currentVersion: string;
+  latestVersion: string;
+  state: ComponentUpdateState;
+  detail: string;
+}
+
+export interface ComponentUpdateSummary {
+  checkedAt: string;
+  rows: ComponentStatusRow[];
+  hasWebOtaApplied: boolean;
+  hasRisuOtaApplied: boolean;
+  hasTagsUpdated: boolean;
+  apkUpdateAvailable: boolean;
+  apkUrl?: string;
+  apkVersion?: string;
+  installedInfo: InstalledAppVersionInfo | null;
+  remoteManifest: RemoteComponentManifest | null;
+  notice: string;
+  needsReload: boolean;
+  needsInstallPermission?: boolean;
+}
+
+async function fetchJsonSafe<T>(url: string, timeoutMs = 10000): Promise<T | null> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('json') && !ct.includes('text') && !url.endsWith('.json')) {
+      return null;
+    }
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function fetchUpstreamHead(
+  repo: string,
+  branch: string
+): Promise<{ sha: string; shortSha: string; date: string; message: string } | null> {
+  const data = await fetchJsonSafe<{
+    sha?: string;
+    commit?: { message?: string; committer?: { date?: string } };
+  }>(`https://api.github.com/repos/${repo}/commits/${branch}`, 8000);
+  if (!data?.sha) return null;
+  return {
+    sha: data.sha,
+    shortSha: data.sha.slice(0, 7),
+    date: data.commit?.committer?.date || '',
+    message: (data.commit?.message || '').split('\n')[0],
+  };
+}
+
+async function fetchUpstreamLatestRelease(
+  repo: string
+): Promise<{ tag: string; version: string; publishedAt: string } | null> {
+  const data = await fetchJsonSafe<{
+    tag_name?: string;
+    published_at?: string;
+  }>(`https://api.github.com/repos/${repo}/releases/latest`, 8000);
+  if (!data?.tag_name) return null;
+  return {
+    tag: data.tag_name,
+    version: data.tag_name.replace(/^v/i, ''),
+    publishedAt: data.published_at || '',
+  };
+}
+
+export async function inspectInstalledComponents(): Promise<{
+  localManifest: RemoteComponentManifest | null;
+  installedInfo: InstalledAppVersionInfo | null;
+  risuMeta: { sha?: string; shortSha?: string; commitDate?: string } | null;
+  nightmareVersion: string;
+  tagCount: number;
+}> {
+  const isNative = isNativeAndroidApp();
+  const [localManifest, risuMeta, installedInfo, nightmareStatus, tagDict] =
+    await Promise.all([
+      fetchJsonSafe<RemoteComponentManifest>(`/kora-components.json?t=${Date.now()}`, 5000),
+      fetchJsonSafe<{ sha?: string; shortSha?: string; commitDate?: string }>(
+        `/risu/kora-risu-meta.json?t=${Date.now()}`,
+        4000
+      ),
+      isNative ? KoraOnDevice.getInstalledAppVersion().catch(() => null) : Promise.resolve(null),
+      isNative ? KoraOnDevice.getNightmareStatus().catch(() => null) : Promise.resolve(null),
+      loadActiveKoreanTagDictionaryAsync(),
+    ]);
+
+  return {
+    localManifest,
+    installedInfo,
+    risuMeta,
+    nightmareVersion:
+      nightmareStatus?.version || localManifest?.nightmare?.version || '1.6.358',
+    tagCount: tagDict.meta.count,
+  };
+}
+
+/**
+ * Single-button component auto-updater:
+ * 1) Inspects installed versions & fetches latest release manifest + upstream GitHub versions.
+ * 2) Auto-applies RisuAI same-origin OTA (Android) without touching RisuAI DB.
+ * 3) Auto-applies Kora Studio Web UI OTA (Android) without touching App Data.
+ * 4) Auto-updates Korean Danbooru tag CSV if a newer version is published in the manifest.
+ * 5) If a newer native APK (llama.cpp / stable-diffusion.cpp / LiteRT-LM / Nightmare) exists,
+ *    optionally downloads & launches Android's in-place installer (100% App Data preserved).
+ */
+export async function runOneClickComponentUpdate(options: {
+  manifestUrl?: string;
+  risuManifestUrl?: string;
+  autoApplyOta?: boolean;
+  autoInstallApk?: boolean;
+  onStep?: (msg: string) => void;
+}): Promise<ComponentUpdateSummary> {
+  const isNative = isNativeAndroidApp();
+  const manifestUrl = (
+    options.manifestUrl || DEFAULT_COMPONENT_MANIFEST_URL
+  ).trim();
+  const risuManifestUrl = (
+    options.risuManifestUrl || DEFAULT_RISU_OTA_MANIFEST_URL
+  ).trim();
+  const autoApplyOta = options.autoApplyOta ?? true;
+  const autoInstallApk = options.autoInstallApk ?? true;
+  const report = options.onStep || (() => undefined);
+
+  report('현재 설치된 구성요소 버전 확인 중...');
+  const installed = await inspectInstalledComponents();
+
+  report('최신 배포 매니페스트 및 업스트림 버전 조회 중...');
+  const [
+    remoteManifest,
+    upRisu,
+    upLlama,
+    upSd,
+    upNightmare,
+  ] = await Promise.all([
+    manifestUrl
+      ? fetchJsonSafe<RemoteComponentManifest>(`${manifestUrl}?t=${Date.now()}`, 12000)
+      : Promise.resolve(null),
+    fetchUpstreamHead('kwaroran/RisuAI', 'main'),
+    fetchUpstreamHead('ggml-org/llama.cpp', 'master'),
+    fetchUpstreamHead('leejet/stable-diffusion.cpp', 'master'),
+    fetchUpstreamLatestRelease('AbrahamPaulJ/nightmare-mobile'),
+  ]);
+
+  let hasRisuOtaApplied = false;
+  let hasWebOtaApplied = false;
+  let hasTagsUpdated = false;
+  let needsInstallPermission = false;
+  const actionsDone: string[] = [];
+
+  // 1. Auto-apply RisuAI OTA (Android native)
+  const currentRisuSha =
+    installed.installedInfo?.hasRisuOtaOverride && installed.installedInfo.risuOtaSha
+      ? installed.installedInfo.risuOtaSha
+      : installed.risuMeta?.sha || installed.localManifest?.risu?.sha || '';
+  const currentRisuShort =
+    installed.installedInfo?.hasRisuOtaOverride && installed.installedInfo.risuOtaShortSha
+      ? installed.installedInfo.risuOtaShortSha
+      : installed.risuMeta?.shortSha ||
+        installed.localManifest?.risu?.shortSha ||
+        (currentRisuSha ? currentRisuSha.slice(0, 7) : '내장');
+
+  let appliedRisuShort = '';
+  if (isNative && autoApplyOta) {
+    const targetRisuManifest =
+      remoteManifest?.risu?.manifestUrl || risuManifestUrl;
+    if (targetRisuManifest) {
+      report('RisuAI 최신 OTA 번들 확인 · 적용 중...');
+      try {
+        const res = await KoraOnDevice.installRisuOtaFromUrl({
+          manifestUrl: targetRisuManifest,
+          currentSha: currentRisuSha,
+          force: false,
+        });
+        if (res.updated) {
+          hasRisuOtaApplied = true;
+          appliedRisuShort = res.shortSha || res.sha.slice(0, 7);
+          actionsDone.push(`RisuAI (${appliedRisuShort}) OTA 적용`);
+        }
+      } catch {
+        // Non-fatal if repo is private or risu-latest isn't reachable
+      }
+    }
+  }
+
+  // 2. Auto-apply Kora Studio Web UI OTA (Android native)
+  const currentWebSha =
+    installed.installedInfo?.hasWebOtaOverride && installed.installedInfo.webOtaSha
+      ? installed.installedInfo.webOtaSha
+      : installed.localManifest?.webBundle?.sha || '';
+  const currentWebShort =
+    installed.installedInfo?.hasWebOtaOverride && installed.installedInfo.webOtaShortSha
+      ? installed.installedInfo.webOtaShortSha
+      : installed.localManifest?.webBundle?.shortSha ||
+        (currentWebSha ? currentWebSha.slice(0, 7) : installed.installedInfo?.versionName || '내장');
+
+  let appliedWebShort = '';
+  if (isNative && autoApplyOta && manifestUrl && remoteManifest?.webBundle?.bundleUrl) {
+    const remoteWebSha = remoteManifest.webBundle.sha || '';
+    const isNewerWeb =
+      Boolean(remoteWebSha) &&
+      remoteWebSha.toLowerCase() !== currentWebSha.toLowerCase();
+    if (isNewerWeb) {
+      report('코라 스튜디오 웹 코어 최신 OTA 적용 중...');
+      try {
+        const res = await KoraOnDevice.installWebOtaFromUrl({
+          manifestUrl,
+          currentSha: currentWebSha,
+          force: false,
+        });
+        if (res.updated) {
+          hasWebOtaApplied = true;
+          appliedWebShort = res.shortSha || res.sha.slice(0, 7);
+          actionsDone.push(`코라 웹 코어 (${appliedWebShort}) OTA 적용`);
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+  }
+
+  // 3. Auto-update Korean Tag CSV dictionary if newer URL is provided in manifest
+  if (autoApplyOta && remoteManifest?.koreanTagCsv?.url) {
+    try {
+      report('한국어 태그 사전 최신 버전 확인 중...');
+      const res = await fetch(remoteManifest.koreanTagCsv.url);
+      if (res.ok) {
+        const text = await res.text();
+        if (text.trim().length > 1000) {
+          const saved = saveCustomKoreanTagCsv(
+            text,
+            `danbooru_ko_${remoteManifest.koreanTagCsv.version || 'latest'}.csv`
+          );
+          if (saved.entries.length > installed.tagCount) {
+            hasTagsUpdated = true;
+            actionsDone.push(`한국어 태그 사전 (${saved.entries.length.toLocaleString()}개) 갱신`);
+          }
+        }
+      }
+    } catch {
+      // Optional
+    }
+  }
+
+  // 4. Check Native APK Update (llama.cpp, sd.cpp, LiteRT-LM, Nightmare Mobile)
+  const installedVersionCode =
+    installed.installedInfo?.versionCode || installed.localManifest?.versionCode || 0;
+  const installedVersionName =
+    installed.installedInfo?.versionName || installed.localManifest?.appVersion || '1.0';
+  const remoteVersionCode = remoteManifest?.versionCode || 0;
+  const remoteVersionName = remoteManifest?.appVersion || '';
+  const apkUrl = remoteManifest?.apkUrl || '';
+  const apkUpdateAvailable =
+    Boolean(apkUrl) &&
+    remoteVersionCode > 0 &&
+    (installedVersionCode === 0 || remoteVersionCode > installedVersionCode);
+
+  if (isNative && autoInstallApk && apkUpdateAvailable && apkUrl) {
+    report(`최신 APK (v${remoteVersionName}) 다운로드 및 설치 준비 중...`);
+    try {
+      const apkRes = await KoraOnDevice.downloadAndInstallApkUpdate({
+        apkUrl,
+        fileName: `KoraStudio-${remoteVersionName || 'latest'}.apk`,
+      });
+      if (apkRes.needsInstallPermission) {
+        needsInstallPermission = true;
+        actionsDone.push('APK 설치 권한 허용 화면 열림');
+      } else if (apkRes.ok) {
+        actionsDone.push(`최신 통합 APK (v${remoteVersionName}) 설치 창 실행`);
+      }
+    } catch {
+      // Leave apkUpdateAvailable true so user sees status cleanly
+    }
+  }
+
+  // Build crisp per-component status rows
+  const rows: ComponentStatusRow[] = [];
+
+  // Row 1: Kora Studio App / Web Core
+  const appLatestLabel = remoteVersionName
+    ? `v${remoteVersionName}${remoteManifest?.webBundle?.shortSha ? ` (${remoteManifest.webBundle.shortSha})` : ''}`
+    : currentWebShort;
+  rows.push({
+    id: 'app',
+    name: 'Kora Studio 코어 · 웹 UI',
+    category: 'ota',
+    currentVersion: `v${installedVersionName} (${appliedWebShort || currentWebShort})`,
+    latestVersion: appLatestLabel,
+    state: hasWebOtaApplied
+      ? 'updated_ota'
+      : apkUpdateAvailable
+        ? 'apk_ready'
+        : remoteManifest
+          ? 'up_to_date'
+          : 'unknown',
+    detail: hasWebOtaApplied
+      ? '동일 오리진 OTA 적용 완료 (재시작 시 반영 · 데이터 100% 유지)'
+      : apkUpdateAvailable
+        ? `신규 통합 빌드 v${remoteVersionName} 준비됨`
+        : installed.installedInfo?.hasWebOtaOverride
+          ? 'OTA 최신 버전 적용 중'
+          : '최신 내장 버전 사용 중',
+  });
+
+  // Row 2: RisuAI
+  const risuLatestSha = upRisu?.sha || remoteManifest?.risu?.sha || '';
+  const risuLatestShort =
+    upRisu?.shortSha || remoteManifest?.risu?.shortSha || '확인 불가';
+  const effectiveRisuShort = appliedRisuShort || currentRisuShort;
+  const risuUpToDate =
+    Boolean(risuLatestSha && currentRisuSha) &&
+    risuLatestSha.toLowerCase() === currentRisuSha.toLowerCase();
+  rows.push({
+    id: 'risu',
+    name: 'RisuAI 내장 엔진',
+    category: 'ota',
+    currentVersion: effectiveRisuShort,
+    latestVersion: risuLatestShort,
+    state: hasRisuOtaApplied
+      ? 'updated_ota'
+      : risuUpToDate
+        ? 'up_to_date'
+        : upRisu
+          ? 'upstream_newer'
+          : 'unknown',
+    detail: hasRisuOtaApplied
+      ? `OTA 자동 적용 완료 (${appliedRisuShort} · RisuAI DB 보존)`
+      : risuUpToDate
+        ? '공식 RisuAI 최신 커밋과 일치'
+        : upRisu
+          ? `공식 최신 커밋 ${upRisu.shortSha} (${upRisu.date.slice(0, 10)})`
+          : '오프라인 또는 GitHub API 제한',
+  });
+
+  // Row 3: llama.cpp
+  const curLlamaSha = installed.localManifest?.llamaCpp?.sha || '';
+  const curLlamaShort = installed.localManifest?.llamaCpp?.shortSha || '내장 빌드';
+  const llamaMatches =
+    Boolean(curLlamaSha && upLlama?.sha) &&
+    curLlamaSha.toLowerCase() === upLlama!.sha.toLowerCase();
+  rows.push({
+    id: 'llama',
+    name: 'llama.cpp (Vulkan · NPU)',
+    category: 'native',
+    currentVersion: curLlamaShort,
+    latestVersion: upLlama?.shortSha || remoteManifest?.llamaCpp?.shortSha || '확인 불가',
+    state: llamaMatches
+      ? 'up_to_date'
+      : apkUpdateAvailable
+        ? 'apk_ready'
+        : upLlama
+          ? 'upstream_newer'
+          : 'unknown',
+    detail: llamaMatches
+      ? '최신 llama.cpp 빌드 일치'
+      : apkUpdateAvailable
+        ? '신규 통합 APK에 최신 엔진 포함'
+        : upLlama
+          ? `업스트림 최신 ${upLlama.shortSha} · 일일 자동 빌드 반영`
+          : '네이티브 ARM64 바이너리 내장',
+  });
+
+  // Row 4: stable-diffusion.cpp
+  const curSdSha = installed.localManifest?.sdCpp?.sha || '';
+  const curSdShort = installed.localManifest?.sdCpp?.shortSha || '내장 빌드';
+  const sdMatches =
+    Boolean(curSdSha && upSd?.sha) &&
+    curSdSha.toLowerCase() === upSd!.sha.toLowerCase();
+  rows.push({
+    id: 'sd',
+    name: 'stable-diffusion.cpp',
+    category: 'native',
+    currentVersion: curSdShort,
+    latestVersion: upSd?.shortSha || remoteManifest?.sdCpp?.shortSha || '확인 불가',
+    state: sdMatches
+      ? 'up_to_date'
+      : apkUpdateAvailable
+        ? 'apk_ready'
+        : upSd
+          ? 'upstream_newer'
+          : 'unknown',
+    detail: sdMatches
+      ? '최신 stable-diffusion.cpp 빌드 일치'
+      : apkUpdateAvailable
+        ? '신규 통합 APK에 최신 엔진 포함'
+        : upSd
+          ? `업스트림 최신 ${upSd.shortSha} · 일일 자동 빌드 반영`
+          : '네이티브 ARM64 바이너리 내장',
+  });
+
+  // Row 5: Nightmare Mobile
+  const curNm = installed.nightmareVersion || '1.6.358';
+  const latestNm = upNightmare?.version || remoteManifest?.nightmare?.version || curNm;
+  const nmMatches = curNm.replace(/^v/i, '') === latestNm.replace(/^v/i, '');
+  rows.push({
+    id: 'nightmare',
+    name: 'Nightmare Mobile (QNN · ONNX)',
+    category: 'native',
+    currentVersion: `v${curNm.replace(/^v/i, '')}`,
+    latestVersion: `v${latestNm.replace(/^v/i, '')}`,
+    state: nmMatches
+      ? 'up_to_date'
+      : apkUpdateAvailable
+        ? 'apk_ready'
+        : 'upstream_newer',
+    detail: nmMatches
+      ? '최신 Nightmare 릴리스와 일치'
+      : `업스트림 최신 v${latestNm} 감지`,
+  });
+
+  // Row 6: LiteRT-LM
+  const curLiteRt = installed.localManifest?.liteRtLm?.version || '0.19.1';
+  const latestLiteRt = remoteManifest?.liteRtLm?.version || curLiteRt;
+  rows.push({
+    id: 'litert',
+    name: 'Google AI Edge LiteRT-LM',
+    category: 'native',
+    currentVersion: `v${curLiteRt}`,
+    latestVersion: `v${latestLiteRt}`,
+    state: curLiteRt === latestLiteRt ? 'up_to_date' : 'apk_ready',
+    detail: 'Java 21 호환 최신 안정화 런타임',
+  });
+
+  // Row 7: Korean Tag CSV Dictionary
+  rows.push({
+    id: 'tags',
+    name: '한국어 프롬프트 태그 사전',
+    category: 'data',
+    currentVersion: `${installed.tagCount.toLocaleString()}개 태그`,
+    latestVersion: hasTagsUpdated ? '최신 반영됨' : '유지 중',
+    state: hasTagsUpdated ? 'updated_ota' : 'up_to_date',
+    detail: hasTagsUpdated
+      ? '최신 한국어 태그 사전이 영구 저장소에 반영됨'
+      : '내장/사용자 커스텀 사전 정상 유지',
+  });
+
+  const needsReload = hasWebOtaApplied || hasRisuOtaApplied;
+  let notice = '';
+  if (actionsDone.length > 0) {
+    notice = `${actionsDone.join(' · ')} 완료`;
+  } else if (apkUpdateAvailable && !isNative) {
+    notice = `최신 Android APK (v${remoteVersionName})가 준비되어 있습니다. Android 앱에서 바로 설치할 수 있습니다.`;
+  } else if (!remoteManifest && isNative) {
+    notice =
+      '업스트림 최신 버전을 확인했습니다. 저장소가 비공개(Private)인 경우 공개(Public) 전환 또는 커스텀 매니페스트 URL 설정 시 자동 다운로드됩니다.';
+  } else {
+    notice = '모든 구성요소가 최신 상태입니다.';
+  }
+
+  return {
+    checkedAt: new Date().toLocaleTimeString('ko-KR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    }),
+    rows,
+    hasWebOtaApplied,
+    hasRisuOtaApplied,
+    hasTagsUpdated,
+    apkUpdateAvailable,
+    apkUrl: apkUrl || undefined,
+    apkVersion: remoteVersionName || undefined,
+    installedInfo: installed.installedInfo,
+    remoteManifest,
+    notice,
+    needsReload,
+    needsInstallPermission,
+  };
+}

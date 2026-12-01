@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -17,8 +17,10 @@ import {
   type OnDeviceEngineStatus,
   type RisuOtaStatus,
 } from '../utils/nativeBridge';
+import { registerGlobalFlushHook } from '../utils/studioPersistenceIdb';
 
 interface RisuFullMiniAppProps {
+  isActive?: boolean;
   settings: EngineSettings;
   models: LocalModel[];
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
@@ -40,6 +42,7 @@ const DEFAULT_OTA_MANIFEST_URL =
   'https://github.com/Yun9409/KORA/releases/download/risu-latest/risu-version.json';
 
 export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
+  isActive = true,
   settings,
   models,
   onUpdateSettings,
@@ -47,6 +50,8 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
   onOpenLiteChat,
 }) => {
   const isNative = isNativeAndroidApp();
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const prevActiveRef = useRef<boolean>(isActive);
   const [bundleStatus, setBundleStatus] = useState<'checking' | 'ready' | 'missing'>(
     isNative ? 'ready' : 'checking'
   );
@@ -54,6 +59,38 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
   const [copiedTarget, setCopiedTarget] = useState<'url' | 'sd_url' | 'model' | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
+
+  const flushRisuIframe = useCallback(() => {
+    try {
+      const win = iframeRef.current?.contentWindow as
+        | (Window & { __koraFlushRisuDb?: () => void })
+        | null
+        | undefined;
+      if (!win) return;
+      if (typeof win.__koraFlushRisuDb === 'function') {
+        win.__koraFlushRisuDb();
+      }
+      win.postMessage({ type: 'kora:flush-risu' }, window.location.origin);
+    } catch {
+      // Ignore cross-frame timing errors during reload
+    }
+  }, []);
+
+  useEffect(() => {
+    return registerGlobalFlushHook(flushRisuIframe);
+  }, [flushRisuIframe]);
+
+  useEffect(() => {
+    const wasActive = prevActiveRef.current;
+    prevActiveRef.current = isActive;
+    if (wasActive && !isActive) {
+      flushRisuIframe();
+    } else if (!wasActive && isActive && isNative) {
+      void KoraOnDevice.getEngineStatus()
+        .then((s) => setEngineStatus(s))
+        .catch(() => undefined);
+    }
+  }, [flushRisuIframe, isActive, isNative]);
 
   // RisuAI version & auto-update state
   const [installedMeta, setInstalledMeta] = useState<RisuMeta | null>(null);
@@ -581,6 +618,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
 
       {/* Full-Viewport Embedded RisuAI */}
       <iframe
+        ref={iframeRef}
         key={reloadNonce}
         src={`/risu/index.html?v=${reloadNonce}`}
         title="RisuAI"

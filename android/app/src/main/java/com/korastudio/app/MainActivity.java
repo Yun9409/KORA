@@ -4,8 +4,10 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
+import android.webkit.CookieManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
@@ -56,11 +58,17 @@ public class MainActivity extends BridgeActivity {
             ViewCompat.requestApplyInsets(contentRoot);
         }
 
-        // Same-origin OTA asset interceptor for embedded RisuAI (/risu/*) + prevent parent CoordinatorLayout double insets:
+        // Same-origin OTA asset interceptor for RisuAI (/risu/*) & Kora Web Core (/*) + storage hardening:
         Bridge bridge = getBridge();
         if (bridge != null) {
             WebView bridgeWebView = bridge.getWebView();
             if (bridgeWebView != null) {
+                WebSettings ws = bridgeWebView.getSettings();
+                if (ws != null) {
+                    ws.setDomStorageEnabled(true);
+                    ws.setDatabaseEnabled(true);
+                    ws.setAllowFileAccess(true);
+                }
                 bridgeWebView.post(() -> {
                     if (bridgeWebView.getParent() instanceof View) {
                         View webParent = (View) bridgeWebView.getParent();
@@ -74,9 +82,13 @@ public class MainActivity extends BridgeActivity {
             bridge.setWebViewClient(new BridgeWebViewClient(bridge) {
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                    WebResourceResponse otaResponse = tryServeRisuOtaFile(request);
-                    if (otaResponse != null) {
-                        return otaResponse;
+                    WebResourceResponse risuOta = tryServeRisuOtaFile(request);
+                    if (risuOta != null) {
+                        return risuOta;
+                    }
+                    WebResourceResponse webOta = tryServeKoraWebOtaFile(request);
+                    if (webOta != null) {
+                        return webOta;
                     }
                     return super.shouldInterceptRequest(view, request);
                 }
@@ -109,6 +121,98 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         });
+    }
+
+    private void flushWebViewAppDataNow() {
+        try {
+            CookieManager.getInstance().flush();
+        } catch (Throwable ignored) {
+            // Ignore
+        }
+        try {
+            Bridge currentBridge = getBridge();
+            WebView webView = currentBridge != null ? currentBridge.getWebView() : null;
+            if (webView != null) {
+                webView.evaluateJavascript(
+                    "(function(){ try { if (window.__koraFlushAllState) window.__koraFlushAllState(); } catch(e) {} })()",
+                    null
+                );
+            }
+        } catch (Throwable ignored) {
+            // Ignore
+        }
+    }
+
+    @Override
+    public void onPause() {
+        flushWebViewAppDataNow();
+        super.onPause();
+    }
+
+    @Override
+    public void onStop() {
+        flushWebViewAppDataNow();
+        super.onStop();
+    }
+
+    private WebResourceResponse tryServeKoraWebOtaFile(WebResourceRequest request) {
+        if (request == null) return null;
+        Uri uri = request.getUrl();
+        if (uri == null) return null;
+        String host = uri.getHost();
+        if (!"localhost".equalsIgnoreCase(host)) return null;
+
+        String path = uri.getPath();
+        if (path == null) return null;
+        // RisuAI lives under /risu/ and has its own independent OTA store
+        if (path.equals("/risu") || path.startsWith("/risu/")) {
+            return null;
+        }
+        // Capacitor internal bridge endpoints must pass through untouched
+        if (path.startsWith("/_capacitor_")) {
+            return null;
+        }
+
+        File otaRoot = new File(getFilesDir(), "kora_web_ota");
+        File otaIndex = new File(otaRoot, "index.html");
+        if (!otaRoot.isDirectory() || !otaIndex.isFile()) {
+            return null;
+        }
+
+        String relPath = (path.isEmpty() || path.equals("/"))
+            ? "index.html"
+            : path.startsWith("/") ? path.substring(1) : path;
+        if (relPath.endsWith("/")) {
+            relPath = relPath + "index.html";
+        }
+
+        try {
+            File canonicalRoot = otaRoot.getCanonicalFile();
+            File target = new File(canonicalRoot, relPath).getCanonicalFile();
+            String rootPrefix = canonicalRoot.getPath() + File.separator;
+            if (!target.getPath().startsWith(rootPrefix) && !target.equals(canonicalRoot)) {
+                return null;
+            }
+            if (!target.isFile()) {
+                return null;
+            }
+
+            String mime = guessMimeType(target.getName());
+            String encoding = isTextMime(mime) ? "UTF-8" : null;
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-cache");
+            headers.put("Access-Control-Allow-Origin", "*");
+            return new WebResourceResponse(
+                mime,
+                encoding,
+                200,
+                "OK",
+                headers,
+                new FileInputStream(target)
+            );
+        } catch (IOException ignored) {
+            return null;
+        }
     }
 
     private WebResourceResponse tryServeRisuOtaFile(WebResourceRequest request) {

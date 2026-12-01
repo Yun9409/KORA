@@ -389,9 +389,48 @@
     // Ignore style injection errors
   }
 
+  // Request persistent storage so Android WebView never evicts RisuAI IndexedDB / OPFS data
+  try {
+    if (navigator.storage && typeof navigator.storage.persist === 'function') {
+      navigator.storage.persist().catch(function () {});
+    }
+  } catch (e) {
+    // Ignore
+  }
+
+  // Trigger immediate RisuAI DB flush whenever parent switches tabs or app backgrounds
+  function flushRisuDbNow() {
+    try {
+      if (typeof window.__koraFlushRisuDb === 'function') {
+        window.__koraFlushRisuDb();
+      }
+    } catch (e) {
+      // Ignore
+    }
+  }
+
+  try {
+    window.addEventListener('message', function (ev) {
+      if (!ev || ev.origin !== window.location.origin) return;
+      if (ev.data && ev.data.type === 'kora:flush-risu') {
+        flushRisuDbNow();
+      }
+    });
+    window.addEventListener('pagehide', flushRisuDbNow);
+    window.addEventListener('beforeunload', flushRisuDbNow);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') {
+        flushRisuDbNow();
+      }
+    });
+  } catch (e) {
+    // Ignore
+  }
+
   // Expose lightweight runtime status for parent Kora Studio
   window.__koraRisuBridge = {
-    version: '1.1.0',
+    version: '1.2.0',
     localOpenAiUrl: 'http://127.0.0.1:8080/v1/chat/completions',
+    flushNow: flushRisuDbNow,
   };
 })();

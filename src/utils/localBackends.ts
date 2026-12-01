@@ -11,6 +11,11 @@ export interface BackendConnectionResult {
 const httpPreferredOrigins = new Set<string>();
 const httpsPreferredOrigins = new Set<string>();
 
+export function clearRuntimeHttpCache(): void {
+  httpPreferredOrigins.clear();
+  httpsPreferredOrigins.clear();
+}
+
 const STRICT_HTTPS_HOSTS = [
   'openrouter.ai',
   'api.openai.com',

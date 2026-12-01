@@ -2,7 +2,6 @@ import type { GeneratedImageItem } from '../types/studio';
 
 const DB_NAME = 'kora_image_gallery_v1';
 const STORE_IMAGES = 'images';
-const MAX_STORED_IMAGES = 120;
 
 function openGalleryDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -50,22 +49,7 @@ export async function saveGalleryImageToIdb(item: GeneratedImageItem): Promise<v
     const db = await openGalleryDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_IMAGES, 'readwrite');
-      const store = tx.objectStore(STORE_IMAGES);
-      store.put(item);
-
-      const allReq = store.getAll();
-      allReq.onsuccess = () => {
-        const all = Array.isArray(allReq.result)
-          ? (allReq.result as GeneratedImageItem[])
-          : [];
-        if (all.length > MAX_STORED_IMAGES) {
-          all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-          for (let i = MAX_STORED_IMAGES; i < all.length; i++) {
-            store.delete(all[i].id);
-          }
-        }
-      };
-
+      tx.objectStore(STORE_IMAGES).put(item);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });

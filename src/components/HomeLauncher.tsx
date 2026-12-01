@@ -190,7 +190,6 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
       onUpdateSettings({
         activeLlmRuntime: 'api',
         llmModelName: modelName,
-        useBuiltInFreeChat: false,
       });
       setStatusNotice(`모델 전환: ${modelName}`);
       return;
@@ -221,7 +220,6 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             activeLlmRuntime: 'litert_native',
             activeLocalModelId: found.id,
             llmModelName: res.modelName,
-            useBuiltInFreeChat: false,
           });
           setStatusNotice(`로드 완료: ${res.modelName}`);
         } else {
@@ -232,7 +230,6 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             activeLlmRuntime: 'llama_native',
             activeLocalModelId: found.id,
             llmModelName: res.modelName,
-            useBuiltInFreeChat: false,
           });
           setStatusNotice(`로드 완료: ${res.modelName}`);
         }

@@ -75,6 +75,7 @@ import {
   exportActiveKoreanTagCsv,
   extractActiveTagToken,
   loadActiveKoreanTagDictionary,
+  loadActiveKoreanTagDictionaryAsync,
   resetKoreanTagDictionary,
   saveCustomKoreanTagCsv,
   searchKoreanTags,
@@ -310,7 +311,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
       setGallery((prev) => {
         const existingIds = new Set(prev.map((x) => x.id));
         const uniqueNew = converted.filter((x) => !existingIds.has(x.id)).reverse();
-        return [...uniqueNew, ...prev].slice(0, 160);
+        return [...uniqueNew, ...prev];
       });
       setActiveImage(converted[converted.length - 1]);
       setActionNotice(
@@ -330,6 +331,11 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
       setGallery(items);
       if (items.length > 0) setActiveImage(items[0]);
       void syncCapturedWebUiImages();
+    });
+    void loadActiveKoreanTagDictionaryAsync().then((dict) => {
+      if (!mounted) return;
+      setKoreanTags(dict.entries);
+      setKoreanTagMeta(dict.meta);
     });
 
     const onResumeSync = () => {
@@ -536,7 +542,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
 
   const appendGeneratedImage = (created: GeneratedImageItem) => {
     setActiveImage(created);
-    setGallery((prev) => [created, ...prev].slice(0, 120));
+    setGallery((prev) => [created, ...prev]);
     void saveGalleryImageToIdb(created);
   };
 

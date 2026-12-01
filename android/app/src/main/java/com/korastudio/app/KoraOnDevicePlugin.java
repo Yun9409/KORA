@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
@@ -16,6 +17,7 @@ import android.provider.OpenableColumns;
 import android.provider.Settings;
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -126,6 +128,15 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String convertError = "";
     private volatile long convertOutputBytes = 0L;
     private final Deque<String> convertLogRing = new ArrayDeque<>();
+
+    // Component auto-updater progress state (Web OTA / RisuAI OTA / In-place APK update)
+    private volatile boolean updateActive = false;
+    private volatile String updateStage = "idle";
+    private volatile String updateComponent = "";
+    private volatile int updatePercent = 0;
+    private volatile long updateDownloadedBytes = 0L;
+    private volatile long updateTotalBytes = 0L;
+    private volatile String updateMessage = "";
 
     private File getNativeBinary(String fileName) {
         String libDir = getContext().getApplicationInfo().nativeLibraryDir;
@@ -2326,13 +2337,31 @@ public class KoraOnDevicePlugin extends Plugin {
         IO_EXECUTOR.execute(() -> {
             long freed = 0L;
             try {
+                boolean llamaAlive = llamaProcess != null && llamaProcess.isAlive();
                 File internalCache = getContext().getCacheDir();
                 if (internalCache != null && internalCache.exists()) {
-                    freed += deleteDirContents(internalCache);
+                    freed += deleteCacheDirContentsSafe(internalCache, llamaAlive);
                 }
                 File extCache = getContext().getExternalCacheDir();
                 if (extCache != null && extCache.exists()) {
                     freed += deleteDirContents(extCache);
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    File codeCache = getContext().getCodeCacheDir();
+                    if (codeCache != null && codeCache.exists()) {
+                        freed += deleteDirContents(codeCache);
+                    }
+                }
+                // Clear ONLY WebView HTTP disk cache on UI thread (never touches IndexedDB, LocalStorage, OPFS, databases, files, or shared_prefs)
+                Activity act = getActivity();
+                if (act != null && getBridge() != null && getBridge().getWebView() != null) {
+                    act.runOnUiThread(() -> {
+                        try {
+                            getBridge().getWebView().clearCache(true);
+                        } catch (Throwable ignored) {
+                            // Ignore
+                        }
+                    });
                 }
                 JSObject ret = new JSObject();
                 ret.put("ok", true);
@@ -2343,6 +2372,28 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.reject("캐시 삭제 중 오류: " + e.getMessage());
             }
         });
+    }
+
+    private long deleteCacheDirContentsSafe(File dir, boolean keepLlamaTemplate) {
+        long freed = 0L;
+        if (dir == null || !dir.exists()) return 0L;
+        File[] children = dir.listFiles();
+        if (children == null) return 0L;
+        for (File child : children) {
+            if (keepLlamaTemplate && "kora_custom_template.jinja".equals(child.getName())) {
+                continue;
+            }
+            if (child.isDirectory()) {
+                freed += deleteCacheDirContentsSafe(child, keepLlamaTemplate);
+                child.delete();
+            } else {
+                long len = child.length();
+                if (child.delete()) {
+                    freed += len;
+                }
+            }
+        }
+        return freed;
     }
 
     private long deleteDirContents(File dir) {
@@ -2362,6 +2413,368 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
         return freed;
+    }
+
+    @PluginMethod
+    public void getInstalledAppVersion(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                Context ctx = getContext();
+                PackageManager pm = ctx.getPackageManager();
+                PackageInfo pkg = pm.getPackageInfo(ctx.getPackageName(), 0);
+                long versionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? pkg.getLongVersionCode()
+                    : pkg.versionCode;
+                String versionName = pkg.versionName != null ? pkg.versionName : "1.0.0";
+
+                File webOtaDir = new File(ctx.getFilesDir(), "kora_web_ota");
+                File webOtaIndex = new File(webOtaDir, "index.html");
+                File webOtaMeta = new File(webOtaDir, "kora-components.json");
+                boolean hasWebOta = webOtaDir.isDirectory() && webOtaIndex.isFile();
+                String webSha = "";
+                String webShortSha = "";
+                String webBuiltAt = "";
+                if (hasWebOta && webOtaMeta.isFile()) {
+                    try {
+                        JSONObject obj = new JSONObject(readFileUtf8(webOtaMeta));
+                        JSONObject wb = obj.optJSONObject("webBundle");
+                        if (wb != null) {
+                            webSha = wb.optString("sha", "");
+                            webShortSha = wb.optString("shortSha", webSha.length() >= 7 ? webSha.substring(0, 7) : webSha);
+                            webBuiltAt = wb.optString("builtAt", obj.optString("builtAt", ""));
+                        } else {
+                            webSha = obj.optString("sha", "");
+                            webShortSha = obj.optString("shortSha", webSha.length() >= 7 ? webSha.substring(0, 7) : webSha);
+                            webBuiltAt = obj.optString("builtAt", "");
+                        }
+                    } catch (Exception ignored) {
+                        // Ignore malformed meta
+                    }
+                }
+
+                File risuOtaDir = new File(ctx.getFilesDir(), "risu_ota");
+                File risuOtaIndex = new File(risuOtaDir, "index.html");
+                File risuOtaMeta = new File(risuOtaDir, "kora-risu-meta.json");
+                boolean hasRisuOta = risuOtaDir.isDirectory() && risuOtaIndex.isFile();
+                String risuSha = "";
+                String risuShortSha = "";
+                if (hasRisuOta && risuOtaMeta.isFile()) {
+                    try {
+                        JSONObject obj = new JSONObject(readFileUtf8(risuOtaMeta));
+                        risuSha = obj.optString("sha", "");
+                        risuShortSha = obj.optString("shortSha", risuSha.length() >= 7 ? risuSha.substring(0, 7) : risuSha);
+                    } catch (Exception ignored) {
+                        // Ignore
+                    }
+                }
+
+                JSObject ret = new JSObject();
+                ret.put("versionName", versionName);
+                ret.put("versionCode", versionCode);
+                ret.put("hasWebOtaOverride", hasWebOta);
+                ret.put("webOtaSha", webSha);
+                ret.put("webOtaShortSha", webShortSha);
+                ret.put("webOtaBuiltAt", webBuiltAt);
+                ret.put("hasRisuOtaOverride", hasRisuOta);
+                ret.put("risuOtaSha", risuSha);
+                ret.put("risuOtaShortSha", risuShortSha);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("앱 버전 조회 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getComponentUpdateProgress(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("active", updateActive);
+        ret.put("stage", updateStage);
+        ret.put("component", updateComponent);
+        ret.put("percent", updatePercent);
+        ret.put("downloadedBytes", updateDownloadedBytes);
+        ret.put("totalBytes", updateTotalBytes);
+        ret.put("message", updateMessage);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void installWebOtaFromUrl(PluginCall call) {
+        final String manifestUrl = call.getString("manifestUrl", "").trim();
+        final String currentSha = call.getString("currentSha", "").trim();
+        final boolean force = safeBool(call, "force", false);
+
+        if (manifestUrl.isEmpty() || (!manifestUrl.startsWith("https://") && !manifestUrl.startsWith("http://"))) {
+            call.reject("유효한 구성요소 매니페스트 URL을 입력해 주세요.");
+            return;
+        }
+
+        IO_EXECUTOR.execute(() -> {
+            File zipTemp = null;
+            File stagingDir = new File(getContext().getFilesDir(), "kora_web_ota_staging");
+            File targetDir = new File(getContext().getFilesDir(), "kora_web_ota");
+            File backupDir = new File(getContext().getFilesDir(), "kora_web_ota_prev");
+
+            updateActive = true;
+            updateStage = "downloading";
+            updateComponent = "코라 스튜디오 웹 코어";
+            updatePercent = 0;
+            updateDownloadedBytes = 0L;
+            updateTotalBytes = 0L;
+            updateMessage = "최신 웹 코어 매니페스트 확인 중...";
+
+            try {
+                String manifestJson = downloadTextWithRedirects(manifestUrl, 20000);
+                JSONObject manifest = new JSONObject(manifestJson);
+                JSONObject wb = manifest.optJSONObject("webBundle");
+                String remoteSha = wb != null ? wb.optString("sha", "").trim() : manifest.optString("sha", "").trim();
+                String shortSha = wb != null
+                    ? wb.optString("shortSha", remoteSha.length() >= 7 ? remoteSha.substring(0, 7) : remoteSha)
+                    : manifest.optString("shortSha", remoteSha.length() >= 7 ? remoteSha.substring(0, 7) : remoteSha);
+                String builtAt = wb != null
+                    ? wb.optString("builtAt", manifest.optString("builtAt", ""))
+                    : manifest.optString("builtAt", "");
+                String bundleUrl = wb != null
+                    ? wb.optString("bundleUrl", "").trim()
+                    : manifest.optString("bundleUrl", "").trim();
+
+                if (bundleUrl.isEmpty()) {
+                    int slash = manifestUrl.lastIndexOf('/');
+                    if (slash > 0) {
+                        bundleUrl = manifestUrl.substring(0, slash + 1) + "kora-web-bundle.zip";
+                    }
+                }
+                if (bundleUrl.isEmpty()) {
+                    call.reject("매니페스트에 kora-web-bundle.zip 경로가 없습니다.");
+                    return;
+                }
+
+                if (!force && !remoteSha.isEmpty() && !currentSha.isEmpty() && remoteSha.equalsIgnoreCase(currentSha)) {
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("updated", false);
+                    ret.put("upToDate", true);
+                    ret.put("sha", remoteSha);
+                    ret.put("shortSha", shortSha);
+                    ret.put("builtAt", builtAt);
+                    ret.put("message", "이미 최신 코라 웹 코어 버전입니다.");
+                    call.resolve(ret);
+                    return;
+                }
+
+                updateMessage = "웹 코어 OTA 번들 다운로드 중...";
+                zipTemp = new File(getContext().getCacheDir(), "kora-web-ota-" + System.currentTimeMillis() + ".zip");
+                downloadFileWithProgress(bundleUrl, zipTemp, 120000);
+
+                updateStage = "extracting";
+                updateMessage = "웹 코어 압축 해제 및 무결성 검증 중...";
+                deleteDirRecursive(stagingDir);
+                if (!stagingDir.mkdirs()) {
+                    throw new IOException("임시 웹 업데이트 폴더를 생성할 수 없습니다.");
+                }
+                unzipSafely(zipTemp, stagingDir);
+
+                File stagedIndex = new File(stagingDir, "index.html");
+                if (!stagedIndex.isFile()) {
+                    throw new IOException("다운로드된 웹 번들에 index.html이 없습니다.");
+                }
+
+                File stagedMeta = new File(stagingDir, "kora-components.json");
+                try (FileOutputStream fos = new FileOutputStream(stagedMeta)) {
+                    fos.write(manifest.toString(2).getBytes(StandardCharsets.UTF_8));
+                }
+
+                deleteDirRecursive(backupDir);
+                if (targetDir.exists()) {
+                    if (!targetDir.renameTo(backupDir)) {
+                        deleteDirRecursive(targetDir);
+                    }
+                }
+                if (!stagingDir.renameTo(targetDir)) {
+                    if (backupDir.exists()) {
+                        backupDir.renameTo(targetDir);
+                    }
+                    throw new IOException("웹 OTA 폴더 교체에 실패했습니다.");
+                }
+                deleteDirRecursive(backupDir);
+
+                Activity act = getActivity();
+                if (act != null && getBridge() != null && getBridge().getWebView() != null) {
+                    act.runOnUiThread(() -> {
+                        try {
+                            getBridge().getWebView().clearCache(true);
+                        } catch (Throwable ignored) {
+                            // Ignore
+                        }
+                    });
+                }
+
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("updated", true);
+                ret.put("upToDate", false);
+                ret.put("sha", remoteSha);
+                ret.put("shortSha", shortSha);
+                ret.put("builtAt", builtAt);
+                ret.put("message", "코라 스튜디오 웹 코어(" + shortSha + ")를 적용했습니다.");
+                call.resolve(ret);
+            } catch (Exception e) {
+                deleteDirRecursive(stagingDir);
+                call.reject("웹 OTA 업데이트 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            } finally {
+                if (zipTemp != null && zipTemp.exists()) {
+                    zipTemp.delete();
+                }
+                updateActive = false;
+                updateStage = "idle";
+            }
+        });
+    }
+
+    @PluginMethod
+    public void resetWebOta(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                File targetDir = new File(getContext().getFilesDir(), "kora_web_ota");
+                deleteDirRecursive(targetDir);
+                Activity act = getActivity();
+                if (act != null && getBridge() != null && getBridge().getWebView() != null) {
+                    act.runOnUiThread(() -> {
+                        try {
+                            getBridge().getWebView().clearCache(true);
+                        } catch (Throwable ignored) {
+                            // Ignore
+                        }
+                    });
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("웹 OTA 초기화 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void downloadAndInstallApkUpdate(PluginCall call) {
+        final String apkUrl = call.getString("apkUrl", "").trim();
+        final String fileName = call.getString("fileName", "KoraStudio-update.apk").trim();
+        if (apkUrl.isEmpty() || !apkUrl.startsWith("https://")) {
+            call.reject("보안상 HTTPS APK 다운로드 주소만 지원합니다.");
+            return;
+        }
+
+        IO_EXECUTOR.execute(() -> {
+            updateActive = true;
+            updateStage = "downloading";
+            updateComponent = "통합 네이티브 APK";
+            updatePercent = 0;
+            updateDownloadedBytes = 0L;
+            updateTotalBytes = 0L;
+            updateMessage = "최신 통합 APK 다운로드 중...";
+            try {
+                Context ctx = getContext();
+                File updatesDir = new File(ctx.getCacheDir(), "updates");
+                if (!updatesDir.exists()) updatesDir.mkdirs();
+                String safeName = fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
+                if (!safeName.endsWith(".apk")) safeName = safeName + ".apk";
+                File apkFile = new File(updatesDir, safeName);
+
+                downloadFileWithProgress(apkUrl, apkFile, 300000);
+                if (!apkFile.isFile() || apkFile.length() < 1024 * 1024) {
+                    throw new IOException("다운로드된 APK 파일이 손상되었거나 크기가 너무 작습니다.");
+                }
+
+                updateStage = "installing";
+                updatePercent = 100;
+                updateMessage = "안드로이드 설치 화면 실행 중...";
+
+                Activity act = getActivity();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ctx.getPackageManager().canRequestPackageInstalls()) {
+                    if (act != null) {
+                        act.runOnUiThread(() -> {
+                            try {
+                                Intent permIntent = new Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + ctx.getPackageName())
+                                );
+                                act.startActivity(permIntent);
+                            } catch (Throwable ignored) {
+                                // Ignore
+                            }
+                        });
+                    }
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("needsInstallPermission", true);
+                    ret.put("apkPath", apkFile.getAbsolutePath());
+                    call.resolve(ret);
+                    return;
+                }
+
+                Uri apkUri = FileProvider.getUriForFile(
+                    ctx,
+                    ctx.getPackageName() + ".fileprovider",
+                    apkFile
+                );
+                Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+
+                if (act != null) {
+                    act.runOnUiThread(() -> {
+                        try {
+                            act.startActivity(installIntent);
+                            JSObject ret = new JSObject();
+                            ret.put("ok", true);
+                            ret.put("needsInstallPermission", false);
+                            ret.put("apkPath", apkFile.getAbsolutePath());
+                            call.resolve(ret);
+                        } catch (Throwable t) {
+                            call.reject("APK 설치 창 실행 실패: " + t.getMessage());
+                        }
+                    });
+                } else {
+                    ctx.startActivity(installIntent);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("needsInstallPermission", false);
+                    ret.put("apkPath", apkFile.getAbsolutePath());
+                    call.resolve(ret);
+                }
+            } catch (Exception e) {
+                call.reject("APK 업데이트 다운로드 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            } finally {
+                updateActive = false;
+                updateStage = "idle";
+            }
+        });
+    }
+
+    private void downloadFileWithProgress(String urlStr, File destFile, int timeoutMs) throws IOException {
+        HttpURLConnection conn = openHttpWithRedirects(urlStr, timeoutMs);
+        try {
+            long total = conn.getContentLengthLong();
+            updateTotalBytes = Math.max(0L, total);
+            updateDownloadedBytes = 0L;
+            try (InputStream in = new BufferedInputStream(conn.getInputStream());
+                 OutputStream out = new FileOutputStream(destFile)) {
+                byte[] buf = new byte[32768];
+                long readSum = 0L;
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                    readSum += n;
+                    updateDownloadedBytes = readSum;
+                    if (total > 0) {
+                        updatePercent = (int) Math.min(99, (readSum * 100L) / total);
+                    }
+                }
+            }
+        } finally {
+            conn.disconnect();
+        }
     }
 
     @PluginMethod

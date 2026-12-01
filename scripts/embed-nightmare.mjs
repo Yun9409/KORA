@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Embeds AbrahamPaulJ/nightmare-mobile (pinned release v1.6.353) as a native
+ * Embeds AbrahamPaulJ/nightmare-mobile (pinned release v1.6.358) as a native
  * Android Library module (`:nightmare`) inside Kora Studio's Android project,
  * with 100% Korean localization, built-in Korean Danbooru CSV tag dictionary,
  * CP949/UTF-8 Korean CSV import support, and KoraBridge in-process integration.
@@ -15,9 +15,9 @@ const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 
 const NIGHTMARE_REPO = 'https://github.com/AbrahamPaulJ/nightmare-mobile.git';
-const NIGHTMARE_TAG = process.env.NIGHTMARE_TAG || 'v1.6.353';
+const NIGHTMARE_TAG = process.env.NIGHTMARE_TAG || 'v1.6.358';
 const NIGHTMARE_VERSION = NIGHTMARE_TAG.replace(/^v/, '');
-const NIGHTMARE_VERSION_CODE = 660;
+const NIGHTMARE_VERSION_CODE = 665;
 const NIGHTMARE_APK_URL = `https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/${NIGHTMARE_TAG}/nightmare-${NIGHTMARE_VERSION}.apk`;
 
 const TMP_DIR = process.env.NIGHTMARE_TMP || '/tmp/kora-nightmare-stage';

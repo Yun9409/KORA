@@ -1,3 +1,10 @@
+import {
+  idbDeleteValue,
+  idbGetValue,
+  idbSetValue,
+  PERSIST_KEYS,
+} from '../utils/studioPersistenceIdb';
+
 /**
  * 한국어 Danbooru 태그 CSV 사전 엔진
  * - 기본 내장 한국어 Danbooru 태그 350+개 자동 탑재
@@ -489,6 +496,32 @@ export function parseKoreanTagCsv(csvText: string): KoreanTagEntry[] {
   return Array.from(seen.values());
 }
 
+interface StoredKoreanCsvRecord {
+  csvText: string;
+  fileName: string;
+}
+
+export async function loadActiveKoreanTagDictionaryAsync(): Promise<{
+  entries: KoreanTagEntry[];
+  meta: KoreanTagDictionaryMeta;
+}> {
+  const fromIdb = await idbGetValue<StoredKoreanCsvRecord>(PERSIST_KEYS.KOREAN_TAG_CSV);
+  if (fromIdb?.csvText && fromIdb.csvText.trim()) {
+    const parsed = parseKoreanTagCsv(fromIdb.csvText);
+    if (parsed.length > 0) {
+      return {
+        entries: parsed,
+        meta: {
+          count: parsed.length,
+          isCustom: true,
+          fileName: fromIdb.fileName || '사용자_한국어_태그.csv',
+        },
+      };
+    }
+  }
+  return loadActiveKoreanTagDictionary();
+}
+
 export function loadActiveKoreanTagDictionary(): {
   entries: KoreanTagEntry[];
   meta: KoreanTagDictionaryMeta;
@@ -533,15 +566,22 @@ export function saveCustomKoreanTagCsv(
   if (entries.length === 0) {
     throw new Error('CSV에서 유효한 태그를 찾지 못했습니다. (예: long_hair,긴 머리)');
   }
-  // Cap localStorage save safely (~2.5MB) so huge 100k CSV files don't blow WebView quota;
-  // if larger, keep entries in memory for the session and warn gracefully.
+  // Always persist full unlimited CSV in IndexedDB (even 50MB+ 100k+ tag files)
+  void idbSetValue(PERSIST_KEYS.KOREAN_TAG_CSV, {
+    csvText,
+    fileName,
+  } satisfies StoredKoreanCsvRecord);
+  // Best-effort fast sync mirror in localStorage when small
   try {
-    if (csvText.length < 2_400_000) {
+    if (csvText.length < 1_500_000) {
       localStorage.setItem(STORAGE_KEY_CUSTOM_CSV, csvText);
+      localStorage.setItem(STORAGE_KEY_CUSTOM_META, JSON.stringify({ fileName }));
+    } else {
+      localStorage.removeItem(STORAGE_KEY_CUSTOM_CSV);
       localStorage.setItem(STORAGE_KEY_CUSTOM_META, JSON.stringify({ fileName }));
     }
   } catch {
-    // Quota exceeded — still return parsed entries for active session
+    // IndexedDB holds the complete file safely
   }
   return {
     entries,
@@ -553,6 +593,7 @@ export function resetKoreanTagDictionary(): {
   entries: KoreanTagEntry[];
   meta: KoreanTagDictionaryMeta;
 } {
+  void idbDeleteValue(PERSIST_KEYS.KOREAN_TAG_CSV);
   try {
     localStorage.removeItem(STORAGE_KEY_CUSTOM_CSV);
     localStorage.removeItem(STORAGE_KEY_CUSTOM_META);

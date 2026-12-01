@@ -228,6 +228,38 @@ export interface RisuOtaUpdateResult {
   message?: string;
 }
 
+export interface InstalledAppVersionInfo {
+  versionName: string;
+  versionCode: number;
+  hasWebOtaOverride: boolean;
+  webOtaSha: string;
+  webOtaShortSha: string;
+  webOtaBuiltAt: string;
+  hasRisuOtaOverride: boolean;
+  risuOtaSha: string;
+  risuOtaShortSha: string;
+}
+
+export interface ComponentUpdateProgress {
+  active: boolean;
+  stage: string;
+  component: string;
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
+}
+
+export interface WebOtaUpdateResult {
+  ok: boolean;
+  updated: boolean;
+  upToDate?: boolean;
+  sha: string;
+  shortSha: string;
+  builtAt: string;
+  message?: string;
+}
+
 export interface EmbeddedNightmareModelInfo {
   id: string;
   label: string;
@@ -280,6 +312,18 @@ export interface KoraOnDevicePlugin {
   chatLiteRt(options: ChatLiteRtParams): Promise<ChatLiteRtResult>;
   cancelLiteRtChat(): Promise<{ ok: boolean }>;
   clearAppCache(): Promise<{ ok: boolean; freedBytes: number; freedMB: number }>;
+  getInstalledAppVersion(): Promise<InstalledAppVersionInfo>;
+  getComponentUpdateProgress(): Promise<ComponentUpdateProgress>;
+  installWebOtaFromUrl(options: {
+    manifestUrl: string;
+    currentSha?: string;
+    force?: boolean;
+  }): Promise<WebOtaUpdateResult>;
+  resetWebOta(): Promise<{ ok: boolean }>;
+  downloadAndInstallApkUpdate(options: {
+    apkUrl: string;
+    fileName?: string;
+  }): Promise<{ ok: boolean; needsInstallPermission?: boolean; apkPath?: string }>;
   getRisuOtaStatus(): Promise<RisuOtaStatus>;
   installRisuOtaFromUrl(options: {
     manifestUrl: string;

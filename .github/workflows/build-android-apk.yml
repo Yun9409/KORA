@@ -3,6 +3,8 @@ name: Build Android APK (Kora Studio)
 on:
   push:
   workflow_dispatch:
+  schedule:
+    - cron: '0 18 * * *'
 
 concurrency:
   group: build-android-apk-${{ github.ref }}
@@ -86,6 +88,11 @@ jobs:
           mkdir -p /tmp/native-build android/app/src/main/jniLibs/arm64-v8a
           git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /tmp/native-build/llamacpp
           echo "Latest llama.cpp HEAD: $(git -C /tmp/native-build/llamacpp log -1 --oneline)"
+          {
+            echo "LLAMA_SHA=$(git -C /tmp/native-build/llamacpp rev-parse HEAD)"
+            echo "LLAMA_SHORT=$(git -C /tmp/native-build/llamacpp rev-parse --short HEAD)"
+            echo "LLAMA_DATE=$(git -C /tmp/native-build/llamacpp log -1 --format=%cI)"
+          } >> /tmp/kora-versions.env
 
           printf 'set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_C_COMPILER /usr/bin/cc)\nset(CMAKE_CXX_COMPILER /usr/bin/c++)\n' > /tmp/host-toolchain.cmake
 
@@ -255,6 +262,11 @@ jobs:
           git clone --depth 1 https://github.com/leejet/stable-diffusion.cpp.git /tmp/native-build/sdcpp
           git -C /tmp/native-build/sdcpp submodule update --init --depth 1 ggml thirdparty/libwebp
           echo "Latest stable-diffusion.cpp HEAD: $(git -C /tmp/native-build/sdcpp log -1 --oneline)"
+          {
+            echo "SD_SHA=$(git -C /tmp/native-build/sdcpp rev-parse HEAD)"
+            echo "SD_SHORT=$(git -C /tmp/native-build/sdcpp rev-parse --short HEAD)"
+            echo "SD_DATE=$(git -C /tmp/native-build/sdcpp log -1 --format=%cI)"
+          } >> /tmp/kora-versions.env
 
           printf 'set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_C_COMPILER /usr/bin/cc)\nset(CMAKE_CXX_COMPILER /usr/bin/c++)\n' > /tmp/host-toolchain.cmake
 
@@ -437,9 +449,76 @@ jobs:
             '
           cp -a /tmp/risuai-dist/. dist/risu/
           (cd /tmp/risuai-dist && zip -qr /tmp/risu-ota/risu-bundle.zip .)
+          {
+            echo "RISU_SHA=$RISU_SHA"
+            echo "RISU_SHORT=$RISU_SHORT"
+            echo "RISU_DATE=$RISU_DATE"
+            echo "BUILT_AT=$BUILT_AT"
+          } >> /tmp/kora-versions.env
           ls -lh dist/risu/index.html dist/risu/kora-risu-bridge.js dist/risu/kora-risu-meta.json /tmp/risu-ota/risu-bundle.zip
           du -sh dist/risu
           rm -rf /tmp/risuai-build /tmp/risuai-dist
+
+      - name: Package Kora Web Core OTA bundle & kora-components.json manifest
+        run: |
+          mkdir -p /tmp/kora-ota
+          source /tmp/kora-versions.env || true
+          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          WEB_SHA="${GITHUB_SHA}"
+          WEB_SHORT=$(echo "${GITHUB_SHA}" | cut -c1-7)
+          NIGHTMARE_VER=$(grep -oE "v[0-9]+\.[0-9]+\.[0-9]+" scripts/embed-nightmare.mjs | head -n 1 | sed 's/^v//')
+          LITERT_VER="0.19.1"
+          VERSION_CODE="$VERSION_CODE" VERSION_NAME="$VERSION_NAME" WEB_SHA="$WEB_SHA" WEB_SHORT="$WEB_SHORT" \
+          NIGHTMARE_VER="${NIGHTMARE_VER:-1.6.358}" LITERT_VER="$LITERT_VER" \
+          LLAMA_SHA="${LLAMA_SHA:-}" LLAMA_SHORT="${LLAMA_SHORT:-}" LLAMA_DATE="${LLAMA_DATE:-}" \
+          SD_SHA="${SD_SHA:-}" SD_SHORT="${SD_SHORT:-}" SD_DATE="${SD_DATE:-}" \
+          RISU_SHA="${RISU_SHA:-}" RISU_SHORT="${RISU_SHORT:-}" RISU_DATE="${RISU_DATE:-}" \
+          BUILT_AT="${BUILT_AT:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}" REPO="${GITHUB_REPOSITORY}" \
+            node -e '
+              const fs = require("fs");
+              const repo = process.env.REPO;
+              const manifest = {
+                appVersion: process.env.VERSION_NAME,
+                versionCode: Number(process.env.VERSION_CODE),
+                builtAt: process.env.BUILT_AT,
+                apkUrl: `https://github.com/${repo}/releases/download/kora-latest/KoraStudio-latest.apk`,
+                webBundle: {
+                  sha: process.env.WEB_SHA,
+                  shortSha: process.env.WEB_SHORT,
+                  builtAt: process.env.BUILT_AT,
+                  bundleUrl: `https://github.com/${repo}/releases/download/kora-latest/kora-web-bundle.zip`
+                },
+                risu: {
+                  sha: process.env.RISU_SHA,
+                  shortSha: process.env.RISU_SHORT,
+                  commitDate: process.env.RISU_DATE,
+                  commitMessage: "",
+                  manifestUrl: `https://github.com/${repo}/releases/download/risu-latest/risu-version.json`,
+                  bundleUrl: `https://github.com/${repo}/releases/download/risu-latest/risu-bundle.zip`
+                },
+                llamaCpp: {
+                  sha: process.env.LLAMA_SHA,
+                  shortSha: process.env.LLAMA_SHORT,
+                  commitDate: process.env.LLAMA_DATE
+                },
+                sdCpp: {
+                  sha: process.env.SD_SHA,
+                  shortSha: process.env.SD_SHORT,
+                  commitDate: process.env.SD_DATE
+                },
+                liteRtLm: {
+                  version: process.env.LITERT_VER
+                },
+                nightmare: {
+                  version: process.env.NIGHTMARE_VER
+                }
+              };
+              fs.writeFileSync("dist/kora-components.json", JSON.stringify(manifest, null, 2));
+              fs.writeFileSync("/tmp/kora-ota/kora-components.json", JSON.stringify(manifest, null, 2));
+            '
+          (cd dist && zip -qr /tmp/kora-ota/kora-web-bundle.zip . -x "risu/*")
+          ls -lh dist/kora-components.json /tmp/kora-ota/kora-components.json /tmp/kora-ota/kora-web-bundle.zip
 
       - name: Publish RisuAI OTA bundle to risu-latest release
         env:
@@ -532,6 +611,19 @@ jobs:
             "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk | head -n 6
           fi
           ls -lh android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish Kora Studio Components & APK to kora-latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk /tmp/kora-ota/KoraStudio-latest.apk
+          if gh release view kora-latest >/dev/null 2>&1; then
+            gh release upload kora-latest /tmp/kora-ota/kora-components.json /tmp/kora-ota/kora-web-bundle.zip /tmp/kora-ota/KoraStudio-latest.apk --clobber || true
+          else
+            gh release create kora-latest /tmp/kora-ota/kora-components.json /tmp/kora-ota/kora-web-bundle.zip /tmp/kora-ota/KoraStudio-latest.apk \
+              --title "Kora Studio Latest Components & APK" \
+              --notes "Automatically built Kora Studio Web OTA, component manifest, and signed Android APK." || true
+          fi
 
       - name: Upload Kora Studio APK artifact
         uses: actions/upload-artifact@v7

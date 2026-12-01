@@ -465,7 +465,6 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
       activeLocalModelId: model.id,
       llmModelName: model.fileName,
-      useBuiltInFreeChat: false,
     });
     setNotice(
       `채팅 모델 선택됨: ${model.fileName} — 채팅에서 메시지를 보내면 자동 로드되며 채팅을 나가면 자동 해제됩니다.`

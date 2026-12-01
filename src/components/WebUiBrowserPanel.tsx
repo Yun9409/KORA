@@ -19,11 +19,17 @@ import type { EngineSettings, GeneratedImageItem } from '../types/studio';
 import {
   exportActiveKoreanTagCsv,
   loadActiveKoreanTagDictionary,
+  loadActiveKoreanTagDictionaryAsync,
   searchKoreanTags,
   type KoreanTagEntry,
 } from '../data/koreanTagCsv';
 import { normalizeUrl } from '../utils/localBackends';
 import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
+import {
+  idbGetMany,
+  PERSIST_KEYS,
+  schedulePersistedWrite,
+} from '../utils/studioPersistenceIdb';
 
 interface WebUiBrowserPanelProps {
   settings: EngineSettings;
@@ -89,6 +95,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
   const [desktopMode, setDesktopMode] = useState(true);
   const [autoDownloadGallery, setAutoDownloadGallery] = useState(true);
   const [bookmarks, setBookmarks] = useState<SavedBookmark[]>(() => loadBookmarks());
+  const [prefsHydrated, setPrefsHydrated] = useState(false);
   const [syncingGallery, setSyncingGallery] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -98,7 +105,47 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
   const [tagQuery, setTagQuery] = useState('');
   const [tagDraft, setTagDraft] = useState('');
   const [copiedTagBar, setCopiedTagBar] = useState(false);
-  const [tagEntries] = useState<KoreanTagEntry[]>(() => loadActiveKoreanTagDictionary().entries);
+  const [tagEntries, setTagEntries] = useState<KoreanTagEntry[]>(
+    () => loadActiveKoreanTagDictionary().entries
+  );
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      idbGetMany([PERSIST_KEYS.WEBUI_BOOKMARKS, PERSIST_KEYS.WEBUI_PREFS]),
+      loadActiveKoreanTagDictionaryAsync(),
+    ]).then(([stored, dict]) => {
+      if (!active) return;
+      const savedBm = stored[PERSIST_KEYS.WEBUI_BOOKMARKS];
+      if (Array.isArray(savedBm) && savedBm.length > 0) {
+        setBookmarks(savedBm as SavedBookmark[]);
+      }
+      const savedPrefs = stored[PERSIST_KEYS.WEBUI_PREFS] as
+        | { desktopMode?: boolean; autoDownloadGallery?: boolean }
+        | undefined;
+      if (savedPrefs) {
+        if (typeof savedPrefs.desktopMode === 'boolean') {
+          setDesktopMode(savedPrefs.desktopMode);
+        }
+        if (typeof savedPrefs.autoDownloadGallery === 'boolean') {
+          setAutoDownloadGallery(savedPrefs.autoDownloadGallery);
+        }
+      }
+      setTagEntries(dict.entries);
+      setPrefsHydrated(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!prefsHydrated) return;
+    schedulePersistedWrite(PERSIST_KEYS.WEBUI_PREFS, {
+      desktopMode,
+      autoDownloadGallery,
+    });
+  }, [desktopMode, autoDownloadGallery, prefsHydrated]);
 
   const tagMatches = useMemo(() => {
     if (!tagQuery.trim()) return [];
@@ -115,10 +162,11 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
 
   const saveBookmarksList = (next: SavedBookmark[]) => {
     setBookmarks(next);
+    schedulePersistedWrite(PERSIST_KEYS.WEBUI_BOOKMARKS, next);
     try {
       localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(next));
     } catch {
-      // ignore storage errors
+      // IndexedDB holds the unlimited primary copy
     }
   };
 
@@ -135,7 +183,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
       label: host,
       url: normalized,
     };
-    saveBookmarksList([next, ...bookmarks].slice(0, 10));
+    saveBookmarksList([next, ...bookmarks]);
     setNotice(`AI 엔드포인트 북마크 저장됨: ${host}`);
   };
 

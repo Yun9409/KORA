@@ -83,6 +83,7 @@ import { isNativeAndroidApp } from '../utils/nativeBridge';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { RisuMessageView, type RisuCardButtonEvent } from './RisuMessageView';
 import { CharacterConfigModal } from './CharacterConfigModal';
+import { ChatFormattedText } from './ChatFormattedText';
 
 interface ChatWorkspaceProps {
   characters: CharacterCard[];
@@ -1020,20 +1021,23 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         !ltmBusyRef.current
       ) {
         const dialogMsgs = nextMessages.filter((m) => m.role !== 'system');
-        const prevCount =
-          ltmSummarizedCountRef.current[activeSession.id] ??
+        const prevCount = Math.max(
+          activeSession.ltmLastSummarizedCount ?? 0,
+          ltmSummarizedCountRef.current[activeSession.id] ?? 0,
           Math.max(
             0,
             ...ltmMemories
               .filter((n) => n.sessionId === activeSession.id)
               .map((n) => n.turnRange[1])
-          );
+          )
+        );
         const interval = ltmSettings.turnInterval || 4;
         if (dialogMsgs.length - prevCount >= interval) {
           const chunk = dialogMsgs.slice(prevCount);
           const turnStart = prevCount + 1;
           const turnEnd = dialogMsgs.length;
           ltmSummarizedCountRef.current[activeSession.id] = turnEnd;
+          updateActiveSession({ ltmLastSummarizedCount: turnEnd });
           ltmBusyRef.current = true;
           setLtmSummarizing(true);
           const turns: LtmTurnInput[] = chunk.map((m) => ({
@@ -1101,14 +1105,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       setTimeout(() => setImportNotice(null), 3000);
       return;
     }
-    const prevCount =
-      ltmSummarizedCountRef.current[activeSession.id] ??
+    const prevCount = Math.max(
+      activeSession.ltmLastSummarizedCount ?? 0,
+      ltmSummarizedCountRef.current[activeSession.id] ?? 0,
       Math.max(
         0,
         ...ltmMemories
           .filter((n) => n.sessionId === activeSession.id)
           .map((n) => n.turnRange[1])
-      );
+      )
+    );
     const interval = ltmSettings?.turnInterval || 4;
     const sliceStart =
       dialogMsgs.length - prevCount >= 2
@@ -1144,6 +1150,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         userName: effectiveUserName,
       });
       ltmSummarizedCountRef.current[activeSession.id] = dialogMsgs.length;
+      updateActiveSession({ ltmLastSummarizedCount: dialogMsgs.length });
       onAddLtmMemory(node);
       setImportNotice(`장기기억 별자리 노드를 생성했습니다: "${node.title}"`);
       setTimeout(() => setImportNotice(null), 3500);
@@ -1258,7 +1265,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
         activeLocalModelId: model.id,
         llmModelName: model.fileName,
-        useBuiltInFreeChat: false,
       });
       setImportNotice(
         `${model.fileName} 선택됨 — 메시지를 보내면 자동 로드되며 채팅을 나가면 메모리에서 자동 해제됩니다.`
@@ -2024,7 +2030,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     const modelName = val.slice('api::'.length);
                     onUpdateSettings({
                       activeLlmRuntime: 'api',
-                      useBuiltInFreeChat: false,
                       llmModelName: modelName,
                     });
                   }
@@ -2104,7 +2109,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         onUpdateSettings({
                           llmFetchedModels: res.models,
                           activeLlmRuntime: 'api',
-                          useBuiltInFreeChat: false,
                           ...(res.models[0] && !res.models.includes(settings.llmModelName)
                             ? { llmModelName: res.models[0] }
                             : {}),
@@ -2403,7 +2407,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       <div
                         className={`rounded-2xl text-[15px] leading-relaxed overflow-hidden ${
                           isUser
-                            ? 'px-4 py-3 bg-[#3B9EFF] text-white whitespace-pre-wrap'
+                            ? settings.chatTextColors?.enabled &&
+                              settings.chatTextColors?.applyToUserMessages
+                              ? 'px-4 py-3 bg-[#EAF4FF] dark:bg-[#172338] border border-[#3B9EFF]/40 dark:border-[#3B9EFF]/45 text-slate-900 dark:text-white whitespace-pre-wrap'
+                              : 'px-4 py-3 bg-[#3B9EFF] text-white whitespace-pre-wrap'
                             : useRisuFrame
                               ? 'p-1.5 sm:p-2 bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#232732] text-slate-800 dark:text-slate-100'
                               : 'px-4 py-3 bg-white dark:bg-[#14161C] border border-slate-200 dark:border-[#232732] text-slate-800 dark:text-slate-100'
@@ -2418,8 +2425,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             onCardButtonClick={handleCardButtonClick}
                           />
                         ) : (
-                          <div className="whitespace-pre-wrap">
-                            {isUser ? msg.content : processed.plainText}
+                          <div className="whitespace-pre-wrap break-words">
+                            <ChatFormattedText
+                              text={isUser ? msg.content : processed.plainText}
+                              colors={settings.chatTextColors}
+                              theme={settings.theme}
+                              isUser={isUser}
+                            />
                           </div>
                         )}
                         {msg.attachedImage && (

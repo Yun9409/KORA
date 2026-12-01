@@ -5,6 +5,11 @@ import type {
   KoraPackManifest,
 } from '../types/cartridge';
 import { normalizeUrl } from './localBackends';
+import {
+  idbGetValue,
+  PERSIST_KEYS,
+  schedulePersistedWrite,
+} from './studioPersistenceIdb';
 
 const CARTRIDGES_STORAGE_KEY = 'kora_cartridges_registry_v1';
 const PACK_IDB_NAME = 'kora_cartridge_blobs_v1';
@@ -35,7 +40,7 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
     id: 'pack-nightmare',
     name: '나이트메어',
     subtitle: '온디바이스 이미지 생성 · 노드 그래프 · 한국어 태그',
-    version: '1.6.353',
+    version: '1.6.358',
     author: 'Nightmare',
     kind: 'builtin_nightmare',
     icon: 'sparkles',
@@ -124,6 +129,33 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
   },
 ];
 
+function mergeCartridgesList(savedList: KoraCartridge[]): KoraCartridge[] {
+  const merged: KoraCartridge[] = [];
+  const seen = new Set<string>();
+  for (const item of savedList) {
+    if (!item?.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    const builtinDef = BUILTIN_CARTRIDGES.find((b) => b.id === item.id);
+    if (builtinDef) {
+      merged.push({
+        ...builtinDef,
+        mounted: Boolean(item.mounted),
+      });
+    } else {
+      merged.push({
+        ...item,
+        builtin: false,
+      });
+    }
+  }
+  for (const b of BUILTIN_CARTRIDGES) {
+    if (!seen.has(b.id)) {
+      merged.push({ ...b });
+    }
+  }
+  return merged;
+}
+
 export function loadCartridges(): KoraCartridge[] {
   try {
     const raw = localStorage.getItem(CARTRIDGES_STORAGE_KEY);
@@ -132,50 +164,26 @@ export function loadCartridges(): KoraCartridge[] {
     if (!Array.isArray(parsed) || parsed.length === 0) {
       return BUILTIN_CARTRIDGES.map((c) => ({ ...c }));
     }
-
-    const savedList = parsed as KoraCartridge[];
-    const byId = new Map<string, KoraCartridge>();
-    for (const item of savedList) {
-      if (item && typeof item.id === 'string' && typeof item.name === 'string') {
-        byId.set(item.id, item);
-      }
-    }
-
-    // Preserve user order & mount state, refresh built-in metadata, append any newly added built-ins
-    const merged: KoraCartridge[] = [];
-    const seen = new Set<string>();
-    for (const item of savedList) {
-      if (!item?.id || seen.has(item.id)) continue;
-      seen.add(item.id);
-      const builtinDef = BUILTIN_CARTRIDGES.find((b) => b.id === item.id);
-      if (builtinDef) {
-        merged.push({
-          ...builtinDef,
-          mounted: Boolean(item.mounted),
-        });
-      } else {
-        merged.push({
-          ...item,
-          builtin: false,
-        });
-      }
-    }
-    for (const b of BUILTIN_CARTRIDGES) {
-      if (!seen.has(b.id)) {
-        merged.push({ ...b });
-      }
-    }
-    return merged;
+    return mergeCartridgesList(parsed as KoraCartridge[]);
   } catch {
     return BUILTIN_CARTRIDGES.map((c) => ({ ...c }));
   }
 }
 
+export async function loadCartridgesAsync(): Promise<KoraCartridge[] | null> {
+  const fromIdb = await idbGetValue<KoraCartridge[]>(PERSIST_KEYS.CARTRIDGES);
+  if (Array.isArray(fromIdb) && fromIdb.length > 0) {
+    return mergeCartridgesList(fromIdb);
+  }
+  return null;
+}
+
 export function saveCartridges(list: KoraCartridge[]): void {
+  schedulePersistedWrite(PERSIST_KEYS.CARTRIDGES, list, 60);
   try {
     localStorage.setItem(CARTRIDGES_STORAGE_KEY, JSON.stringify(list));
   } catch {
-    // Ignore storage quota errors
+    // IndexedDB holds the unlimited primary copy
   }
 }
 

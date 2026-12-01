@@ -117,9 +117,8 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   llmExtraHeadersJson: '',
   customLlmApiPresets: [],
   rememberTokens: true,
-  useBuiltInFreeChat: false,
 
-  // Image Generation Studio (2026-11 Latest Defaults)
+  // Image Generation Studio (2026-12 Latest Defaults)
   imageBackend: 'openrouter',
   activeLocalImageModelId: '',
   sdNativeUseStandaloneDiffusion: false,
@@ -211,9 +210,21 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
 
   userPersonaName: '사용자',
   renderRisuCustomUi: true,
+  chatTextColors: {
+    enabled: true,
+    plainColor: '',
+    asteriskColor: '#8B95A7',
+    asteriskItalic: true,
+    doubleQuoteColor: '#7DD3FC',
+    singleQuoteColor: '#FCD34D',
+    boldColor: '',
+    applyToUserMessages: true,
+  },
   risuAutoUpdate: true,
   risuOtaManifestUrl:
     'https://github.com/Yun9409/KORA/releases/download/risu-latest/risu-version.json',
+  componentManifestUrl:
+    'https://github.com/Yun9409/KORA/releases/download/kora-latest/kora-components.json',
 
   // On-Device llama.cpp / LiteRT-LM Loader & Memory Architecture
   contextSize: 8192,

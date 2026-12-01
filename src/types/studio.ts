@@ -349,6 +349,26 @@ export interface ChatSession {
   scriptState?: Record<string, string>;
   bindedPersonaId?: string;
   bindedPresetId?: string;
+  /** Number of non-system turns already crystallized into LTM */
+  ltmLastSummarizedCount?: number;
+}
+
+export interface ChatTextColorSettings {
+  enabled: boolean;
+  /** Plain narration text color (empty string = theme default) */
+  plainColor: string;
+  /** *asterisk* action / narration color */
+  asteriskColor: string;
+  /** Render *asterisk* spans in italic */
+  asteriskItalic: boolean;
+  /** "double quote" dialogue color */
+  doubleQuoteColor: string;
+  /** 'single quote' thought / inner voice color */
+  singleQuoteColor: string;
+  /** **bold** emphasis color (empty string = inherit) */
+  boldColor?: string;
+  /** Also colorize user-sent messages */
+  applyToUserMessages: boolean;
 }
 
 export type ActiveLlmRuntime = 'api' | 'llama_native' | 'litert_native';
@@ -370,9 +390,8 @@ export interface EngineSettings {
   llmExtraHeadersJson: string;
   customLlmApiPresets: CustomApiEndpointPreset[];
   rememberTokens: boolean;
-  useBuiltInFreeChat: boolean;
 
-  // Image Generation Studio (2026 Multi-Backend + Custom API + Nightmare Node Graph)
+  // Image Generation Studio (2026-12 Multi-Backend + Custom API + Nightmare Node Graph)
   imageBackend: ImageBackendMode;
   activeLocalImageModelId: string;
   sdNativeUseStandaloneDiffusion: boolean;
@@ -497,11 +516,13 @@ export interface EngineSettings {
   imgNegativePrompt: string;
   imgDenoisingStrength: number;
 
-  // RisuAI Chat Display, Persona & Auto-Update
+  // RisuAI Chat Display, Persona, Text Output Colors & Component Auto-Update
   userPersonaName: string;
   renderRisuCustomUi: boolean;
+  chatTextColors: ChatTextColorSettings;
   risuAutoUpdate: boolean;
   risuOtaManifestUrl: string;
+  componentManifestUrl: string;
 
   // On-Device llama.cpp / LiteRT-LM Loader & Memory Architecture (Layla / LM Studio / Unsloth)
   contextSize: number;

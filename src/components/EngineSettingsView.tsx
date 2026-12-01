@@ -5,15 +5,19 @@ import {
   Check,
   ChevronsDownUp,
   ChevronsUpDown,
+  CloudDownload,
   Cpu,
   Download,
   Eye,
   EyeOff,
+  HardDrive,
   Moon,
+  Palette,
   Plus,
   RefreshCw,
   RotateCcw,
   Settings,
+  ShieldCheck,
   Sliders,
   Sun,
   Trash2,
@@ -23,6 +27,7 @@ import {
 import { motion } from 'motion/react';
 import type {
   ChatTemplatePreset,
+  ChatTextColorSettings,
   EngineSettings,
   KvCacheQuantType,
   LocalModel,
@@ -31,6 +36,7 @@ import type {
 import { DEFAULT_ENGINE_SETTINGS } from '../data/defaults';
 import { estimateKvCacheMB, parseRisuPresetFile } from '../utils/fileParsers';
 import {
+  clearRuntimeHttpCache,
   sanitizeBearerToken,
   testLocalLlmConnection,
 } from '../utils/localBackends';
@@ -44,6 +50,18 @@ import {
   KoraOnDevice,
   type OnDeviceEngineStatus,
 } from '../utils/nativeBridge';
+import { getStorageDiagnostics } from '../utils/studioPersistenceIdb';
+import {
+  DEFAULT_COMPONENT_MANIFEST_URL,
+  inspectInstalledComponents,
+  runOneClickComponentUpdate,
+  type ComponentUpdateSummary,
+} from '../utils/componentUpdater';
+import {
+  CHAT_COLOR_PRESETS,
+  ChatFormattedText,
+  DEFAULT_CHAT_TEXT_COLORS,
+} from './ChatFormattedText';
 import { CollapsibleBlock } from './CollapsibleBlock';
 import { LocalModelsView } from './LocalModelsView';
 import { NumericInput } from './NumericInput';
@@ -149,7 +167,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     localModels: true,
     api: true,
     imageApi: true,
+    updates: true,
     systemPrefs: true,
+    chatColors: true,
     risuPreset: true,
     backup: true,
     loader: true,
@@ -175,6 +195,19 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [showCustomHeaders, setShowCustomHeaders] = useState(false);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
+  const [storageDiag, setStorageDiag] = useState<{
+    persisted: boolean;
+    usageBytes: number;
+    quotaBytes: number;
+  } | null>(null);
+  const [updatingComponents, setUpdatingComponents] = useState(false);
+  const [updateStepText, setUpdateStepText] = useState<string | null>(null);
+  const [updateProgressPct, setUpdateProgressPct] = useState<number | null>(null);
+  const [updateSummary, setUpdateSummary] = useState<ComponentUpdateSummary | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [installedOverview, setInstalledOverview] = useState<string>('버전 정보 확인 대기');
+  const [showManifestEditor, setShowManifestEditor] = useState(false);
+  const [resettingOta, setResettingOta] = useState(false);
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
   const risupInputRef = useRef<HTMLInputElement>(null);
@@ -226,6 +259,23 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   };
 
   useEffect(() => {
+    void getStorageDiagnostics()
+      .then((d) => setStorageDiag(d))
+      .catch(() => {});
+    void inspectInstalledComponents()
+      .then((info) => {
+        const appVer =
+          info.installedInfo?.versionName || info.localManifest?.appVersion || '1.0';
+        const risuVer =
+          info.installedInfo?.risuOtaShortSha ||
+          info.risuMeta?.shortSha ||
+          info.localManifest?.risu?.shortSha ||
+          '내장';
+        setInstalledOverview(
+          `앱 v${appVer} · RisuAI ${risuVer} · Nightmare v${info.nightmareVersion}`
+        );
+      })
+      .catch(() => {});
     if (!isNative) return;
     void KoraOnDevice.getEngineStatus()
       .then((s) => setEngineStatus(s))
@@ -234,7 +284,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
 
   const sectionBlockKeys: Record<SettingsSectionTab, Array<keyof typeof openBlocks>> = {
     inference: ['localModels', 'api', 'imageApi'],
-    system: ['systemPrefs', 'risuPreset', 'backup'],
+    system: ['updates', 'systemPrefs', 'chatColors', 'risuPreset', 'backup'],
     advanced: ['samplingBasic', 'loader', 'template', 'samplingAdv'],
   };
 
@@ -313,7 +363,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           llmAccessToken: effectiveToken,
           llmFetchedModels: fetched,
           activeLlmRuntime: 'api',
-          useBuiltInFreeChat: false,
           ...(fetched.length > 0 && !fetched.includes(settings.llmModelName)
             ? { llmModelName: fetched[0] }
             : {}),
@@ -416,32 +465,130 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     }
   };
 
+  const handleOneClickComponentUpdate = async () => {
+    if (updatingComponents) return;
+    setUpdatingComponents(true);
+    setUpdateError(null);
+    setUpdateStepText('구성요소 최신 버전 확인 중...');
+    setUpdateProgressPct(null);
+
+    let pollTimer: number | null = null;
+    if (isNative) {
+      pollTimer = window.setInterval(() => {
+        void KoraOnDevice.getComponentUpdateProgress()
+          .then((p) => {
+            if (p.active) {
+              if (p.message) setUpdateStepText(p.message);
+              if (p.percent >= 0) setUpdateProgressPct(p.percent);
+            }
+          })
+          .catch(() => {});
+      }, 400);
+    }
+
+    try {
+      const summary = await runOneClickComponentUpdate({
+        manifestUrl: settings.componentManifestUrl || DEFAULT_COMPONENT_MANIFEST_URL,
+        risuManifestUrl: settings.risuOtaManifestUrl,
+        autoApplyOta: true,
+        autoInstallApk: true,
+        onStep: (msg) => setUpdateStepText(msg),
+      });
+      setUpdateSummary(summary);
+      const appRow = summary.rows.find((r) => r.id === 'app');
+      const risuRow = summary.rows.find((r) => r.id === 'risu');
+      const nmRow = summary.rows.find((r) => r.id === 'nightmare');
+      if (appRow && risuRow && nmRow) {
+        setInstalledOverview(
+          `${appRow.currentVersion} · RisuAI ${risuRow.currentVersion} · Nightmare ${nmRow.currentVersion}`
+        );
+      }
+    } catch (err) {
+      setUpdateError(
+        err instanceof Error
+          ? err.message
+          : '구성요소 자동 업데이트 확인 중 오류가 발생했습니다.'
+      );
+    } finally {
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      setUpdatingComponents(false);
+      setUpdateStepText(null);
+      setUpdateProgressPct(null);
+    }
+  };
+
+  const handleResetAllOtaOverrides = async () => {
+    if (!isNative || resettingOta) return;
+    setResettingOta(true);
+    setUpdateError(null);
+    try {
+      await Promise.all([
+        KoraOnDevice.resetWebOta().catch(() => null),
+        KoraOnDevice.resetRisuOta().catch(() => null),
+      ]);
+      window.location.reload();
+    } catch (err) {
+      setUpdateError(
+        err instanceof Error ? err.message : '내장 버전 복원에 실패했습니다.'
+      );
+      setResettingOta(false);
+    }
+  };
+
+  const chatColors: ChatTextColorSettings = useMemo(
+    () => ({
+      ...DEFAULT_CHAT_TEXT_COLORS,
+      ...(settings.chatTextColors || {}),
+    }),
+    [settings.chatTextColors]
+  );
+
+  const updateChatColors = (patch: Partial<ChatTextColorSettings>) => {
+    onUpdateSettings({
+      chatTextColors: {
+        ...chatColors,
+        ...patch,
+      },
+    });
+  };
+
   const handleClearAppCache = async () => {
     if (clearingCache) return;
     setClearingCache(true);
     setBackupNotice(null);
     try {
+      // Strictly delete ephemeral Cache ONLY — never touch App Data (IndexedDB, localStorage, RisuAI DB, API keys)
       let clearedCaches = 0;
       if (typeof window !== 'undefined' && 'caches' in window) {
         const keys = await window.caches.keys();
         await Promise.all(keys.map((k) => window.caches.delete(k)));
         clearedCaches = keys.length;
       }
+      try {
+        window.sessionStorage?.clear();
+      } catch {
+        // Ignore restricted storage
+      }
+      clearRuntimeHttpCache();
+
       if (isNative) {
         const res = await KoraOnDevice.clearAppCache();
         setBackupNotice(
-          `앱 캐시를 삭제했습니다 (${res.freedMB.toFixed(2)} MB 확보${
+          `캐시만 안전하게 삭제했습니다 (${res.freedMB.toFixed(2)} MB 확보${
             clearedCaches > 0 ? ` · 웹 캐시 ${clearedCaches}개 정리` : ''
-          } · 대화 기록과 API 키는 유지됨).`
+          } · 모든 앱 데이터·RisuAI DB·대화 기록·API 키 유지됨).`
         );
       } else {
         setBackupNotice(
-          `웹 캐시를 삭제했습니다${
-            clearedCaches > 0 ? ` (${clearedCaches}개 정리)` : ''
-          } · 대화 기록과 API 키는 유지됩니다.`
+          `임시 캐시만 삭제했습니다${
+            clearedCaches > 0 ? ` (웹 캐시 ${clearedCaches}개 정리)` : ''
+          } · 모든 앱 데이터·대화 기록·API 키는 유지됩니다.`
         );
       }
-      setTimeout(() => setBackupNotice(null), 5000);
+      void getStorageDiagnostics()
+        .then((d) => setStorageDiag(d))
+        .catch(() => {});
+      setTimeout(() => setBackupNotice(null), 6000);
     } catch (err) {
       setBackupNotice(
         err instanceof Error ? err.message : '캐시 삭제 중 오류가 발생했습니다.'
@@ -553,6 +700,187 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           </CollapsibleBlock>
         )}
 
+        {/* SYSTEM TAB — One-Button Component Auto-Updater */}
+        {activeSection === 'system' && (
+          <CollapsibleBlock
+            title="구성요소 자동 업데이트"
+            subtitle={installedOverview}
+            open={openBlocks.updates}
+            onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, updates: v }))}
+          >
+            <div className="space-y-3.5 pt-2">
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                버튼 한 번으로 RisuAI, 코라 스튜디오 웹 코어, 한국어 태그 사전 및 네이티브 엔진(llama.cpp · SD.cpp · LiteRT-LM · Nightmare)의 최신 버전을 확인하고 자동 적용합니다. 모든 앱 데이터와 대화 기록은 그대로 보존됩니다.
+              </p>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <button
+                  type="button"
+                  disabled={updatingComponents}
+                  onClick={() => void handleOneClickComponentUpdate()}
+                  className="kora-btn-primary flex-1 min-h-[46px] px-4 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60"
+                >
+                  {updatingComponents ? (
+                    <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                  ) : (
+                    <CloudDownload className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>
+                    {updatingComponents
+                      ? updateStepText || '최신 버전 확인 · 적용 중...'
+                      : '최신 구성요소 자동 업데이트'}
+                  </span>
+                </button>
+
+                {updateSummary?.needsReload && (
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="min-h-[46px] px-4 rounded-xl border border-emerald-500/50 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    지금 새로고침하여 반영
+                  </button>
+                )}
+              </div>
+
+              {updatingComponents && updateProgressPct !== null && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    <span className="truncate">{updateStepText || '다운로드 중...'}</span>
+                    <span className="font-mono font-semibold text-[#3B9EFF]">
+                      {updateProgressPct}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-slate-200/80 dark:bg-white/[0.08] overflow-hidden">
+                    <div
+                      className="h-full bg-[#3B9EFF] transition-all duration-200"
+                      style={{ width: `${Math.min(100, Math.max(0, updateProgressPct))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {updateSummary?.notice && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Check className="w-4 h-4 shrink-0" />
+                    <span className="break-words">{updateSummary.notice}</span>
+                  </div>
+                  <span className="text-[11px] opacity-75 font-mono tabular-nums shrink-0">
+                    {updateSummary.checkedAt}
+                  </span>
+                </div>
+              )}
+
+              {updateError && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{updateError}</span>
+                </div>
+              )}
+
+              {updateSummary && updateSummary.rows.length > 0 && (
+                <div className="divide-y divide-slate-200/70 dark:divide-white/[0.07] border-t border-slate-200/70 dark:border-white/[0.07]">
+                  {updateSummary.rows.map((row) => {
+                    const stateLabel =
+                      row.state === 'updated_ota'
+                        ? '업데이트 완료'
+                        : row.state === 'up_to_date'
+                          ? '최신'
+                          : row.state === 'apk_ready'
+                            ? '신규 APK 준비됨'
+                            : row.state === 'upstream_newer'
+                              ? '신규 업스트림 감지'
+                              : '확인 대기';
+                    const stateColor =
+                      row.state === 'updated_ota' || row.state === 'up_to_date'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : row.state === 'apk_ready'
+                          ? 'text-[#3B9EFF]'
+                          : row.state === 'upstream_newer'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-slate-400';
+
+                    return (
+                      <div
+                        key={row.id}
+                        className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                            {row.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {row.detail}
+                          </div>
+                        </div>
+                        <div className="text-[11px] font-mono tabular-nums flex items-center gap-1.5 shrink-0">
+                          <span className="text-slate-600 dark:text-slate-300">
+                            {row.currentVersion}
+                          </span>
+                          <span className="text-slate-400" aria-hidden="true">
+                            →
+                          </span>
+                          <span className="text-slate-800 dark:text-slate-100 font-semibold">
+                            {row.latestVersion}
+                          </span>
+                          <span className="text-slate-400" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className={`font-sans font-semibold ${stateColor}`}>
+                            {stateLabel}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setShowManifestEditor((v) => !v)}
+                  className="text-slate-500 dark:text-slate-400 hover:text-[#3B9EFF] font-medium"
+                >
+                  {showManifestEditor ? '업데이트 매니페스트 URL 닫기' : '업데이트 서버 URL 고급 설정'}
+                </button>
+                {isNative &&
+                  (updateSummary?.installedInfo?.hasWebOtaOverride ||
+                    updateSummary?.installedInfo?.hasRisuOtaOverride) && (
+                    <button
+                      type="button"
+                      disabled={resettingOta}
+                      onClick={() => void handleResetAllOtaOverrides()}
+                      className="text-amber-600 dark:text-amber-400 hover:underline font-medium"
+                    >
+                      {resettingOta ? '복원 중...' : 'OTA 해제 · 내장 버전 복원'}
+                    </button>
+                  )}
+              </div>
+
+              {showManifestEditor && (
+                <div className="space-y-2 p-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.03]">
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                    통합 구성요소 매니페스트 JSON URL
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.componentManifestUrl || ''}
+                    onChange={(e) =>
+                      onUpdateSettings({ componentManifestUrl: e.target.value })
+                    }
+                    placeholder={DEFAULT_COMPONENT_MANIFEST_URL}
+                    spellCheck={false}
+                    className="kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              )}
+            </div>
+          </CollapsibleBlock>
+        )}
+
         {/* SYSTEM TAB — Core App & Theme Preferences */}
         {activeSection === 'system' && (
           <CollapsibleBlock
@@ -629,6 +957,228 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   className="accent-[#3B9EFF] w-4 h-4 shrink-0"
                 />
               </label>
+            </div>
+          </CollapsibleBlock>
+        )}
+
+        {/* SYSTEM TAB — RisuAI-Style Chat Output Color Settings */}
+        {activeSection === 'system' && (
+          <CollapsibleBlock
+            title="채팅 출력 색상 설정 (RisuAI 스타일)"
+            subtitle={
+              chatColors.enabled
+                ? '일반 · *별표* · "큰 따옴표" · \'작은 따옴표\' 색상 구분 활성'
+                : '색상 구분 비활성'
+            }
+            open={openBlocks.chatColors}
+            onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, chatColors: v }))}
+          >
+            <div className="space-y-4 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <label className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.03] cursor-pointer">
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    출력 색상 구분
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={chatColors.enabled}
+                    onChange={(e) => updateChatColors({ enabled: e.target.checked })}
+                    className="accent-[#3B9EFF] w-4 h-4 shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.03] cursor-pointer">
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    내 입력에도 적용
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={chatColors.applyToUserMessages}
+                    onChange={(e) =>
+                      updateChatColors({ applyToUserMessages: e.target.checked })
+                    }
+                    className="accent-[#3B9EFF] w-4 h-4 shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.03] cursor-pointer">
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    *별표* 기울임
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={chatColors.asteriskItalic}
+                    onChange={(e) =>
+                      updateChatColors({ asteriskItalic: e.target.checked })
+                    }
+                    className="accent-[#3B9EFF] w-4 h-4 shrink-0"
+                  />
+                </label>
+              </div>
+
+              {/* RisuAI Style Presets */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <Palette className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                    RisuAI 스타일 프리셋
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => updateChatColors({ ...DEFAULT_CHAT_TEXT_COLORS })}
+                    className="text-[11px] font-medium text-[#3B9EFF] hover:underline"
+                  >
+                    기본값 복원
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {CHAT_COLOR_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() =>
+                        updateChatColors({
+                          enabled: true,
+                          ...preset.colors,
+                        })
+                      }
+                      className="min-h-[48px] px-3 py-2 rounded-xl border border-slate-200/80 dark:border-white/[0.09] bg-white/50 dark:bg-white/[0.03] hover:border-[#3B9EFF] text-left transition-colors"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: preset.colors.doubleQuoteColor }}
+                        />
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: preset.colors.singleQuoteColor }}
+                        />
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: preset.colors.asteriskColor }}
+                        />
+                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {preset.label}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 truncate">
+                        {preset.desc}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Per-Token Color Pickers */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {(
+                  [
+                    {
+                      key: 'plainColor',
+                      label: '일반 서술 텍스트',
+                      hint: '비우면 테마 기본색',
+                      fallbackHex: settings.theme === 'dark' ? '#ECEFF4' : '#1E293B',
+                    },
+                    {
+                      key: 'asteriskColor',
+                      label: '*별표 입력* (행동 · 지문)',
+                      hint: '예: *고개를 끄덕인다*',
+                      fallbackHex: '#8B95A7',
+                    },
+                    {
+                      key: 'doubleQuoteColor',
+                      label: '"큰 따옴표" (대사 · 「」)',
+                      hint: '예: "여기서 기다리고 있었어."',
+                      fallbackHex: '#7DD3FC',
+                    },
+                    {
+                      key: 'singleQuoteColor',
+                      label: "'작은 따옴표' (속마음 · 『』)",
+                      hint: "예: '조금 긴장되는데...'",
+                      fallbackHex: '#FCD34D',
+                    },
+                    {
+                      key: 'boldColor',
+                      label: '**굵은 별표** (강조)',
+                      hint: '비우면 테마 기본색',
+                      fallbackHex: settings.theme === 'dark' ? '#F8FAFC' : '#0F172A',
+                    },
+                  ] as const
+                ).map((item) => {
+                  const val = chatColors[item.key] || '';
+                  const pickerHex = /^#[0-9a-fA-F]{6}$/.test(val)
+                    ? val
+                    : item.fallbackHex;
+                  return (
+                    <div
+                      key={item.key}
+                      className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.025]"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {item.label}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                          {item.hint}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <input
+                          type="color"
+                          value={pickerHex}
+                          onChange={(e) =>
+                            updateChatColors({ [item.key]: e.target.value })
+                          }
+                          aria-label={`${item.label} 색상 선택`}
+                          className="w-8 h-8 rounded-lg border border-slate-300 dark:border-white/15 bg-transparent cursor-pointer p-0.5"
+                        />
+                        <input
+                          type="text"
+                          value={val}
+                          onChange={(e) =>
+                            updateChatColors({ [item.key]: e.target.value })
+                          }
+                          placeholder="자동"
+                          spellCheck={false}
+                          className="kora-input w-[78px] h-8 px-2 rounded-lg text-[11px] font-mono tabular-nums text-slate-800 dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Live Preview Box */}
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  실시간 채팅 출력 미리보기 (1:1 · 그룹 채팅 공통 적용)
+                </div>
+                <div className="rounded-2xl border border-slate-200/90 dark:border-[#232732] bg-white dark:bg-[#14161C] p-3.5 space-y-2.5 text-sm leading-relaxed">
+                  <div>
+                    <ChatFormattedText
+                      text={
+                        '창밖으로 빗방울이 잔잔하게 떨어졌다. *그녀는 천천히 고개를 들어 미소 지었다.* "오래 기다렸지? 이제 바로 시작하자." \'오늘 대화는 꼭 기억해 두어야겠어.\' **중요한 약속**이었다.'
+                      }
+                      colors={chatColors}
+                      theme={settings.theme}
+                    />
+                  </div>
+                  {chatColors.applyToUserMessages && (
+                    <div className="flex justify-end">
+                      <div className="max-w-[90%] rounded-xl px-3 py-2 bg-[#EAF4FF] dark:bg-[#172338] border border-[#3B9EFF]/40 dark:border-[#3B9EFF]/45 text-slate-900 dark:text-white text-xs sm:text-sm">
+                        <ChatFormattedText
+                          text={
+                            '*우산을 접어두며* "괜찮아, 나도 방금 도착했어." \'생각보다 일찍 만났네.\''
+                          }
+                          colors={chatColors}
+                          theme={settings.theme}
+                          isUser
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           </CollapsibleBlock>
         )}
@@ -935,7 +1485,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   onUpdateSettings({
                     llmModelName: e.target.value,
                     activeLlmRuntime: 'api',
-                    useBuiltInFreeChat: false,
                   })
                 }
                 className="w-full h-11 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs sm:text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF] disabled:opacity-50"
@@ -2699,15 +3248,66 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         </CollapsibleBlock>
         )}
 
-        {/* Block 6: Backup & Data Management (System Tab) */}
+        {/* Block 6: Backup, Storage & App Data vs. Cache Management (System Tab) */}
         {activeSection === 'system' && (
         <CollapsibleBlock
-          title="백업 · 데이터 관리"
-          subtitle={`대화 ${messageCount}건 · 등록 모델 ${modelCount}개`}
+          title="백업 · 저장소 · 데이터 관리"
+          subtitle={`대화 ${messageCount}건 · 등록 모델 ${modelCount}개 · 상한선 없음`}
           open={openBlocks.backup}
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, backup: v }))}
         >
-          <div className="space-y-3 pt-2">
+          <div className="space-y-3.5 pt-2">
+            {/* Live Unlimited Storage Diagnostics */}
+            <div className="p-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/45 dark:bg-white/[0.03] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-slate-800 dark:text-slate-100 font-semibold">
+                <HardDrive className="w-4 h-4 text-[#3B9EFF] shrink-0" />
+                <span>무제한 영구 저장소 (IndexedDB · 상한선 없음)</span>
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                {storageDiag ? (
+                  <>
+                    <span>
+                      사용 중 {(storageDiag.usageBytes / (1024 * 1024)).toFixed(1)} MB
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      className={
+                        storageDiag.persisted
+                          ? 'font-sans font-semibold text-emerald-600 dark:text-emerald-400'
+                          : 'font-sans text-slate-500 dark:text-slate-400'
+                      }
+                    >
+                      {storageDiag.persisted ? '영구 보호 활성' : '기본 영구 저장'}
+                    </span>
+                  </>
+                ) : (
+                  <span>측정 중...</span>
+                )}
+              </div>
+            </div>
+
+            {/* Clear Separation: App Data vs. Deletable Cache */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
+              <div className="p-3 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.04] space-y-1">
+                <div className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>앱 데이터 (영구 보존 · 캐시 삭제 시 절대 유지)</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  RisuAI DB · 1:1 및 그룹 채팅 기록 · 장기기억(LTM) · 캐릭터 카드·에셋·로어북 · 세계관 · 프리셋·페르소나 · 통합 갤러리 · 커스텀 CSV · 카트리지 · API 키
+                </p>
+              </div>
+              <div className="p-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.025] space-y-1">
+                <div className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
+                  <RotateCcw className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                  <span>캐시 (임시 파일 · 캐시 삭제 시 정리)</span>
+                </div>
+                <p className="text-slate-500 dark:text-slate-400 leading-relaxed">
+                  HTTP 응답/이미지 디스크 캐시 · 웹 Cache Storage · 세션 임시 데이터 · 설치 완료된 업데이트 APK 임시 파일
+                </p>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
                 type="button"
@@ -2753,7 +3353,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     clearingCache ? 'animate-spin' : ''
                   }`}
                 />
-                {clearingCache ? '캐시 삭제 중...' : '캐시 삭제'}
+                {clearingCache ? '캐시 삭제 중...' : '캐시만 삭제'}
               </button>
               <button
                 type="button"
