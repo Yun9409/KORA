@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 
 interface CollapsibleBlockProps {
   title: string;
@@ -35,10 +36,8 @@ export const CollapsibleBlock: React.FC<CollapsibleBlockProps> = ({
   };
 
   return (
-    <section
-      className={`rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] overflow-hidden ${className}`}
-    >
-      <div className="flex items-center justify-between gap-3 px-4 py-3 min-h-[52px]">
+    <section className={`kora-surface rounded-2xl overflow-hidden ${className}`}>
+      <div className="flex items-center justify-between gap-3 px-4 py-3 min-h-[54px] transition-colors hover:bg-slate-900/[0.02] dark:hover:bg-white/[0.02]">
         <button
           type="button"
           onClick={toggle}
@@ -55,20 +54,31 @@ export const CollapsibleBlock: React.FC<CollapsibleBlockProps> = ({
               </p>
             )}
           </div>
-          <ChevronDown
-            className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-150 ${
-              isOpen ? 'rotate-180' : ''
-            }`}
-          />
+          <span className="w-7 h-7 rounded-lg flex items-center justify-center bg-slate-100/80 dark:bg-white/[0.05] text-slate-500 dark:text-slate-400 shrink-0">
+            <ChevronDown
+              className={`w-4 h-4 transition-transform duration-200 ease-out ${
+                isOpen ? 'rotate-180 text-[#3B9EFF]' : ''
+              }`}
+            />
+          </span>
         </button>
         {headerRight && <div className="shrink-0">{headerRight}</div>}
       </div>
 
-      {isOpen && (
-        <div className="px-4 pb-4 pt-1 border-t border-slate-100 dark:border-[#1D212B]">
-          {children}
-        </div>
-      )}
+      <AnimatePresence initial={false}>
+        {isOpen && (
+          <motion.div
+            key="content"
+            initial={{ opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            className="px-4 pb-4 pt-1 border-t border-slate-200/70 dark:border-white/[0.06]"
+          >
+            {children}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </section>
   );
 };

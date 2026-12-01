@@ -523,7 +523,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
   );
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[#F6F7F9] dark:bg-[#0B0C0F]">
+    <div className="kora-studio-canvas flex-1 overflow-y-auto overscroll-contain">
       <input
         ref={webFileInputRef}
         type="file"
@@ -533,7 +533,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
 
       <div className="max-w-4xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-5 pb-10">
         {/* Action Bar */}
-        <section className="rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] p-4 sm:p-5 space-y-4">
+        <section className="kora-surface rounded-2xl p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
@@ -548,7 +548,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenChat}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <MessageSquare className="w-3.5 h-3.5" />
                   채팅 열기
@@ -558,7 +558,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenImageStudio}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <ImagePlus className="w-3.5 h-3.5" />
                   이미지 생성 열기
@@ -572,7 +572,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               type="button"
               disabled={scanning}
               onClick={() => void handleScanDevice()}
-              className="min-h-[44px] px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-2 disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="kora-btn-primary min-h-[44px] px-4 rounded-xl text-xs font-semibold flex items-center gap-2 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Search className={`w-4 h-4 ${scanning ? 'animate-spin' : ''}`} />
               {scanning ? '스캔 중...' : '기기 모델 자동 스캔'}
@@ -582,7 +582,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               type="button"
               disabled={picking}
               onClick={() => void handlePickFile()}
-              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#2A303D] bg-slate-50 dark:bg-[#171A21] text-slate-800 dark:text-slate-100 hover:border-[#3B9EFF] text-xs font-semibold flex items-center gap-2 disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="kora-btn-glass min-h-[44px] px-4 rounded-xl text-slate-800 dark:text-slate-100 text-xs font-semibold flex items-center gap-2 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <FolderOpen className="w-4 h-4 text-[#3B9EFF]" />
               {picking ? '선택 중...' : '파일 직접 선택 (.gguf / .safetensors)'}
@@ -702,13 +702,13 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
         {/* Registered Local Models List + Segmented Filter */}
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-[#161922]">
+            <div className="kora-surface flex items-center gap-1 p-1 rounded-2xl">
               <button
                 type="button"
                 onClick={() => setFilterTab('all')}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                   filterTab === 'all'
-                    ? 'bg-white dark:bg-[#232834] text-slate-900 dark:text-white shadow-xs'
+                    ? 'kora-glass-pill text-slate-900 dark:text-white'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
@@ -717,9 +717,9 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setFilterTab('llm')}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                   filterTab === 'llm'
-                    ? 'bg-white dark:bg-[#232834] text-slate-900 dark:text-white shadow-xs'
+                    ? 'kora-glass-pill text-slate-900 dark:text-white'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
@@ -728,9 +728,9 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setFilterTab('image')}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                   filterTab === 'image'
-                    ? 'bg-white dark:bg-[#232834] text-slate-900 dark:text-white shadow-xs'
+                    ? 'kora-glass-pill text-slate-900 dark:text-white'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
@@ -752,7 +752,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           </div>
 
           {filteredModels.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-300 dark:border-[#2A303D] bg-white/60 dark:bg-[#12141A]/60 p-8 text-center space-y-2">
+            <div className="kora-surface rounded-2xl border-dashed p-8 text-center space-y-2">
               <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
                 등록된 로컬 모델이 없습니다
               </p>

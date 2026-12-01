@@ -153,7 +153,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
 
   if (loading) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-[#F6F7F9] dark:bg-[#0B0C0F] text-slate-500 dark:text-slate-400">
+      <div className="kora-studio-canvas flex-1 flex flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
         <RefreshCw className="w-5 h-5 text-[#3B9EFF] animate-spin" />
         <p className="text-sm">{pack.name} 불러오는 중...</p>
       </div>
@@ -162,8 +162,8 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
 
   if (errorMsg) {
     return (
-      <div className="flex-1 flex items-center justify-center p-5 bg-[#F6F7F9] dark:bg-[#0B0C0F]">
-        <div className="max-w-md w-full rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] p-5 space-y-3">
+      <div className="kora-studio-canvas flex-1 flex items-center justify-center p-5">
+        <div className="kora-surface max-w-md w-full rounded-2xl p-5 space-y-3">
           <h2 className="text-sm font-bold text-slate-900 dark:text-white">{pack.name}</h2>
           <p className="text-xs text-rose-500 leading-relaxed">{errorMsg}</p>
         </div>
@@ -172,9 +172,9 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 w-full bg-[#0B0C0F] overflow-hidden">
+    <div className="kora-studio-canvas flex-1 flex flex-col min-h-0 w-full overflow-hidden">
       {/* Slim Utility Bar */}
-      <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-[#1E222B] bg-white dark:bg-[#111318]">
+      <div className="kora-header shrink-0 flex items-center justify-between gap-2 px-3 py-1.5">
         <div className="flex items-center gap-2 min-w-0">
           <Globe className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
           <span className="text-xs font-mono text-slate-600 dark:text-slate-300 truncate">
@@ -186,7 +186,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
             <button
               type="button"
               onClick={() => void handleOpenNativeBrowser()}
-              className="h-8 px-2.5 rounded-lg bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+              className="kora-btn-primary h-8 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               전용 브라우저
@@ -195,7 +195,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
           <button
             type="button"
             onClick={() => setReloadNonce((n) => n + 1)}
-            className="h-8 w-8 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] flex items-center justify-center"
+            className="kora-btn-glass h-8 w-8 rounded-lg text-slate-600 dark:text-slate-200 flex items-center justify-center"
             aria-label="새로고침"
           >
             <RefreshCw className="w-3.5 h-3.5" />

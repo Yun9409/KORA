@@ -1759,9 +1759,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       )}
 
       {/* Main Chat Column */}
-      <div className="flex flex-1 flex-col min-w-0 bg-[#F6F7F9] dark:bg-[#0B0C0F]">
+      <div className="kora-studio-canvas flex flex-1 flex-col min-w-0">
         {/* Chat Sub-header */}
-        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 border-b border-slate-200 dark:border-[#1E222B] bg-white/90 dark:bg-[#111318]/90 backdrop-blur-md">
+        <div className="kora-header flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <button
               type="button"

@@ -776,7 +776,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     BACKEND_MODES.find((b) => b.id === settings.imageBackend) || BACKEND_MODES[0];
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[#F5F6F8] dark:bg-[#0C0E12]">
+    <div className="kora-studio-canvas flex-1 overflow-y-auto overscroll-contain">
       <input
         ref={refImgInputRef}
         type="file"
@@ -808,7 +808,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
             <button
               type="button"
               onClick={() => setModelSettingsOpen(true)}
-              className="min-h-[42px] px-3.5 rounded-xl border border-[#3B9EFF]/45 bg-[#3B9EFF]/10 hover:bg-[#3B9EFF]/18 text-[#3B9EFF] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              className="kora-press min-h-[42px] px-3.5 rounded-xl border border-[#3B9EFF]/45 bg-[#3B9EFF]/14 hover:bg-[#3B9EFF]/22 text-[#2B8AEF] dark:text-[#7AC4FF] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
             >
               <Sliders className="w-3.5 h-3.5" />
               모델 설정
@@ -816,7 +816,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
             <button
               type="button"
               onClick={onOpenSettingsApp}
-              className="min-h-[42px] min-w-[42px] rounded-xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#14171F] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] hover:text-[#3B9EFF] flex items-center justify-center transition-colors"
+              className="kora-btn-glass min-h-[42px] min-w-[42px] rounded-xl text-slate-600 dark:text-slate-200 hover:text-[#3B9EFF] flex items-center justify-center"
               aria-label="기본 툴 및 API 키 설정"
               title="기본 툴 및 API 키 설정"
             >
@@ -825,8 +825,8 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
           </div>
         </div>
 
-        {/* Clean 5-Tab Segmented Switcher */}
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-200/75 dark:bg-[#14171F] overflow-x-auto">
+        {/* Clean 5-Tab Liquid Glass Segmented Switcher */}
+        <div className="kora-surface flex items-center gap-1 p-1 rounded-2xl overflow-x-auto">
           {(
             [
               { id: 'simple', label: '생성' },
@@ -840,9 +840,9 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
               key={t.id}
               type="button"
               onClick={() => setWorkspaceTab(t.id)}
-              className={`flex-1 min-h-[40px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+              className={`flex-1 min-h-[40px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
                 workspaceTab === t.id
-                  ? 'bg-white dark:bg-[#222735] text-slate-900 dark:text-white shadow-xs'
+                  ? 'kora-glass-pill text-slate-900 dark:text-white'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >

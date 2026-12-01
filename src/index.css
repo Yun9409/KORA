@@ -9,6 +9,89 @@
     --safe-bottom: env(safe-area-inset-bottom, 0px);
     --safe-left: env(safe-area-inset-left, 0px);
     --safe-right: env(safe-area-inset-right, 0px);
+
+    /* Apple-Inspired Liquid Glass — Light (Clear Dew) */
+    --kora-bg: #ECF2FA;
+    --kora-header: rgba(255, 255, 255, 0.66);
+    --kora-surface: linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.82) 0%,
+      rgba(255, 255, 255, 0.58) 100%
+    );
+    --kora-surface-modal: linear-gradient(
+      160deg,
+      rgba(255, 255, 255, 0.90) 0%,
+      rgba(248, 251, 255, 0.80) 100%
+    );
+    --kora-surface-subtle: rgba(255, 255, 255, 0.54);
+    --kora-border: rgba(255, 255, 255, 0.88);
+    --kora-border-outer: rgba(15, 23, 42, 0.085);
+    --kora-border-hover: rgba(59, 158, 255, 0.48);
+    --kora-highlight:
+      inset 0 1px 0 rgba(255, 255, 255, 0.96),
+      inset 1px 0 0 rgba(255, 255, 255, 0.65),
+      inset 0 -1px 0 rgba(15, 23, 42, 0.04);
+    --kora-shadow:
+      0 1px 2px rgba(15, 23, 42, 0.05),
+      0 12px 30px -16px rgba(30, 58, 138, 0.16);
+    --kora-shadow-hover:
+      0 4px 14px rgba(15, 23, 42, 0.07),
+      0 18px 38px -16px rgba(30, 58, 138, 0.22);
+    --kora-glass-btn: rgba(255, 255, 255, 0.68);
+    --kora-glass-btn-hover: rgba(255, 255, 255, 0.88);
+    --kora-glass-pill: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.92) 0%,
+      rgba(241, 247, 255, 0.78) 100%
+    );
+    --kora-canvas-mesh:
+      radial-gradient(ellipse 68% 46% at 14% -6%, rgba(59, 158, 255, 0.20), transparent 64%),
+      radial-gradient(ellipse 56% 42% at 88% 4%, rgba(56, 189, 248, 0.16), transparent 60%),
+      radial-gradient(ellipse 64% 48% at 72% 96%, rgba(139, 92, 246, 0.11), transparent 66%),
+      radial-gradient(ellipse 52% 40% at 12% 84%, rgba(14, 165, 233, 0.09), transparent 62%);
+  }
+
+  .dark {
+    /* Apple-Inspired Liquid Glass — Dark (Obsidian Liquid Glass) */
+    --kora-bg: #060911;
+    --kora-header: rgba(12, 16, 28, 0.64);
+    --kora-surface: linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.088) 0%,
+      rgba(255, 255, 255, 0.036) 58%,
+      rgba(255, 255, 255, 0.052) 100%
+    );
+    --kora-surface-modal: linear-gradient(
+      160deg,
+      rgba(24, 30, 46, 0.84) 0%,
+      rgba(14, 18, 30, 0.88) 100%
+    );
+    --kora-surface-subtle: rgba(255, 255, 255, 0.048);
+    --kora-border: rgba(255, 255, 255, 0.13);
+    --kora-border-outer: rgba(255, 255, 255, 0.06);
+    --kora-border-hover: rgba(125, 192, 255, 0.42);
+    --kora-highlight:
+      inset 0 1px 0 rgba(255, 255, 255, 0.20),
+      inset 1px 0 0 rgba(255, 255, 255, 0.08),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.34);
+    --kora-shadow:
+      0 1px 3px rgba(0, 0, 0, 0.48),
+      0 18px 42px -18px rgba(0, 0, 0, 0.88);
+    --kora-shadow-hover:
+      0 8px 24px rgba(0, 0, 0, 0.56),
+      0 24px 48px -18px rgba(0, 0, 0, 0.94);
+    --kora-glass-btn: rgba(255, 255, 255, 0.072);
+    --kora-glass-btn-hover: rgba(255, 255, 255, 0.125);
+    --kora-glass-pill: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(255, 255, 255, 0.07) 100%
+    );
+    --kora-canvas-mesh:
+      radial-gradient(ellipse 68% 48% at 16% -8%, rgba(56, 145, 255, 0.23), transparent 64%),
+      radial-gradient(ellipse 56% 44% at 88% 6%, rgba(124, 92, 255, 0.18), transparent 62%),
+      radial-gradient(ellipse 60% 46% at 18% 92%, rgba(14, 165, 233, 0.14), transparent 66%),
+      radial-gradient(ellipse 52% 40% at 84% 88%, rgba(59, 130, 246, 0.11), transparent 62%);
   }
 
   html {
@@ -16,6 +99,7 @@
     scroll-behavior: smooth;
     overflow: hidden;
     height: 100%;
+    background-color: var(--kora-bg);
   }
 
   body {
@@ -26,6 +110,8 @@
     word-break: keep-all;
     overflow-wrap: break-word;
     overflow: hidden;
+    background-color: var(--kora-bg);
+    -webkit-tap-highlight-color: transparent;
   }
 
   #root {
@@ -49,13 +135,327 @@
   }
 }
 
-/* Custom sleek range slider matching obsidian workstation */
+/* Liquid Glass Ambient Studio Canvas (soft refracting light pools behind translucent panels) */
+.kora-studio-canvas {
+  background-color: var(--kora-bg);
+  background-image: var(--kora-canvas-mesh);
+  background-attachment: fixed;
+}
+
+/* Frosted Liquid Glass Top Bar */
+.kora-header {
+  background-color: var(--kora-header);
+  border-bottom: 1px solid var(--kora-border);
+  box-shadow:
+    var(--kora-highlight),
+    0 8px 24px -18px rgba(15, 23, 42, 0.24);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+}
+
+/* Elevated Liquid Glass Surface */
+.kora-surface {
+  background: var(--kora-surface);
+  border: 1px solid var(--kora-border);
+  box-shadow:
+    var(--kora-highlight),
+    0 0 0 0.5px var(--kora-border-outer),
+    var(--kora-shadow);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  transition:
+    border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Higher-opacity Liquid Glass for Modals & Sheets */
+.kora-glass-modal {
+  background: var(--kora-surface-modal);
+  border: 1px solid var(--kora-border);
+  box-shadow:
+    var(--kora-highlight),
+    0 24px 64px -18px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(26px) saturate(185%);
+}
+
+/* Interactive Liquid Glass Card */
+.kora-surface-interactive {
+  position: relative;
+  overflow: hidden;
+  background: var(--kora-surface);
+  border: 1px solid var(--kora-border);
+  box-shadow:
+    var(--kora-highlight),
+    0 0 0 0.5px var(--kora-border-outer),
+    var(--kora-shadow);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  transition:
+    border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.kora-surface-interactive::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    130deg,
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(255, 255, 255, 0.04) 26%,
+    transparent 52%
+  );
+  opacity: 0.7;
+  transition: opacity 200ms ease;
+}
+
+.dark .kora-surface-interactive::after {
+  background: linear-gradient(
+    130deg,
+    rgba(255, 255, 255, 0.10) 0%,
+    rgba(255, 255, 255, 0.02) 26%,
+    transparent 52%
+  );
+}
+
+.kora-surface-interactive:hover {
+  border-color: var(--kora-border-hover);
+  box-shadow:
+    var(--kora-highlight),
+    0 0 0 0.5px var(--kora-border-outer),
+    var(--kora-shadow-hover);
+  transform: translateY(-1.5px);
+}
+
+.kora-surface-interactive:hover::after {
+  opacity: 1;
+}
+
+.kora-surface-interactive:active {
+  transform: scale(0.982);
+}
+
+/* Liquid Glass Modular Cartridge Slot */
+.kora-cartridge {
+  position: relative;
+  overflow: hidden;
+  background: var(--kora-surface);
+  border: 1px solid var(--kora-border);
+  box-shadow:
+    var(--kora-highlight),
+    0 0 0 0.5px var(--kora-border-outer),
+    var(--kora-shadow);
+  backdrop-filter: blur(18px) saturate(170%);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  transition:
+    border-color 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Chromatic accent light refracted through the glass */
+.kora-cartridge::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.55;
+  background:
+    radial-gradient(
+      circle at 16% 10%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 18%, transparent),
+      transparent 58%
+    ),
+    radial-gradient(
+      circle at 92% 96%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 9%, transparent),
+      transparent 52%
+    );
+  transition: opacity 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dark .kora-cartridge::before {
+  opacity: 0.85;
+  background:
+    radial-gradient(
+      circle at 16% 10%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 24%, transparent),
+      transparent 60%
+    ),
+    radial-gradient(
+      circle at 90% 94%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 12%, transparent),
+      transparent 54%
+    );
+}
+
+/* Top-left specular glass lens reflection */
+.kora-cartridge::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    132deg,
+    rgba(255, 255, 255, 0.30) 0%,
+    rgba(255, 255, 255, 0.06) 24%,
+    transparent 48%
+  );
+  opacity: 0.75;
+  transition: opacity 200ms ease;
+}
+
+.dark .kora-cartridge::after {
+  background: linear-gradient(
+    132deg,
+    rgba(255, 255, 255, 0.13) 0%,
+    rgba(255, 255, 255, 0.025) 24%,
+    transparent 48%
+  );
+}
+
+.kora-cartridge:hover {
+  border-color: color-mix(in srgb, var(--pack-accent, #3B9EFF) 52%, var(--kora-border));
+  box-shadow:
+    var(--kora-highlight),
+    var(--kora-shadow-hover),
+    0 0 0 1px color-mix(in srgb, var(--pack-accent, #3B9EFF) 16%, transparent);
+  transform: translateY(-2px);
+}
+
+.kora-cartridge:hover::before,
+.kora-cartridge:hover::after {
+  opacity: 1;
+}
+
+.kora-cartridge:active {
+  transform: scale(0.976);
+}
+
+/* Liquid Glass Active Capsule (sliding nav / tab highlight) */
+.kora-glass-pill {
+  background: var(--kora-glass-pill);
+  border: 1px solid var(--kora-border);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 4px 14px -6px rgba(15, 23, 42, 0.18);
+}
+
+.dark .kora-glass-pill {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 6px 18px -6px rgba(0, 0, 0, 0.65);
+}
+
+/* Primary Action Button (Liquid Sapphire Glass) */
+.kora-btn-primary {
+  background: linear-gradient(180deg, rgba(84, 175, 255, 0.96) 0%, rgba(42, 132, 240, 0.96) 100%);
+  color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.44),
+    0 8px 20px -8px rgba(42, 132, 240, 0.58);
+  transition:
+    filter 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.kora-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.52),
+    0 10px 24px -6px rgba(42, 132, 240, 0.72);
+}
+
+.kora-btn-primary:active:not(:disabled) {
+  transform: scale(0.97);
+  filter: brightness(0.96);
+}
+
+/* Secondary Translucent Glass Button */
+.kora-btn-glass {
+  background: var(--kora-glass-btn);
+  border: 1px solid var(--kora-border);
+  box-shadow:
+    var(--kora-highlight),
+    0 2px 8px -4px rgba(15, 23, 42, 0.12);
+  backdrop-filter: blur(12px) saturate(150%);
+  -webkit-backdrop-filter: blur(12px) saturate(150%);
+  transition:
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.kora-btn-glass:hover:not(:disabled) {
+  background: var(--kora-glass-btn-hover);
+  border-color: var(--kora-border-hover);
+}
+
+.kora-btn-glass:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Tactile micro-press utility */
+.kora-press {
+  transition:
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.kora-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Frosted Glass Recessed Input & Select */
+.kora-input {
+  background-color: var(--kora-surface-subtle);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition:
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dark .kora-input {
+  border-color: rgba(255, 255, 255, 0.11);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+.kora-input:focus {
+  outline: none;
+  border-color: #3B9EFF;
+  box-shadow: 0 0 0 3px rgba(59, 158, 255, 0.18);
+}
+
+.dark .kora-input:focus {
+  background-color: rgba(255, 255, 255, 0.075);
+  box-shadow: 0 0 0 3px rgba(59, 158, 255, 0.24);
+}
+
+/* Ensure dark-mode native <select> option popups stay legible */
+.dark select option,
+.dark select optgroup {
+  background-color: #111624;
+  color: #ECEFF4;
+}
+
+/* Custom sleek range slider */
 input[type="range"].studio-slider {
   -webkit-appearance: none;
   appearance: none;
   height: 4px;
   border-radius: 9999px;
-  background: rgba(148, 163, 184, 0.25);
+  background: rgba(148, 163, 184, 0.28);
   outline: none;
 }
 
@@ -65,14 +465,15 @@ input[type="range"].studio-slider::-webkit-slider-thumb {
   width: 16px;
   height: 16px;
   border-radius: 9999px;
-  background: #3b9eff;
+  background: linear-gradient(180deg, #68B8FF 0%, #2D8AF0 100%);
   cursor: pointer;
-  border: 2px solid #0b0c0f;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 2px 8px rgba(45, 138, 240, 0.55);
   transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 input[type="range"].studio-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.12);
+  transform: scale(1.14);
 }
 
 /* Custom subtle scrollbars */
@@ -86,12 +487,12 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.22);
+  background: rgba(148, 163, 184, 0.26);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.38);
+  background: rgba(148, 163, 184, 0.45);
 }
 
 @media (prefers-reduced-motion: reduce) {

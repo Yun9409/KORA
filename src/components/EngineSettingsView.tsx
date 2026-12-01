@@ -419,10 +419,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   };
 
   const numInputClass =
-    'w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]';
+    'kora-input w-full h-10 px-3 rounded-xl text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100';
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[#F6F7F9] dark:bg-[#0B0C0F]">
+    <div className="kora-studio-canvas flex-1 overflow-y-auto overscroll-contain">
       <input
         ref={backupInputRef}
         type="file"
@@ -444,7 +444,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           <button
             type="button"
             onClick={toggleAllBlocks}
-            className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#12141A] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             {allOpen ? (
               <>

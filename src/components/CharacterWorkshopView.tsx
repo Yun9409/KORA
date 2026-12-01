@@ -17,6 +17,7 @@ import {
   UserPlus,
   Wand2,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import type {
   CharacterCard,
   EngineSettings,
@@ -600,12 +601,12 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
   if (!activeChar) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-6 gap-3 bg-[#F5F6F8] dark:bg-[#0B0C0F]">
+      <div className="kora-studio-canvas flex-1 flex flex-col items-center justify-center p-6 gap-3">
         <p className="text-sm text-slate-600 dark:text-slate-300">등록된 캐릭터가 없습니다.</p>
         <button
           type="button"
           onClick={handleCreateNewChar}
-          className="min-h-[44px] px-4 rounded-xl bg-[#3B9EFF] text-white text-xs font-semibold flex items-center gap-1.5"
+          className="kora-btn-primary min-h-[44px] px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5"
         >
           <UserPlus className="w-4 h-4" />
           새 캐릭터 만들기
@@ -615,7 +616,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto overscroll-contain bg-[#F5F6F8] dark:bg-[#0B0C0F]">
+    <div className="kora-studio-canvas flex-1 overflow-y-auto overscroll-contain">
       <input
         ref={cardImportRef}
         type="file"
@@ -647,14 +648,14 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
       <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-4 pb-[max(2rem,var(--safe-bottom))] space-y-4">
         {/* Top Bar: Character Switcher & Card Import/Export */}
-        <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B] p-3.5 space-y-3">
+        <section className="kora-surface rounded-2xl p-3.5 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center gap-2">
             <div className="flex items-center gap-2 flex-1 min-w-0">
               <select
                 value={activeChar.id}
                 onChange={(e) => onSelectChar(e.target.value)}
                 aria-label="편집할 캐릭터 선택"
-                className="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-[#3B9EFF]"
+                className="kora-input flex-1 min-w-0 min-h-[44px] px-3 rounded-xl text-sm font-semibold text-slate-900 dark:text-white"
               >
                 {characters.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -665,7 +666,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               <button
                 type="button"
                 onClick={handleCreateNewChar}
-                className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="kora-btn-glass min-h-[44px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <UserPlus className="w-4 h-4 text-[#3B9EFF]" />
                 새 캐릭터
@@ -674,7 +675,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onDeleteCharacter(activeChar.id)}
-                  className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-[#262B36] text-slate-400 hover:text-rose-500 hover:border-rose-500/50 flex items-center justify-center shrink-0"
+                  className="kora-btn-glass min-h-[44px] min-w-[44px] rounded-xl text-slate-400 hover:text-rose-500 hover:border-rose-500/50 flex items-center justify-center shrink-0"
                   aria-label="현재 캐릭터 삭제"
                   title="현재 캐릭터 삭제"
                 >
@@ -687,7 +688,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               <button
                 type="button"
                 onClick={() => cardImportRef.current?.click()}
-                className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap"
+                className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Upload className="w-3.5 h-3.5 text-[#3B9EFF]" />
                 카드 열기
@@ -695,7 +696,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               <button
                 type="button"
                 onClick={() => void handleExportPng()}
-                className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap"
+                className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5 text-[#3B9EFF]" />
                 PNG
@@ -703,7 +704,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               <button
                 type="button"
                 onClick={() => exportCharacterCardJson(activeChar)}
-                className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap"
+                className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5 text-slate-400" />
                 JSON
@@ -711,7 +712,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenChat}
-                className="min-h-[40px] px-3.5 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
               >
                 <MessageSquare className="w-3.5 h-3.5" />
                 채팅 열기
@@ -720,7 +721,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           </div>
 
           {/* Connected Global RisuP Preset & AI Engine Strip */}
-          <div className="pt-2.5 border-t border-slate-100 dark:border-[#1B1F29] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="pt-2.5 border-t border-slate-200/70 dark:border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <Sliders className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
               <span className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0">
@@ -730,7 +731,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 value={activePreset?.id || ''}
                 onChange={(e) => onSelectPreset(e.target.value)}
                 aria-label="전역 RisuP 프리셋 선택"
-                className="flex-1 min-w-0 h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                className="kora-input flex-1 min-w-0 h-9 px-2.5 rounded-lg text-xs text-slate-800 dark:text-slate-100"
               >
                 {presets.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -741,7 +742,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               <button
                 type="button"
                 onClick={() => presetImportRef.current?.click()}
-                className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A22] text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] whitespace-nowrap shrink-0"
+                className="kora-btn-glass h-9 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-100 whitespace-nowrap shrink-0"
               >
                 .risup
               </button>
@@ -798,8 +799,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           )}
         </section>
 
-        {/* Single-line Workspace Tab Strip */}
-        <div className="flex items-center gap-1 border-b border-slate-200 dark:border-[#1E222B] px-1">
+        {/* Single-line Liquid Glass Tab Strip */}
+        <div className="kora-surface inline-flex items-center gap-1 p-1 rounded-2xl overflow-x-auto max-w-full">
           {(
             [
               { id: 'character', label: '캐릭터 편집', icon: Wand2 },
@@ -818,12 +819,19 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`min-h-[42px] px-3.5 text-xs sm:text-sm font-semibold border-b-2 flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                className={`relative z-0 min-h-[38px] px-3.5 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                   selected
-                    ? 'border-[#3B9EFF] text-slate-900 dark:text-white'
-                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    ? 'text-slate-900 dark:text-white'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                 }`}
               >
+                {selected && (
+                  <motion.span
+                    layoutId="workshop-tab-pill"
+                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                    className="kora-glass-pill absolute inset-0 rounded-xl -z-10"
+                  />
+                )}
                 <Icon className="w-3.5 h-3.5" />
                 {item.label}
               </button>
@@ -835,7 +843,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         {tab === 'character' && (
           <div className="space-y-4">
             {/* Avatar + Basic Metadata */}
-            <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B] p-4 space-y-4">
+            <section className="kora-surface rounded-2xl p-4 space-y-4">
               <div className="flex flex-col sm:flex-row gap-4">
                 {/* Avatar Picker */}
                 <div className="flex sm:flex-col items-center gap-3 shrink-0">
@@ -983,7 +991,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             ).map((sec) => (
               <section
                 key={sec.key}
-                className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B] p-4 space-y-2.5"
+                className="kora-surface rounded-2xl p-4 space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <label className="text-xs font-bold text-slate-800 dark:text-slate-100">
@@ -1023,7 +1031,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             ))}
 
             {/* Alternate Greetings */}
-            <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B] p-4 space-y-3">
+            <section className="kora-surface rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
                   대체 첫 메시지 ({activeChar.alternateGreetings.length})
@@ -1082,7 +1090,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             </section>
 
             {/* System Prompt & Creator Notes */}
-            <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B] p-4 space-y-3">
+            <section className="kora-surface rounded-2xl p-4 space-y-3">
               <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-slate-800 dark:text-slate-100">
                   캐릭터 전용 시스템 프롬프트 (선택)
@@ -1115,7 +1123,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         {tab === 'lorebook' && (
           <div className="space-y-4">
             {/* AI Quick Lorebook Generator */}
-            <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B] p-4 space-y-3">
+            <section className="kora-surface rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-[#3B9EFF]" />
@@ -1219,10 +1227,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 {filteredLorebook.map((entry) => (
                   <article
                     key={entry.id}
-                    className={`rounded-2xl border p-4 space-y-3 transition-colors ${
-                      entry.enabled
-                        ? 'border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B]'
-                        : 'border-slate-200/60 dark:border-[#1A1D26] bg-slate-50/70 dark:bg-[#101218] opacity-70'
+                    className={`kora-surface rounded-2xl p-4 space-y-3 transition-opacity ${
+                      entry.enabled ? '' : 'opacity-65'
                     }`}
                   >
                     <div className="flex flex-col sm:flex-row sm:items-center gap-2">
@@ -1347,7 +1353,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         {/* TAB 3: Full AI Character + Lorebook Generator */}
         {tab === 'ai_builder' && (
           <div className="space-y-4">
-            <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#12141B] p-4 space-y-4">
+            <section className="kora-surface rounded-2xl p-4 space-y-4">
               <div className="space-y-1">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white">
                   AI 캐릭터 · 로어북 일괄 생성
@@ -1416,7 +1422,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
             {/* Generated Draft Preview & Apply */}
             {aiDraft && (
-              <section className="rounded-2xl border border-[#3B9EFF]/40 bg-white dark:bg-[#12141B] p-4 space-y-3.5">
+              <section className="kora-surface rounded-2xl ring-1 ring-[#3B9EFF]/40 p-4 space-y-3.5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-[#1E222B]">
                   <div>
                     <h3 className="text-base font-bold text-slate-900 dark:text-white">

@@ -260,12 +260,12 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
     <div
       className={
         fullscreen
-          ? 'fixed inset-0 z-50 flex flex-col bg-[#F5F6F8] dark:bg-[#0B0C0F] pt-[max(0.5rem,var(--safe-top))] pb-[max(0.5rem,var(--safe-bottom))] px-2 sm:px-3 gap-2.5'
+          ? 'kora-studio-canvas fixed inset-0 z-50 flex flex-col pt-[max(0.5rem,var(--safe-top))] pb-[max(0.5rem,var(--safe-bottom))] px-2 sm:px-3 gap-2.5'
           : 'space-y-3'
       }
     >
       {/* AI-Specialized Browser Control Card */}
-      <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#14171F] p-3.5 space-y-3">
+      <section className="kora-surface rounded-2xl p-3.5 space-y-3">
         {/* Preset + AI Mode Toggles */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 overflow-x-auto">
@@ -282,10 +282,10 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                   key={p.id}
                   type="button"
                   onClick={() => handleSelectPreset(p.id)}
-                  className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors ${
+                  className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap ${
                     selected
-                      ? 'border-[#3B9EFF] bg-[#3B9EFF] text-white'
-                      : 'border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF]/60'
+                      ? 'kora-btn-primary'
+                      : 'kora-btn-glass text-slate-600 dark:text-slate-200'
                   }`}
                 >
                   {p.label}

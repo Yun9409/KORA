@@ -318,7 +318,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
 
   if (bundleStatus === 'checking') {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-[#0B0C0F] text-slate-300 p-6">
+      <div className="kora-studio-canvas flex-1 flex flex-col items-center justify-center gap-3 text-slate-600 dark:text-slate-300 p-6">
         <RefreshCw className="w-5 h-5 text-[#3B9EFF] animate-spin" />
         <p className="text-sm font-medium">RisuAI 불러오는 중...</p>
       </div>
@@ -327,13 +327,13 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
 
   if (bundleStatus === 'missing') {
     return (
-      <div className="flex-1 flex items-center justify-center bg-[#F6F7F9] dark:bg-[#0B0C0F] p-5">
-        <div className="max-w-md w-full rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] p-6 space-y-4">
+      <div className="kora-studio-canvas flex-1 flex items-center justify-center p-5">
+        <div className="kora-surface max-w-md w-full rounded-2xl p-6 space-y-4">
           <div className="space-y-1.5">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
               RisuAI
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
               RisuAI 번들은 Android APK 빌드 시 <span className="font-mono">/risu/</span> 경로에 포함됩니다. 웹 미리보기에서는 라이트 채팅을 바로 사용할 수 있습니다.
             </p>
           </div>
@@ -341,7 +341,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
             <button
               type="button"
               onClick={onOpenLiteChat}
-              className="min-h-[42px] px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5"
+              className="kora-btn-primary min-h-[42px] px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5"
             >
               <MessageSquare className="w-3.5 h-3.5" />
               Kora 라이트 채팅 열기
@@ -349,7 +349,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
             <button
               type="button"
               onClick={onOpenModelsApp}
-              className="min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-[#262B36] text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+              className="kora-btn-glass min-h-[42px] px-4 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1.5"
             >
               <Cpu className="w-3.5 h-3.5 text-[#3B9EFF]" />
               로컬 모델 관리
@@ -365,9 +365,9 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
     upstreamMeta!.sha.toLowerCase() !== installedMeta!.sha.toLowerCase();
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 w-full bg-[#0B0C0F] overflow-hidden">
+    <div className="kora-studio-canvas flex-1 flex flex-col min-h-0 w-full overflow-hidden">
       {/* Slim Collapsible Kora Local Engine & RisuAI Auto-Update Bar */}
-      <div className="shrink-0 border-b border-slate-200 dark:border-[#1E222B] bg-white dark:bg-[#111318] px-3 py-1.5">
+      <div className="kora-header shrink-0 px-3 py-1.5">
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"

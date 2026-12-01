@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Moon, Sun } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import type { KoraCartridge } from './types/cartridge';
 import type {
   AppTab,
@@ -21,7 +22,7 @@ import {
   exportActiveKoreanTagCsv,
   loadActiveKoreanTagDictionary,
 } from './data/koreanTagCsv';
-import { HomeLauncher } from './components/HomeLauncher';
+import { HomeLauncher, type LaunchOrigin } from './components/HomeLauncher';
 import { RisuFullMiniApp } from './components/RisuFullMiniApp';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { ImageStudioView } from './components/ImageStudioView';
@@ -30,6 +31,10 @@ import { LocalModelsView } from './components/LocalModelsView';
 import { EngineSettingsView } from './components/EngineSettingsView';
 import { CartridgeVaultModal } from './components/CartridgeVaultModal';
 import { CustomPackRunner } from './components/CustomPackRunner';
+import {
+  DropletTransitionOverlay,
+  type DropletLaunchEvent,
+} from './components/DropletTransitionOverlay';
 import {
   clearTokensFromDevice,
   loadTokensFromDevice,
@@ -139,16 +144,66 @@ export default function App() {
   const [activePackId, setActivePackId] = useState<string | null>(null);
   const [imageInitialTab, setImageInitialTab] = useState<'simple' | 'browser'>('simple');
   const [vaultOpen, setVaultOpen] = useState(false);
+  const [dropletEvent, setDropletEvent] = useState<DropletLaunchEvent | null>(null);
 
   const [cartridges, setCartridges] = useState<KoraCartridge[]>(() => loadCartridges());
 
   const tabStackRef = useRef<AppTab[]>(['home']);
   const activeTabRef = useRef<AppTab>('home');
+  const dropletNavTimerRef = useRef<number | null>(null);
+  const dropletClearTimerRef = useRef<number | null>(null);
   activeTabRef.current = activeTab;
 
   useEffect(() => {
     saveCartridges(cartridges);
   }, [cartridges]);
+
+  useEffect(() => {
+    return () => {
+      if (dropletNavTimerRef.current !== null) {
+        window.clearTimeout(dropletNavTimerRef.current);
+      }
+      if (dropletClearTimerRef.current !== null) {
+        window.clearTimeout(dropletClearTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerHomeDropletLaunch = useCallback(
+    (origin: LaunchOrigin | undefined, accent: string, action: () => void) => {
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      if (!origin || reducedMotion) {
+        action();
+        return;
+      }
+      if (dropletNavTimerRef.current !== null) {
+        window.clearTimeout(dropletNavTimerRef.current);
+      }
+      if (dropletClearTimerRef.current !== null) {
+        window.clearTimeout(dropletClearTimerRef.current);
+      }
+
+      setDropletEvent({
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        x: origin.x,
+        y: origin.y,
+        accent: accent || '#3B9EFF',
+      });
+
+      dropletNavTimerRef.current = window.setTimeout(() => {
+        dropletNavTimerRef.current = null;
+        action();
+      }, 240);
+
+      dropletClearTimerRef.current = window.setTimeout(() => {
+        dropletClearTimerRef.current = null;
+        setDropletEvent(null);
+      }, 760);
+    },
+    []
+  );
 
   const navigateToTab = useCallback((nextTab: AppTab) => {
     if (nextTab !== 'image') {
@@ -715,18 +770,25 @@ export default function App() {
         ? '웹UI 브라우저'
         : APP_TITLES[activeTab];
 
+  const mainViewKey =
+    activeTab === 'pack'
+      ? `pack-${activePackId || 'none'}`
+      : activeTab === 'image'
+        ? `image-${imageInitialTab}`
+        : activeTab;
+
   return (
-    <div className="flex flex-col h-[100dvh] w-full overflow-hidden bg-[#F5F6F8] dark:bg-[#0B0C0F] text-[#111318] dark:text-[#ECEFF4]">
-      {/* Clean 3-Zone Top Bar with Safe-Area Support */}
-      <header className="shrink-0 pt-[var(--safe-top)] border-b border-slate-200/90 dark:border-[#1E222B] bg-white/95 dark:bg-[#101217]/95 backdrop-blur-md z-30">
-        <div className="h-[52px] flex items-center justify-between gap-4 lg:gap-8 px-3 sm:px-4 lg:px-6">
+    <div className="kora-studio-canvas flex flex-col h-[100dvh] w-full overflow-hidden text-[#111318] dark:text-[#ECEFF4]">
+      {/* Liquid Glass 3-Zone Top Bar with Safe-Area Support */}
+      <header className="kora-header shrink-0 pt-[var(--safe-top)] z-30">
+        <div className="h-[54px] flex items-center justify-between gap-4 lg:gap-8 px-3 sm:px-4 lg:px-6">
           {/* Zone 1: Brand Wordmark or Back + Active Title */}
           <div className="flex items-center gap-2 min-w-0 shrink-0">
             {activeTab !== 'home' ? (
               <button
                 type="button"
                 onClick={() => stepBackNavigation()}
-                className="min-h-[44px] px-2 -ml-1 rounded-xl flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-[#1B1E25] transition-colors whitespace-nowrap shrink-0"
+                className="kora-press min-h-[44px] px-2.5 -ml-1.5 rounded-xl flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap shrink-0"
                 aria-label="이전 화면으로 돌아가기"
               >
                 <ArrowLeft className="w-4 h-4 text-[#3B9EFF]" />
@@ -738,24 +800,31 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateToTab('home')}
-                className="min-h-[44px] text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+                className="min-h-[44px] text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 flex items-center gap-2"
               >
                 코라 스튜디오
               </button>
             )}
           </div>
 
-          {/* Zone 2: Desktop Single-Line Navigation reflecting mounted packs */}
-          <nav className="hidden md:flex items-center gap-5 overflow-x-auto">
+          {/* Zone 2: Desktop Single-Line Liquid Glass Navigation */}
+          <nav className="hidden md:flex items-center gap-1 overflow-x-auto">
             <button
               type="button"
               onClick={() => navigateToTab('home')}
-              className={`py-1.5 text-sm font-medium whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+              className={`relative z-0 px-3 py-1.5 rounded-xl text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
                 activeTab === 'home'
-                  ? 'border-[#3B9EFF] text-slate-900 dark:text-white'
-                  : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  ? 'text-slate-900 dark:text-white font-semibold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
+              {activeTab === 'home' && (
+                <motion.span
+                  layoutId="kora-nav-pill"
+                  transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                  className="kora-glass-pill absolute inset-0 rounded-xl -z-10"
+                />
+              )}
               홈
             </button>
             {mountedNavPacks.map((pack) => {
@@ -777,12 +846,19 @@ export default function App() {
                   key={pack.id}
                   type="button"
                   onClick={() => void handleLaunchCartridge(pack)}
-                  className={`py-1.5 text-sm font-medium whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+                  className={`relative z-0 px-3 py-1.5 rounded-xl text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
                     isActive
-                      ? 'border-[#3B9EFF] text-slate-900 dark:text-white'
-                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      ? 'text-slate-900 dark:text-white font-semibold'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
+                  {isActive && (
+                    <motion.span
+                      layoutId="kora-nav-pill"
+                      transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                      className="kora-glass-pill absolute inset-0 rounded-xl -z-10"
+                    />
+                  )}
                   {pack.name}
                 </button>
               );
@@ -790,68 +866,115 @@ export default function App() {
             <button
               type="button"
               onClick={() => navigateToTab('models')}
-              className={`py-1.5 text-sm font-medium whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+              className={`relative z-0 px-3 py-1.5 rounded-xl text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
                 activeTab === 'models'
-                  ? 'border-[#3B9EFF] text-slate-900 dark:text-white'
-                  : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  ? 'text-slate-900 dark:text-white font-semibold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
+              {activeTab === 'models' && (
+                <motion.span
+                  layoutId="kora-nav-pill"
+                  transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                  className="kora-glass-pill absolute inset-0 rounded-xl -z-10"
+                />
+              )}
               로컬 모델
             </button>
             <button
               type="button"
               onClick={() => navigateToTab('settings')}
-              className={`py-1.5 text-sm font-medium whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+              className={`relative z-0 px-3 py-1.5 rounded-xl text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
                 activeTab === 'settings'
-                  ? 'border-[#3B9EFF] text-slate-900 dark:text-white'
-                  : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  ? 'text-slate-900 dark:text-white font-semibold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
+              {activeTab === 'settings' && (
+                <motion.span
+                  layoutId="kora-nav-pill"
+                  transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                  className="kora-glass-pill absolute inset-0 rounded-xl -z-10"
+                />
+              )}
               설정
             </button>
           </nav>
 
-          {/* Zone 3: Single Primary Action (Theme Switch) */}
+          {/* Zone 3: Single Primary Action (Liquid Glass Theme Switch) */}
           <div className="flex items-center shrink-0">
             <button
               type="button"
               onClick={() =>
                 updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
               }
-              className="min-h-[40px] min-w-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              className="kora-btn-glass min-h-[40px] min-w-[40px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
               aria-label="테마 전환"
             >
-              {settings.theme === 'dark' ? (
-                <>
-                  <Sun className="w-3.5 h-3.5 text-amber-400" />
-                  <span className="hidden sm:inline">라이트</span>
-                </>
-              ) : (
-                <>
-                  <Moon className="w-3.5 h-3.5 text-slate-600" />
-                  <span className="hidden sm:inline">다크</span>
-                </>
-              )}
+              <AnimatePresence mode="wait" initial={false}>
+                {settings.theme === 'dark' ? (
+                  <motion.span
+                    key="sun"
+                    initial={{ rotate: -45, scale: 0.7, opacity: 0 }}
+                    animate={{ rotate: 0, scale: 1, opacity: 1 }}
+                    exit={{ rotate: 45, scale: 0.7, opacity: 0 }}
+                    transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                    className="flex items-center gap-1.5"
+                  >
+                    <Sun className="w-3.5 h-3.5 text-amber-400" />
+                    <span className="hidden sm:inline">라이트</span>
+                  </motion.span>
+                ) : (
+                  <motion.span
+                    key="moon"
+                    initial={{ rotate: 45, scale: 0.7, opacity: 0 }}
+                    animate={{ rotate: 0, scale: 1, opacity: 1 }}
+                    exit={{ rotate: -45, scale: 0.7, opacity: 0 }}
+                    transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                    className="flex items-center gap-1.5"
+                  >
+                    <Moon className="w-3.5 h-3.5 text-slate-600" />
+                    <span className="hidden sm:inline">다크</span>
+                  </motion.span>
+                )}
+              </AnimatePresence>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Main Content Viewport */}
+      {/* Main Content Viewport with Snappy Liquid Glass View Transition */}
       <main className="flex-1 flex min-h-0 overflow-hidden pb-[var(--safe-bottom)]">
-        {activeTab === 'home' && (
-          <HomeLauncher
-            models={models}
-            settings={settings}
-            cartridges={cartridges}
-            onUpdateSettings={updateSettings}
-            onOpenApp={navigateToTab}
-            onLaunchCartridge={(pack) => void handleLaunchCartridge(pack)}
-            onEjectCartridge={handleEjectCartridge}
-            onMoveCartridge={handleMoveCartridge}
-            onOpenVault={() => setVaultOpen(true)}
-          />
-        )}
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={mainViewKey}
+            initial={{ opacity: 0, scale: 0.992 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.996 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            className="flex-1 flex min-h-0 w-full"
+          >
+            {activeTab === 'home' && (
+              <HomeLauncher
+                models={models}
+                settings={settings}
+                cartridges={cartridges}
+                onUpdateSettings={updateSettings}
+                onOpenApp={(app, origin, accent) =>
+                  triggerHomeDropletLaunch(origin, accent || '#3B9EFF', () =>
+                    navigateToTab(app)
+                  )
+                }
+                onLaunchCartridge={(pack, origin) =>
+                  triggerHomeDropletLaunch(origin, pack.accent || '#3B9EFF', () => {
+                    void handleLaunchCartridge(pack);
+                  })
+                }
+                onEjectCartridge={handleEjectCartridge}
+                onMoveCartridge={handleMoveCartridge}
+                onOpenVault={() => setVaultOpen(true)}
+              />
+            )}
 
         {activeTab === 'risu' && (
           <RisuFullMiniApp
@@ -1107,6 +1230,8 @@ export default function App() {
             modelCount={models.length}
           />
         )}
+          </motion.div>
+        </AnimatePresence>
       </main>
 
       {/* Cartridge Vault Modal (Offline Mount / Eject / Import / Create) */}
@@ -1118,6 +1243,9 @@ export default function App() {
         onAddCartridge={handleAddCartridge}
         onDeleteCartridge={handleDeleteCartridge}
       />
+
+      {/* Home-only Water Droplet Drop & Concentric Glass Ripple Overlay */}
+      <DropletTransitionOverlay event={dropletEvent} />
     </div>
   );
 }
