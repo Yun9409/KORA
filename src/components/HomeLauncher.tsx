@@ -274,7 +274,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             className="pointer-events-none absolute inset-x-0 top-0 h-[1px]"
             style={{
               background:
-                'linear-gradient(90deg, transparent 4%, rgba(96, 175, 255, 0.55) 40%, rgba(255, 255, 255, 0.65) 60%, transparent 96%)',
+                'linear-gradient(90deg, transparent 8%, rgba(148, 197, 255, 0.30) 45%, rgba(255, 255, 255, 0.38) 55%, transparent 92%)',
             }}
           />
 
@@ -297,7 +297,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               </button>
               <button
                 type="button"
-                onClick={(e) => onOpenApp('settings', getClickOrigin(e), '#3B9EFF')}
+                onClick={(e) => onOpenApp('settings', getClickOrigin(e), '#94A3B8')}
                 className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap"
               >
                 API
@@ -446,10 +446,9 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                       <div
                         className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border transition-transform duration-200 ease-out group-hover:scale-105"
                         style={{
-                          background:
-                            'linear-gradient(150deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.03) 100%)',
-                          borderColor: `${pack.accent}48`,
-                          boxShadow: `inset 0 1px 0 rgba(255,255,255,0.34), 0 6px 14px -8px ${pack.accent}88`,
+                          background: `linear-gradient(155deg, ${pack.accent}20 0%, ${pack.accent}09 100%)`,
+                          borderColor: `${pack.accent}38`,
+                          boxShadow: `inset 0 1px 0 rgba(255,255,255,0.22), 0 4px 12px -8px ${pack.accent}66`,
                           color: pack.accent,
                         }}
                       >
@@ -540,7 +539,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               className="kora-surface-interactive group text-left rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 min-h-[72px]"
             >
               <div className="relative z-10 flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-white/[0.08] border border-emerald-400/35 text-emerald-500 dark:text-emerald-400 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/12 border border-emerald-400/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
                   <Cpu className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
@@ -558,12 +557,12 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
 
             <button
               type="button"
-              onClick={(e) => onOpenApp('settings', getClickOrigin(e), '#3B9EFF')}
-              style={{ '--pack-accent': '#3B9EFF' } as React.CSSProperties}
+              onClick={(e) => onOpenApp('settings', getClickOrigin(e), '#94A3B8')}
+              style={{ '--pack-accent': '#94A3B8' } as React.CSSProperties}
               className="kora-surface-interactive group text-left rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 min-h-[72px]"
             >
               <div className="relative z-10 flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-white/[0.08] border border-sky-400/35 text-sky-600 dark:text-sky-300 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
+                <div className="w-10 h-10 rounded-xl bg-slate-400/14 border border-slate-400/30 text-slate-600 dark:text-slate-200 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
                   <Settings className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
@@ -575,7 +574,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                   </p>
                 </div>
               </div>
-              <ArrowRight className="relative z-10 w-4 h-4 text-slate-400 group-hover:text-[#3B9EFF] group-hover:translate-x-0.5 transition-all shrink-0" />
+              <ArrowRight className="relative z-10 w-4 h-4 text-slate-400 group-hover:text-slate-600 dark:group-hover:text-slate-200 group-hover:translate-x-0.5 transition-all shrink-0" />
               <div aria-hidden="true" className="kora-bottom-light-bar" />
             </button>
           </div>
