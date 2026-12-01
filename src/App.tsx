@@ -145,6 +145,7 @@ export default function App() {
   const [imageInitialTab, setImageInitialTab] = useState<'simple' | 'browser'>('simple');
   const [vaultOpen, setVaultOpen] = useState(false);
   const [dropletEvent, setDropletEvent] = useState<DropletLaunchEvent | null>(null);
+  const [homeLaunching, setHomeLaunching] = useState(false);
 
   const [cartridges, setCartridges] = useState<KoraCartridge[]>(() => loadCartridges());
 
@@ -185,6 +186,7 @@ export default function App() {
         window.clearTimeout(dropletClearTimerRef.current);
       }
 
+      setHomeLaunching(true);
       setDropletEvent({
         id: Date.now() + Math.floor(Math.random() * 1000),
         x: origin.x,
@@ -192,16 +194,17 @@ export default function App() {
         accent: accent || '#3B9EFF',
       });
 
-      // Switch right as the droplet splashes and the first bright ripple clears the card
+      // Cross-dissolve smoothly right as the touch ripple sweeps outward
       dropletNavTimerRef.current = window.setTimeout(() => {
         dropletNavTimerRef.current = null;
+        setHomeLaunching(false);
         action();
-      }, 195);
+      }, 155);
 
       dropletClearTimerRef.current = window.setTimeout(() => {
         dropletClearTimerRef.current = null;
         setDropletEvent(null);
-      }, 780);
+      }, 880);
     },
     []
   );
@@ -958,6 +961,7 @@ export default function App() {
               models={models}
               settings={settings}
               cartridges={cartridges}
+              isLaunching={homeLaunching}
               onUpdateSettings={updateSettings}
               onOpenApp={(app, origin, accent) =>
                 triggerHomeDropletLaunch(origin, accent || '#3B9EFF', () =>

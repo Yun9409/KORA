@@ -440,13 +440,13 @@ EOF`;
   }, [convertibleModels, sourceModelId, localLoras, turboLoraId, turboMode]);
 
   const inputClass =
-    'w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]';
+    'kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none';
 
   return (
     <div className="space-y-4">
       {/* Sub-navigation */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-[#161922] overflow-x-auto">
+        <div className="kora-surface flex items-center gap-1 p-1 rounded-2xl overflow-x-auto">
           {(
             [
               { id: 'curated', label: '필수 인코더 · VAE · 추천' },
@@ -459,9 +459,9 @@ EOF`;
               key={tab.id}
               type="button"
               onClick={() => setSubTab(tab.id)}
-              className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+              className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
                 subTab === tab.id
-                  ? 'bg-white dark:bg-[#232834] text-slate-900 dark:text-white shadow-xs'
+                  ? 'kora-glass-pill text-slate-900 dark:text-white'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
@@ -538,7 +538,7 @@ EOF`;
             return (
               <div
                 key={item.id}
-                className="rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] p-4 flex flex-col justify-between gap-3"
+                className="kora-surface rounded-2xl p-4 flex flex-col justify-between gap-3"
               >
                 <div className="space-y-1">
                   <div className="flex items-start justify-between gap-2">
@@ -578,11 +578,11 @@ EOF`;
       {/* TAB 2: Live CivitAI Search */}
       {subTab === 'civitai' && (
         <div className="space-y-3">
-          <div className="rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] p-4 flex flex-wrap items-center gap-2">
+          <div className="kora-surface rounded-2xl p-4 flex flex-wrap items-center gap-2">
             <select
               value={civitaiType}
               onChange={(e) => setCivitaiType(e.target.value as typeof civitaiType)}
-              className="h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-medium text-slate-800 dark:text-slate-200"
+              className="kora-input h-10 px-3 rounded-xl text-xs font-medium text-slate-800 dark:text-slate-200"
             >
               <option value="All">전체</option>
               <option value="Checkpoint">체크포인트</option>
@@ -597,13 +597,13 @@ EOF`;
                 if (e.key === 'Enter') void handleSearchCivitai();
               }}
               placeholder="CivitAI 모델 · LoRA 검색 (예: illustrious, moss, flux, turbo, anime)..."
-              className="flex-1 min-w-[180px] h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+              className="kora-input flex-1 min-w-[180px] h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
             />
             <button
               type="button"
               disabled={searching}
               onClick={() => void handleSearchCivitai()}
-              className="min-h-[40px] px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+              className="kora-btn-primary min-h-[40px] px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
             >
               <Search className={`w-3.5 h-3.5 ${searching ? 'animate-spin' : ''}`} />
               검색
@@ -614,7 +614,7 @@ EOF`;
             {civitaiResults.map((item) => (
               <div
                 key={item.id}
-                className="rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] p-3.5 flex gap-3"
+                className="kora-surface rounded-2xl p-3.5 flex gap-3"
               >
                 {item.thumbnail && (
                   <img
@@ -662,7 +662,7 @@ EOF`;
       {/* TAB 3: Live Hugging Face Search */}
       {subTab === 'huggingface' && (
         <div className="space-y-3">
-          <div className="rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] p-4 flex flex-wrap items-center gap-2">
+          <div className="kora-surface rounded-2xl p-4 flex flex-wrap items-center gap-2">
             <input
               type="text"
               value={searchQuery}
@@ -671,13 +671,13 @@ EOF`;
                 if (e.key === 'Enter') void handleSearchHuggingFace();
               }}
               placeholder="Hugging Face 검색 (예: moss image, qwen3 gguf, z-image, flux2 gguf, litertlm)..."
-              className="flex-1 min-w-[200px] h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+              className="kora-input flex-1 min-w-[200px] h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
             />
             <button
               type="button"
               disabled={searching}
               onClick={() => void handleSearchHuggingFace()}
-              className="min-h-[40px] px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+              className="kora-btn-primary min-h-[40px] px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
             >
               <Search className={`w-3.5 h-3.5 ${searching ? 'animate-spin' : ''}`} />
               검색
@@ -691,12 +691,12 @@ EOF`;
               return (
                 <div
                   key={repo.repoId}
-                  className="rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] overflow-hidden"
+                  className="kora-surface rounded-2xl overflow-hidden"
                 >
                   <button
                     type="button"
                     onClick={() => void handleExpandHfRepo(repo.repoId)}
-                    className="w-full p-3.5 flex items-center justify-between gap-2 text-left hover:bg-slate-50 dark:hover:bg-[#161922]"
+                    className="w-full p-3.5 flex items-center justify-between gap-2 text-left hover:bg-white/25 dark:hover:bg-white/[0.04]"
                   >
                     <div className="min-w-0">
                       <p className="text-xs font-bold font-mono text-slate-900 dark:text-white truncate">
@@ -712,7 +712,7 @@ EOF`;
                   </button>
 
                   {isOpen && (
-                    <div className="border-t border-slate-100 dark:border-[#1E222B] p-3 space-y-2 bg-slate-50/70 dark:bg-[#0F1117]">
+                    <div className="border-t border-white/40 dark:border-white/[0.08] p-3 space-y-2 bg-white/15 dark:bg-black/15">
                       {loadingRepoFiles === repo.repoId ? (
                         <p className="text-xs text-slate-500 flex items-center gap-1.5">
                           <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -741,7 +741,7 @@ EOF`;
                           return (
                             <div
                               key={f.path}
-                              className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-[#242834] bg-white dark:bg-[#14171F]"
+                              className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-white/50 dark:border-white/[0.11] bg-white/30 dark:bg-white/[0.04]"
                             >
                               <div className="min-w-0">
                                 <p className="text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
@@ -788,7 +788,7 @@ EOF`;
 
       {/* TAB 4: On-Device GGUF Quantizer & Turbo 4/8-Step LoRA + LiteRT NPU Converter */}
       {subTab === 'convert' && (
-        <section className="rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] p-4 sm:p-5 space-y-4">
+        <section className="kora-surface rounded-2xl p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
@@ -799,7 +799,7 @@ EOF`;
                 메모리가 부족한 FP16/BF16 체크포인트를 기기에서 바로 Q4_K/Q8_0 GGUF로 압축하고 4/8-Step Turbo LoRA를 자동 페어링합니다.
               </p>
             </div>
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#171A21]">
+            <div className="kora-surface flex items-center gap-1 p-1 rounded-xl">
               <button
                 type="button"
                 onClick={() => setConvertFormat('gguf')}

@@ -649,7 +649,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
         >
           {engineStatus ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs font-mono">
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200/80 dark:border-[#232732] space-y-1">
+              <div className="p-3 rounded-xl bg-white/30 dark:bg-white/[0.04] border border-white/55 dark:border-white/[0.11] space-y-1">
                 <p className="font-sans font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                   <Cpu className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   내장 온디바이스 엔진
@@ -679,7 +679,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                     : '미포함'}
                 </p>
               </div>
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171A21] border border-slate-200/80 dark:border-[#232732] space-y-1 tabular-nums">
+              <div className="p-3 rounded-xl bg-white/30 dark:bg-white/[0.04] border border-white/55 dark:border-white/[0.11] space-y-1 tabular-nums">
                 <p className="font-sans font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                   <HardDrive className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   메모리 · 저장공간
@@ -800,10 +800,10 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                 return (
                   <div
                     key={model.id}
-                    className={`rounded-2xl border p-4 bg-white dark:bg-[#12141A] flex flex-col justify-between gap-3.5 ${
+                    className={`kora-surface rounded-2xl p-4 flex flex-col justify-between gap-3.5 ${
                       running || isSelected
-                        ? 'border-[#3B9EFF]'
-                        : 'border-slate-200 dark:border-[#222630]'
+                        ? '!border-[#3B9EFF]/80'
+                        : ''
                     }`}
                   >
                     <div className="space-y-1.5 min-w-0">

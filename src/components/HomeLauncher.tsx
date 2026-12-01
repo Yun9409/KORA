@@ -33,6 +33,7 @@ interface HomeLauncherProps {
   models: LocalModel[];
   settings: EngineSettings;
   cartridges: KoraCartridge[];
+  isLaunching?: boolean;
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onOpenApp: (app: AppTab, origin?: LaunchOrigin, accent?: string) => void;
   onLaunchCartridge: (pack: KoraCartridge, origin?: LaunchOrigin) => void;
@@ -56,6 +57,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
   models,
   settings,
   cartridges,
+  isLaunching = false,
   onUpdateSettings,
   onOpenApp,
   onLaunchCartridge,
@@ -254,7 +256,11 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
       (settings.llmFetchedModels.length > 0 || Boolean(settings.llmModelName.trim())));
 
   return (
-    <div className="kora-studio-canvas flex-1 overflow-y-auto overscroll-contain">
+    <div
+      className={`kora-studio-canvas flex-1 overflow-y-auto overscroll-contain ${
+        isLaunching ? 'kora-home-leaving' : ''
+      }`}
+    >
       <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-5 pb-[max(2rem,var(--safe-bottom))] sm:py-7 space-y-6">
         {/* Liquid Glass Active Model Console Bar */}
         <motion.section
@@ -420,37 +426,30 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                 <motion.div
                   key={pack.id}
                   layout
-                  initial={{ opacity: 0, y: 10 }}
+                  initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{
-                    duration: 0.22,
-                    delay: idx * 0.035,
+                    duration: 0.18,
+                    delay: idx * 0.02,
                     ease: [0.16, 1, 0.3, 1],
                   }}
                   style={{ '--pack-accent': pack.accent } as React.CSSProperties}
                   className="kora-cartridge group rounded-2xl flex flex-col"
                 >
-                  {/* Refracted Specular Accent Rim */}
-                  <div
-                    className="h-[2px] w-full shrink-0 opacity-90"
-                    style={{
-                      background: `linear-gradient(90deg, ${pack.accent} 0%, ${pack.accent}66 55%, transparent 100%)`,
-                    }}
-                  />
-
                   <button
                     type="button"
                     disabled={editMode}
                     onClick={(e) => onLaunchCartridge(pack, getClickOrigin(e))}
-                    className="relative z-10 flex-1 text-left p-4 flex flex-col justify-between min-h-[136px] sm:min-h-[148px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#3B9EFF] disabled:cursor-default"
+                    className="relative z-10 flex-1 text-left p-4 pb-5 flex flex-col justify-between min-h-[138px] sm:min-h-[150px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#3B9EFF] disabled:cursor-default"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div
                         className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border transition-transform duration-200 ease-out group-hover:scale-105"
                         style={{
-                          background: `linear-gradient(155deg, ${pack.accent}30 0%, ${pack.accent}12 100%)`,
-                          borderColor: `${pack.accent}42`,
-                          boxShadow: `inset 0 1px 0 rgba(255,255,255,0.36), 0 6px 14px -8px ${pack.accent}99`,
+                          background:
+                            'linear-gradient(150deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.03) 100%)',
+                          borderColor: `${pack.accent}48`,
+                          boxShadow: `inset 0 1px 0 rgba(255,255,255,0.34), 0 6px 14px -8px ${pack.accent}88`,
                           color: pack.accent,
                         }}
                       >
@@ -458,11 +457,11 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1.5 mt-0.5 shrink-0">
-                        <span className="text-[10px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                        <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                           {String(idx + 1).padStart(2, '0')}
                         </span>
                         {!editMode && (
-                          <ArrowRight className="w-4 h-4 text-slate-400 dark:text-slate-500 group-hover:text-slate-800 dark:group-hover:text-white group-hover:translate-x-0.5 transition-all duration-150" />
+                          <ArrowRight className="w-4 h-4 text-slate-400 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white group-hover:translate-x-0.5 transition-all duration-150" />
                         )}
                       </div>
                     </div>
@@ -471,11 +470,14 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                       <h3 className="text-[15px] font-bold tracking-tight text-slate-900 dark:text-white truncate">
                         {pack.name}
                       </h3>
-                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-snug line-clamp-2">
+                      <p className="text-xs text-slate-600 dark:text-slate-300/85 leading-snug line-clamp-2">
                         {pack.subtitle}
                       </p>
                     </div>
                   </button>
+
+                  {/* Straight Linear Light Source along Bottom Edge Diffusing Upward into the Glass */}
+                  <div aria-hidden="true" className="kora-bottom-light-bar" />
 
                   {/* Edit Mode Slot Controls (Reorder / Eject) */}
                   <AnimatePresence initial={false}>
@@ -534,43 +536,47 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             <button
               type="button"
               onClick={(e) => onOpenApp('models', getClickOrigin(e), '#10B981')}
-              className="kora-surface-interactive group text-left rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 min-h-[70px]"
+              style={{ '--pack-accent': '#10B981' } as React.CSSProperties}
+              className="kora-surface-interactive group text-left rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 min-h-[72px]"
             >
               <div className="relative z-10 flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/28 text-emerald-500 dark:text-emerald-400 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
+                <div className="w-10 h-10 rounded-xl bg-white/[0.08] border border-emerald-400/35 text-emerald-500 dark:text-emerald-400 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
                   <Cpu className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                     로컬 모델
                   </h3>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 truncate tabular-nums">
+                  <p className="text-xs text-slate-600 dark:text-slate-300/85 truncate tabular-nums">
                     LLM {realLocalLlms.length} · 이미지/보조 {realLocalImageModels.length}
                   </p>
                 </div>
               </div>
-              <ArrowRight className="relative z-10 w-4 h-4 text-slate-400 group-hover:text-[#3B9EFF] group-hover:translate-x-0.5 transition-all shrink-0" />
+              <ArrowRight className="relative z-10 w-4 h-4 text-slate-400 group-hover:text-emerald-400 group-hover:translate-x-0.5 transition-all shrink-0" />
+              <div aria-hidden="true" className="kora-bottom-light-bar" />
             </button>
 
             <button
               type="button"
               onClick={(e) => onOpenApp('settings', getClickOrigin(e), '#3B9EFF')}
-              className="kora-surface-interactive group text-left rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 min-h-[70px]"
+              style={{ '--pack-accent': '#3B9EFF' } as React.CSSProperties}
+              className="kora-surface-interactive group text-left rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 min-h-[72px]"
             >
               <div className="relative z-10 flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-sky-500/14 border border-sky-500/26 text-sky-600 dark:text-sky-300 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
+                <div className="w-10 h-10 rounded-xl bg-white/[0.08] border border-sky-400/35 text-sky-600 dark:text-sky-300 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
                   <Settings className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                     API · 설정
                   </h3>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                  <p className="text-xs text-slate-600 dark:text-slate-300/85 truncate">
                     {apiHostLabel} · 온도 {settings.temperature}
                   </p>
                 </div>
               </div>
               <ArrowRight className="relative z-10 w-4 h-4 text-slate-400 group-hover:text-[#3B9EFF] group-hover:translate-x-0.5 transition-all shrink-0" />
+              <div aria-hidden="true" className="kora-bottom-light-bar" />
             </button>
           </div>
         </section>

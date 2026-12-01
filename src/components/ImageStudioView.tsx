@@ -770,7 +770,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   }, [dynamicSchedulers]);
 
   const fieldClass =
-    'w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-xs sm:text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]';
+    'kora-input w-full h-11 px-3.5 rounded-xl text-xs sm:text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none';
 
   const activeToolObj =
     BACKEND_MODES.find((b) => b.id === settings.imageBackend) || BACKEND_MODES[0];
@@ -1021,7 +1021,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
               )}
 
               {/* Prompt Card (Clean single surface, hairline dividers) */}
-              <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#14171F] p-4 space-y-3.5">
+              <section className="kora-surface rounded-2xl p-4 space-y-3.5">
                 {/* Prefix toggle + input */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
@@ -1049,7 +1049,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       value={settings.imgPromptPrefix || ''}
                       onChange={(e) => onUpdateSettings({ imgPromptPrefix: e.target.value })}
                       placeholder="masterpiece, best quality, anime illustration..."
-                      className="w-full rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] px-3 py-2 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+                      className="kora-input w-full rounded-xl px-3 py-2 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none"
                     />
                   )}
                 </div>
@@ -1090,7 +1090,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                     onBlur={() => window.setTimeout(() => setFocusedTagField((f) => (f === 'positive' ? null : f)), 180)}
                     onChange={(e) => setPrompt(e.target.value)}
                     placeholder="한국어로 태그를 입력하면 자동완성됩니다 (예: 긴머리, 파란눈, 노을)..."
-                    className="w-full rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] p-3 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-[#3B9EFF] leading-relaxed"
+                    className="kora-input w-full rounded-xl p-3 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none leading-relaxed"
                   />
                   {positiveTagSuggestions.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 pt-1">
@@ -1130,7 +1130,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                     onBlur={() => window.setTimeout(() => setFocusedTagField((f) => (f === 'negative' ? null : f)), 180)}
                     onChange={(e) => onUpdateSettings({ imgNegativePrompt: e.target.value })}
                     placeholder="제외할 요소 입력 (한국어 태그 검색 지원: 저해상도, 손가락, 흐림...)"
-                    className="w-full rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] px-3 py-2 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+                    className="kora-input w-full rounded-xl px-3 py-2 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none"
                   />
                   {negativeTagSuggestions.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 pt-1">
@@ -1287,7 +1287,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
               </section>
 
               {/* Core Generation Parameters Card (Clean, No Bloat) */}
-              <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#14171F] p-4 space-y-4">
+              <section className="kora-surface rounded-2xl p-4 space-y-4">
                 {/* Aspect Ratio Quick Strip + Width/Height */}
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between">
@@ -1308,8 +1308,8 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                           onClick={() => onUpdateSettings({ imgWidth: p.w, imgHeight: p.h })}
                           className={`min-h-[36px] rounded-lg border text-xs font-mono transition-colors ${
                             active
-                              ? 'border-[#3B9EFF] bg-[#3B9EFF]/15 text-[#3B9EFF] font-semibold'
-                              : 'border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-slate-600 dark:text-slate-300'
+                              ? 'border-[#3B9EFF]/70 bg-[#3B9EFF]/18 text-[#3B9EFF] font-semibold'
+                              : 'border-white/50 dark:border-white/[0.12] bg-white/25 dark:bg-white/[0.04] text-slate-700 dark:text-slate-300'
                           }`}
                         >
                           {p.label}
@@ -1422,7 +1422,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onUpdateSettings({ imgSeed: -1 })}
-                      className="h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                      className="kora-glass-pill h-11 px-3.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap shrink-0"
                     >
                       <Shuffle className="w-3.5 h-3.5 text-[#3B9EFF]" />
                       무작위
@@ -1432,7 +1432,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
               </section>
 
               {/* Local Dream-Style Sleek Hairline Accordion Rows (ADVANCED SAMPLING / SLG / VAE TILING / STEP CACHE) */}
-              <div className="divide-y divide-slate-200/80 dark:divide-[#1E222B] px-1">
+              <div className="divide-y divide-white/35 dark:divide-white/[0.08] px-1">
                 {/* 1. 고급 샘플링 */}
                 <div>
                   <button
@@ -1451,7 +1451,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                     )}
                   </button>
                   {openAdvSampling && (
-                    <div className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#14171F] p-4 mb-3 space-y-3.5">
+                    <div className="kora-surface rounded-2xl p-4 mb-3 space-y-3.5">
                       <div className="grid grid-cols-2 gap-3">
                         <div className="space-y-1">
                           <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
@@ -1548,7 +1548,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       )}
                     </button>
                     {openSlg && (
-                      <div className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#14171F] p-4 mb-3 grid grid-cols-2 gap-3">
+                      <div className="kora-surface rounded-2xl p-4 mb-3 grid grid-cols-2 gap-3">
                         <div className="space-y-1">
                           <label className="block text-xs text-slate-500">레이어</label>
                           <input
@@ -1621,7 +1621,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       )}
                     </button>
                     {openVaeTiling && (
-                      <div className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#14171F] p-4 mb-3 space-y-3">
+                      <div className="kora-surface rounded-2xl p-4 mb-3 space-y-3">
                         <label className="flex items-center justify-between cursor-pointer">
                           <span className="text-xs font-medium text-slate-800 dark:text-slate-100">
                             VAE 타일링 활성화 (고해상도 메모리 부족 방지)
@@ -1671,7 +1671,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       )}
                     </button>
                     {openStepCache && (
-                      <div className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#14171F] p-4 mb-3 space-y-3">
+                      <div className="kora-surface rounded-2xl p-4 mb-3 space-y-3">
                         <div className="flex flex-wrap gap-1.5">
                           {(
                             [
@@ -1691,8 +1691,8 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                               onClick={() => onUpdateSettings({ sdNativeStepCacheMode: mode })}
                               className={`min-h-[34px] px-2.5 rounded-lg border text-xs font-mono transition-colors ${
                                 (settings.sdNativeStepCacheMode || 'default') === mode
-                                  ? 'border-[#3B9EFF] bg-[#3B9EFF]/15 text-[#3B9EFF] font-semibold'
-                                  : 'border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-slate-600 dark:text-slate-300'
+                                  ? 'border-[#3B9EFF]/70 bg-[#3B9EFF]/18 text-[#3B9EFF] font-semibold'
+                                  : 'border-white/50 dark:border-white/[0.12] bg-white/25 dark:bg-white/[0.04] text-slate-700 dark:text-slate-300'
                               }`}
                             >
                               {mode === 'default'
@@ -1768,7 +1768,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                 {generating ? (
                   <div className="space-y-2.5">
                     {/* Compact Live Progress Bar right above Stop CTA (always visible on mobile) */}
-                    <div className="rounded-2xl border border-[#3B9EFF]/35 bg-white dark:bg-[#14171F] p-3 space-y-2">
+                    <div className="kora-surface rounded-2xl border-[#3B9EFF]/40 p-3 space-y-2">
                       <div className="flex items-center gap-2.5">
                         {liveProgress?.previewDataUrl ? (
                           <img
@@ -1845,7 +1845,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleGenerate()}
-                    className="w-full min-h-[50px] px-4 rounded-2xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-sm transition-colors"
+                    className="kora-btn-primary w-full min-h-[50px] px-4 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
                   >
                     <Sparkles className="w-4 h-4" />
                     생성
@@ -1856,8 +1856,8 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
 
             {/* RIGHT COLUMN: Clean Preview Canvas + Compact History Strip (7 cols) */}
             <div ref={previewCanvasRef} className="lg:col-span-7 space-y-4">
-              <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#14171F] p-4 space-y-3.5">
-                <div className="relative w-full min-h-[340px] sm:min-h-[460px] rounded-xl bg-slate-100 dark:bg-[#0D0F14] flex items-center justify-center overflow-hidden">
+              <section className="kora-surface rounded-2xl p-4 space-y-3.5">
+                <div className="relative w-full min-h-[340px] sm:min-h-[460px] rounded-xl bg-white/25 dark:bg-black/25 border border-white/40 dark:border-white/[0.08] flex items-center justify-center overflow-hidden">
                   {generating ? (
                     liveProgress?.previewDataUrl ? (
                       <div className="relative w-full h-full min-h-[340px] sm:min-h-[460px] flex items-center justify-center bg-[#090B0F]">
