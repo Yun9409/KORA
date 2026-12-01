@@ -1,12 +1,14 @@
 import { unzipSync } from 'fflate';
 import type {
   EngineSettings,
+  LocaleProfile,
   LocalModel,
   RpgMakerEngine,
   RpgMakerGameEntry,
   RpgMakerPlayerPrefs,
+  RpgMakerScreenTranslationBox,
 } from '../types/studio';
-import { sendLocalLlmChat } from './localBackends';
+import { sendLocalLlmChat, sendVisionLlmPrompt } from './localBackends';
 import { ensureLocalLlmLoaded } from './onDeviceLifecycle';
 import {
   idbGetValue,
@@ -35,6 +37,9 @@ export const DEFAULT_RPGMAKER_PREFS: RpgMakerPlayerPrefs = {
   muted: false,
   aiTranslate: false,
   translateTargetLang: '한국어',
+  translationEngine: 'auto',
+  translationLocalModelId: '',
+  fallbackToLocalOnRefusal: true,
 };
 
 let webFsDbPromise: Promise<IDBDatabase> | null = null;
@@ -370,7 +375,8 @@ export interface WebVirtualRunnerSession {
  * so RPG Maker MV/MZ games imported via folder/ZIP run without a native Android interceptor.
  */
 export async function createWebVirtualRunner(
-  gameId: string
+  gameId: string,
+  localeProfile?: LocaleProfile | null
 ): Promise<WebVirtualRunnerSession> {
   const db = await openWebFsDb();
   const records = await new Promise<WebGameFileRecord[]>((resolve, reject) => {
@@ -458,6 +464,7 @@ export async function createWebVirtualRunner(
   const virtualResolverScript = `<script>
 (function(){
   window.__KORA_RPG_GAME_ID__ = ${JSON.stringify(gameId)};
+  window.__KORA_LOCALE_PROFILE__ = ${JSON.stringify(localeProfile || null)};
   var ASSET_MAP = ${JSON.stringify(assetMap)};
   function resolveAsset(raw) {
     if (typeof raw !== 'string') return raw;
@@ -548,6 +555,44 @@ async function ensureTranslationCacheLoaded(): Promise<
   return memoryTrCache;
 }
 
+function looksLikeApiRefusal(text: string): boolean {
+  const s = (text || '').trim().toLowerCase();
+  if (!s) return true;
+  return (
+    /i (?:cannot|can't|am unable to|won't) (?:assist|help|translate|fulfill|process|comply)/i.test(s) ||
+    /(?:sorry|apologize).{0,40}(?:cannot|can't|unable|policy|inappropriate|explicit|violent)/i.test(s) ||
+    /(?:도울 수 없|도와드릴 수 없|번역할 수 없|제공할 수 없|응답할 수 없|정책상|부적절한 내용|폭력적이거나 성적인)/.test(s)
+  );
+}
+
+function resolveLocalTranslationSettings(
+  baseSettings: EngineSettings,
+  models: LocalModel[],
+  preferredLocalModelId?: string
+): EngineSettings | null {
+  const localLlms = models.filter(
+    (m) =>
+      m.category === 'llm' &&
+      Boolean(m.filePath) &&
+      (m.format === 'GGUF' ||
+        m.format === 'LITERT' ||
+        /\.(gguf|litertlm|task)$/i.test(m.fileName))
+  );
+  const chosen =
+    localLlms.find((m) => m.id === preferredLocalModelId) ||
+    localLlms.find((m) => m.id === baseSettings.activeLocalModelId) ||
+    localLlms[0];
+  if (!chosen) return null;
+  const isLiteRt =
+    chosen.format === 'LITERT' || /\.(litertlm|task)$/i.test(chosen.fileName);
+  return {
+    ...baseSettings,
+    activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
+    activeLocalModelId: chosen.id,
+    llmModelName: chosen.fileName,
+  };
+}
+
 export async function translateRpgMakerDialogue(params: {
   cacheKey: string;
   text: string;
@@ -555,15 +600,39 @@ export async function translateRpgMakerDialogue(params: {
   targetLang: string;
   settings: EngineSettings;
   models: LocalModel[];
+  translationEngine?: 'auto' | 'local' | 'api';
+  translationLocalModelId?: string;
+  fallbackToLocalOnRefusal?: boolean;
   signal?: AbortSignal;
-}): Promise<{ translated: string; choices: string[]; cached: boolean }> {
+}): Promise<{ translated: string; choices: string[]; cached: boolean; usedEngine?: string }> {
   const cache = await ensureTranslationCacheLoaded();
   const fullKey = `${params.targetLang}::${params.cacheKey}`;
   if (cache[fullKey]) {
     return { ...cache[fullKey], cached: true };
   }
 
-  await ensureLocalLlmLoaded(params.settings, params.models);
+  const engineMode = params.translationEngine || 'auto';
+  let effectiveSettings: EngineSettings = { ...params.settings };
+  let usedEngineLabel =
+    effectiveSettings.activeLlmRuntime === 'api' ? 'API' : '로컬 모델';
+
+  if (engineMode === 'local') {
+    const localSettings = resolveLocalTranslationSettings(
+      params.settings,
+      params.models,
+      params.translationLocalModelId
+    );
+    if (!localSettings) {
+      throw new Error(
+        '로컬 번역 모델(.gguf / .litertlm)이 등록되어 있지 않습니다. [설정 -> 추론 설정]에서 HuggingFace 번역 모델을 추가하거나 번역 엔진을 API로 전환해 주세요.'
+      );
+    }
+    effectiveSettings = localSettings;
+    usedEngineLabel = '로컬 모델';
+  } else if (engineMode === 'api') {
+    effectiveSettings = { ...params.settings, activeLlmRuntime: 'api' };
+    usedEngineLabel = 'API';
+  }
 
   const hasChoices = params.choices.length > 0;
   const userPrompt = hasChoices
@@ -573,25 +642,75 @@ export async function translateRpgMakerDialogue(params: {
     : params.text;
 
   const systemInstruction = hasChoices
-    ? `당신은 RPG 게임 전문 실시간 번역기입니다. 입력된 게임 대사와 선택지를 자연스러운 ${params.targetLang}로 번역하세요. 반드시 아래 JSON 형식으로만 답하고 다른 설명은 절대 쓰지 마세요: {"text":"번역된 대사","choices":["선택지1","선택지2"]}`
-    : `당신은 RPG 게임 전문 실시간 번역기입니다. 입력된 게임 대사를 자연스럽고 간결한 ${params.targetLang}로 번역하세요. 번역문만 출력하고 설명이나 따옴표는 붙이지 마세요.`;
+    ? `당신은 픽션 RPG 게임 로컬라이제이션 번역기입니다. 입력된 게임 대사와 선택지를 자연스러운 ${params.targetLang}로 충실하게 번역하세요. 반드시 아래 JSON 형식으로만 답하고 다른 설명은 절대 쓰지 마세요: {"text":"번역된 대사","choices":["선택지1","선택지2"]}`
+    : `당신은 픽션 RPG 게임 로컬라이제이션 번역기입니다. 입력된 게임 대사를 자연스럽고 간결한 ${params.targetLang}로 충실하게 번역하세요. 번역문만 출력하고 설명이나 따옴표는 붙이지 마세요.`;
 
-  const fastSettings: EngineSettings = {
-    ...params.settings,
-    temperature: Math.min(params.settings.temperature, 0.35),
-    maxTokens: params.settings.maxTokens > 0 ? Math.min(params.settings.maxTokens, 512) : 512,
-    enableThinking: false,
-    keepThinking: false,
+  const runTranslateWith = async (targetSettings: EngineSettings) => {
+    await ensureLocalLlmLoaded(targetSettings, params.models);
+    const fastSettings: EngineSettings = {
+      ...targetSettings,
+      temperature: Math.min(targetSettings.temperature, 0.35),
+      maxTokens:
+        targetSettings.maxTokens > 0 ? Math.min(targetSettings.maxTokens, 512) : 512,
+      enableThinking: false,
+      keepThinking: false,
+    };
+    return await sendLocalLlmChat(
+      fastSettings,
+      systemInstruction,
+      [{ role: 'user', content: userPrompt }],
+      params.signal
+    );
   };
 
-  const res = await sendLocalLlmChat(
-    fastSettings,
-    systemInstruction,
-    [{ role: 'user', content: userPrompt }],
-    params.signal
-  );
+  let rawText = '';
+  try {
+    const res = await runTranslateWith(effectiveSettings);
+    rawText = (res.text || '').trim();
+  } catch (err) {
+    if (
+      effectiveSettings.activeLlmRuntime === 'api' &&
+      params.fallbackToLocalOnRefusal !== false
+    ) {
+      const localFallback = resolveLocalTranslationSettings(
+        params.settings,
+        params.models,
+        params.translationLocalModelId
+      );
+      if (localFallback) {
+        const res = await runTranslateWith(localFallback);
+        rawText = (res.text || '').trim();
+        usedEngineLabel = '로컬 자동 전환';
+      } else {
+        throw err;
+      }
+    } else {
+      throw err;
+    }
+  }
 
-  let translated = (res.text || '').trim();
+  // If API refused (violence / adult fiction filter), seamlessly retry with local HuggingFace GGUF/LiteRT model
+  if (
+    effectiveSettings.activeLlmRuntime === 'api' &&
+    params.fallbackToLocalOnRefusal !== false &&
+    looksLikeApiRefusal(rawText)
+  ) {
+    const localFallback = resolveLocalTranslationSettings(
+      params.settings,
+      params.models,
+      params.translationLocalModelId
+    );
+    if (localFallback) {
+      const res = await runTranslateWith(localFallback);
+      const localText = (res.text || '').trim();
+      if (localText) {
+        rawText = localText;
+        usedEngineLabel = '로컬 자동 전환';
+      }
+    }
+  }
+
+  let translated = rawText;
   let translatedChoices: string[] = [];
 
   if (hasChoices) {
@@ -619,5 +738,70 @@ export async function translateRpgMakerDialogue(params: {
   cache[fullKey] = entry;
   schedulePersistedWrite(PERSIST_KEYS.RPGMAKER_TR_CACHE, cache, 400);
 
-  return { ...entry, cached: false };
+  return { ...entry, cached: false, usedEngine: usedEngineLabel };
 }
+
+/**
+ * Vision-based OCR + bounding-box translation for RPG Maker game screens & pictures.
+ * Returns normalized 0..100 bounding boxes so Kora can render translated text directly over the game image.
+ */
+export async function translateRpgMakerScreenImage(params: {
+  imageDataUrl: string;
+  targetLang: string;
+  settings: EngineSettings;
+  signal?: AbortSignal;
+}): Promise<RpgMakerScreenTranslationBox[]> {
+  const systemInstruction = `You are a precision game-screen OCR & translation engine.
+Inspect the provided RPG game screenshot, locate every visible non-${params.targetLang} text region (dialogues, UI buttons, CG captions, status labels, signs, menus), and translate each region naturally into ${params.targetLang}.
+Return ONLY a valid JSON object with NO markdown fences and NO extra commentary:
+{"boxes":[{"x":10,"y":72,"w":80,"h":20,"original":"原文","translated":"번역문"}]}
+Rules:
+- x, y, w, h are percentages (0 to 100) relative to the full image width and height (x=left, y=top).
+- Merge adjacent lines inside the same text box/balloon into a single box rather than splitting line by line.
+- Keep translations concise so they fit cleanly over the original box.
+- If there is no foreign text to translate, return {"boxes":[]}.`;
+
+  const res = await sendVisionLlmPrompt(
+    params.settings,
+    systemInstruction,
+    `이 RPG 게임 화면 속 텍스트를 찾아 위치(0~100%)와 함께 자연스러운 ${params.targetLang}로 번역해 JSON으로 반환해 주세요.`,
+    params.imageDataUrl,
+    params.signal
+  );
+
+  const raw = (res.text || '').trim();
+  const match = raw.match(/\{[\s\S]*\}/);
+  if (!match) {
+    throw new Error(
+      '모델이 좌표 JSON을 반환하지 않았습니다. 비전(Vision)을 지원하는 모델(Gemini / GPT-4o / Claude 등)인지 확인해 주세요.'
+    );
+  }
+  const parsed = JSON.parse(match[0]) as {
+    boxes?: Array<{
+      x?: number;
+      y?: number;
+      w?: number;
+      h?: number;
+      original?: string;
+      translated?: string;
+    }>;
+  };
+  const boxes = Array.isArray(parsed.boxes) ? parsed.boxes : [];
+  return boxes
+    .filter((b) => b && typeof b.translated === 'string' && b.translated.trim().length > 0)
+    .map((b) => {
+      const x = Math.max(0, Math.min(95, Number(b.x) || 0));
+      const y = Math.max(0, Math.min(95, Number(b.y) || 0));
+      const w = Math.max(5, Math.min(100 - x, Number(b.w) || 24));
+      const h = Math.max(4, Math.min(100 - y, Number(b.h) || 10));
+      return {
+        x,
+        y,
+        w,
+        h,
+        original: typeof b.original === 'string' ? b.original.trim() : undefined,
+        translated: String(b.translated).trim(),
+      };
+    });
+}
+

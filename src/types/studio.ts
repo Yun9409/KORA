@@ -7,6 +7,7 @@ export type AppTab =
   | 'image'
   | 'workshop'
   | 'rpgmaker'
+  | 'locale'
   | 'models'
   | 'settings'
   | 'pack';
@@ -688,6 +689,8 @@ export interface RpgMakerGameEntry {
   title: string;
   engine: RpgMakerEngine;
   locale?: string;
+  /** Bound Locale Emulator profile id (empty = use global default or system) */
+  localeProfileId?: string;
   /** Native Android filesystem root OR 'web-idb' for browser-imported games */
   source: 'native' | 'web_idb';
   rootPath?: string;
@@ -707,6 +710,48 @@ export interface RpgMakerPlayerPrefs {
   muted: boolean;
   aiTranslate: boolean;
   translateTargetLang: '한국어' | 'English' | '日本語';
+  /** 'auto' = active Kora runtime, 'local' = local GGUF/LiteRT model, 'api' = configured API */
+  translationEngine: 'auto' | 'local' | 'api';
+  /** Optional dedicated local GGUF/LiteRT model id for RPG Maker translation */
+  translationLocalModelId?: string;
+  /** Automatically retry with local model if API refuses or fails */
+  fallbackToLocalOnRefusal: boolean;
+}
+
+export interface RpgMakerScreenTranslationBox {
+  /** Normalized 0..100 coordinates over game viewport */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  original?: string;
+  translated: string;
+}
+
+export type LocaleCharset = 'UTF-8' | 'MS932' | 'GBK' | 'Big5' | 'EUC-KR';
+
+export interface LocaleProfile {
+  id: string;
+  name: string;
+  description: string;
+  locale: string;
+  timezone: string;
+  /** JS Date.getTimezoneOffset() value (e.g. -540 for UTC+9 Tokyo/Seoul, -480 for UTC+8) */
+  tzOffsetMinutes: number;
+  charset: LocaleCharset;
+  fontFallback: 'jp' | 'sc' | 'tc' | 'kr' | 'en';
+  spoofNavigator: boolean;
+  spoofTimezone: boolean;
+  transcodeFiles: boolean;
+  builtin?: boolean;
+}
+
+export interface LocaleEmulatorConfig {
+  enabled: boolean;
+  defaultProfileId: string;
+  /** Per-game profile overrides (gameId -> profileId, or 'off' to disable for that game) */
+  gameOverrides: Record<string, string>;
+  profiles: LocaleProfile[];
 }
 
 

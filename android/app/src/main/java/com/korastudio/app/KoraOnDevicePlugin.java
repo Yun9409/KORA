@@ -3550,13 +3550,24 @@ public class KoraOnDevicePlugin extends Plugin {
         return null;
     }
 
-    private void unzipRpgMakerStream(Context ctx, Uri uri, File destDir) throws IOException {
+    private volatile String pendingZipCharset = "auto";
+    private volatile String pendingMojibakeCharset = "MS932";
+    private volatile boolean pendingMojibakeDryRun = true;
+
+    private void unzipRpgMakerStream(Context ctx, Uri uri, File destDir, String preferredCharset) throws IOException {
         Charset[] charsets;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             List<Charset> list = new ArrayList<>();
-            list.add(StandardCharsets.UTF_8);
-            try { list.add(Charset.forName("MS932")); } catch (Exception ignored) {}
-            try { list.add(Charset.forName("EUC-KR")); } catch (Exception ignored) {}
+            if (preferredCharset != null && !preferredCharset.isEmpty() && !"auto".equalsIgnoreCase(preferredCharset)) {
+                try { list.add(Charset.forName(preferredCharset)); } catch (Exception ignored) {}
+            }
+            if (!list.contains(StandardCharsets.UTF_8)) list.add(StandardCharsets.UTF_8);
+            for (String csName : new String[] { "MS932", "GBK", "Big5", "EUC-KR" }) {
+                try {
+                    Charset c = Charset.forName(csName);
+                    if (!list.contains(c)) list.add(c);
+                } catch (Exception ignored) {}
+            }
             charsets = list.toArray(new Charset[0]);
         } else {
             charsets = new Charset[] { StandardCharsets.UTF_8 };
@@ -3679,6 +3690,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @PluginMethod
     public void importRpgMakerZip(PluginCall call) {
+        pendingZipCharset = call.getString("charset", "auto");
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
@@ -3700,6 +3712,7 @@ public class KoraOnDevicePlugin extends Plugin {
             return;
         }
 
+        final String chosenCharset = pendingZipCharset;
         IO_EXECUTOR.execute(() -> {
             String gameId = "rm_" + System.currentTimeMillis();
             File extractDir = new File(getRpgMakerManagedGamesDir(), gameId);
@@ -3709,7 +3722,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     ? displayName.replaceFirst("(?i)\\.zip$", "")
                     : "RPG Maker Game";
 
-                unzipRpgMakerStream(getContext(), uri, extractDir);
+                unzipRpgMakerStream(getContext(), uri, extractDir, chosenCharset);
 
                 File gameRoot = findRpgMakerGameRoot(extractDir, 3);
                 if (gameRoot == null) {
@@ -3909,6 +3922,187 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.reject("게임 제거 실패: " + e.getMessage());
             }
         });
+    }
+
+    // ==================== 8. Standalone Locale Emulator Config & Mojibake Filename Repair ====================
+
+    @PluginMethod
+    public void saveLocaleConfig(PluginCall call) {
+        String configJson = call.getString("configJson", "");
+        if (configJson == null || configJson.trim().isEmpty()) {
+            call.reject("로케일 설정 JSON이 비어 있습니다.");
+            return;
+        }
+        IO_EXECUTOR.execute(() -> {
+            try {
+                // Validate JSON syntax before persisting
+                new JSONObject(configJson);
+                File cfgFile = new File(getContext().getFilesDir(), "locale_config.json");
+                try (FileOutputStream fos = new FileOutputStream(cfgFile, false)) {
+                    fos.write(configJson.getBytes(StandardCharsets.UTF_8));
+                    fos.flush();
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("로케일 설정 저장 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    private boolean isAsciiOnly(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) > 0x7F) return false;
+        }
+        return true;
+    }
+
+    private boolean containsCjkOrHangul(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= 0x3040 && c <= 0x30FF) // Hiragana / Katakana
+                || (c >= 0x4E00 && c <= 0x9FFF) // CJK Unified Ideographs
+                || (c >= 0xAC00 && c <= 0xD7AF)) { // Hangul Syllables
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String tryRecoverMojibakeName(String name, Charset targetCharset) {
+        if (name == null || name.isEmpty() || isAsciiOnly(name)) return null;
+        // Try recovering Latin-1 (ISO-8859-1) or Windows-1252 or EUC-KR mis-decoded filenames into targetCharset
+        String[] wrongCharsets = new String[] { "ISO-8859-1", "windows-1252", "EUC-KR" };
+        for (String wrongCsName : wrongCharsets) {
+            if (wrongCsName.equalsIgnoreCase(targetCharset.name())) continue;
+            try {
+                Charset wrongCs = Charset.forName(wrongCsName);
+                // Check if name can be cleanly encoded back to raw bytes in wrongCs
+                byte[] raw = name.getBytes(wrongCs);
+                String roundTrip = new String(raw, wrongCs);
+                if (!name.equals(roundTrip)) continue;
+                String candidate = new String(raw, targetCharset);
+                if (candidate.equals(name) || candidate.contains("\uFFFD") || candidate.contains("/") || candidate.contains("\\")) {
+                    continue;
+                }
+                if (containsCjkOrHangul(candidate)) {
+                    return candidate;
+                }
+            } catch (Exception ignored) {
+                // try next
+            }
+        }
+        return null;
+    }
+
+    private void repairMojibakeRecursive(
+        File dir,
+        Charset targetCharset,
+        boolean dryRun,
+        int[] stats,
+        JSArray samples
+    ) {
+        if (dir == null || !dir.isDirectory()) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        // Depth-first: fix children before renaming parent directories
+        for (File child : children) {
+            if (child.isDirectory()) {
+                repairMojibakeRecursive(child, targetCharset, dryRun, stats, samples);
+            }
+        }
+        // Re-list after child fixes
+        children = dir.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            stats[0]++;
+            String origName = child.getName();
+            String fixed = tryRecoverMojibakeName(origName, targetCharset);
+            if (fixed != null && !fixed.equals(origName)) {
+                File targetFile = new File(dir, fixed);
+                if (!targetFile.exists()) {
+                    boolean ok = dryRun || child.renameTo(targetFile);
+                    if (ok) {
+                        stats[1]++;
+                        if (samples.length() < 30) {
+                            JSObject s = new JSObject();
+                            s.put("before", origName);
+                            s.put("after", fixed);
+                            samples.put(s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private void executeMojibakeRepair(PluginCall call, File dir, String sourceCharsetName, boolean dryRun) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                if (dir == null || !dir.isDirectory() || !dir.canRead()) {
+                    call.reject("폴더에 접근할 수 없습니다. 모든 파일 접근 권한을 확인해 주세요.");
+                    return;
+                }
+                Charset cs = Charset.forName(
+                    (sourceCharsetName == null || sourceCharsetName.isEmpty()) ? "MS932" : sourceCharsetName
+                );
+                int[] stats = new int[] { 0, 0 }; // [scanned, repaired]
+                JSArray samples = new JSArray();
+                repairMojibakeRecursive(dir, cs, dryRun, stats, samples);
+
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("folderPath", dir.getAbsolutePath());
+                ret.put("scannedCount", stats[0]);
+                ret.put("repairedCount", stats[1]);
+                ret.put("samples", samples);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("파일명 깨짐 복구 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void pickAndRepairMojibakeFolder(PluginCall call) {
+        if (!hasAllFilesAccess()) {
+            call.reject("폴더 파일명을 복구하려면 먼저 '모든 파일 접근 권한'을 허용해 주세요.");
+            return;
+        }
+        pendingMojibakeCharset = call.getString("sourceCharset", "MS932");
+        pendingMojibakeDryRun = safeBool(call, "dryRun", true);
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        startActivityForResult(call, intent, "handlePickMojibakeFolder");
+    }
+
+    @ActivityCallback
+    private void handlePickMojibakeFolder(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            call.reject("폴더 선택이 취소되었습니다.");
+            return;
+        }
+        Uri treeUri = result.getData().getData();
+        String realPath = resolveTreeUriToPath(treeUri);
+        if (realPath == null || realPath.isEmpty()) {
+            call.reject("선택한 폴더의 실제 저장소 경로를 확인할 수 없습니다.");
+            return;
+        }
+        executeMojibakeRepair(call, new File(realPath), pendingMojibakeCharset, pendingMojibakeDryRun);
+    }
+
+    @PluginMethod
+    public void repairMojibakeFolder(PluginCall call) {
+        String path = call.getString("path", "");
+        String cs = call.getString("sourceCharset", "MS932");
+        boolean dryRun = safeBool(call, "dryRun", false);
+        if (path == null || path.trim().isEmpty()) {
+            call.reject("복구할 폴더 경로를 입력해 주세요.");
+            return;
+        }
+        executeMojibakeRepair(call, new File(path.trim()), cs, dryRun);
     }
 
     @Override

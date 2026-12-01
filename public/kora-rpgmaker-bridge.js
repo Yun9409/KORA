@@ -3,12 +3,15 @@
  * Automatically injected into MV/MZ index.html served via Kora Studio.
  *
  * Capabilities:
+ * - Locale Emulator runtime spoofing (navigator.language, Intl, timezone offset, CJK Windows font fallback)
  * - Per-game save isolation on shared https://localhost origin (MV localStorage & MZ localforage)
+ * - Built-in RPG Maker MV/MZ Cheat Engine (God Mode, No-Clip, No Encounter, Gold, Party Stats, Items, Switches, Variables, Teleport, Force Save, Battle Win/Escape)
  * - Virtual Gamepad input bridge (Input._currentState + synthetic KeyboardEvent)
  * - WebAudio auto-unlock on mobile touch + master mute control
  * - Speed multiplier (1x / 1.5x / 2x) without breaking timers or animations
  * - Responsive mobile/tablet viewport scaling with accurate touch coordinate mapping
  * - Optional non-blocking real-time AI dialogue & choice translator bridge
+ * - PixiJS WebGL screen capture (`SceneManager.snap`) for Vision OCR image translation overlay
  * - Save export/import backup & crash/error reporting to parent Kora UI
  */
 (function () {
@@ -26,6 +29,98 @@
     return 'default';
   })();
 
+  // 0. Early Locale Emulator Spoofing (must run BEFORE RPG Maker core scripts read navigator/Intl/fonts)
+  (function applyEarlyLocaleEmulator() {
+    var prof = window.__KORA_LOCALE_PROFILE__;
+    if (!prof || typeof prof !== 'object') return;
+    try {
+      if (prof.spoofNavigator && prof.locale) {
+        var lang = String(prof.locale);
+        var baseLang = lang.split('-')[0] || lang;
+        var langs = Object.freeze(lang === baseLang ? [lang] : [lang, baseLang]);
+        try {
+          Object.defineProperty(Navigator.prototype, 'language', {
+            get: function () { return lang; },
+            configurable: true,
+          });
+        } catch (_) {
+          try {
+            Object.defineProperty(navigator, 'language', {
+              get: function () { return lang; },
+              configurable: true,
+            });
+          } catch (__) {}
+        }
+        try {
+          Object.defineProperty(Navigator.prototype, 'languages', {
+            get: function () { return langs; },
+            configurable: true,
+          });
+        } catch (_) {
+          try {
+            Object.defineProperty(navigator, 'languages', {
+              get: function () { return langs; },
+              configurable: true,
+            });
+          } catch (__) {}
+        }
+      }
+
+      if (prof.spoofTimezone && typeof prof.tzOffsetMinutes === 'number' && isFinite(prof.tzOffsetMinutes)) {
+        var targetOffset = prof.tzOffsetMinutes;
+        Date.prototype.getTimezoneOffset = function () {
+          return targetOffset;
+        };
+      }
+
+      if (prof.spoofNavigator && prof.locale && window.Intl && window.Intl.DateTimeFormat) {
+        var OrigDTF = window.Intl.DateTimeFormat;
+        var PatchedDTF = function (locales, options) {
+          var effLocales = locales || prof.locale;
+          var effOptions = options ? Object.assign({}, options) : {};
+          if (prof.spoofTimezone && prof.timezone && !effOptions.timeZone) {
+            effOptions.timeZone = prof.timezone;
+          }
+          return new OrigDTF(effLocales, effOptions);
+        };
+        PatchedDTF.prototype = OrigDTF.prototype;
+        PatchedDTF.supportedLocalesOf = OrigDTF.supportedLocalesOf;
+        window.Intl.DateTimeFormat = PatchedDTF;
+      }
+
+      // Windows CJK font-family alias fallbacks for Android WebView
+      var fb = prof.fontFallback || '';
+      var fallbackStack =
+        fb === 'jp'
+          ? '"Noto Sans CJK JP", "Droid Sans Japanese", "Hiragino Sans", sans-serif'
+          : fb === 'sc'
+          ? '"Noto Sans CJK SC", "Droid Sans Fallback", sans-serif'
+          : fb === 'tc'
+          ? '"Noto Sans CJK TC", "Droid Sans Fallback", sans-serif'
+          : fb === 'kr'
+          ? '"Noto Sans CJK KR", "Apple SD Gothic Neo", sans-serif'
+          : 'sans-serif';
+
+      var fontCss =
+        '@font-face{font-family:"MS Gothic";src:local("Noto Sans CJK JP"),local("Droid Sans Fallback");}' +
+        '@font-face{font-family:"MS PGothic";src:local("Noto Sans CJK JP"),local("Droid Sans Fallback");}' +
+        '@font-face{font-family:"MS Mincho";src:local("Noto Serif CJK JP"),local("Noto Sans CJK JP");}' +
+        '@font-face{font-family:"Meiryo";src:local("Noto Sans CJK JP"),local("Droid Sans Fallback");}' +
+        '@font-face{font-family:"SimSun";src:local("Noto Sans CJK SC"),local("Droid Sans Fallback");}' +
+        '@font-face{font-family:"SimHei";src:local("Noto Sans CJK SC"),local("Droid Sans Fallback");}' +
+        '@font-face{font-family:"Microsoft YaHei";src:local("Noto Sans CJK SC"),local("Droid Sans Fallback");}' +
+        '@font-face{font-family:"Gulim";src:local("Noto Sans CJK KR"),local("Droid Sans Fallback");}' +
+        'body{font-family:' + fallbackStack + ';}';
+
+      var styleEl = document.createElement('style');
+      styleEl.id = 'kora-locale-font-fallback';
+      styleEl.textContent = fontCss;
+      (document.head || document.documentElement).appendChild(styleEl);
+    } catch (_) {
+      // Never block game boot if browser restricts a property
+    }
+  })();
+
   var SAVE_PREFIX = 'kora_rm_' + GAME_ID + ':';
   var state = {
     muted: false,
@@ -40,6 +135,11 @@
     translationCache: Object.create(null),
     lastTranslatedText: '',
     reqSeq: 1,
+    cheats: {
+      godMode: false,
+      through: false,
+      noEncounter: false,
+    },
   };
 
   function postParent(payload) {
@@ -93,13 +193,9 @@
       if (window.WebAudio && typeof window.WebAudio._onTouchStart === 'function') {
         try {
           window.WebAudio._onTouchStart();
-        } catch (_) {
-          // ignore
-        }
+        } catch (_) {}
       }
-    } catch (_) {
-      // ignore
-    }
+    } catch (_) {}
   }
   window.addEventListener('pointerdown', unlockWebAudio, { passive: true });
   window.addEventListener('touchstart', unlockWebAudio, { passive: true });
@@ -112,24 +208,16 @@
         var gain = window.WebAudio._masterGainNode.gain;
         var now = window.WebAudio._context.currentTime || 0;
         if (state.muted) {
-          if (typeof gain.setValueAtTime === 'function') {
-            gain.setValueAtTime(0, now);
-          } else {
-            gain.value = 0;
-          }
+          if (typeof gain.setValueAtTime === 'function') gain.setValueAtTime(0, now);
+          else gain.value = 0;
         } else {
           var v = window.WebAudio._masterVolume != null ? window.WebAudio._masterVolume : 1;
-          if (typeof gain.setValueAtTime === 'function') {
-            gain.setValueAtTime(v, now);
-          } else {
-            gain.value = v;
-          }
+          if (typeof gain.setValueAtTime === 'function') gain.setValueAtTime(v, now);
+          else gain.value = v;
         }
       } else if (window.AudioManager && typeof window.AudioManager.masterVolume !== 'undefined') {
         if (state.muted) {
-          if (window.AudioManager.masterVolume > 0) {
-            state.prevVolume = window.AudioManager.masterVolume;
-          }
+          if (window.AudioManager.masterVolume > 0) state.prevVolume = window.AudioManager.masterVolume;
           window.AudioManager.masterVolume = 0;
         } else {
           window.AudioManager.masterVolume = state.prevVolume || 1;
@@ -139,9 +227,7 @@
       for (var i = 0; i < mediaEls.length; i++) {
         mediaEls[i].muted = state.muted;
       }
-    } catch (_) {
-      // ignore
-    }
+    } catch (_) {}
   }
 
   // 4. Virtual Gamepad Key Dispatch (works with MV/MZ Input class AND custom key plugins)
@@ -173,18 +259,13 @@
         bubbles: true,
         cancelable: true,
       });
-      // Legacy MV rpg_core.js reads event.keyCode directly
       try {
         Object.defineProperty(ev, 'keyCode', { get: function () { return keyCode || 0; } });
         Object.defineProperty(ev, 'which', { get: function () { return keyCode || 0; } });
-      } catch (_) {
-        // ignore if non-configurable
-      }
+      } catch (_) {}
       document.dispatchEvent(ev);
       window.dispatchEvent(ev);
-    } catch (_) {
-      // ignore
-    }
+    } catch (_) {}
   }
 
   function releaseAllVirtualKeys() {
@@ -200,11 +281,12 @@
   }
   window.addEventListener('blur', releaseAllVirtualKeys);
 
-  // 5. RPG Maker MV / MZ Engine Hooks (installed as soon as StorageManager / SceneManager / Window_Message exist)
+  // 5. RPG Maker MV / MZ Engine Hooks (Save Isolation, Speed, Audio, Live AI Translation, Cheats)
   var storageHooked = false;
   var speedHooked = false;
   var messageHooked = false;
   var audioHooked = false;
+  var cheatHooked = false;
 
   function cleanRpgEscapeCodesForTranslation(text) {
     return String(text || '')
@@ -251,19 +333,14 @@
   }
 
   function tryInstallEngineHooks() {
-    // Detect MV vs MZ
     if (state.engine === 'unknown' && window.Utils) {
-      if (window.Utils.RPGMAKER_NAME === 'MZ') {
-        state.engine = 'MZ';
-      } else if (window.Utils.RPGMAKER_NAME === 'MV') {
-        state.engine = 'MV';
-      }
+      if (window.Utils.RPGMAKER_NAME === 'MZ') state.engine = 'MZ';
+      else if (window.Utils.RPGMAKER_NAME === 'MV') state.engine = 'MV';
     }
 
     // 5A. Per-game Save Isolation Hook (MV & MZ)
     if (!storageHooked && window.StorageManager) {
       storageHooked = true;
-      // RPG Maker MV: StorageManager.webStorageKey(savefileId)
       if (typeof window.StorageManager.webStorageKey === 'function') {
         var origWebStorageKey = window.StorageManager.webStorageKey.bind(window.StorageManager);
         window.StorageManager.webStorageKey = function (savefileId) {
@@ -274,7 +351,6 @@
           return baseKey;
         };
       }
-      // RPG Maker MZ: StorageManager.makeSaveKey(saveName) / foragedKey
       if (typeof window.StorageManager.makeSaveKey === 'function') {
         var origMakeSaveKey = window.StorageManager.makeSaveKey.bind(window.StorageManager);
         window.StorageManager.makeSaveKey = function (saveName) {
@@ -285,11 +361,8 @@
           return baseKey;
         };
       }
-      // Also guard StorageManager.isLocalMode -> always web mode inside WebView/Browser
       if (typeof window.StorageManager.isLocalMode === 'function') {
-        window.StorageManager.isLocalMode = function () {
-          return false;
-        };
+        window.StorageManager.isLocalMode = function () { return false; };
       }
     }
 
@@ -330,9 +403,7 @@
       var origSetMasterVol = window.WebAudio.setMasterVolume.bind(window.WebAudio);
       window.WebAudio.setMasterVolume = function (value) {
         state.prevVolume = value;
-        if (state.muted) {
-          return origSetMasterVol(0);
-        }
+        if (state.muted) return origSetMasterVol(0);
         return origSetMasterVol(value);
       };
     }
@@ -353,15 +424,56 @@
                 : [];
               requestDialogueTranslation(texts, choices);
             }
-          } catch (_) {
-            // never disrupt RPG Maker dialogue rendering
-          }
+          } catch (_) {}
           return origStartMessage.apply(this, arguments);
         };
       }
     }
 
-    // Post ready event once Graphics & SceneManager are alive
+    // 5E. Persistent Built-in Cheat Hooks (No-Clip, No Encounter, God Mode)
+    if (!cheatHooked && window.Game_Player && window.Game_Actor) {
+      cheatHooked = true;
+      var origIsThrough = window.Game_Player.prototype.isThrough;
+      if (typeof origIsThrough === 'function') {
+        window.Game_Player.prototype.isThrough = function () {
+          if (state.cheats.through) return true;
+          return origIsThrough.apply(this, arguments);
+        };
+      }
+      var origCanEncounter = window.Game_Player.prototype.canEncounter;
+      if (typeof origCanEncounter === 'function') {
+        window.Game_Player.prototype.canEncounter = function () {
+          if (state.cheats.noEncounter) return false;
+          return origCanEncounter.apply(this, arguments);
+        };
+      }
+      var origGainHp = window.Game_Actor.prototype.gainHp;
+      if (typeof origGainHp === 'function') {
+        window.Game_Actor.prototype.gainHp = function (value) {
+          if (state.cheats.godMode && value < 0) {
+            return; // Block all HP damage to party actors
+          }
+          return origGainHp.apply(this, arguments);
+        };
+      }
+      var origPaySkillCost = window.Game_Actor.prototype.paySkillCost;
+      if (typeof origPaySkillCost === 'function') {
+        window.Game_Actor.prototype.paySkillCost = function (skill) {
+          if (state.cheats.godMode) return; // Infinite MP/TP in God Mode
+          return origPaySkillCost.apply(this, arguments);
+        };
+      }
+      var origAddState = window.Game_Actor.prototype.addState;
+      if (typeof origAddState === 'function') {
+        window.Game_Actor.prototype.addState = function (stateId) {
+          if (state.cheats.godMode && typeof this.deathStateId === 'function' && stateId === this.deathStateId()) {
+            return; // Prevent instant death
+          }
+          return origAddState.apply(this, arguments);
+        };
+      }
+    }
+
     if (!state.readyPosted && window.SceneManager && window.Graphics) {
       state.readyPosted = true;
       postParent({
@@ -375,17 +487,314 @@
 
   var hookInterval = window.setInterval(function () {
     tryInstallEngineHooks();
-    if (storageHooked && speedHooked && messageHooked && state.readyPosted) {
+    if (storageHooked && speedHooked && messageHooked && cheatHooked && state.readyPosted) {
       window.clearInterval(hookInterval);
     }
   }, 150);
 
-  // Stop polling after 30s even if a custom/non-standard build doesn't expose all classes
   window.setTimeout(function () {
     window.clearInterval(hookInterval);
   }, 30000);
 
-  // 6. Save Backup / Restore Helpers (localStorage + MZ localforage)
+  // 6. Built-in RPG Maker MV / MZ Cheat Engine
+  function buildCheatSnapshot() {
+    var inGame = Boolean(window.$gameParty && window.$gamePlayer && window.$gameMap);
+    var inBattle = Boolean(
+      window.SceneManager &&
+      window.SceneManager._scene &&
+      window.Scene_Battle &&
+      window.SceneManager._scene instanceof window.Scene_Battle
+    );
+
+    var party = [];
+    if (inGame && typeof window.$gameParty.members === 'function') {
+      var members = window.$gameParty.members() || [];
+      for (var i = 0; i < members.length; i++) {
+        var a = members[i];
+        if (!a) continue;
+        party.push({
+          id: typeof a.actorId === 'function' ? a.actorId() : i + 1,
+          name: typeof a.name === 'function' ? a.name() : 'Actor ' + (i + 1),
+          level: a.level || 1,
+          hp: a.hp || 0,
+          mhp: a.mhp || 1,
+          mp: a.mp || 0,
+          mmp: a.mmp || 0,
+          atk: typeof a.param === 'function' ? a.param(2) : 0,
+          def: typeof a.param === 'function' ? a.param(3) : 0,
+          mat: typeof a.param === 'function' ? a.param(4) : 0,
+          mdf: typeof a.param === 'function' ? a.param(5) : 0,
+          agi: typeof a.param === 'function' ? a.param(6) : 0,
+          luk: typeof a.param === 'function' ? a.param(7) : 0,
+        });
+      }
+    }
+
+    function isMeaningfulName(raw) {
+      var s = String(raw || '').trim();
+      if (!s) return false;
+      // Exclude RPG Maker editor divider rows like "----", "====", "━━━", "　　"
+      if (/^[-=_*~#─━═■□◆◇★☆・·\s\u3000]+$/.test(s)) return false;
+      return true;
+    }
+
+    function mapDatabaseList(arr, countFn) {
+      var out = [];
+      if (!Array.isArray(arr)) return out;
+      for (var i = 1; i < arr.length; i++) {
+        var obj = arr[i];
+        if (!obj || !isMeaningfulName(obj.name)) continue;
+        var desc = obj.description ? String(obj.description).replace(/\s+/g, ' ').trim() : '';
+        out.push({
+          id: obj.id || i,
+          name: String(obj.name).trim(),
+          description: desc.slice(0, 80),
+          owned: inGame && countFn ? countFn(obj) : 0,
+        });
+      }
+      return out;
+    }
+
+    var items = mapDatabaseList(window.$dataItems, function (o) {
+      return typeof window.$gameParty.numItems === 'function' ? window.$gameParty.numItems(o) : 0;
+    });
+    var weapons = mapDatabaseList(window.$dataWeapons, function (o) {
+      return typeof window.$gameParty.numItems === 'function' ? window.$gameParty.numItems(o) : 0;
+    });
+    var armors = mapDatabaseList(window.$dataArmors, function (o) {
+      return typeof window.$gameParty.numItems === 'function' ? window.$gameParty.numItems(o) : 0;
+    });
+
+    var switches = [];
+    if (window.$dataSystem && Array.isArray(window.$dataSystem.switches)) {
+      var swNames = window.$dataSystem.switches;
+      for (var s = 1; s < swNames.length; s++) {
+        if (!isMeaningfulName(swNames[s])) continue;
+        switches.push({
+          id: s,
+          name: String(swNames[s]).trim(),
+          value: Boolean(window.$gameSwitches && window.$gameSwitches.value(s)),
+        });
+      }
+    }
+
+    var variables = [];
+    if (window.$dataSystem && Array.isArray(window.$dataSystem.variables)) {
+      var vNames = window.$dataSystem.variables;
+      for (var v = 1; v < vNames.length; v++) {
+        if (!isMeaningfulName(vNames[v])) continue;
+        var rawVal = window.$gameVariables ? window.$gameVariables.value(v) : 0;
+        variables.push({
+          id: v,
+          name: String(vNames[v]).trim(),
+          value: rawVal == null ? 0 : rawVal,
+        });
+      }
+    }
+
+    var maps = [];
+    if (Array.isArray(window.$dataMapInfos)) {
+      for (var m = 1; m < window.$dataMapInfos.length; m++) {
+        var mi = window.$dataMapInfos[m];
+        if (!mi || !isMeaningfulName(mi.name)) continue;
+        maps.push({
+          id: mi.id || m,
+          name: String(mi.name).trim(),
+        });
+      }
+    }
+
+    var curMapId = inGame && typeof window.$gameMap.mapId === 'function' ? window.$gameMap.mapId() : 0;
+    var curMapName = '';
+    if (curMapId && Array.isArray(window.$dataMapInfos) && window.$dataMapInfos[curMapId]) {
+      curMapName = String(window.$dataMapInfos[curMapId].name || '');
+    }
+
+    return {
+      inGame: inGame,
+      inBattle: inBattle,
+      engine: state.engine,
+      mapId: curMapId,
+      mapName: curMapName,
+      playerX: inGame ? window.$gamePlayer.x || 0 : 0,
+      playerY: inGame ? window.$gamePlayer.y || 0 : 0,
+      gold: inGame && typeof window.$gameParty.gold === 'function' ? window.$gameParty.gold() : 0,
+      moveSpeed: inGame && typeof window.$gamePlayer.moveSpeed === 'function' ? window.$gamePlayer.moveSpeed() : 4,
+      godMode: state.cheats.godMode,
+      through: state.cheats.through,
+      noEncounter: state.cheats.noEncounter,
+      party: party,
+      items: items,
+      weapons: weapons,
+      armors: armors,
+      switches: switches,
+      variables: variables,
+      maps: maps,
+    };
+  }
+
+  function handleCheatAction(action, payload) {
+    payload = payload || {};
+    if (action === 'snapshot') {
+      return { ok: true, snapshot: buildCheatSnapshot() };
+    }
+
+    if (!window.$gameParty || !window.$gamePlayer) {
+      return { ok: false, error: '게임에 진입(새 게임 또는 이어하기)한 뒤 치트를 사용할 수 있습니다.' };
+    }
+
+    if (action === 'setThrough') {
+      state.cheats.through = Boolean(payload.enabled);
+      if (typeof window.$gamePlayer.setThrough === 'function') {
+        window.$gamePlayer.setThrough(state.cheats.through);
+      }
+    } else if (action === 'setNoEncounter') {
+      state.cheats.noEncounter = Boolean(payload.enabled);
+    } else if (action === 'setGodMode') {
+      state.cheats.godMode = Boolean(payload.enabled);
+      if (state.cheats.godMode && typeof window.$gameParty.members === 'function') {
+        window.$gameParty.members().forEach(function (a) {
+          if (a && typeof a.recoverAll === 'function') a.recoverAll();
+        });
+      }
+    } else if (action === 'setMoveSpeed') {
+      var spd = Math.max(1, Math.min(7, Number(payload.speed) || 4));
+      if (typeof window.$gamePlayer.setMoveSpeed === 'function') {
+        window.$gamePlayer.setMoveSpeed(spd);
+      }
+    } else if (action === 'fullRecover') {
+      window.$gameParty.members().forEach(function (a) {
+        if (a && typeof a.recoverAll === 'function') a.recoverAll();
+      });
+    } else if (action === 'forceSave') {
+      if (window.SceneManager && window.Scene_Save) {
+        window.SceneManager.push(window.Scene_Save);
+      }
+    } else if (action === 'battleWin') {
+      if (window.$gameTroop && typeof window.$gameTroop.members === 'function') {
+        window.$gameTroop.members().forEach(function (enemy) {
+          if (enemy && typeof enemy.setHp === 'function') {
+            enemy.setHp(0);
+            if (typeof enemy.performCollapse === 'function') enemy.performCollapse();
+          }
+        });
+        if (window.BattleManager && typeof window.BattleManager.checkBattleEnd === 'function') {
+          window.BattleManager.checkBattleEnd();
+        }
+      }
+    } else if (action === 'battleEscape') {
+      if (window.BattleManager && typeof window.BattleManager.processAbort === 'function') {
+        window.BattleManager.processAbort();
+      }
+    } else if (action === 'addGold') {
+      var delta = Number(payload.amount) || 0;
+      window.$gameParty.gainGold(delta);
+    } else if (action === 'setGold') {
+      var targetGold = Math.max(0, Math.floor(Number(payload.amount) || 0));
+      var cur = window.$gameParty.gold();
+      window.$gameParty.gainGold(targetGold - cur);
+    } else if (action === 'setActorLevel') {
+      var actor = window.$gameActors && window.$gameActors.actor(Number(payload.actorId));
+      if (actor && typeof actor.changeLevel === 'function') {
+        var lvl = Math.max(1, Math.min(999, Math.floor(Number(payload.level) || 1)));
+        actor.changeLevel(lvl, false);
+        if (typeof actor.recoverAll === 'function') actor.recoverAll();
+      }
+    } else if (action === 'addActorParam') {
+      var actor2 = window.$gameActors && window.$gameActors.actor(Number(payload.actorId));
+      var paramId = Number(payload.paramId);
+      var addVal = Number(payload.delta) || 0;
+      if (actor2 && typeof actor2.addParam === 'function' && paramId >= 0 && paramId <= 7) {
+        actor2.addParam(paramId, addVal);
+        if (paramId === 0 && typeof actor2.setHp === 'function') actor2.setHp(actor2.mhp);
+        if (paramId === 1 && typeof actor2.setMp === 'function') actor2.setMp(actor2.mmp);
+      }
+    } else if (action === 'gainItem') {
+      var cat = String(payload.category || 'item');
+      var itemId = Number(payload.itemId);
+      var amt = Number(payload.amount) || 1;
+      var dbArr = cat === 'weapon' ? window.$dataWeapons : cat === 'armor' ? window.$dataArmors : window.$dataItems;
+      var itemObj = Array.isArray(dbArr) ? dbArr[itemId] : null;
+      if (itemObj) {
+        window.$gameParty.gainItem(itemObj, amt);
+      }
+    } else if (action === 'setSwitch') {
+      var swId = Number(payload.id);
+      if (window.$gameSwitches && swId > 0) {
+        window.$gameSwitches.setValue(swId, Boolean(payload.value));
+      }
+    } else if (action === 'setVariable') {
+      var varId = Number(payload.id);
+      if (window.$gameVariables && varId > 0) {
+        var rawV = payload.value;
+        var numV = Number(rawV);
+        window.$gameVariables.setValue(varId, rawV !== '' && !isNaN(numV) ? numV : String(rawV));
+      }
+    } else if (action === 'teleport') {
+      var mapId = Number(payload.mapId);
+      var tx = Math.max(0, Math.floor(Number(payload.x) || 0));
+      var ty = Math.max(0, Math.floor(Number(payload.y) || 0));
+      if (mapId > 0 && typeof window.$gamePlayer.reserveTransfer === 'function') {
+        window.$gamePlayer.reserveTransfer(mapId, tx, ty, 2, 0);
+      }
+    }
+
+    return { ok: true, snapshot: buildCheatSnapshot() };
+  }
+
+  // 7. PixiJS WebGL-Safe Screen Snapshot for Vision Image Translation Overlay
+  function captureGameCanvas() {
+    var dataUrl = '';
+    var width = 0;
+    var height = 0;
+
+    // Preferred: RPG Maker MV/MZ SceneManager.snap() captures PixiJS WebGL cleanly without black frames!
+    try {
+      if (window.SceneManager && typeof window.SceneManager.snap === 'function') {
+        var snapBitmap = window.SceneManager.snap();
+        var snapCanvas = snapBitmap && (snapBitmap._canvas || snapBitmap.canvas);
+        if (snapCanvas && typeof snapCanvas.toDataURL === 'function') {
+          width = snapCanvas.width || 0;
+          height = snapCanvas.height || 0;
+          dataUrl = snapCanvas.toDataURL('image/jpeg', 0.84);
+        }
+      }
+    } catch (_) {}
+
+    // Fallback: direct DOM canvas
+    var domCanvas =
+      document.getElementById('gameCanvas') ||
+      document.getElementById('GameCanvas') ||
+      document.querySelector('canvas');
+
+    if (!dataUrl && domCanvas && typeof domCanvas.toDataURL === 'function') {
+      try {
+        width = domCanvas.width || 0;
+        height = domCanvas.height || 0;
+        dataUrl = domCanvas.toDataURL('image/jpeg', 0.84);
+      } catch (_) {}
+    }
+
+    var rectObj = null;
+    if (domCanvas && typeof domCanvas.getBoundingClientRect === 'function') {
+      var r = domCanvas.getBoundingClientRect();
+      var vw = window.innerWidth || 1;
+      var vh = window.innerHeight || 1;
+      rectObj = {
+        leftPct: (r.left / vw) * 100,
+        topPct: (r.top / vh) * 100,
+        widthPct: (r.width / vw) * 100,
+        heightPct: (r.height / vh) * 100,
+      };
+    }
+
+    if (!dataUrl) {
+      throw new Error('게임 화면을 캡처할 수 없습니다. 게임이 완전히 로드된 뒤 다시 시도해 주세요.');
+    }
+    return { dataUrl: dataUrl, width: width, height: height, canvasRect: rectObj };
+  }
+
+  // 8. Save Backup / Restore Helpers (localStorage + MZ localforage)
   async function exportGameSaves() {
     var lsEntries = {};
     try {
@@ -395,9 +804,7 @@
           lsEntries[k] = window.localStorage.getItem(k);
         }
       }
-    } catch (_) {
-      // ignore
-    }
+    } catch (_) {}
 
     var lfEntries = {};
     try {
@@ -410,9 +817,7 @@
           }
         }
       }
-    } catch (_) {
-      // ignore
-    }
+    } catch (_) {}
 
     return {
       gameId: GAME_ID,
@@ -454,7 +859,7 @@
     return count;
   }
 
-  // 7. Parent <-> Game Message Channel
+  // 9. Parent <-> Game Message Channel
   window.addEventListener('message', function (ev) {
     var data = ev.data;
     if (!data || typeof data !== 'object') return;
@@ -478,11 +883,7 @@
     } else if (data.type === 'kora-rpg-fit') {
       state.fitMode = data.mode === 'fill' ? 'fill' : 'contain';
       applyViewportStyle();
-      try {
-        window.dispatchEvent(new Event('resize'));
-      } catch (_) {
-        // ignore
-      }
+      try { window.dispatchEvent(new Event('resize')); } catch (_) {}
     } else if (data.type === 'kora-rpg-translate-config') {
       state.translateEnabled = Boolean(data.enabled);
       if (data.targetLang) state.translateTargetLang = String(data.targetLang);
@@ -494,65 +895,70 @@
           choices: Array.isArray(data.choices) ? data.choices : [],
         };
       }
+    } else if (data.type === 'kora-rpg-cheat') {
+      try {
+        var cheatRes = handleCheatAction(data.action, data.payload);
+        postParent(
+          Object.assign(
+            { type: 'kora-rpg-cheat-res', reqId: data.reqId, action: data.action },
+            cheatRes
+          )
+        );
+      } catch (err) {
+        postParent({
+          type: 'kora-rpg-cheat-res',
+          reqId: data.reqId,
+          action: data.action,
+          ok: false,
+          error: String(err && err.message ? err.message : err),
+        });
+      }
+    } else if (data.type === 'kora-rpg-capture-canvas') {
+      try {
+        var cap = captureGameCanvas();
+        postParent(
+          Object.assign({ type: 'kora-rpg-capture-canvas-res', reqId: data.reqId, ok: true }, cap)
+        );
+      } catch (err) {
+        postParent({
+          type: 'kora-rpg-capture-canvas-res',
+          reqId: data.reqId,
+          ok: false,
+          error: String(err && err.message ? err.message : err),
+        });
+      }
     } else if (data.type === 'kora-rpg-export-saves') {
       exportGameSaves()
         .then(function (bundle) {
-          postParent({
-            type: 'kora-rpg-export-saves-res',
-            reqId: data.reqId,
-            ok: true,
-            bundle: bundle,
-          });
+          postParent({ type: 'kora-rpg-export-saves-res', reqId: data.reqId, ok: true, bundle: bundle });
         })
         .catch(function (err) {
-          postParent({
-            type: 'kora-rpg-export-saves-res',
-            reqId: data.reqId,
-            ok: false,
-            error: String(err && err.message ? err.message : err),
-          });
+          postParent({ type: 'kora-rpg-export-saves-res', reqId: data.reqId, ok: false, error: String(err && err.message ? err.message : err) });
         });
     } else if (data.type === 'kora-rpg-import-saves') {
       importGameSaves(data.bundle)
         .then(function (count) {
-          postParent({
-            type: 'kora-rpg-import-saves-res',
-            reqId: data.reqId,
-            ok: true,
-            count: count,
-          });
+          postParent({ type: 'kora-rpg-import-saves-res', reqId: data.reqId, ok: true, count: count });
         })
         .catch(function (err) {
-          postParent({
-            type: 'kora-rpg-import-saves-res',
-            reqId: data.reqId,
-            ok: false,
-            error: String(err && err.message ? err.message : err),
-          });
+          postParent({ type: 'kora-rpg-import-saves-res', reqId: data.reqId, ok: false, error: String(err && err.message ? err.message : err) });
         });
     }
   });
 
-  // 8. Error reporting to parent Kora UI so issues never die silently
+  // 10. Error reporting to parent Kora UI
   window.addEventListener('error', function (e) {
     if (!e) return;
     var msg = e.message || (e.error && e.error.message) || '';
     if (msg) {
-      postParent({
-        type: 'kora-rpg-error',
-        message: String(msg),
-        filename: e.filename || '',
-      });
+      postParent({ type: 'kora-rpg-error', message: String(msg), filename: e.filename || '' });
     }
   });
   window.addEventListener('unhandledrejection', function (e) {
     if (!e || !e.reason) return;
     var msg = e.reason.message || String(e.reason);
     if (msg) {
-      postParent({
-        type: 'kora-rpg-error',
-        message: String(msg),
-      });
+      postParent({ type: 'kora-rpg-error', message: String(msg) });
     }
   });
 })();

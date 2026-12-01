@@ -43,6 +43,7 @@ import {
 import { CartridgeVaultModal } from './components/CartridgeVaultModal';
 import { CustomPackRunner } from './components/CustomPackRunner';
 import { RpgMakerPlayerView } from './components/RpgMakerPlayerView';
+import { LocaleEmulatorView } from './components/LocaleEmulatorView';
 import {
   DropletTransitionOverlay,
   type DropletLaunchEvent,
@@ -176,6 +177,7 @@ const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
   image: '이미지 스튜디오',
   workshop: '캐릭터 공방',
   rpgmaker: '쯔꾸르 플레이어',
+  locale: '로케일 에뮬레이터',
   models: '설정',
   settings: '설정',
 };
@@ -859,6 +861,9 @@ export default function App() {
         case 'builtin_rpgmaker':
           navigateToTab('rpgmaker');
           return;
+        case 'builtin_locale':
+          navigateToTab('locale');
+          return;
         case 'custom_endpoint':
           if (pack.openInNativeBrowser && isNativeAndroidApp() && pack.endpointUrl) {
             try {
@@ -1109,7 +1114,7 @@ export default function App() {
 
   // Dynamic desktop nav built from mounted cartridges + core system routes
   const mountedNavPacks = useMemo(
-    () => cartridges.filter((c) => c.mounted).slice(0, 8),
+    () => cartridges.filter((c) => c.mounted).slice(0, 9),
     [cartridges]
   );
 
@@ -1201,6 +1206,7 @@ export default function App() {
                 (pack.kind === 'builtin_group' && activeTab === 'group') ||
                 (pack.kind === 'builtin_ltm' && activeTab === 'ltm') ||
                 (pack.kind === 'builtin_rpgmaker' && activeTab === 'rpgmaker') ||
+                (pack.kind === 'builtin_locale' && activeTab === 'locale') ||
                 ((pack.kind === 'custom_endpoint' || pack.kind === 'custom_webapp') &&
                   activeTab === 'pack' &&
                   activePackId === pack.id);
@@ -1624,7 +1630,17 @@ export default function App() {
             )}
 
             {activeTab === 'rpgmaker' && (
-              <RpgMakerPlayerView settings={settings} models={models} />
+              <RpgMakerPlayerView
+                settings={settings}
+                models={models}
+                onOpenLocaleEmulator={() => navigateToTab('locale')}
+              />
+            )}
+
+            {activeTab === 'locale' && (
+              <LocaleEmulatorView
+                onOpenRpgMaker={() => navigateToTab('rpgmaker')}
+              />
             )}
 
             {activeTab === 'pack' && activeCustomPack && (

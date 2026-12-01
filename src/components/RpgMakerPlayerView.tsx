@@ -8,31 +8,42 @@ import {
   Eye,
   EyeOff,
   FastForward,
+  FileArchive,
   FolderOpen,
+  FolderPlus,
   FolderSearch,
   Gamepad2,
+  Globe,
   Languages,
   Maximize2,
   Minimize2,
   Play,
   RefreshCw,
+  ScanText,
   Search,
   ShieldCheck,
   Trash2,
   Upload,
   Volume2,
   VolumeX,
+  Wrench,
   X,
-  FileArchive,
-  FolderPlus,
 } from 'lucide-react';
 import type {
   EngineSettings,
+  LocaleEmulatorConfig,
   LocalModel,
   RpgMakerGameEntry,
   RpgMakerPlayerPrefs,
+  RpgMakerScreenTranslationBox,
 } from '../types/studio';
 import { useOverlayBackHandler } from '../utils/backNavigation';
+import {
+  DEFAULT_LOCALE_EMULATOR_CONFIG,
+  loadLocaleEmulatorConfig,
+  resolveEffectiveLocaleProfile,
+  saveLocaleEmulatorConfig,
+} from '../utils/localeEmulatorStore';
 import {
   isNativeAndroidApp,
   KoraOnDevice,
@@ -49,12 +60,18 @@ import {
   saveRpgMakerLibrary,
   saveRpgMakerPrefs,
   translateRpgMakerDialogue,
+  translateRpgMakerScreenImage,
   type WebVirtualRunnerSession,
 } from '../utils/rpgMakerStore';
+import {
+  RpgMakerCheatModal,
+  type RpgCheatSnapshot,
+} from './RpgMakerCheatModal';
 
 interface RpgMakerPlayerViewProps {
   settings: EngineSettings;
   models: LocalModel[];
+  onOpenLocaleEmulator?: () => void;
 }
 
 interface VirtualKeySpec {
@@ -62,6 +79,13 @@ interface VirtualKeySpec {
   key: string;
   code: string;
   keyCode: number;
+}
+
+interface CanvasRectPct {
+  leftPct: number;
+  topPct: number;
+  widthPct: number;
+  heightPct: number;
 }
 
 const RPG_KEYS: Record<string, VirtualKeySpec> = {
@@ -76,6 +100,15 @@ const RPG_KEYS: Record<string, VirtualKeySpec> = {
   pageup: { inputName: 'pageup', key: 'PageUp', code: 'PageUp', keyCode: 33 },
   pagedown: { inputName: 'pagedown', key: 'PageDown', code: 'PageDown', keyCode: 34 },
 };
+
+const ZIP_CHARSET_OPTIONS = [
+  { value: 'auto', label: 'ZIP 인코딩: 자동 감지' },
+  { value: 'MS932', label: 'ZIP 인코딩: 일본어 (Shift-JIS)' },
+  { value: 'GBK', label: 'ZIP 인코딩: 중국어 간체 (GBK)' },
+  { value: 'Big5', label: 'ZIP 인코딩: 중국어 번체 (Big5)' },
+  { value: 'EUC-KR', label: 'ZIP 인코딩: 한국어 (EUC-KR)' },
+  { value: 'UTF-8', label: 'ZIP 인코딩: UTF-8' },
+];
 
 function formatDateCompact(ts?: number): string {
   if (!ts) return '';
@@ -110,11 +143,16 @@ function nativeToEntry(g: RpgMakerNativeGame, prev?: RpgMakerGameEntry): RpgMake
 export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   settings,
   models,
+  onOpenLocaleEmulator,
 }) => {
   const isAndroid = isNativeAndroidApp();
 
   const [games, setGames] = useState<RpgMakerGameEntry[]>([]);
   const [prefs, setPrefs] = useState<RpgMakerPlayerPrefs>(DEFAULT_RPGMAKER_PREFS);
+  const [localeConfig, setLocaleConfig] = useState<LocaleEmulatorConfig>(
+    DEFAULT_LOCALE_EMULATOR_CONFIG
+  );
+  const [zipCharset, setZipCharset] = useState<string>('auto');
   const [hasAllFilesAccess, setHasAllFilesAccess] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [busyMessage, setBusyMessage] = useState('');
@@ -137,13 +175,31 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   const [activeDpadDir, setActiveDpadDir] = useState<string | null>(null);
   const [pressedButtons, setPressedButtons] = useState<Record<string, boolean>>({});
 
-  // Live AI translation HUD state
+  // Built-in Cheat Tool state
+  const [cheatOpen, setCheatOpen] = useState(false);
+  const [cheatSnapshot, setCheatSnapshot] = useState<RpgCheatSnapshot | null>(null);
+  const [cheatLoading, setCheatLoading] = useState(false);
+  const [cheatNotice, setCheatNotice] = useState<string | null>(null);
+
+  // Live AI Dialogue Translation HUD state
   const [trSubtitle, setTrSubtitle] = useState<{
     translated: string;
     choices: string[];
+    usedEngine?: string;
     loading?: boolean;
     error?: string;
   } | null>(null);
+
+  // Vision Screen Image Translation Overlay state
+  const [screenTranslating, setScreenTranslating] = useState(false);
+  const [screenBoxes, setScreenBoxes] = useState<RpgMakerScreenTranslationBox[]>([]);
+  const [screenCanvasRect, setScreenCanvasRect] = useState<CanvasRectPct>({
+    leftPct: 0,
+    topPct: 0,
+    widthPct: 100,
+    heightPct: 100,
+  });
+  const [screenNotice, setScreenNotice] = useState<string | null>(null);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const webSessionRef = useRef<WebVirtualRunnerSession | null>(null);
@@ -151,6 +207,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   const webZipInputRef = useRef<HTMLInputElement | null>(null);
   const saveImportInputRef = useRef<HTMLInputElement | null>(null);
   const trAbortRef = useRef<AbortController | null>(null);
+  const screenAbortRef = useRef<AbortController | null>(null);
   const dpadPointerRef = useRef<number | null>(null);
   const dpadDirRef = useRef<string | null>(null);
   const activeGameRef = useRef<RpgMakerGameEntry | null>(null);
@@ -162,6 +219,19 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   const modelsRef = useRef<LocalModel[]>(models);
   modelsRef.current = models;
 
+  const localTranslationModels = useMemo(
+    () =>
+      models.filter(
+        (m) =>
+          m.category === 'llm' &&
+          Boolean(m.filePath) &&
+          (m.format === 'GGUF' ||
+            m.format === 'LITERT' ||
+            /\.(gguf|litertlm|task)$/i.test(m.fileName))
+      ),
+    [models]
+  );
+
   const updatePrefs = useCallback((patch: Partial<RpgMakerPlayerPrefs>) => {
     setPrefs((prev) => {
       const next = { ...prev, ...patch };
@@ -169,6 +239,23 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
       return next;
     });
   }, []);
+
+  const updateGameLocaleOverride = useCallback(
+    (gameId: string, profileId: string) => {
+      setLocaleConfig((prev) => {
+        const nextOverrides = { ...prev.gameOverrides };
+        if (profileId === '__default__') {
+          delete nextOverrides[gameId];
+        } else {
+          nextOverrides[gameId] = profileId;
+        }
+        const next = { ...prev, gameOverrides: nextOverrides };
+        saveLocaleEmulatorConfig(next);
+        return next;
+      });
+    },
+    []
+  );
 
   // Post a message into the running MV/MZ iframe
   const postToGame = useCallback((payload: Record<string, unknown>) => {
@@ -181,13 +268,44 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     }
   }, []);
 
-  // Load persisted library & sync with native Android registry
+  const requestCheatAction = useCallback(
+    (action: string, payload?: Record<string, unknown>) => {
+      setCheatLoading(true);
+      setCheatNotice(null);
+      postToGame({
+        type: 'kora-rpg-cheat',
+        reqId: `ch-${Date.now()}`,
+        action,
+        payload: payload || {},
+      });
+    },
+    [postToGame]
+  );
+
+  const handleOpenCheatModal = useCallback(() => {
+    setSaveDrawerOpen(false);
+    setCheatOpen(true);
+    requestCheatAction('snapshot');
+  }, [requestCheatAction]);
+
+  const handleTriggerScreenTranslation = useCallback(() => {
+    setScreenNotice(null);
+    setScreenTranslating(true);
+    postToGame({
+      type: 'kora-rpg-capture-canvas',
+      reqId: `cap-${Date.now()}`,
+    });
+  }, [postToGame]);
+
+  // Load persisted library, prefs, locale config & sync with native Android registry
   const syncLibrary = useCallback(async () => {
-    const [savedLib, savedPrefs] = await Promise.all([
+    const [savedLib, savedPrefs, savedLocale] = await Promise.all([
       loadRpgMakerLibrary(),
       loadRpgMakerPrefs(),
+      loadLocaleEmulatorConfig(),
     ]);
     setPrefs(savedPrefs);
+    setLocaleConfig(savedLocale);
 
     if (isAndroid) {
       try {
@@ -228,6 +346,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   useEffect(() => {
     return () => {
       trAbortRef.current?.abort();
+      screenAbortRef.current?.abort();
       if (webSessionRef.current) {
         webSessionRef.current.revoke();
         webSessionRef.current = null;
@@ -259,7 +378,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     postToGame,
   ]);
 
-  // Listen for bridge messages from the game iframe (ready, AI translation requests, save backup, errors)
+  // Listen for bridge messages from the game iframe
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
       const data = ev.data;
@@ -286,10 +405,69 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
         return;
       }
 
+      if (data.type === 'kora-rpg-cheat-res') {
+        setCheatLoading(false);
+        if (data.ok && data.snapshot) {
+          setCheatSnapshot(data.snapshot as RpgCheatSnapshot);
+          setCheatNotice(null);
+        } else if (data.error) {
+          setCheatNotice(String(data.error));
+        }
+        return;
+      }
+
+      if (data.type === 'kora-rpg-capture-canvas-res') {
+        if (!data.ok || !data.dataUrl) {
+          setScreenTranslating(false);
+          setScreenNotice(
+            String(data.error || '화면 캡처에 실패했습니다. 잠시 후 다시 시도해 주세요.')
+          );
+          return;
+        }
+        const rect = data.canvasRect as CanvasRectPct | null | undefined;
+        if (rect && rect.widthPct > 5 && rect.heightPct > 5) {
+          setScreenCanvasRect(rect);
+        } else {
+          setScreenCanvasRect({ leftPct: 0, topPct: 0, widthPct: 100, heightPct: 100 });
+        }
+
+        screenAbortRef.current?.abort();
+        const controller = new AbortController();
+        screenAbortRef.current = controller;
+
+        void translateRpgMakerScreenImage({
+          imageDataUrl: String(data.dataUrl),
+          targetLang: prefsRef.current.translateTargetLang || '한국어',
+          settings: settingsRef.current,
+          signal: controller.signal,
+        })
+          .then((boxes) => {
+            if (controller.signal.aborted) return;
+            setScreenTranslating(false);
+            setScreenBoxes(boxes);
+            if (boxes.length === 0) {
+              setScreenNotice('현재 화면에서 번역할 외국어 텍스트를 찾지 못했습니다.');
+            } else {
+              setScreenNotice(null);
+            }
+          })
+          .catch((err) => {
+            if (controller.signal.aborted) return;
+            setScreenTranslating(false);
+            setScreenNotice(
+              err instanceof Error
+                ? err.message
+                : '화면 이미지 번역에 실패했습니다. 비전(Vision) 지원 API/로컬 서버 연결을 확인해 주세요.'
+            );
+          });
+        return;
+      }
+
       if (data.type === 'kora-rpg-translation-ready') {
         setTrSubtitle({
           translated: String(data.translated || ''),
           choices: Array.isArray(data.choices) ? data.choices.map(String) : [],
+          usedEngine: '캐시',
           loading: false,
         });
         return;
@@ -321,6 +499,9 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           targetLang,
           settings: settingsRef.current,
           models: modelsRef.current,
+          translationEngine: prefsRef.current.translationEngine || 'auto',
+          translationLocalModelId: prefsRef.current.translationLocalModelId || '',
+          fallbackToLocalOnRefusal: prefsRef.current.fallbackToLocalOnRefusal !== false,
           signal: controller.signal,
         })
           .then((result) => {
@@ -328,6 +509,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             setTrSubtitle({
               translated: result.translated,
               choices: result.choices,
+              usedEngine: result.cached ? '캐시' : result.usedEngine,
               loading: false,
             });
             postToGame({
@@ -345,7 +527,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               translated: '',
               choices: [],
               loading: false,
-              error: errMsg.slice(0, 140),
+              error: errMsg.slice(0, 160),
             });
           });
         return;
@@ -402,6 +584,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   const handleExitGame = useCallback(() => {
     postToGame({ type: 'kora-rpg-release-all' });
     trAbortRef.current?.abort();
+    screenAbortRef.current?.abort();
     if (webSessionRef.current) {
       webSessionRef.current.revoke();
       webSessionRef.current = null;
@@ -410,6 +593,12 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     setRunnerSrc('');
     setToolbarCollapsed(false);
     setSaveDrawerOpen(false);
+    setCheatOpen(false);
+    setCheatSnapshot(null);
+    setCheatNotice(null);
+    setScreenBoxes([]);
+    setScreenNotice(null);
+    setScreenTranslating(false);
     setGameRuntimeError(null);
     setTrSubtitle(null);
     setDashLatched(false);
@@ -417,57 +606,76 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     setPressedButtons({});
   }, [postToGame]);
 
-  // Android Back Button integration: close drawers first, then return to library
+  // Android Back Button integration: close overlays in strict priority order
+  useOverlayBackHandler(cheatOpen, () => setCheatOpen(false));
+  useOverlayBackHandler(screenBoxes.length > 0 || Boolean(screenNotice), () => {
+    setScreenBoxes([]);
+    setScreenNotice(null);
+  });
   useOverlayBackHandler(saveDrawerOpen, () => setSaveDrawerOpen(false));
   useOverlayBackHandler(manualPathOpen, () => setManualPathOpen(false));
-  useOverlayBackHandler(Boolean(activeGame) && !saveDrawerOpen, handleExitGame);
+  useOverlayBackHandler(
+    Boolean(activeGame) && !cheatOpen && !saveDrawerOpen && screenBoxes.length === 0,
+    handleExitGame
+  );
 
   // Launch a game (Native Android same-origin OR Web IndexedDB virtual runner)
-  const handleLaunchGame = useCallback(async (game: RpgMakerGameEntry) => {
-    setStatusNotice(null);
-    setGameRuntimeError(null);
-    setTrSubtitle(null);
-    setDashLatched(false);
-    setToolbarCollapsed(false);
+  const handleLaunchGame = useCallback(
+    async (game: RpgMakerGameEntry) => {
+      setStatusNotice(null);
+      setGameRuntimeError(null);
+      setTrSubtitle(null);
+      setScreenBoxes([]);
+      setScreenNotice(null);
+      setCheatOpen(false);
+      setCheatSnapshot(null);
+      setDashLatched(false);
+      setToolbarCollapsed(false);
 
-    if (webSessionRef.current) {
-      webSessionRef.current.revoke();
-      webSessionRef.current = null;
-    }
+      if (webSessionRef.current) {
+        webSessionRef.current.revoke();
+        webSessionRef.current = null;
+      }
 
-    const now = Date.now();
-    setGames((prev) => {
-      const next = prev
-        .map((item) => (item.id === game.id ? { ...item, lastPlayedAt: now } : item))
-        .sort((a, b) => (b.lastPlayedAt || b.addedAt) - (a.lastPlayedAt || a.addedAt));
-      saveRpgMakerLibrary(next);
-      return next;
-    });
-
-    if (game.source === 'native') {
-      const url = game.launchUrl || `/rpgmaker/${game.id}/index.html`;
-      setActiveGame({ ...game, lastPlayedAt: now });
-      setRunnerSrc(url);
-      setRunnerReloadKey((k) => k + 1);
-      return;
-    }
-
-    setBusyMessage(`"${game.title}" 에셋 준비 중...`);
-    try {
-      const session = await createWebVirtualRunner(game.id);
-      webSessionRef.current = session;
-      setActiveGame({ ...game, lastPlayedAt: now });
-      setRunnerSrc(session.srcUrl);
-      setRunnerReloadKey((k) => k + 1);
-    } catch (err) {
-      setStatusNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : '게임 실행 준비 중 오류가 발생했습니다.',
+      const now = Date.now();
+      setGames((prev) => {
+        const next = prev
+          .map((item) => (item.id === game.id ? { ...item, lastPlayedAt: now } : item))
+          .sort((a, b) => (b.lastPlayedAt || b.addedAt) - (a.lastPlayedAt || a.addedAt));
+        saveRpgMakerLibrary(next);
+        return next;
       });
-    } finally {
-      setBusyMessage('');
-    }
-  }, []);
+
+      if (game.source === 'native') {
+        const url = game.launchUrl || `/rpgmaker/${game.id}/index.html`;
+        setActiveGame({ ...game, lastPlayedAt: now });
+        setRunnerSrc(url);
+        setRunnerReloadKey((k) => k + 1);
+        return;
+      }
+
+      setBusyMessage(`"${game.title}" 에셋 준비 중...`);
+      try {
+        const effectiveProfile = resolveEffectiveLocaleProfile(localeConfig, game.id);
+        const session = await createWebVirtualRunner(game.id, effectiveProfile);
+        webSessionRef.current = session;
+        setActiveGame({ ...game, lastPlayedAt: now });
+        setRunnerSrc(session.srcUrl);
+        setRunnerReloadKey((k) => k + 1);
+      } catch (err) {
+        setStatusNotice({
+          kind: 'error',
+          text:
+            err instanceof Error
+              ? err.message
+              : '게임 실행 준비 중 오류가 발생했습니다.',
+        });
+      } finally {
+        setBusyMessage('');
+      }
+    },
+    [localeConfig]
+  );
 
   // Upsert a newly imported game entry
   const upsertGameState = useCallback((entry: RpgMakerGameEntry) => {
@@ -505,13 +713,13 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     webFolderInputRef.current?.click();
   }, [isAndroid, upsertGameState]);
 
-  // Add Game via ZIP
+  // Add Game via ZIP (with codepage-aware charset option on Android)
   const handlePickZip = useCallback(async () => {
     setStatusNotice(null);
     if (isAndroid) {
       setBusyMessage('ZIP 압축 해제 및 게임 분석 중... (대용량 게임은 잠시 걸릴 수 있습니다)');
       try {
-        const res = await KoraOnDevice.importRpgMakerZip();
+        const res = await KoraOnDevice.importRpgMakerZip({ charset: zipCharset });
         const entry = nativeToEntry(res);
         upsertGameState(entry);
         setStatusNotice({
@@ -529,7 +737,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
       return;
     }
     webZipInputRef.current?.click();
-  }, [isAndroid, upsertGameState]);
+  }, [isAndroid, upsertGameState, zipCharset]);
 
   // Android Auto-Scan common folders
   const handleAutoScan = useCallback(async () => {
@@ -827,6 +1035,8 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
   // ==================== ACTIVE GAME RUNNER VIEW ====================
   if (activeGame && runnerSrc) {
+    const activeLocale = resolveEffectiveLocaleProfile(localeConfig, activeGame.id);
+
     return (
       <div className="relative flex flex-col h-full w-full bg-black overflow-hidden select-none">
         {/* Hidden Save Import Input */}
@@ -840,7 +1050,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
         {/* Compact Collapsible Top Control Strip */}
         {!toolbarCollapsed ? (
-          <div className="shrink-0 z-30 flex items-center justify-between gap-1.5 px-2.5 py-1.5 bg-[#0B0D14]/88 backdrop-blur-md border-b border-white/10 overflow-x-auto">
+          <div className="shrink-0 z-30 flex items-center justify-between gap-1.5 px-2.5 py-1.5 bg-[#0B0D14]/90 backdrop-blur-md border-b border-white/10 overflow-x-auto">
             <div className="flex items-center gap-1.5 min-w-0 shrink-0">
               <button
                 type="button"
@@ -851,17 +1061,65 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 <X className="w-4 h-4 text-rose-400" />
                 <span>종료</span>
               </button>
-              <div className="hidden sm:flex flex-col min-w-0 max-w-[180px] pl-1">
+              <div className="hidden md:flex flex-col min-w-0 max-w-[190px] pl-1">
                 <span className="text-xs font-semibold text-white truncate">
                   {activeGame.title}
                 </span>
                 <span className="text-[11px] text-slate-400 truncate">
                   RPG Maker {activeGame.engine}
+                  {activeLocale ? ` · ${activeLocale.locale}` : ''}
                 </span>
               </div>
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={handleOpenCheatModal}
+                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                  cheatOpen
+                    ? 'bg-amber-500/30 text-amber-200 border border-amber-400/40'
+                    : 'bg-white/8 text-amber-300 hover:bg-white/14'
+                }`}
+                title="쯔꾸르 내장 치트 툴 열기"
+              >
+                <Wrench className="w-4 h-4" />
+                <span>치트</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={screenTranslating}
+                onClick={handleTriggerScreenTranslation}
+                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
+                  screenBoxes.length > 0
+                    ? 'bg-violet-500/30 text-violet-200 border border-violet-400/40'
+                    : 'bg-white/8 text-slate-200 hover:bg-white/14'
+                }`}
+                title="현재 게임 화면 이미지 텍스트 번역 덮어쓰기"
+              >
+                {screenTranslating ? (
+                  <RefreshCw className="w-4 h-4 animate-spin text-violet-300" />
+                ) : (
+                  <ScanText className="w-4 h-4 text-violet-300" />
+                )}
+                <span className="hidden sm:inline">화면 번역</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => updatePrefs({ aiTranslate: !prefs.aiTranslate })}
+                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                  prefs.aiTranslate
+                    ? 'bg-sky-500/25 text-sky-300 border border-sky-400/30'
+                    : 'bg-white/8 text-slate-300 hover:bg-white/14'
+                }`}
+                title="실시간 AI 대사 번역 켜기/끄기"
+              >
+                <Languages className="w-4 h-4" />
+                <span className="hidden sm:inline">대사 번역</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => updatePrefs({ showGamepad: !prefs.showGamepad })}
@@ -909,20 +1167,6 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => updatePrefs({ aiTranslate: !prefs.aiTranslate })}
-                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors ${
-                  prefs.aiTranslate
-                    ? 'bg-sky-500/25 text-sky-300 border border-sky-400/30'
-                    : 'bg-white/8 text-slate-300 hover:bg-white/14'
-                }`}
-                title="실시간 AI 대사 번역 켜기/끄기"
-              >
-                <Languages className="w-4 h-4" />
-                <span className="hidden sm:inline">AI 번역</span>
-              </button>
-
-              <button
-                type="button"
                 onClick={() => updatePrefs({ muted: !prefs.muted })}
                 className="min-h-[40px] min-w-[40px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 flex items-center justify-center transition-colors"
                 title={prefs.muted ? '음소거 해제' : '음소거'}
@@ -942,7 +1186,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                     ? 'bg-indigo-500/30 text-indigo-200 border border-indigo-400/30'
                     : 'bg-white/8 text-slate-200 hover:bg-white/14'
                 }`}
-                title="세이브 백업 및 복원"
+                title="번역 엔진 · 세이브 설정"
               >
                 <Download className="w-4 h-4" />
               </button>
@@ -951,6 +1195,8 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 type="button"
                 onClick={() => {
                   setGameRuntimeError(null);
+                  setScreenBoxes([]);
+                  setScreenNotice(null);
                   setRunnerReloadKey((k) => k + 1);
                 }}
                 className="min-h-[40px] min-w-[40px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 flex items-center justify-center transition-colors"
@@ -980,12 +1226,12 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           </button>
         )}
 
-        {/* Save Backup / Opacity Quick Sheet */}
+        {/* Translation Engine / Save Backup / Pad Opacity Quick Sheet */}
         {saveDrawerOpen && (
-          <div className="absolute top-[56px] right-2.5 z-40 w-72 rounded-2xl bg-[#111520]/95 backdrop-blur-xl border border-white/12 p-3.5 text-slate-100 shadow-2xl space-y-3">
+          <div className="absolute top-[56px] right-2.5 z-40 w-[min(92vw,330px)] max-h-[82vh] overflow-y-auto rounded-2xl bg-[#111520]/96 backdrop-blur-xl border border-white/14 p-3.5 text-slate-100 shadow-2xl space-y-3.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-white">
-                세이브 · 컨트롤 설정
+              <span className="text-xs font-bold text-white">
+                번역 엔진 · 세이브 · 패드 설정
               </span>
               <button
                 type="button"
@@ -996,6 +1242,104 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               </button>
             </div>
 
+            {/* Hybrid Translation Engine Selector */}
+            <div className="space-y-2 pb-2.5 border-b border-white/10">
+              <label className="text-[11px] font-semibold text-sky-300 block">
+                실시간 대사 번역 방식
+              </label>
+              <select
+                value={prefs.translationEngine || 'auto'}
+                onChange={(e) =>
+                  updatePrefs({
+                    translationEngine: e.target
+                      .value as RpgMakerPlayerPrefs['translationEngine'],
+                  })
+                }
+                className="w-full h-10 rounded-xl bg-white/8 border border-white/12 px-2.5 text-xs text-white"
+              >
+                <option value="auto" className="bg-slate-900">
+                  자동 (현재 추론 설정 모델 사용)
+                </option>
+                <option value="local" className="bg-slate-900">
+                  로컬 모델 강제 (HuggingFace GGUF · LiteRT · 무검열)
+                </option>
+                <option value="api" className="bg-slate-900">
+                  API 모델 사용 (외부 API / 로컬 서버)
+                </option>
+              </select>
+
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-300 block">
+                  전용 로컬 번역 모델 (선택 · 거부 시 전환용)
+                </label>
+                <select
+                  value={prefs.translationLocalModelId || ''}
+                  onChange={(e) =>
+                    updatePrefs({ translationLocalModelId: e.target.value })
+                  }
+                  className="w-full h-10 rounded-xl bg-white/8 border border-white/12 px-2.5 text-xs text-white"
+                >
+                  <option value="" className="bg-slate-900">
+                    기본 로컬 LLM 자동 선택 ({localTranslationModels.length}개 설치됨)
+                  </option>
+                  {localTranslationModels.map((m) => (
+                    <option key={m.id} value={m.id} className="bg-slate-900">
+                      {m.name} ({m.format})
+                    </option>
+                  ))}
+                </select>
+                {localTranslationModels.length === 0 && (
+                  <p className="text-[10px] text-amber-300/90 leading-relaxed">
+                    설정 → 추론 설정에서 HuggingFace 번역 GGUF(예: TranslateGemma, Sakura, Qwen)를 추가하면 완전 오프라인 무검열 번역이 가능합니다.
+                  </p>
+                )}
+              </div>
+
+              <label className="flex items-start gap-2.5 pt-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={prefs.fallbackToLocalOnRefusal !== false}
+                  onChange={(e) =>
+                    updatePrefs({ fallbackToLocalOnRefusal: e.target.checked })
+                  }
+                  className="mt-0.5 rounded accent-sky-400"
+                />
+                <span className="text-[11px] text-slate-300 leading-snug">
+                  <strong className="text-white">API 거부·오류 시 로컬 모델 자동 전환</strong>
+                  <span className="block text-[10px] text-slate-400 mt-0.5">
+                    폭력·성인 픽션 대사에서 API가 번역을 거부하면 설치된 로컬 GGUF/LiteRT 모델로 즉시 재번역합니다.
+                  </span>
+                </span>
+              </label>
+
+              <div className="space-y-1 pt-1">
+                <label className="text-[11px] text-slate-300 block">
+                  번역 목표 언어
+                </label>
+                <select
+                  value={prefs.translateTargetLang}
+                  onChange={(e) =>
+                    updatePrefs({
+                      translateTargetLang: e.target
+                        .value as RpgMakerPlayerPrefs['translateTargetLang'],
+                    })
+                  }
+                  className="w-full h-10 rounded-xl bg-white/8 border border-white/12 px-2.5 text-xs text-white"
+                >
+                  <option value="한국어" className="bg-slate-900">
+                    한국어
+                  </option>
+                  <option value="English" className="bg-slate-900">
+                    English
+                  </option>
+                  <option value="日本語" className="bg-slate-900">
+                    日本語
+                  </option>
+                </select>
+              </div>
+            </div>
+
+            {/* Gamepad Opacity */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-[11px] text-slate-300">
                 <span>가상 패드 투명도</span>
@@ -1016,33 +1360,8 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               />
             </div>
 
-            <div className="space-y-1.5">
-              <label className="text-[11px] text-slate-300 block">
-                실시간 AI 번역 목표 언어
-              </label>
-              <select
-                value={prefs.translateTargetLang}
-                onChange={(e) =>
-                  updatePrefs({
-                    translateTargetLang: e.target
-                      .value as RpgMakerPlayerPrefs['translateTargetLang'],
-                  })
-                }
-                className="w-full h-10 rounded-xl bg-white/8 border border-white/12 px-2.5 text-xs text-white"
-              >
-                <option value="한국어" className="bg-slate-900">
-                  한국어
-                </option>
-                <option value="English" className="bg-slate-900">
-                  English
-                </option>
-                <option value="日本語" className="bg-slate-900">
-                  日本語
-                </option>
-              </select>
-            </div>
-
-            <div className="pt-1 border-t border-white/10 grid grid-cols-2 gap-2">
+            {/* Save Backup & Restore */}
+            <div className="pt-2 border-t border-white/10 grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={handleExportSaves}
@@ -1077,6 +1396,66 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             allow="autoplay; fullscreen; gamepad"
           />
 
+          {/* Vision Screen Image Translation Bounding-Box Overlay */}
+          {(screenBoxes.length > 0 || screenNotice) && (
+            <div className="absolute inset-0 z-25 pointer-events-none">
+              {screenBoxes.length > 0 && (
+                <div
+                  className="absolute"
+                  style={{
+                    left: `${screenCanvasRect.leftPct}%`,
+                    top: `${screenCanvasRect.topPct}%`,
+                    width: `${screenCanvasRect.widthPct}%`,
+                    height: `${screenCanvasRect.heightPct}%`,
+                  }}
+                >
+                  {screenBoxes.map((box, idx) => (
+                    <div
+                      key={`${idx}-${box.x}-${box.y}`}
+                      style={{
+                        left: `${box.x}%`,
+                        top: `${box.y}%`,
+                        width: `${box.w}%`,
+                        minHeight: `${box.h}%`,
+                      }}
+                      className="absolute rounded-lg bg-[#090D18]/88 backdrop-blur-sm border border-violet-400/45 px-2 py-1 text-[11px] sm:text-xs leading-snug text-white shadow-lg overflow-hidden"
+                      title={box.original ? `원문: ${box.original}` : undefined}
+                    >
+                      {box.translated}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Compact Dismiss / Rescan Bar */}
+              <div className="pointer-events-auto absolute top-2.5 left-1/2 -translate-x-1/2 max-w-[92%] rounded-2xl bg-[#101424]/92 backdrop-blur-md border border-violet-400/35 px-3 py-1.5 flex items-center gap-2 text-xs text-slate-100 shadow-xl">
+                <ScanText className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                <span className="truncate">
+                  {screenNotice || `화면 이미지 번역 ${screenBoxes.length}개 영역 덮어쓰기`}
+                </span>
+                <button
+                  type="button"
+                  disabled={screenTranslating}
+                  onClick={handleTriggerScreenTranslation}
+                  className="min-h-[32px] px-2.5 rounded-lg bg-violet-500/30 hover:bg-violet-500/45 text-violet-100 font-semibold shrink-0"
+                >
+                  재번역
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScreenBoxes([]);
+                    setScreenNotice(null);
+                  }}
+                  className="min-h-[32px] min-w-[32px] rounded-lg hover:bg-white/10 text-slate-300 flex items-center justify-center shrink-0"
+                  aria-label="화면 번역 오버레이 닫기"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Non-blocking Runtime Error Recovery Strip */}
           {gameRuntimeError && (
             <div className="absolute top-3 left-3 right-14 z-30 rounded-2xl bg-rose-950/90 backdrop-blur-md border border-rose-400/30 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-rose-100 shadow-lg">
@@ -1093,7 +1472,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
           {/* Non-blocking Live AI Translation Subtitle Overlay */}
           {prefs.aiTranslate && trSubtitle && (
-            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 w-[min(94%,640px)] rounded-2xl bg-[#0B0F1A]/86 backdrop-blur-lg border border-sky-400/25 px-4 py-2.5 text-slate-50 shadow-2xl pointer-events-auto">
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 w-[min(94%,640px)] rounded-2xl bg-[#0B0F1A]/88 backdrop-blur-lg border border-sky-400/25 px-4 py-2.5 text-slate-50 shadow-2xl pointer-events-auto">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1 space-y-1.5">
                   {trSubtitle.error ? (
@@ -1113,6 +1492,11 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                             </span>
                           ))}
                         </div>
+                      )}
+                      {trSubtitle.usedEngine && !trSubtitle.loading && (
+                        <p className="text-[10px] text-slate-400">
+                          번역 엔진: {trSubtitle.usedEngine}
+                        </p>
                       )}
                     </>
                   )}
@@ -1247,12 +1631,26 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               </div>
             </div>
           )}
+
+          {/* Built-in RPG Maker MV / MZ Cheat Tool Overlay */}
+          <RpgMakerCheatModal
+            open={cheatOpen}
+            gameTitle={activeGame.title}
+            snapshot={cheatSnapshot}
+            loading={cheatLoading}
+            notice={cheatNotice}
+            onClose={() => setCheatOpen(false)}
+            onRefresh={() => requestCheatAction('snapshot')}
+            onAction={requestCheatAction}
+          />
         </div>
       </div>
     );
   }
 
   // ==================== LIBRARY VIEW ====================
+  const defaultLocaleProfile = resolveEffectiveLocaleProfile(localeConfig);
+
   return (
     <div className="h-full w-full overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 pb-12">
       <div className="max-w-6xl mx-auto space-y-5">
@@ -1284,7 +1682,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 <span>쯔꾸르 플레이어</span>
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400">
-                RPG Maker MV · MZ 전용 안정 실행기 · 게임별 세이브 자동 격리 · 가상 패드 · 실시간 AI 번역
+                RPG Maker MV · MZ 전용 실행기 · 내장 치트 툴 · 로컬/API 하이브리드 번역 · 화면 이미지 번역
               </p>
             </div>
 
@@ -1329,6 +1727,49 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                     <span>경로 입력</span>
                   </button>
                 </>
+              )}
+            </div>
+          </div>
+
+          {/* Locale Emulator Quick Status + Android ZIP Encoding Selector */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-slate-900/8 dark:border-white/8">
+            <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 min-w-0">
+              <Globe className="w-4 h-4 text-orange-500 shrink-0" />
+              <span className="truncate">
+                로케일 에뮬레이터:{' '}
+                <strong className="text-slate-900 dark:text-white">
+                  {defaultLocaleProfile
+                    ? `${defaultLocaleProfile.name}`
+                    : '비활성화 (시스템 기본)'}
+                </strong>
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {isAndroid && (
+                <select
+                  value={zipCharset}
+                  onChange={(e) => setZipCharset(e.target.value)}
+                  className="min-h-[38px] rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.06] border border-slate-900/10 dark:border-white/12 px-2.5 text-xs text-slate-800 dark:text-slate-100"
+                  aria-label="ZIP 파일명 인코딩 선택"
+                >
+                  {ZIP_CHARSET_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value} className="bg-slate-900 text-white">
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {onOpenLocaleEmulator && (
+                <button
+                  type="button"
+                  onClick={onOpenLocaleEmulator}
+                  className="min-h-[38px] px-3 rounded-xl bg-orange-500/12 hover:bg-orange-500/20 border border-orange-500/25 text-xs font-semibold text-orange-700 dark:text-orange-300 flex items-center gap-1.5"
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  <span>로케일 모듈 열기</span>
+                </button>
               )}
             </div>
           </div>
@@ -1468,9 +1909,16 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredGames.map((game) => {
               const isConfirmingDelete = confirmDeleteId === game.id;
+              const effectiveLoc = resolveEffectiveLocaleProfile(localeConfig, game.id);
+              const overrideVal = localeConfig.gameOverrides[game.id] || '__default__';
               const metaParts = [
                 `RPG Maker ${game.engine}`,
-                game.managedCopy ? '앱 내부 보관' : game.source === 'web_idb' ? '브라우저 보관' : '외부 폴더',
+                effectiveLoc ? effectiveLoc.locale : '시스템 기본',
+                game.managedCopy
+                  ? '앱 보관'
+                  : game.source === 'web_idb'
+                    ? '브라우저 보관'
+                    : '외부 폴더',
                 game.lastPlayedAt
                   ? `최근 ${formatDateCompact(game.lastPlayedAt)}`
                   : formatDateCompact(game.addedAt),
@@ -1510,13 +1958,37 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
                   {/* Card Info & Actions */}
                   <div className="p-4 flex flex-col gap-3 flex-1 justify-between">
-                    <div className="space-y-1 min-w-0">
+                    <div className="space-y-1.5 min-w-0">
                       <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
                         {game.title}
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
                         {metaParts.join(' · ')}
                       </p>
+                      <select
+                        value={overrideVal}
+                        onChange={(e) =>
+                          updateGameLocaleOverride(game.id, e.target.value)
+                        }
+                        aria-label={`${game.title} 로케일 프로필`}
+                        className="w-full min-h-[34px] rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.06] border border-slate-900/10 dark:border-white/10 px-2.5 text-[11px] text-slate-700 dark:text-slate-200"
+                      >
+                        <option value="__default__" className="bg-slate-900 text-white">
+                          로케일: 기본 설정 따름
+                        </option>
+                        <option value="off" className="bg-slate-900 text-white">
+                          로케일: 이 게임만 끄기
+                        </option>
+                        {localeConfig.profiles.map((p) => (
+                          <option
+                            key={p.id}
+                            value={p.id}
+                            className="bg-slate-900 text-white"
+                          >
+                            로케일: {p.name}
+                          </option>
+                        ))}
+                      </select>
                       {game.exists === false && (
                         <p className="text-xs text-rose-500 font-medium">
                           원본 폴더를 찾을 수 없습니다 (경로 이동 또는 삭제됨)

@@ -5,6 +5,7 @@ import {
   Gamepad2,
   Globe,
   ImagePlus,
+  Languages,
   Layers,
   MessageSquare,
   Sparkles,
@@ -65,6 +66,8 @@ export const CartridgeIcon: React.FC<CartridgeIconProps> = ({
       return <Wand2 className={className} />;
     case 'gamepad':
       return <Gamepad2 className={className} />;
+    case 'languages':
+      return <Languages className={className} />;
     case 'box':
     default:
       return <Box className={className} />;

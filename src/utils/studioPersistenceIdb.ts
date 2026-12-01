@@ -36,6 +36,7 @@ export const PERSIST_KEYS = {
   RPGMAKER_LIBRARY: 'rpgmaker_library',
   RPGMAKER_PREFS: 'rpgmaker_prefs',
   RPGMAKER_TR_CACHE: 'rpgmaker_tr_cache',
+  LOCALE_EMULATOR: 'locale_emulator',
 } as const;
 
 let dbPromise: Promise<IDBDatabase> | null = null;

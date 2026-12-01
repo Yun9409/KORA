@@ -787,3 +787,132 @@ export async function sendLocalLlmChat(
     model: data.model || settings.llmModelName,
   };
 }
+
+/**
+ * Multimodal Vision LLM request (OpenAI-compatible `image_url` format)
+ * Used for RPG Maker screen/picture OCR + bounding-box translation overlay.
+ */
+export async function sendVisionLlmPrompt(
+  settings: EngineSettings,
+  systemInstruction: string,
+  userPrompt: string,
+  imageDataUrl: string,
+  signal?: AbortSignal
+): Promise<{ text: string; model: string }> {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+  if (settings.activeLlmRuntime === 'litert_native') {
+    throw new Error(
+      '화면 이미지 번역에는 비전(이미지 입력)을 지원하는 API 모델(OpenRouter의 Gemini · GPT · Claude 등) 또는 비전 로컬 서버 연결이 필요합니다.'
+    );
+  }
+
+  const targetBaseUrl =
+    settings.activeLlmRuntime === 'llama_native'
+      ? 'http://127.0.0.1:8080/v1'
+      : settings.llmBaseUrl.trim();
+
+  if (!targetBaseUrl) {
+    throw new Error(
+      '연결된 AI 모델이 없습니다. [설정 -> 추론 설정]에서 OpenRouter 등 비전 지원 API를 연결해 주세요.'
+    );
+  }
+
+  const completionsUrl = deriveChatCompletionsUrl(targetBaseUrl);
+  const isLocal = isLocalOrLanUrl(completionsUrl);
+  const directMode = isLocal || isNativeAndroidApp();
+
+  const body: Record<string, unknown> = {
+    model: settings.llmModelName || 'local-vision-model',
+    temperature: 0.15,
+    max_tokens: 2048,
+    messages: [
+      ...(systemInstruction.trim()
+        ? [{ role: 'system', content: systemInstruction.trim() }]
+        : []),
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: userPrompt },
+          {
+            type: 'image_url',
+            image_url: { url: imageDataUrl },
+          },
+        ],
+      },
+    ],
+  };
+
+  if (directMode) {
+    const cleanToken =
+      settings.activeLlmRuntime === 'llama_native'
+        ? ''
+        : sanitizeBearerToken(settings.llmAccessToken);
+    if (
+      settings.activeLlmRuntime !== 'llama_native' &&
+      !isLocal &&
+      /openrouter\.ai|api\.openai\.com|api\.anthropic\.com/i.test(completionsUrl) &&
+      !cleanToken
+    ) {
+      throw new Error(
+        'API 키가 설정되어 있지 않습니다. [설정 -> 추론 설정]에서 비전 모델 API 키를 입력해 주세요.'
+      );
+    }
+    const headers = buildDirectRemoteHeaders(
+      completionsUrl,
+      cleanToken || undefined,
+      settings.llmExtraHeadersJson
+    );
+    const res = await safeFetch(
+      completionsUrl,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      },
+      90000,
+      signal
+    );
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(
+        `비전 모델 응답 오류 (HTTP ${res.status}): ${errText.slice(0, 180)}`
+      );
+    }
+    const data = (await res.json()) as {
+      model?: string;
+      choices?: Array<{ message?: { content?: string }; text?: string }>;
+    };
+    const rawContent = data.choices?.[0]?.message?.content ?? data.choices?.[0]?.text ?? '';
+    return {
+      text: stripThinkingIfDisabled(rawContent, false),
+      model: data.model || settings.llmModelName,
+    };
+  }
+
+  const res = await safeFetch(
+    '/api/llm/chat',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        completionsUrl,
+        token: settings.llmAccessToken?.trim() || '',
+        extraHeaders: parseExtraHeadersJson(settings.llmExtraHeadersJson),
+        payload: body,
+      }),
+    },
+    90000,
+    signal
+  );
+  const data = (await res.json()) as { text?: string; model?: string; error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `비전 모델 API 오류 (HTTP ${res.status})`);
+  }
+  return {
+    text: stripThinkingIfDisabled(data.text ?? '', false),
+    model: data.model || settings.llmModelName,
+  };
+}
+

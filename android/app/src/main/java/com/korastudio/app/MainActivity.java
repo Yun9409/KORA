@@ -23,6 +23,11 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Locale;
@@ -35,6 +40,8 @@ public class MainActivity extends BridgeActivity {
     private volatile long rpgRegistryLastMod = -1L;
     private final Map<String, String> rpgRootPathById = new ConcurrentHashMap<>();
     private final Map<String, File> rpgResolvedFileCache = new ConcurrentHashMap<>();
+    private volatile long localeConfigLastMod = -1L;
+    private volatile JSONObject cachedLocaleConfig = null;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -378,6 +385,75 @@ public class MainActivity extends BridgeActivity {
         return null;
     }
 
+    private synchronized JSONObject getEffectiveLocaleProfile(String gameId) {
+        File cfgFile = new File(getFilesDir(), "locale_config.json");
+        long lastMod = cfgFile.isFile() ? cfgFile.lastModified() : 0L;
+        if (lastMod != localeConfigLastMod) {
+            localeConfigLastMod = lastMod;
+            cachedLocaleConfig = null;
+            if (cfgFile.isFile()) {
+                try (InputStream in = new FileInputStream(cfgFile)) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                    cachedLocaleConfig = new JSONObject(out.toString("UTF-8"));
+                } catch (Exception ignored) {
+                    cachedLocaleConfig = null;
+                }
+            }
+        }
+        JSONObject cfg = cachedLocaleConfig;
+        if (cfg == null || !cfg.optBoolean("enabled", true)) return null;
+        JSONObject overrides = cfg.optJSONObject("gameOverrides");
+        String targetId = (overrides != null && gameId != null)
+            ? overrides.optString(gameId, "")
+            : "";
+        if ("off".equals(targetId)) return null;
+        if (targetId.isEmpty()) {
+            targetId = cfg.optString("defaultProfileId", "");
+        }
+        if (targetId.isEmpty() || "off".equals(targetId)) return null;
+        JSONArray profiles = cfg.optJSONArray("profiles");
+        if (profiles == null) return null;
+        for (int i = 0; i < profiles.length(); i++) {
+            JSONObject p = profiles.optJSONObject(i);
+            if (p != null && targetId.equals(p.optString("id", ""))) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isValidUtf8(byte[] bytes) {
+        CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT);
+        try {
+            decoder.decode(ByteBuffer.wrap(bytes));
+            return true;
+        } catch (CharacterCodingException e) {
+            return false;
+        }
+    }
+
+    private static byte[] transcodeToUtf8IfNeeded(byte[] rawBytes, String charsetName) {
+        if (rawBytes == null || rawBytes.length == 0) return rawBytes;
+        if (charsetName == null || charsetName.isEmpty() || "UTF-8".equalsIgnoreCase(charsetName)) {
+            return rawBytes;
+        }
+        if (isValidUtf8(rawBytes)) {
+            return rawBytes;
+        }
+        try {
+            Charset cs = Charset.forName(charsetName);
+            String decoded = new String(rawBytes, cs);
+            return decoded.getBytes(StandardCharsets.UTF_8);
+        } catch (Exception ignored) {
+            return rawBytes;
+        }
+    }
+
     private WebResourceResponse tryServeRpgMakerFile(WebResourceRequest request) {
         if (request == null) return null;
         Uri uri = request.getUrl();
@@ -431,7 +507,12 @@ public class MainActivity extends BridgeActivity {
             headers.put("Cache-Control", "no-cache");
             headers.put("Access-Control-Allow-Origin", "*");
 
-            // Auto-inject Kora RPG Maker MV/MZ Runtime Bridge into index.html without modifying files on disk
+            JSONObject localeProfile = getEffectiveLocaleProfile(gameId);
+            String targetCharset = localeProfile != null && localeProfile.optBoolean("transcodeFiles", false)
+                ? localeProfile.optString("charset", "UTF-8")
+                : "UTF-8";
+
+            // Auto-inject Kora RPG Maker MV/MZ Runtime Bridge + Locale Emulator profile at top of <head>
             if ("text/html".equals(mime) && target.getName().equalsIgnoreCase("index.html")) {
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 try (InputStream is = new FileInputStream(target)) {
@@ -439,15 +520,24 @@ public class MainActivity extends BridgeActivity {
                     int n;
                     while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
                 }
-                String html = baos.toString("UTF-8");
+                byte[] htmlBytes = transcodeToUtf8IfNeeded(baos.toByteArray(), targetCharset);
+                String html = new String(htmlBytes, StandardCharsets.UTF_8);
                 String safeGameIdJson = JSONObject.quote(gameId);
+                String localeJson = localeProfile != null ? localeProfile.toString() : "null";
                 String bridgeTag =
-                    "<script>window.__KORA_RPG_GAME_ID__=" + safeGameIdJson + ";</script>" +
+                    "<script>window.__KORA_RPG_GAME_ID__=" + safeGameIdJson + ";" +
+                    "window.__KORA_LOCALE_PROFILE__=" + localeJson + ";</script>" +
                     "<script src=\"/kora-rpgmaker-bridge.js\"></script>";
                 if (!html.contains("kora-rpgmaker-bridge.js")) {
-                    int headClose = html.toLowerCase(Locale.ROOT).indexOf("</head>");
-                    if (headClose >= 0) {
-                        html = html.substring(0, headClose) + bridgeTag + html.substring(headClose);
+                    String lowerHtml = html.toLowerCase(Locale.ROOT);
+                    int headOpen = lowerHtml.indexOf("<head");
+                    if (headOpen >= 0) {
+                        int headTagEnd = html.indexOf('>', headOpen);
+                        if (headTagEnd >= 0) {
+                            html = html.substring(0, headTagEnd + 1) + bridgeTag + html.substring(headTagEnd + 1);
+                        } else {
+                            html = bridgeTag + html;
+                        }
                     } else {
                         html = bridgeTag + html;
                     }
@@ -460,6 +550,25 @@ public class MainActivity extends BridgeActivity {
                     "OK",
                     headers,
                     new ByteArrayInputStream(outBytes)
+                );
+            }
+
+            // Transparent non-UTF-8 (Shift-JIS / GBK / Big5 / EUC-KR) to UTF-8 transcoding for JSON/JS/TXT
+            if (isTextMime(mime) && !"UTF-8".equalsIgnoreCase(targetCharset) && target.length() <= 16L * 1024L * 1024L) {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                try (InputStream is = new FileInputStream(target)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
+                }
+                byte[] transcoded = transcodeToUtf8IfNeeded(baos.toByteArray(), targetCharset);
+                return new WebResourceResponse(
+                    mime,
+                    "UTF-8",
+                    200,
+                    "OK",
+                    headers,
+                    new ByteArrayInputStream(transcoded)
                 );
             }
 

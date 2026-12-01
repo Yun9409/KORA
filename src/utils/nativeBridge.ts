@@ -371,7 +371,7 @@ export interface KoraOnDevicePlugin {
     }>;
   }>;
   pickRpgMakerFolder(): Promise<RpgMakerNativeGame>;
-  importRpgMakerZip(): Promise<RpgMakerNativeGame>;
+  importRpgMakerZip(options?: { charset?: string }): Promise<RpgMakerNativeGame>;
   registerRpgMakerGamePath(options: { path: string }): Promise<RpgMakerNativeGame>;
   scanRpgMakerGames(): Promise<{
     games: RpgMakerNativeGame[];
@@ -381,6 +381,28 @@ export interface KoraOnDevicePlugin {
   }>;
   listRpgMakerGames(): Promise<{ games: RpgMakerNativeGame[] }>;
   deleteRpgMakerGame(options: { id: string }): Promise<{ ok: boolean; removed: boolean }>;
+  saveLocaleConfig(options: { configJson: string }): Promise<{ ok: boolean }>;
+  pickAndRepairMojibakeFolder(options: {
+    sourceCharset: string;
+    dryRun?: boolean;
+  }): Promise<{
+    ok: boolean;
+    folderPath: string;
+    scannedCount: number;
+    repairedCount: number;
+    samples: Array<{ before: string; after: string }>;
+  }>;
+  repairMojibakeFolder(options: {
+    path: string;
+    sourceCharset: string;
+    dryRun?: boolean;
+  }): Promise<{
+    ok: boolean;
+    folderPath: string;
+    scannedCount: number;
+    repairedCount: number;
+    samples: Array<{ before: string; after: string }>;
+  }>;
 }
 
 export const KoraOnDevice = registerPlugin<KoraOnDevicePlugin>('KoraOnDevice');
