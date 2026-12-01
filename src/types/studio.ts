@@ -682,7 +682,7 @@ export interface LtmSettings {
   includeCharToCharInSolo: boolean;
 }
 
-export type RpgMakerEngine = 'MV' | 'MZ';
+export type RpgMakerEngine = 'MV' | 'MZ' | 'TYRANO' | 'HTML5';
 
 export interface RpgMakerGameEntry {
   id: string;

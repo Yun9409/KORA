@@ -434,7 +434,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
                   setUpdatePendingReload(false);
                   setReloadNonce((n) => n + 1);
                 }}
-                className="h-7 px-2.5 rounded-lg bg-[#3B9EFF] text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
+                className="kora-btn-primary h-8 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
               >
                 <RefreshCw className="w-3 h-3" />
                 새 버전 적용
@@ -443,7 +443,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
               <button
                 type="button"
                 onClick={() => void copyText(LOCAL_OPENAI_ENDPOINT, 'url')}
-                className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap"
+                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
               >
                 {copiedTarget === 'url' ? (
                   <Check className="w-3 h-3 text-emerald-500" />
@@ -456,7 +456,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
             <button
               type="button"
               onClick={onOpenModelsApp}
-              className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] whitespace-nowrap"
+              className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap"
             >
               모델 로드
             </button>
@@ -464,18 +464,18 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
         </div>
 
         {barExpanded && (
-          <div className="mt-2 pt-2 border-t border-slate-100 dark:border-[#1E222B] space-y-2.5 text-[11px] text-slate-500 dark:text-slate-400">
+          <div className="mt-2 pt-2.5 border-t border-slate-900/10 dark:border-white/10 space-y-2.5 text-[11px] text-slate-600 dark:text-slate-300">
             <p className="leading-relaxed">
-              RisuAI 설정 → 봇/모델 → <strong className="text-slate-700 dark:text-slate-200">Reverse Proxy (커스텀 OpenAI 호환 주소)</strong>에 아래 로컬 주소를 넣으면 기기 내 <span className="font-mono">llama.cpp (.gguf)</span> · <span className="font-mono">LiteRT-LM (.litertlm)</span> 또는 원하는 외부 API 주소를 자유롭게 연결할 수 있습니다.
+              RisuAI 설정 → 봇/모델 → <strong className="text-slate-900 dark:text-white">Reverse Proxy (커스텀 OpenAI 호환 주소)</strong>에 아래 로컬 주소를 넣으면 기기 내 <span className="font-mono">llama.cpp (.gguf)</span> · <span className="font-mono">LiteRT-LM (.litertlm)</span> 또는 원하는 외부 API 주소를 자유롭게 연결할 수 있습니다.
             </p>
             <div className="flex flex-wrap items-center gap-1.5">
-              <code className="px-2 py-1 rounded bg-slate-100 dark:bg-[#171A21] text-slate-800 dark:text-slate-200 font-mono text-[11px] select-all">
+              <code className="kora-glass-tile px-2.5 py-1 rounded-lg text-slate-800 dark:text-slate-100 font-mono text-[11px] select-all">
                 {LOCAL_OPENAI_ENDPOINT}
               </code>
               <button
                 type="button"
                 onClick={() => void copyText(activeModelName, 'model')}
-                className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap"
+                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
               >
                 {copiedTarget === 'model' ? (
                   <Check className="w-3 h-3 text-emerald-500" />
@@ -487,7 +487,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
               <button
                 type="button"
                 onClick={() => setReloadNonce((n) => n + 1)}
-                className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap"
+                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
               >
                 <RefreshCw className="w-3 h-3" />
                 새로고침
@@ -495,15 +495,15 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
               <button
                 type="button"
                 onClick={onOpenLiteChat}
-                className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] whitespace-nowrap"
+                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 whitespace-nowrap"
               >
                 Kora 라이트 채팅
               </button>
             </div>
 
             {/* Local SD.cpp WebUI Image Generation Bridge */}
-            <div className="pt-2 border-t border-slate-100 dark:border-[#1E222B] flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-slate-600 dark:text-slate-300">
+            <div className="pt-2 border-t border-slate-900/10 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-700 dark:text-slate-300">
                 RisuAI 이미지 생성 (SD WebUI 주소
                 {engineStatus?.sdRunning && engineStatus.sdLoadedModel
                   ? ` · 실행 중: ${engineStatus.sdLoadedModel}`
@@ -511,13 +511,13 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
                 ):
               </span>
               <div className="flex items-center gap-1.5">
-                <code className="px-2 py-1 rounded bg-slate-100 dark:bg-[#171A21] text-slate-800 dark:text-slate-200 font-mono text-[11px] select-all">
+                <code className="kora-glass-tile px-2.5 py-1 rounded-lg text-slate-800 dark:text-slate-100 font-mono text-[11px] select-all">
                   {LOCAL_SD_WEBUI_ENDPOINT}
                 </code>
                 <button
                   type="button"
                   onClick={() => void copyText(LOCAL_SD_WEBUI_ENDPOINT, 'sd_url')}
-                  className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap"
+                  className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
                 >
                   {copiedTarget === 'sd_url' ? (
                     <Check className="w-3 h-3 text-emerald-500" />
@@ -530,7 +530,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
             </div>
 
             {/* RisuAI Same-Origin Auto-Update Section */}
-            <div className="pt-2 border-t border-slate-100 dark:border-[#1E222B] space-y-2">
+            <div className="pt-2 border-t border-slate-900/10 dark:border-white/10 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="font-semibold text-slate-700 dark:text-slate-200">
@@ -565,7 +565,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
                   type="button"
                   disabled={checkingUpdate}
                   onClick={() => void checkAndUpdateRisu(false)}
-                  className="h-7 px-2.5 rounded-lg bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-[11px] font-semibold flex items-center gap-1 disabled:opacity-50"
+                  className="kora-btn-primary h-8 px-3 rounded-lg text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
                 >
                   <Download
                     className={`w-3 h-3 ${checkingUpdate ? 'animate-pulse' : ''}`}
@@ -576,7 +576,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleResetRisuOta()}
-                    className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-700 dark:text-slate-200 hover:border-rose-500 hover:text-rose-500 flex items-center gap-1"
+                    className="kora-btn-glass h-8 px-3 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 hover:!border-rose-500 hover:text-rose-500 flex items-center gap-1 whitespace-nowrap"
                   >
                     <RotateCcw className="w-3 h-3" />
                     내장 버전으로 복원
@@ -586,7 +586,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
 
               {isNative && (
                 <div className="space-y-1">
-                  <label className="block text-[10px] text-slate-400">
+                  <label className="block text-[10px] text-slate-500 dark:text-slate-400">
                     OTA 매니페스트 URL (동일 오리진 적용 · 대화/캐릭터 데이터 100% 유지)
                   </label>
                   <input
@@ -601,7 +601,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
                     autoCorrect="off"
                     autoCapitalize="none"
                     spellCheck={false}
-                    className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-[11px] font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+                    className="kora-input w-full h-9 px-2.5 rounded-lg text-[11px] font-mono text-slate-800 dark:text-slate-100"
                   />
                 </div>
               )}

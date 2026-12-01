@@ -451,7 +451,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
   };
 
   const inputClass =
-    'w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]';
+    'kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none';
 
   const autoInstallableCount =
     (inspection?.missingNodes.filter((n) => n.installableViaManager).length || 0) +
@@ -468,9 +468,9 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
       />
 
       {/* PC Connection & Real PC Model Picker */}
-      <section className="rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] p-4 sm:p-5 space-y-3.5">
+      <section className="kora-surface rounded-2xl p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
+          <div className="min-w-0">
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">
               ComfyChair 스타일 PC ComfyUI 워크플로우 원격 실행
             </h2>
@@ -481,7 +481,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
           <button
             type="button"
             onClick={onOpenSettingsApp}
-            className="text-xs font-medium text-[#3B9EFF] hover:underline whitespace-nowrap"
+            className="text-xs font-semibold text-[#3B9EFF] hover:underline whitespace-nowrap shrink-0"
           >
             ComfyUI 주소 · 인증키 설정
           </button>
@@ -497,13 +497,13 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
-            className="flex-1 min-w-[200px] h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+            className="kora-input flex-1 min-w-[200px] h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none"
           />
           <button
             type="button"
             disabled={loadingCatalog}
             onClick={() => void handleLoadPcCatalog()}
-            className="min-h-[40px] px-3.5 rounded-xl border border-[#3B9EFF] bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+            className="min-h-[40px] px-3.5 rounded-xl border border-[#3B9EFF]/55 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
           >
             <Server className={`w-4 h-4 ${loadingCatalog ? 'animate-pulse' : ''}`} />
             {loadingCatalog ? 'PC 조회 중...' : 'PC 모델 불러오기'}
@@ -511,7 +511,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 dark:border-[#2A303D] bg-slate-50 dark:bg-[#171A21] text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap"
+            className="kora-btn-glass min-h-[40px] px-3.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <FileJson className="w-4 h-4 text-[#3B9EFF]" />
             JSON 불러오기
@@ -520,7 +520,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
 
         {/* Real Installed PC Models Selector (Zero hardcoded fake names) */}
         {effectiveCatalog && (
-          <div className="p-3.5 rounded-xl border border-slate-200 dark:border-[#252A36] bg-slate-50/80 dark:bg-[#151820] space-y-3">
+          <div className="kora-glass-tile p-3.5 rounded-xl space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                 PC에 실제 설치된 모델 선택
@@ -659,14 +659,14 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
             <button
               type="button"
               onClick={() => void handleBuildRealTemplate('sdxl')}
-              className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-[#3B9EFF]"
+              className="kora-btn-glass min-h-[34px] px-3 rounded-xl text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
             >
               PC 체크포인트로 기본 그래프 생성
             </button>
             <button
               type="button"
               onClick={() => void handleBuildRealTemplate('dit')}
-              className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-[#3B9EFF]"
+              className="kora-btn-glass min-h-[34px] px-3 rounded-xl text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
             >
               PC UNET·CLIP·VAE로 DiT 그래프 생성
             </button>
@@ -679,10 +679,10 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
                 'ComfyUI (현재 워크플로우)를 기본 이미지 생성 툴로 지정했습니다. 이제 채팅창 [장면 생성]을 누르면 이 워크플로우로 자동 전송됩니다.'
               );
             }}
-            className={`min-h-[34px] px-3 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap ${
+            className={`min-h-[34px] px-3 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               settings.imageBackend === 'comfyui'
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                : 'border-[#3B9EFF]/40 bg-[#3B9EFF]/10 text-[#3B9EFF] hover:bg-[#3B9EFF]/20'
+                ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                : 'border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20'
             }`}
           >
             <Sparkles className="w-3.5 h-3.5" />
@@ -698,7 +698,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
           onChange={(e) => onUpdateSettings({ comfyCustomWorkflowJson: e.target.value })}
           placeholder='위에서 [PC 모델 불러오기]로 자동 그래프를 만들거나, PC ComfyUI에서 [Export (API)]한 워크플로우 JSON을 붙여넣으세요...'
           spellCheck={false}
-          className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-[11px] font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+          className="kora-input w-full rounded-xl p-3 text-[11px] font-mono text-slate-800 dark:text-slate-200 focus:outline-none"
         />
 
         {parsedLocal.format === 'ui_graph' && (
@@ -715,7 +715,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
             type="button"
             disabled={inspecting || !settings.comfyCustomWorkflowJson.trim()}
             onClick={() => void handleInspectOnPc()}
-            className="min-h-[44px] px-4 rounded-xl border border-[#3B9EFF] bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+            className="min-h-[44px] px-4 rounded-xl border border-[#3B9EFF]/55 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
           >
             <Wrench className={`w-4 h-4 ${inspecting ? 'animate-spin' : ''}`} />
             {inspecting ? 'PC 검사 중...' : 'PC 검사 · 누락 탐지'}
@@ -725,7 +725,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
             <button
               type="button"
               onClick={() => abortRef.current?.abort()}
-              className="flex-1 min-h-[44px] px-4 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+              className="flex-1 min-h-[44px] px-4 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shadow-sm"
             >
               <Square className="w-4 h-4 fill-current" />
               PC 실행 중단 ({String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:
@@ -736,7 +736,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
               type="button"
               disabled={!parsedLocal.apiGraph}
               onClick={() => void handleRunOnPc()}
-              className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+              className="kora-btn-primary flex-1 min-h-[44px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
             >
               <Play className="w-4 h-4" />
               PC ComfyUI에서 실행 (타임아웃 없음)
@@ -765,11 +765,11 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
 
       {/* Missing Custom Nodes & Missing Models Auto-Installer */}
       {inspection && (inspection.missingNodes.length > 0 || inspection.missingModels.length > 0) && (
-        <section className="rounded-2xl border border-amber-500/40 bg-white dark:bg-[#12141A] p-4 sm:p-5 space-y-3.5">
+        <section className="kora-surface rounded-2xl !border-amber-500/45 p-4 sm:p-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+            <div className="min-w-0">
               <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                <AlertTriangle className="w-4 h-4 text-amber-500" />
+                <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
                 누락된 노드 ({inspection.missingNodes.length}) · 모델 ({inspection.missingModels.length})
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -778,13 +778,13 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
                   : '아래 빠른 파라미터 편집에서 PC에 이미 설치된 모델로 바로 교체할 수 있습니다.'}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {autoInstallableCount > 0 && (
                 <button
                   type="button"
                   disabled={installingAll}
                   onClick={() => void handleInstallAllMissing()}
-                  className="min-h-[38px] px-3.5 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                  className="kora-btn-primary min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
                   <Download className="w-3.5 h-3.5" />
                   {installingAll ? '일괄 설치 중...' : `자동 설치 가능 ${autoInstallableCount}개 모두 설치`}
@@ -795,7 +795,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
                   type="button"
                   disabled={rebooting}
                   onClick={() => void handleRebootPc()}
-                  className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5"
+                  className="kora-btn-glass min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <RotateCw className={`w-3.5 h-3.5 ${rebooting ? 'animate-spin' : ''}`} />
                   PC ComfyUI 재시작
@@ -813,7 +813,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
               {inspection.missingNodes.map((node) => (
                 <div
                   key={node.classType}
-                  className="p-3 rounded-xl border border-slate-200 dark:border-[#252A36] bg-slate-50 dark:bg-[#161920] flex flex-wrap items-center justify-between gap-2"
+                  className="kora-glass-tile p-3 rounded-xl flex flex-wrap items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
                     <p className="text-xs font-bold font-mono text-slate-900 dark:text-white">
@@ -828,7 +828,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
                       type="button"
                       disabled={installingId === `node-${node.classType}`}
                       onClick={() => void handleInstallNode(node)}
-                      className="min-h-[34px] px-3 rounded-lg bg-[#3B9EFF] text-white text-xs font-semibold disabled:opacity-50"
+                      className="kora-btn-primary min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 disabled:opacity-50"
                     >
                       {installingId === `node-${node.classType}` ? '설치 중...' : 'PC에 자동 설치'}
                     </button>
@@ -851,7 +851,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
               {inspection.missingModels.map((mod) => (
                 <div
                   key={`${mod.nodeId}-${mod.fileName}`}
-                  className="p-3 rounded-xl border border-slate-200 dark:border-[#252A36] bg-slate-50 dark:bg-[#161920] flex flex-wrap items-center justify-between gap-2"
+                  className="kora-glass-tile p-3 rounded-xl flex flex-wrap items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
                     <p className="text-xs font-bold font-mono text-slate-900 dark:text-white truncate">
@@ -866,7 +866,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
                       type="button"
                       disabled={installingId === `model-${mod.fileName}`}
                       onClick={() => void handleInstallModel(mod)}
-                      className="min-h-[34px] px-3 rounded-lg bg-[#3B9EFF] text-white text-xs font-semibold disabled:opacity-50"
+                      className="kora-btn-primary min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 disabled:opacity-50"
                     >
                       {installingId === `model-${mod.fileName}` ? '받는 중...' : 'PC에 자동 다운로드'}
                     </button>
@@ -884,8 +884,8 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
 
       {/* Auto-extracted Mobile Editable Inputs (with real PC model dropdowns) */}
       {inspection && inspection.editableFields.length > 0 && (
-        <section className="rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] p-4 sm:p-5 space-y-3">
-          <div className="flex items-center justify-between">
+        <section className="kora-surface rounded-2xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">
               워크플로우 빠른 파라미터 편집 ({inspection.editableFields.length}개 감지됨)
             </h3>
@@ -952,7 +952,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
                       onChange={(e) =>
                         setFieldOverrides((prev) => ({ ...prev, [compoundKey]: e.target.value }))
                       }
-                      className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-2.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                      className="kora-input w-full rounded-xl p-2.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
                     />
                   ) : typeof field.value === 'number' ? (
                     <input

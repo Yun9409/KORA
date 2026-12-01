@@ -560,10 +560,10 @@ EOF`;
                   type="button"
                   disabled={Boolean(dlStatus?.active)}
                   onClick={() => void handleStartDownload(item)}
-                  className={`w-full min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 ${
+                  className={`w-full min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50 ${
                     installed
-                      ? 'border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                      : 'bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white'
+                      ? 'border border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                      : 'kora-btn-primary'
                   }`}
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -647,7 +647,7 @@ EOF`;
                     type="button"
                     disabled={Boolean(dlStatus?.active)}
                     onClick={() => void handleStartDownload(item)}
-                    className="w-full min-h-[36px] px-3 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    className="kora-btn-primary w-full min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
                   >
                     <Download className="w-3.5 h-3.5" />
                     바로 다운로드
@@ -741,7 +741,7 @@ EOF`;
                           return (
                             <div
                               key={f.path}
-                              className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-white/50 dark:border-white/[0.11] bg-white/30 dark:bg-white/[0.04]"
+                              className="kora-glass-tile flex items-center justify-between gap-2 p-2.5 rounded-xl"
                             >
                               <div className="min-w-0">
                                 <p className="text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
@@ -769,7 +769,7 @@ EOF`;
                                     baseArch: repo.repoId,
                                   })
                                 }
-                                className="min-h-[34px] px-3 rounded-lg bg-[#3B9EFF] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
+                                className="kora-btn-primary min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 disabled:opacity-50"
                               >
                                 받기
                               </button>
@@ -799,14 +799,14 @@ EOF`;
                 메모리가 부족한 FP16/BF16 체크포인트를 기기에서 바로 Q4_K/Q8_0 GGUF로 압축하고 4/8-Step Turbo LoRA를 자동 페어링합니다.
               </p>
             </div>
-            <div className="kora-surface flex items-center gap-1 p-1 rounded-xl">
+            <div className="kora-surface flex items-center gap-1 p-1 rounded-xl shrink-0">
               <button
                 type="button"
                 onClick={() => setConvertFormat('gguf')}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold ${
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
                   convertFormat === 'gguf'
-                    ? 'bg-[#3B9EFF] text-white'
-                    : 'text-slate-600 dark:text-slate-300'
+                    ? 'kora-glass-pill text-slate-900 dark:text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 GGUF 온디바이스 변환
@@ -814,10 +814,10 @@ EOF`;
               <button
                 type="button"
                 onClick={() => setConvertFormat('litert')}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold ${
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
                   convertFormat === 'litert'
-                    ? 'bg-[#3B9EFF] text-white'
-                    : 'text-slate-600 dark:text-slate-300'
+                    ? 'kora-glass-pill text-slate-900 dark:text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 LiteRT (.tflite / NPU)
@@ -887,7 +887,7 @@ EOF`;
                 </div>
 
                 {/* Turbo 4-Step / 8-Step LoRA Auto-Pairing */}
-                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#161920] space-y-2.5">
+                <div className="kora-glass-tile p-3.5 rounded-xl space-y-2.5">
                   <label className="block text-xs font-semibold text-slate-800 dark:text-slate-100">
                     4-Step / 8-Step Turbo LoRA 고속 생성 자동 페어링
                   </label>
@@ -937,13 +937,13 @@ EOF`;
                       <button
                         type="button"
                         onClick={() => void KoraOnDevice.cancelConvert()}
-                        className="min-h-[32px] px-2.5 rounded-lg bg-rose-500 text-white text-xs font-semibold"
+                        className="min-h-[32px] px-2.5 rounded-xl bg-rose-500 text-white text-xs font-semibold whitespace-nowrap shrink-0"
                       >
                         중단
                       </button>
                     </div>
                     {convertStatus.logTail && (
-                      <pre className="text-[10px] font-mono text-slate-700 dark:text-slate-300 bg-white/80 dark:bg-[#0D0F14] p-2.5 rounded-lg max-h-32 overflow-y-auto whitespace-pre-wrap">
+                      <pre className="kora-glass-tile text-[10px] font-mono text-slate-700 dark:text-slate-300 p-2.5 rounded-xl max-h-32 overflow-y-auto whitespace-pre-wrap">
                         {convertStatus.logTail}
                       </pre>
                     )}
@@ -953,7 +953,7 @@ EOF`;
                     type="button"
                     disabled={convertibleModels.length === 0}
                     onClick={() => void handleStartGgufConvert()}
-                    className="w-full min-h-[46px] px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+                    className="kora-btn-primary w-full min-h-[46px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-50"
                   >
                     <Cpu className="w-4 h-4" />
                     기기에 내장된 sd-cli로 GGUF 양자화 변환 시작
@@ -962,7 +962,7 @@ EOF`;
               </>
             ) : (
               <div className="space-y-3">
-                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#161920] text-xs space-y-1.5 text-slate-600 dark:text-slate-300 leading-relaxed">
+                <div className="kora-glass-tile p-3.5 rounded-xl text-xs space-y-1.5 text-slate-600 dark:text-slate-300 leading-relaxed">
                   <p className="font-semibold text-slate-900 dark:text-white">
                     LiteRT (.tflite / .litertlm · Qualcomm Hexagon NPU / GPU 가속)
                   </p>
@@ -977,7 +977,7 @@ EOF`;
                 </div>
 
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                       자동 생성된 LiteRT + Turbo LoRA 변환 스크립트
                     </span>
@@ -988,13 +988,13 @@ EOF`;
                         setCopiedLiteRtScript(true);
                         setTimeout(() => setCopiedLiteRtScript(false), 2000);
                       }}
-                      className="min-h-[32px] px-2.5 rounded-lg border border-[#3B9EFF]/40 bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center gap-1"
+                      className="min-h-[32px] px-2.5 rounded-xl border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
                     >
                       {copiedLiteRtScript ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                       {copiedLiteRtScript ? '복사됨' : '스크립트 복사'}
                     </button>
                   </div>
-                  <pre className="p-3 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto whitespace-pre-wrap">
+                  <pre className="kora-glass-dark p-3 rounded-xl text-slate-100 text-[11px] font-mono overflow-x-auto whitespace-pre-wrap">
                     {liteRtConversionScript}
                   </pre>
                 </div>
@@ -1005,7 +1005,7 @@ EOF`;
                     setSubTab('huggingface');
                     setSearchQuery('litertlm');
                   }}
-                  className="w-full min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-[#2A303D] bg-slate-50 dark:bg-[#171A21] text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-[#3B9EFF] flex items-center justify-center gap-1.5"
+                  className="kora-btn-glass w-full min-h-[42px] px-4 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
                   <ExternalLink className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   Hugging Face에서 공식 LiteRT 모델 바로 검색하기

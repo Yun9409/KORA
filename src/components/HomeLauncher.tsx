@@ -564,7 +564,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
         >
           {isNative && engineStatus ? (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
-              <div className="p-3 rounded-xl bg-white/55 dark:bg-white/[0.04] border border-white/80 dark:border-white/[0.08] space-y-1">
+              <div className="kora-glass-tile p-3 rounded-xl space-y-1">
                 <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                   <Zap className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   <span>추론 엔진</span>
@@ -583,7 +583,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                 </p>
               </div>
 
-              <div className="p-3 rounded-xl bg-white/55 dark:bg-white/[0.04] border border-white/80 dark:border-white/[0.08] space-y-1">
+              <div className="kora-glass-tile p-3 rounded-xl space-y-1">
                 <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                   <Sliders className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   <span>메모리 · CPU</span>
@@ -596,7 +596,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                 </p>
               </div>
 
-              <div className="p-3 rounded-xl bg-white/55 dark:bg-white/[0.04] border border-white/80 dark:border-white/[0.08] space-y-1">
+              <div className="kora-glass-tile p-3 rounded-xl space-y-1">
                 <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                   <HardDrive className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   <span>저장공간 · 권한</span>

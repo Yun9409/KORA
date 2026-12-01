@@ -38,6 +38,21 @@ const CHARSET_OPTIONS: Array<{ value: LocaleCharset; label: string }> = [
   { value: 'UTF-8', label: 'UTF-8 (변환 없음)' },
 ];
 
+function formatEngineLabel(engine: RpgMakerGameEntry['engine']): string {
+  switch (engine) {
+    case 'MZ':
+      return 'RPG Maker MZ';
+    case 'MV':
+      return 'RPG Maker MV';
+    case 'TYRANO':
+      return 'TyranoScript';
+    case 'HTML5':
+      return 'HTML5 (Electron/NW.js)';
+    default:
+      return 'RPG Maker MV';
+  }
+}
+
 export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
   onOpenRpgMaker,
 }) => {
@@ -223,34 +238,37 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
   };
 
   return (
-    <div className="h-full w-full overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 pb-12">
-      <div className="max-w-5xl mx-auto space-y-5">
+    <div className="kora-studio-canvas flex-1 overflow-y-auto overscroll-contain">
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-5 pb-[max(2rem,var(--safe-bottom))] sm:py-7 space-y-5">
         {/* Header Card */}
-        <section className="kora-glass-card rounded-3xl p-5 sm:p-6 space-y-4">
+        <section className="kora-surface rounded-2xl p-5 sm:p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-            <div className="space-y-1">
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2.5">
-                <Languages className="w-6 h-6 text-orange-500 shrink-0" />
+            <div className="space-y-1 min-w-0">
+              <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2.5">
+                <Languages className="w-5 h-5 text-orange-500 shrink-0" />
                 <span>로케일 에뮬레이터</span>
               </h1>
-              <p className="text-sm text-slate-600 dark:text-slate-400">
-                일본어·중국어 서브컬쳐 게임의 로케일·시간대 위장, Shift-JIS/GBK 자동 변환, 깨진 파일명 복구 모듈
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300/90 leading-relaxed">
+                일본어·중국어 서브컬쳐 게임(RPG Maker MV·MZ · TyranoScript · Electron/NW.js HTML5)의 로케일·시간대 위장, Shift-JIS/GBK 자동 변환, 안드로이드 깨진 파일명 복구 모듈
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                적용 범위: 코라 플레이어로 실행되는 웹 기반 빌드(MV · MZ · 티라노 · HTML5)와 기기 저장소 파일명 복구 · 순수 Windows 네이티브 .exe(Unity, 키리키리 등) 직접 실행은 미지원
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() =>
                   updateConfig((prev) => ({ ...prev, enabled: !prev.enabled }))
                 }
-                className={`kora-press min-h-[44px] px-4 rounded-2xl text-sm font-semibold flex items-center gap-2 border transition-colors ${
+                className={`kora-press min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
                   config.enabled
-                    ? 'bg-orange-500 text-white border-orange-400/50 shadow-md shadow-orange-500/20'
-                    : 'kora-btn-glass text-slate-700 dark:text-slate-300 border-transparent'
+                    ? 'kora-btn-primary'
+                    : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                 }`}
               >
-                <Globe className="w-4 h-4" />
+                <Globe className="w-4 h-4 shrink-0" />
                 <span>{config.enabled ? '에뮬레이터 활성' : '에뮬레이터 꺼짐'}</span>
               </button>
 
@@ -258,10 +276,10 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenRpgMaker}
-                  className="kora-btn-glass kora-press min-h-[44px] px-4 rounded-2xl text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2"
+                  className="kora-btn-glass kora-press min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2 whitespace-nowrap shrink-0"
                 >
-                  <Gamepad2 className="w-4 h-4 text-emerald-500" />
-                  <span>쯔꾸르 플레이어 열기</span>
+                  <Gamepad2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <span>플레이어 열기</span>
                 </button>
               )}
             </div>
@@ -269,7 +287,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
 
           {notice && (
             <div
-              className={`rounded-2xl px-4 py-3 text-sm flex items-center justify-between gap-3 border ${
+              className={`rounded-xl px-4 py-3 text-xs sm:text-sm flex items-center justify-between gap-3 border ${
                 notice.kind === 'error'
                   ? 'bg-rose-500/10 border-rose-500/25 text-rose-700 dark:text-rose-200'
                   : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-800 dark:text-emerald-200'
@@ -280,6 +298,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                 type="button"
                 onClick={() => setNotice(null)}
                 className="min-h-[36px] min-w-[36px] rounded-xl hover:bg-black/10 dark:hover:bg-white/10 flex items-center justify-center shrink-0"
+                aria-label="알림 닫기"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -288,31 +307,31 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
         </section>
 
         {/* Section 1: Locale Profiles */}
-        <section className="kora-glass-card rounded-3xl p-5 sm:p-6 space-y-4">
+        <section className="kora-surface rounded-2xl p-5 sm:p-6 space-y-4">
           <div className="flex items-center justify-between gap-3">
-            <div>
+            <div className="min-w-0">
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
                 로케일 프로필 관리
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                기본 프로필을 선택하면 코라 스튜디오에서 실행하는 MV · MZ 게임에 자동 적용됩니다.
+                기본 프로필을 선택하면 코라 스튜디오에서 실행하는 MV · MZ · 티라노 · HTML5 게임에 자동 적용됩니다.
               </p>
             </div>
             <button
               type="button"
               onClick={() => setAddingProfile((v) => !v)}
-              className="kora-btn-glass kora-press min-h-[42px] px-3.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 shrink-0"
+              className="kora-btn-glass kora-press min-h-[40px] px-3.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
-              <Plus className="w-4 h-4 text-orange-500" />
+              <Plus className="w-4 h-4 text-orange-500 shrink-0" />
               <span>새 프로필</span>
             </button>
           </div>
 
           {addingProfile && (
-            <div className="rounded-2xl bg-slate-900/[0.03] dark:bg-white/[0.04] border border-slate-900/10 dark:border-white/10 p-4 space-y-3">
+            <div className="kora-glass-tile rounded-2xl p-4 space-y-3.5">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
                     프로필 이름
                   </label>
                   <input
@@ -320,11 +339,11 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
                     placeholder="예: 일본어 커스텀 (JST)"
-                    className="w-full min-h-[42px] rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-300/70 dark:border-white/12 px-3 text-sm text-slate-900 dark:text-white"
+                    className="kora-input w-full min-h-[42px] rounded-xl px-3 text-sm text-slate-900 dark:text-white"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
                     로케일 코드 (BCP 47)
                   </label>
                   <input
@@ -332,11 +351,11 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                     value={newLocale}
                     onChange={(e) => setNewLocale(e.target.value)}
                     placeholder="ja-JP"
-                    className="w-full min-h-[42px] rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-300/70 dark:border-white/12 px-3 text-sm text-slate-900 dark:text-white"
+                    className="kora-input w-full min-h-[42px] rounded-xl px-3 text-sm text-slate-900 dark:text-white"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
                     시간대 (IANA TimeZone)
                   </label>
                   <input
@@ -344,17 +363,17 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                     value={newTimezone}
                     onChange={(e) => setNewTimezone(e.target.value)}
                     placeholder="Asia/Tokyo"
-                    className="w-full min-h-[42px] rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-300/70 dark:border-white/12 px-3 text-sm text-slate-900 dark:text-white"
+                    className="kora-input w-full min-h-[42px] rounded-xl px-3 text-sm text-slate-900 dark:text-white"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
                     파일/ZIP 문자 인코딩
                   </label>
                   <select
                     value={newCharset}
                     onChange={(e) => setNewCharset(e.target.value as LocaleCharset)}
-                    className="w-full min-h-[42px] rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-300/70 dark:border-white/12 px-3 text-sm text-slate-900 dark:text-white"
+                    className="kora-input w-full min-h-[42px] rounded-xl px-3 text-sm text-slate-900 dark:text-white"
                   >
                     {CHARSET_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -364,18 +383,18 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                   </select>
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
                     UTC 오프셋 (분, 한국/일본 = -540)
                   </label>
                   <input
                     type="number"
                     value={newTzOffset}
                     onChange={(e) => setNewTzOffset(Number(e.target.value))}
-                    className="w-full min-h-[42px] rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-300/70 dark:border-white/12 px-3 text-sm text-slate-900 dark:text-white tabular-nums"
+                    className="kora-input w-full min-h-[42px] rounded-xl px-3 text-sm text-slate-900 dark:text-white tabular-nums"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
                     CJK 폰트 폴백
                   </label>
                   <select
@@ -383,7 +402,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                     onChange={(e) =>
                       setNewFont(e.target.value as LocaleProfile['fontFallback'])
                     }
-                    className="w-full min-h-[42px] rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-300/70 dark:border-white/12 px-3 text-sm text-slate-900 dark:text-white"
+                    className="kora-input w-full min-h-[42px] rounded-xl px-3 text-sm text-slate-900 dark:text-white"
                   >
                     <option value="jp">일본어 (Noto Sans CJK JP)</option>
                     <option value="sc">중국어 간체 (Noto Sans CJK SC)</option>
@@ -393,18 +412,18 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                   </select>
                 </div>
               </div>
-              <div className="flex justify-end gap-2">
+              <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setAddingProfile(false)}
-                  className="min-h-[42px] px-4 rounded-xl bg-slate-900/6 dark:bg-white/10 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  className="kora-btn-glass kora-press min-h-[40px] px-4 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
                 >
                   취소
                 </button>
                 <button
                   type="button"
                   onClick={handleCreateCustomProfile}
-                  className="min-h-[42px] px-4 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold"
+                  className="kora-btn-primary kora-press min-h-[40px] px-4 rounded-xl text-xs font-semibold whitespace-nowrap"
                 >
                   프로필 저장
                 </button>
@@ -418,20 +437,20 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
               return (
                 <div
                   key={prof.id}
-                  className={`rounded-2xl p-4 border transition-colors ${
+                  className={`rounded-2xl p-4 transition-colors ${
                     isDefault
-                      ? 'border-orange-500/45 bg-orange-500/[0.06]'
-                      : 'border-slate-900/10 dark:border-white/10 bg-white/40 dark:bg-white/[0.02]'
+                      ? 'kora-glass-tile !border-[#3B9EFF]/45 bg-[#3B9EFF]/[0.07]'
+                      : 'kora-glass-tile'
                   }`}
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-sm font-bold text-slate-900 dark:text-white">
                           {prof.name}
                         </span>
                         {isDefault && (
-                          <span className="text-xs font-semibold text-orange-600 dark:text-orange-400">
+                          <span className="text-xs font-semibold text-[#2B8AEF] dark:text-[#78C2FF]">
                             · 기본 프로필
                           </span>
                         )}
@@ -450,10 +469,10 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                             defaultProfileId: prof.id,
                           }))
                         }
-                        className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                        className={`kora-press min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                           isDefault
-                            ? 'bg-orange-500 text-white'
-                            : 'bg-slate-900/6 dark:bg-white/10 text-slate-700 dark:text-slate-200 hover:bg-slate-900/12 dark:hover:bg-white/15'
+                            ? 'kora-btn-primary'
+                            : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                         }`}
                       >
                         {isDefault && <Check className="w-3.5 h-3.5" />}
@@ -463,7 +482,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleDeleteProfile(prof.id)}
-                          className="min-h-[40px] min-w-[40px] rounded-xl text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 flex items-center justify-center"
+                          className="kora-btn-glass min-h-[40px] min-w-[40px] rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-500 flex items-center justify-center shrink-0"
                           aria-label={`${prof.name} 삭제`}
                         >
                           <Trash2 className="w-4 h-4" />
@@ -515,7 +534,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
         </section>
 
         {/* Section 2: Per-Game Locale Binding */}
-        <section className="kora-glass-card rounded-3xl p-5 sm:p-6 space-y-4">
+        <section className="kora-surface rounded-2xl p-5 sm:p-6 space-y-4">
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
               등록된 게임별 로케일 개별 지정
@@ -527,7 +546,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
 
           {games.length === 0 ? (
             <p className="text-sm text-slate-500 dark:text-slate-400 py-2">
-              쯔꾸르 플레이어에 게임을 추가하면 이곳에서 게임별 로케일을 개별 지정할 수 있습니다.
+              쯔꾸르 · 티라노 플레이어에 게임을 추가하면 이곳에서 게임별 로케일을 개별 지정할 수 있습니다.
             </p>
           ) : (
             <div className="divide-y divide-slate-900/8 dark:divide-white/8">
@@ -536,14 +555,14 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                 return (
                   <div
                     key={g.id}
-                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                    className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
                   >
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                         {g.title}
                       </p>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        RPG Maker {g.engine}
+                        {formatEngineLabel(g.engine)}
                         {g.locale ? ` · 게임 원본 로케일 ${g.locale}` : ''}
                       </p>
                     </div>
@@ -558,7 +577,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                           return { ...prev, gameOverrides: nextOverrides };
                         });
                       }}
-                      className="min-h-[42px] sm:w-64 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-300/70 dark:border-white/12 px-3 text-xs font-medium text-slate-900 dark:text-white"
+                      className="kora-input min-h-[42px] sm:w-64 rounded-xl px-3 text-xs font-medium text-slate-900 dark:text-white shrink-0"
                     >
                       <option value="">전역 기본 프로필 사용</option>
                       <option value="off">이 게임에서는 끄기</option>
@@ -576,10 +595,10 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
         </section>
 
         {/* Section 3: Mojibake Filename Repair Tool */}
-        <section className="kora-glass-card rounded-3xl p-5 sm:p-6 space-y-4">
+        <section className="kora-surface rounded-2xl p-5 sm:p-6 space-y-4">
           <div className="space-y-1">
             <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Wrench className="w-4 h-4 text-orange-500" />
+              <Wrench className="w-4 h-4 text-orange-500 shrink-0" />
               <span>깨진 파일명(文字化け) 복구 도구</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
@@ -587,11 +606,11 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
             <select
               value={repairCharset}
               onChange={(e) => setRepairCharset(e.target.value as LocaleCharset)}
-              className="min-h-[44px] sm:w-72 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-300/70 dark:border-white/12 px-3 text-sm text-slate-900 dark:text-white"
+              className="kora-input min-h-[44px] sm:w-72 rounded-xl px-3 text-sm text-slate-900 dark:text-white"
             >
               {CHARSET_OPTIONS.filter((o) => o.value !== 'UTF-8').map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -604,12 +623,12 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
               type="button"
               disabled={!isAndroid || repairBusy}
               onClick={() => void handlePickAndPreviewMojibake()}
-              className="kora-btn-primary kora-press min-h-[44px] px-4 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-45"
+              className="kora-btn-primary kora-press min-h-[44px] px-4 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-45"
             >
               {repairBusy ? (
-                <RefreshCw className="w-4 h-4 animate-spin" />
+                <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
               ) : (
-                <FolderSearch className="w-4 h-4" />
+                <FolderSearch className="w-4 h-4 shrink-0" />
               )}
               <span>폴더 선택 후 미리보기 검사</span>
             </button>
@@ -622,7 +641,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
           )}
 
           {repairPreview && (
-            <div className="rounded-2xl bg-slate-900/[0.04] dark:bg-white/[0.04] border border-slate-900/10 dark:border-white/10 p-4 space-y-3">
+            <div className="kora-glass-tile rounded-2xl p-4 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
@@ -639,7 +658,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                     type="button"
                     disabled={repairBusy}
                     onClick={() => void handleApplyMojibakeRepair()}
-                    className="min-h-[42px] px-4 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shrink-0"
+                    className="kora-btn-primary kora-press min-h-[40px] px-4 rounded-xl text-xs font-bold whitespace-nowrap shrink-0"
                   >
                     실제 복구 실행 ({repairPreview.repairedCount}개)
                   </button>
@@ -651,7 +670,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                   {repairPreview.samples.map((s, idx) => (
                     <div
                       key={`${idx}-${s.before}`}
-                      className="rounded-xl bg-white/70 dark:bg-black/30 px-3 py-2 flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2"
+                      className="rounded-xl bg-white/55 dark:bg-white/[0.04] border border-white/60 dark:border-white/[0.08] px-3 py-2 flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2"
                     >
                       <span className="text-rose-600 dark:text-rose-300 truncate">
                         {s.before}
@@ -668,10 +687,10 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
           )}
 
           {/* Honest scope clarification */}
-          <div className="rounded-2xl bg-slate-900/[0.03] dark:bg-white/[0.03] border border-slate-900/8 dark:border-white/8 px-4 py-3 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+          <div className="kora-glass-tile rounded-xl px-4 py-3 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300/90 leading-relaxed">
             <ShieldCheck className="w-4 h-4 text-orange-500 shrink-0 mt-0.5" />
             <span>
-              안내: 이 모듈은 코라 스튜디오에서 실행되는 RPG Maker MV/MZ 및 HTML5 게임의 로케일·시간대·문자 인코딩·CJK 폰트 에뮬레이션과 저장소 내 깨진 일본어/중국어 파일명 복구를 담당합니다. Windows PC용 <code className="font-mono">.exe</code> 바이너리 게임은 별도의 Windows 에뮬레이터(Winlator 등)가 필요합니다.
+              안내: 이 모듈은 코라 스튜디오에서 실행되는 RPG Maker MV/MZ · TyranoScript · Electron/NW.js HTML5 게임의 로케일·시간대·문자 인코딩·CJK 폰트 에뮬레이션과 저장소 내 깨진 일본어/중국어 파일명 복구를 담당합니다. 순수 Windows 네이티브 <code className="font-mono">.exe</code> 바이너리 게임은 별도의 Windows 에뮬레이터(Winlator 등)가 필요합니다.
             </span>
           </div>
         </section>

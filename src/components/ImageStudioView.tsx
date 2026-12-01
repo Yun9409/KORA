@@ -798,7 +798,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
         onChange={(e) => void handleImportKoreanCsv(e)}
       />
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 pb-16 space-y-4">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 pb-[max(4rem,var(--safe-bottom))] space-y-4">
         {/* Clean Minimal Top Header */}
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -935,10 +935,10 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                         setProbeNotice(null);
                         onUpdateSettings({ imageBackend: mode.id });
                       }}
-                      className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                      className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                         active
-                          ? 'border-[#3B9EFF] bg-[#3B9EFF] text-white'
-                          : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#14171F] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF]/60'
+                          ? 'kora-btn-primary'
+                          : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                       }`}
                     >
                       {mode.shortLabel}
@@ -949,7 +949,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
 
               {/* Nightmare Quick Action Strip */}
               {settings.imageBackend === 'nightmare' && (
-                <div className="rounded-2xl border border-violet-500/35 bg-violet-500/8 p-3.5 space-y-2.5">
+                <div className="kora-surface rounded-2xl !border-violet-500/35 p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-violet-600 dark:text-violet-300 truncate">
@@ -964,7 +964,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleOpenEmbeddedNightmare()}
-                      className="flex-1 min-h-[40px] px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                      className="flex-1 min-h-[40px] px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shadow-sm transition-colors"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       나이트메어 열기
@@ -973,7 +973,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       type="button"
                       disabled={probing}
                       onClick={() => void handleProbeBackend()}
-                      className="min-h-[40px] px-3 rounded-xl border border-violet-500/40 bg-white dark:bg-[#14171F] text-violet-600 dark:text-violet-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                      className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-violet-600 dark:text-violet-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${probing ? 'animate-spin' : ''}`} />
                       모델 동기화
@@ -989,7 +989,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
 
               {/* Direct WebUI Browser Quick Shortcut for ComfyUI / Forge Neo */}
               {(settings.imageBackend === 'comfyui' || settings.imageBackend === 'forge') && (
-                <div className="rounded-2xl border border-[#3B9EFF]/30 bg-[#3B9EFF]/8 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <div className="kora-surface rounded-2xl !border-[#3B9EFF]/35 px-3.5 py-2.5 flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
                       {settings.imageBackend === 'comfyui' ? 'ComfyUI' : 'Forge Neo'} 원본 웹UI 바로 접속
@@ -1003,7 +1003,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setWorkspaceTab('browser')}
-                    className="min-h-[38px] px-3 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                    className="kora-btn-primary min-h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
                     <Globe className="w-3.5 h-3.5" />
                     웹UI 열기
@@ -1153,7 +1153,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                               ),
                             });
                           }}
-                          className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-[#2D3342] bg-slate-100 dark:bg-[#1B1F2A] hover:border-[#3B9EFF] text-xs flex items-center gap-1.5 transition-colors"
+                          className="kora-btn-glass px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5"
                         >
                           <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">
                             {item.tag}
@@ -1170,7 +1170,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                 </div>
 
                 {/* Korean CSV Tag Dictionary Bar */}
-                <div className="pt-2 border-t border-slate-100 dark:border-[#1E222B] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="pt-2.5 border-t border-white/40 dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5 min-w-0 truncate">
                     <FileSpreadsheet className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
                     <span className="truncate">
@@ -1181,7 +1181,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                     <button
                       type="button"
                       onClick={() => csvImportInputRef.current?.click()}
-                      className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] font-medium flex items-center gap-1"
+                      className="kora-btn-glass px-2.5 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 font-medium flex items-center gap-1 whitespace-nowrap"
                     >
                       <Upload className="w-3 h-3 text-[#3B9EFF]" />
                       CSV 불러오기
@@ -1189,7 +1189,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                     <button
                       type="button"
                       onClick={handleExportKoreanCsv}
-                      className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] font-medium flex items-center gap-1"
+                      className="kora-btn-glass px-2.5 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 font-medium flex items-center gap-1 whitespace-nowrap"
                     >
                       <Download className="w-3 h-3 text-slate-400" />
                       내보내기
@@ -1198,7 +1198,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       <button
                         type="button"
                         onClick={handleResetKoreanCsv}
-                        className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#262B36] text-slate-500 hover:text-rose-500 flex items-center gap-1"
+                        className="kora-btn-glass px-2.5 py-1.5 rounded-xl text-slate-500 hover:text-rose-500 flex items-center gap-1 whitespace-nowrap"
                         title="기본 내장 한국어 CSV로 복원"
                       >
                         <RotateCcw className="w-3 h-3" />
@@ -1209,7 +1209,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                 </div>
 
                 {/* Compact Img2Img Attachment Row */}
-                <div className="pt-2 border-t border-slate-100 dark:border-[#1E222B]">
+                <div className="pt-2.5 border-t border-white/40 dark:border-white/[0.08]">
                   {initImage ? (
                     <div className="space-y-2.5">
                       <div className="flex items-center gap-3">
@@ -1997,7 +1997,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                         </div>
 
                         {liveProgress?.lastLog && (
-                          <div className="w-full px-3 py-2 rounded-lg bg-slate-200/70 dark:bg-[#161922] text-[11px] font-mono text-slate-600 dark:text-slate-300 text-left break-all line-clamp-2">
+                          <div className="kora-glass-tile w-full px-3 py-2 rounded-xl text-[11px] font-mono text-slate-600 dark:text-slate-300 text-left break-all line-clamp-2">
                             {liveProgress.lastLog}
                           </div>
                         )}
@@ -2047,7 +2047,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleDownloadImage(activeImage)}
-                        className="min-h-[40px] px-3.5 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                        className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
                       >
                         <Download className="w-3.5 h-3.5" />
                         저장
@@ -2059,7 +2059,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                           onUpdateSettings({ imgSeed: activeImage.seed });
                           showTempNotice(`프롬프트와 시드(${activeImage.seed})를 불러왔습니다.`);
                         }}
-                        className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap"
+                        className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
                       >
                         <Copy className="w-3.5 h-3.5 text-[#3B9EFF]" />
                         재사용
@@ -2070,7 +2070,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                           setInitImage(activeImage.dataUrl);
                           showTempNotice('참조 이미지로 연결했습니다.');
                         }}
-                        className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap"
+                        className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
                       >
                         <ImagePlus className="w-3.5 h-3.5 text-[#3B9EFF]" />
                         이미지 변환
@@ -2079,7 +2079,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setShowCharActions((v) => !v)}
-                          className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5 whitespace-nowrap"
+                          className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
                         >
                           <UserCheck className="w-3.5 h-3.5 text-[#3B9EFF]" />
                           캐릭터 적용
@@ -2088,11 +2088,11 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                     </div>
 
                     {showCharActions && characters.length > 0 && (
-                      <div className="pt-3 border-t border-slate-100 dark:border-[#1E222B] flex flex-wrap items-center gap-2">
+                      <div className="pt-3 border-t border-white/40 dark:border-white/[0.08] flex flex-wrap items-center gap-2">
                         <select
                           value={targetCharId}
                           onChange={(e) => setTargetCharId(e.target.value)}
-                          className="h-10 px-3 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-xs text-slate-800 dark:text-slate-200"
+                          className="kora-input h-10 px-3 rounded-xl text-xs text-slate-800 dark:text-slate-200 focus:outline-none"
                         >
                           {characters.map((c) => (
                             <option key={c.id} value={c.id}>
@@ -2107,7 +2107,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                             onSetCharacterAvatar(targetCharId, activeImage.dataUrl);
                             showTempNotice('캐릭터 대표 프로필로 적용했습니다.');
                           }}
-                          className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#242834] text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-[#3B9EFF] whitespace-nowrap"
+                          className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap shrink-0"
                         >
                           프로필 설정
                         </button>
@@ -2116,7 +2116,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                           value={assetLabelInput}
                           onChange={(e) => setAssetLabelInput(e.target.value)}
                           placeholder="에셋 태그"
-                          className="w-24 h-10 px-2.5 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-xs font-mono text-slate-800 dark:text-slate-200"
+                          className="kora-input w-24 h-10 px-2.5 rounded-xl text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none"
                         />
                         <button
                           type="button"
@@ -2126,7 +2126,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                             onAddCharacterAsset(targetCharId, cleanName, activeImage.dataUrl);
                             showTempNotice(`에셋 '${cleanName}'으로 추가했습니다.`);
                           }}
-                          className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#242834] text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-[#3B9EFF] whitespace-nowrap"
+                          className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap shrink-0"
                         >
                           에셋 추가
                         </button>
@@ -2161,10 +2161,10 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       return (
                         <div
                           key={item.id}
-                          className={`group relative aspect-square rounded-xl overflow-hidden border bg-slate-100 dark:bg-[#14171F] ${
+                          className={`kora-glass-tile group relative aspect-square rounded-xl overflow-hidden ${
                             selected
-                              ? 'border-[#3B9EFF] ring-2 ring-[#3B9EFF]/40'
-                              : 'border-slate-200 dark:border-[#1E222C]'
+                              ? '!border-[#3B9EFF] ring-2 ring-[#3B9EFF]/40'
+                              : ''
                           }`}
                         >
                           <button

@@ -542,7 +542,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
         className={
           embedded
             ? 'space-y-4'
-            : 'max-w-4xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-5 pb-10'
+            : 'max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-5 pb-[max(2.5rem,var(--safe-bottom))]'
         }
       >
         {/* Action Bar */}
@@ -652,7 +652,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               <button
                 type="button"
                 onClick={() => void refreshStatus()}
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-[#262B36] text-slate-500 hover:text-[#3B9EFF]"
+                className="kora-btn-glass min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-500 hover:text-[#3B9EFF]"
                 aria-label="새로고침"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
@@ -662,7 +662,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
         >
           {engineStatus ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs font-mono">
-              <div className="p-3 rounded-xl bg-white/30 dark:bg-white/[0.04] border border-white/55 dark:border-white/[0.11] space-y-1">
+              <div className="kora-glass-tile p-3 rounded-xl space-y-1">
                 <p className="font-sans font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                   <Cpu className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   내장 온디바이스 엔진
@@ -692,7 +692,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                     : '미포함'}
                 </p>
               </div>
-              <div className="p-3 rounded-xl bg-white/30 dark:bg-white/[0.04] border border-white/55 dark:border-white/[0.11] space-y-1 tabular-nums">
+              <div className="kora-glass-tile p-3 rounded-xl space-y-1 tabular-nums">
                 <p className="font-sans font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                   <HardDrive className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   메모리 · 저장공간
@@ -847,7 +847,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                           <button
                             type="button"
                             onClick={isImageCategory ? onOpenImageStudio : onOpenChat}
-                            className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                            className="kora-btn-primary flex-1 min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
                           >
                             {isImageCategory ? (
                               <>
@@ -866,7 +866,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                               type="button"
                               disabled={unloading}
                               onClick={() => void handleUnloadAll()}
-                              className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-rose-500 hover:text-rose-500 whitespace-nowrap shrink-0"
+                              className="kora-btn-glass min-h-[42px] px-3 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-rose-500 whitespace-nowrap shrink-0"
                             >
                               언로드
                             </button>
@@ -879,8 +879,8 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                           onClick={() => void handleLoadModel(model)}
                           className={`flex-1 min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap ${
                             isSelected
-                              ? 'border border-[#3B9EFF] bg-[#3B9EFF]/10 text-[#3B9EFF]'
-                              : 'bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white'
+                              ? 'border border-[#3B9EFF]/60 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                              : 'kora-btn-primary'
                           }`}
                         >
                           <Play className="w-3.5 h-3.5" />
@@ -898,7 +898,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleToggleCategory(model)}
-                          className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#2A303D] text-slate-500 hover:text-[#3B9EFF] hover:border-[#3B9EFF]/60 transition-colors shrink-0"
+                          className="kora-btn-glass min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl text-slate-500 hover:text-[#3B9EFF] shrink-0"
                           aria-label="LLM / 이미지 모델 용도 전환"
                           title="LLM ↔ 이미지 생성(SD.cpp) 용도 전환"
                         >
@@ -909,7 +909,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onDeleteModel(model.id)}
-                        className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#2A303D] text-slate-400 hover:text-rose-500 hover:border-rose-500/50 transition-colors shrink-0"
+                        className="kora-btn-glass min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-500 shrink-0"
                         aria-label="모델 목록에서 제거"
                         title="목록에서 제거 (원본 파일은 삭제되지 않음)"
                       >

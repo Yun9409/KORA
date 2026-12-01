@@ -268,7 +268,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                             <button
                               type="button"
                               onClick={() => void exportCartridgeToFile(pack)}
-                              className="kora-press min-h-[38px] min-w-[38px] rounded-xl border border-slate-200 dark:border-white/[0.09] bg-slate-50 dark:bg-white/[0.03] text-slate-500 dark:text-slate-400 hover:text-[#3B9EFF] flex items-center justify-center"
+                              className="kora-btn-glass kora-press min-h-[38px] min-w-[38px] rounded-xl text-slate-500 dark:text-slate-300 hover:text-[#3B9EFF] flex items-center justify-center"
                               title="팩 내보내기 (.kpack.json)"
                               aria-label={`${pack.name} 내보내기`}
                             >
@@ -277,7 +277,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                             <button
                               type="button"
                               onClick={() => onDeleteCartridge(pack.id)}
-                              className="kora-press min-h-[38px] min-w-[38px] rounded-xl border border-slate-200 dark:border-white/[0.09] bg-slate-50 dark:bg-white/[0.03] text-slate-500 dark:text-slate-400 hover:text-rose-500 flex items-center justify-center"
+                              className="kora-btn-glass kora-press min-h-[38px] min-w-[38px] rounded-xl text-slate-500 dark:text-slate-300 hover:text-rose-500 flex items-center justify-center"
                               title="팩 삭제"
                               aria-label={`${pack.name} 삭제`}
                             >
@@ -291,7 +291,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                           onClick={() => onToggleMount(pack.id)}
                           className={`kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap ${
                             pack.mounted
-                              ? 'border border-slate-200 dark:border-white/[0.1] bg-slate-100 dark:bg-white/[0.06] text-slate-700 dark:text-slate-200 hover:border-rose-400 hover:text-rose-500'
+                              ? 'kora-btn-glass text-slate-700 dark:text-slate-200 hover:!border-rose-400 hover:text-rose-500'
                               : 'kora-btn-primary'
                           }`}
                         >
@@ -445,7 +445,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
 
               {tab === 'import' && (
                 <div className="space-y-4">
-                  <div className="rounded-2xl border border-dashed border-slate-300 dark:border-white/[0.14] bg-slate-50/70 dark:bg-white/[0.02] p-6 text-center space-y-3">
+                  <div className="kora-glass-tile rounded-2xl !border-dashed p-6 text-center space-y-3">
                     <div className="w-12 h-12 mx-auto rounded-2xl bg-[#3B9EFF]/15 border border-[#3B9EFF]/25 text-[#3B9EFF] flex items-center justify-center">
                       <Package className="w-6 h-6" />
                     </div>
@@ -481,7 +481,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                     </button>
                   </div>
 
-                  <div className="rounded-xl bg-slate-50 dark:bg-white/[0.025] border border-slate-200/80 dark:border-white/[0.07] p-3.5 space-y-2 text-xs text-slate-600 dark:text-slate-300">
+                  <div className="kora-glass-tile rounded-xl p-3.5 space-y-2 text-xs text-slate-600 dark:text-slate-300">
                     <p className="font-semibold text-slate-800 dark:text-slate-100">
                       로컬 팩 규격 (kora-pack.json)
                     </p>

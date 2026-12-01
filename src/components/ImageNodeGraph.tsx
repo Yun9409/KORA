@@ -262,7 +262,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
   };
 
   const inputClass =
-    'w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]';
+    'kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none';
 
   const nodeCard = (
     key: NodeKey,
@@ -278,10 +278,10 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
         onClick={() => setSelectedNode(key)}
         className={`w-full text-left rounded-2xl border p-3.5 transition-all relative ${
           active
-            ? 'border-[#3B9EFF] bg-[#3B9EFF]/10 ring-2 ring-[#3B9EFF]/25'
+            ? 'border-[#3B9EFF] bg-[#3B9EFF]/14 ring-2 ring-[#3B9EFF]/25 shadow-sm'
             : warn
-              ? 'border-amber-500/60 bg-amber-500/5 hover:border-amber-500'
-              : 'border-slate-200 dark:border-[#252A36] bg-white dark:bg-[#13161E] hover:border-[#3B9EFF]/60'
+              ? 'border-amber-500/60 bg-amber-500/10 hover:border-amber-500'
+              : 'kora-glass-tile hover:border-[#3B9EFF]/60'
         }`}
       >
         <div className="flex items-center justify-between gap-2 mb-1">
@@ -307,10 +307,10 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
   return (
     <div className="space-y-4">
       {/* Top Toolbar */}
-      <div className="rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] p-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div className="kora-surface rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
           <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <Layers className="w-4 h-4 text-[#3B9EFF]" />
+            <Layers className="w-4 h-4 text-[#3B9EFF] shrink-0" />
             Nightmare 스타일 터치 노드 그래프
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -321,7 +321,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
           <button
             type="button"
             onClick={() => void handleCopyJson()}
-            className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-[#2A303D] bg-slate-50 dark:bg-[#171A21] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1.5"
+            className="kora-btn-glass min-h-[38px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             {copiedJson ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5 text-[#3B9EFF]" />}
             {copiedJson ? 'JSON 복사됨' : 'ComfyUI JSON 복사'}
@@ -329,7 +329,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
           <button
             type="button"
             onClick={() => onSendToComfyChair(buildComfyExportJson())}
-            className="min-h-[38px] px-3 rounded-xl border border-[#3B9EFF]/40 bg-[#3B9EFF]/10 text-xs font-semibold text-[#3B9EFF] hover:bg-[#3B9EFF]/15 flex items-center gap-1.5"
+            className="min-h-[38px] px-3 rounded-xl border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-xs font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Sparkles className="w-3.5 h-3.5" />
             PC ComfyUI로 전송
@@ -375,7 +375,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
       )}
 
       {/* Visual Connected Node Graph Canvas (Touch-Friendly + SVG Bezier Wires) */}
-      <div className="rounded-2xl border border-slate-200 dark:border-[#222630] bg-slate-100/80 dark:bg-[#0D0F14] p-4 sm:p-5 relative overflow-x-auto">
+      <div className="kora-surface rounded-2xl p-4 sm:p-5 relative overflow-x-auto">
         <div className="min-w-[300px] space-y-3">
           {/* Row 1: Loaders -> LoRA Stack */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 relative">
@@ -445,7 +445,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
       </div>
 
       {/* Selected Node Inspector Panel */}
-      <section className="rounded-2xl border border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A] p-4 sm:p-5 space-y-4">
+      <section className="kora-surface rounded-2xl p-4 sm:p-5 space-y-4">
         {selectedNode === 'model' && (
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -455,7 +455,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
               <button
                 type="button"
                 onClick={() => void onPickSlotFile('image')}
-                className="min-h-[36px] px-3 rounded-xl bg-[#3B9EFF]/12 text-[#3B9EFF] text-xs font-semibold flex items-center gap-1.5"
+                className="min-h-[36px] px-3 rounded-xl border border-[#3B9EFF]/40 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <FolderOpen className="w-3.5 h-3.5" />
                 기기 파일 선택
@@ -481,7 +481,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                 </option>
               ))}
             </select>
-            <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#161920] cursor-pointer text-xs">
+            <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer text-xs">
               <div>
                 <p className="font-semibold text-slate-800 dark:text-slate-100">
                   단독 Diffusion 모델 모드 (--diffusion-model)
@@ -496,7 +496,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                 onChange={(e) =>
                   onUpdateSettings({ sdNativeUseStandaloneDiffusion: e.target.checked })
                 }
-                className="w-4 h-4 accent-[#3B9EFF]"
+                className="w-4 h-4 accent-[#3B9EFF] shrink-0"
               />
             </label>
           </div>
@@ -532,7 +532,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                 <button
                   type="button"
                   onClick={() => void onPickSlotFile('llm')}
-                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#2A303D] bg-slate-50 dark:bg-[#171A21] text-xs font-semibold text-[#3B9EFF] whitespace-nowrap shrink-0"
+                  className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-semibold text-[#3B9EFF] whitespace-nowrap shrink-0"
                 >
                   파일
                 </button>
@@ -560,7 +560,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                 <button
                   type="button"
                   onClick={() => void onPickSlotFile('vae')}
-                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-[#2A303D] bg-slate-50 dark:bg-[#171A21] text-xs font-semibold text-[#3B9EFF] whitespace-nowrap shrink-0"
+                  className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-semibold text-[#3B9EFF] whitespace-nowrap shrink-0"
                 >
                   파일
                 </button>
@@ -584,7 +584,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                   <button
                     type="button"
                     onClick={() => void onPickSlotFile('tokenizer')}
-                    className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-semibold text-[#3B9EFF] shrink-0"
+                    className="kora-btn-glass min-h-[40px] px-2.5 rounded-xl text-xs font-semibold text-[#3B9EFF] whitespace-nowrap shrink-0"
                   >
                     선택
                   </button>
@@ -652,7 +652,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                       <button
                         type="button"
                         onClick={() => void onPickSlotFile('t5xxl')}
-                        className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-semibold text-[#3B9EFF] shrink-0"
+                        className="kora-btn-glass min-h-[40px] px-2.5 rounded-xl text-xs font-semibold text-[#3B9EFF] whitespace-nowrap shrink-0"
                       >
                         파일
                       </button>
@@ -680,7 +680,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                       <button
                         type="button"
                         onClick={() => void onPickSlotFile('clip_l')}
-                        className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-semibold text-[#3B9EFF] shrink-0"
+                        className="kora-btn-glass min-h-[40px] px-2.5 rounded-xl text-xs font-semibold text-[#3B9EFF] whitespace-nowrap shrink-0"
                       >
                         파일
                       </button>
@@ -708,7 +708,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                       <button
                         type="button"
                         onClick={() => void onPickSlotFile('clip_g')}
-                        className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2A303D] text-xs font-semibold text-[#3B9EFF] shrink-0"
+                        className="kora-btn-glass min-h-[40px] px-2.5 rounded-xl text-xs font-semibold text-[#3B9EFF] whitespace-nowrap shrink-0"
                       >
                         파일
                       </button>
@@ -743,7 +743,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                     key={l.id}
                     type="button"
                     onClick={() => handleAddLora(l.name, l.filePath, 0.8)}
-                    className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-[#2A303D] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF]"
+                    className="kora-btn-glass min-h-[34px] px-2.5 rounded-xl text-xs font-mono text-slate-700 dark:text-slate-200"
                   >
                     + {l.name}
                   </button>
@@ -760,7 +760,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                 {settings.activeLoras.map((lora) => (
                   <div
                     key={lora.id}
-                    className="p-3 rounded-xl border border-slate-200 dark:border-[#252A36] bg-slate-50 dark:bg-[#161920] flex items-center gap-3"
+                    className="kora-glass-tile p-3 rounded-xl flex items-center gap-3"
                   >
                     <div className="flex-1 min-w-0">
                       <p className="text-xs font-semibold font-mono text-slate-800 dark:text-slate-100 truncate">
@@ -829,7 +829,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                 value={settings.imgPromptPrefix || ''}
                 onChange={(e) => onUpdateSettings({ imgPromptPrefix: e.target.value })}
                 placeholder="공통 화풍·품질 태그 (자동 기억)..."
-                className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-2.5 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+                className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none"
               />
             </div>
             <div className="space-y-1">
@@ -841,7 +841,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                 value={prompt}
                 onChange={(e) => onChangePrompt(e.target.value)}
                 placeholder="생성할 장면 또는 Danbooru 태그 입력..."
-                className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                className="kora-input w-full rounded-xl p-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none"
               />
             </div>
             <div className="space-y-1">
@@ -853,7 +853,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                 value={settings.imgNegativePrompt}
                 onChange={(e) => onUpdateSettings({ imgNegativePrompt: e.target.value })}
                 placeholder="네거티브 프롬프트..."
-                className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-2.5 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+                className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none"
               />
             </div>
           </div>
@@ -986,8 +986,8 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                 </select>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <label className="flex items-center justify-between p-2.5 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#161920] cursor-pointer">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+              <label className="kora-glass-tile flex items-center justify-between p-2.5 rounded-xl cursor-pointer">
                 <span>Diffusion FA 가속</span>
                 <input
                   type="checkbox"
@@ -996,7 +996,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                   className="accent-[#3B9EFF]"
                 />
               </label>
-              <label className="flex items-center justify-between p-2.5 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#161920] cursor-pointer">
+              <label className="kora-glass-tile flex items-center justify-between p-2.5 rounded-xl cursor-pointer">
                 <span>VAE 타일링 (OOM 방지)</span>
                 <input
                   type="checkbox"
@@ -1005,7 +1005,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                   className="accent-[#3B9EFF]"
                 />
               </label>
-              <label className="flex items-center justify-between p-2.5 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#161920] cursor-pointer">
+              <label className="kora-glass-tile flex items-center justify-between p-2.5 rounded-xl cursor-pointer">
                 <span>가중치 CPU 오프로드</span>
                 <input
                   type="checkbox"
@@ -1014,7 +1014,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                   className="accent-[#3B9EFF]"
                 />
               </label>
-              <label className="flex items-center justify-between p-2.5 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#161920] cursor-pointer">
+              <label className="kora-glass-tile flex items-center justify-between p-2.5 rounded-xl cursor-pointer">
                 <span>CLIP/LLM CPU 분리</span>
                 <input
                   type="checkbox"
@@ -1028,12 +1028,12 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
         )}
 
         {/* Quick Run Bar — Automatic On-Demand Load → Generate → Auto-Unload */}
-        <div className="pt-2 border-t border-slate-100 dark:border-[#1E222B] flex flex-wrap items-center gap-2">
+        <div className="pt-2.5 border-t border-white/40 dark:border-white/[0.08] flex flex-wrap items-center gap-2">
           <button
             type="button"
             disabled={generating || !combineImagePrompt(settings.imgPromptPrefix || '', prompt)}
             onClick={() => void onGenerate()}
-            className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+            className="kora-btn-primary flex-1 min-h-[44px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
           >
             <Play className="w-4 h-4" />
             {generating

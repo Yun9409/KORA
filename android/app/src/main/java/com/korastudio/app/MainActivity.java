@@ -39,6 +39,7 @@ import org.json.JSONObject;
 public class MainActivity extends BridgeActivity {
     private volatile long rpgRegistryLastMod = -1L;
     private final Map<String, String> rpgRootPathById = new ConcurrentHashMap<>();
+    private final Map<String, String> rpgEngineById = new ConcurrentHashMap<>();
     private final Map<String, File> rpgResolvedFileCache = new ConcurrentHashMap<>();
     private volatile long localeConfigLastMod = -1L;
     private volatile JSONObject cachedLocaleConfig = null;
@@ -300,6 +301,7 @@ public class MainActivity extends BridgeActivity {
         }
         rpgRegistryLastMod = lastMod;
         rpgRootPathById.clear();
+        rpgEngineById.clear();
         rpgResolvedFileCache.clear();
         if (!regFile.isFile()) return;
         try (InputStream in = new FileInputStream(regFile)) {
@@ -313,8 +315,10 @@ public class MainActivity extends BridgeActivity {
                 if (item == null) continue;
                 String id = item.optString("id", "").trim();
                 String rootPath = item.optString("rootPath", "").trim();
+                String eng = item.optString("engine", "MV").trim();
                 if (!id.isEmpty() && !rootPath.isEmpty()) {
                     rpgRootPathById.put(id, rootPath);
+                    rpgEngineById.put(id, eng.isEmpty() ? "MV" : eng);
                 }
             }
         } catch (Exception ignored) {
@@ -523,9 +527,11 @@ public class MainActivity extends BridgeActivity {
                 byte[] htmlBytes = transcodeToUtf8IfNeeded(baos.toByteArray(), targetCharset);
                 String html = new String(htmlBytes, StandardCharsets.UTF_8);
                 String safeGameIdJson = JSONObject.quote(gameId);
+                String safeEngineJson = JSONObject.quote(rpgEngineById.getOrDefault(gameId, "MV"));
                 String localeJson = localeProfile != null ? localeProfile.toString() : "null";
                 String bridgeTag =
                     "<script>window.__KORA_RPG_GAME_ID__=" + safeGameIdJson + ";" +
+                    "window.__KORA_GAME_ENGINE__=" + safeEngineJson + ";" +
                     "window.__KORA_LOCALE_PROFILE__=" + localeJson + ";</script>" +
                     "<script src=\"/kora-rpgmaker-bridge.js\"></script>";
                 if (!html.contains("kora-rpgmaker-bridge.js")) {
@@ -613,9 +619,13 @@ public class MainActivity extends BridgeActivity {
         if (lower.endsWith(".wav")) return "audio/wav";
         if (lower.endsWith(".ogg")) return "audio/ogg";
         if (lower.endsWith(".m4a")) return "audio/mp4";
+        if (lower.endsWith(".aac")) return "audio/aac";
+        if (lower.endsWith(".flac")) return "audio/flac";
         if (lower.endsWith(".webm")) return "video/webm";
         if (lower.endsWith(".mp4")) return "video/mp4";
-        if (lower.endsWith(".txt") || lower.endsWith(".lua")) return "text/plain";
+        if (lower.endsWith(".bmp")) return "image/bmp";
+        if (lower.endsWith(".cur")) return "image/x-icon";
+        if (lower.endsWith(".txt") || lower.endsWith(".lua") || lower.endsWith(".ks") || lower.endsWith(".tjs") || lower.endsWith(".csv") || lower.endsWith(".ini")) return "text/plain";
         return "application/octet-stream";
     }
 }

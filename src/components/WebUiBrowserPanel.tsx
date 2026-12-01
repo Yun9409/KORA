@@ -346,10 +346,10 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
             <button
               type="button"
               onClick={() => setAutoDownloadGallery((v) => !v)}
-              className={`min-h-[36px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 whitespace-nowrap transition-colors ${
+              className={`min-h-[36px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
                 autoDownloadGallery
                   ? 'border-emerald-500/50 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
-                  : 'border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-slate-500 dark:text-slate-400'
+                  : 'kora-btn-glass text-slate-500 dark:text-slate-400'
               }`}
               title="생성 완료된 원본 이미지를 코라 통합 갤러리로 자동 다운로드"
             >
@@ -360,10 +360,10 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
             <button
               type="button"
               onClick={() => setShowTagHelper((v) => !v)}
-              className={`min-h-[36px] px-2.5 rounded-xl border text-xs font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
+              className={`min-h-[36px] px-2.5 rounded-xl border text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
                 showTagHelper
-                  ? 'border-[#3B9EFF] bg-[#3B9EFF]/12 text-[#3B9EFF]'
-                  : 'border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-slate-600 dark:text-slate-300'
+                  ? 'border-[#3B9EFF]/60 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                  : 'kora-btn-glass text-slate-600 dark:text-slate-300'
               }`}
             >
               <Search className="w-3.5 h-3.5" />
@@ -373,7 +373,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
             <button
               type="button"
               onClick={() => setDesktopMode((v) => !v)}
-              className="min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap"
+              className="kora-btn-glass min-h-[36px] px-2.5 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1 whitespace-nowrap shrink-0"
               title="네이티브 AI 브라우저 PC/모바일 화면 비율 전환"
             >
               {desktopMode ? (
@@ -387,7 +387,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
             <button
               type="button"
               onClick={() => setFullscreen((v) => !v)}
-              className="min-h-[36px] min-w-[36px] rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] flex items-center justify-center"
+              className="kora-btn-glass min-h-[36px] min-w-[36px] rounded-xl text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0"
               aria-label={fullscreen ? '전체화면 종료' : '전체화면'}
             >
               {fullscreen ? (
@@ -413,19 +413,19 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
-                className="w-full h-11 pl-8 pr-3 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-xs sm:text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                className="kora-input w-full h-11 pl-8 pr-3 rounded-xl text-xs sm:text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none"
               />
             </div>
             <button
               type="submit"
-              className="h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-100 dark:bg-[#1E2330] text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-[#3B9EFF] whitespace-nowrap shrink-0"
+              className="kora-btn-glass h-11 px-3.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap shrink-0"
             >
               접속
             </button>
             <button
               type="button"
               onClick={handleAddBookmark}
-              className="h-11 w-11 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] hover:text-[#3B9EFF] flex items-center justify-center shrink-0"
+              className="kora-btn-glass h-11 w-11 rounded-xl text-slate-600 dark:text-slate-300 hover:text-[#3B9EFF] flex items-center justify-center shrink-0"
               aria-label="현재 주소 북마크 저장"
               title="현재 주소 북마크 저장"
             >
@@ -434,7 +434,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
             <button
               type="button"
               onClick={() => setIframeKey((k) => k + 1)}
-              className="h-11 w-11 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] flex items-center justify-center shrink-0"
+              className="kora-btn-glass h-11 w-11 rounded-xl text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0"
               aria-label="새로고침"
             >
               <RefreshCw className="w-4 h-4" />
@@ -444,7 +444,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
           <button
             type="button"
             onClick={() => void handleOpenNativeBrowser()}
-            className="h-11 px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            className="kora-btn-primary h-11 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <ExternalLink className="w-3.5 h-3.5" />
             AI 전용 브라우저로 열기 (원본 자동저장)
@@ -457,7 +457,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
             {bookmarks.map((bm) => (
               <div
                 key={bm.id}
-                className="flex items-center rounded-lg border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] overflow-hidden shrink-0"
+                className="kora-glass-tile flex items-center rounded-xl overflow-hidden shrink-0"
               >
                 <button
                   type="button"
@@ -484,27 +484,27 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
         )}
 
         {/* AI Browser Capability Info Strip */}
-        <div className="rounded-xl bg-slate-50 dark:bg-[#171B24] border border-slate-200/70 dark:border-[#232836] px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+        <div className="kora-glass-tile rounded-xl px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
           생성 완료된 원본 이미지를 <strong>코라 통합 갤러리</strong>와{' '}
           <span className="font-mono">Download/KoraStudio</span>에 자동 저장합니다. 프로토콜 없이 IP:포트나 도메인만 입력해도 자동 연결됩니다.
         </div>
 
         {/* Optional Quick Korean CSV Tag Copy Bar */}
         {showTagHelper && (
-          <div className="pt-2.5 border-t border-slate-100 dark:border-[#1E222B] space-y-2">
+          <div className="pt-2.5 border-t border-white/40 dark:border-white/[0.08] space-y-2">
             <div className="flex items-center gap-2">
               <input
                 type="text"
                 value={tagQuery}
                 onChange={(e) => setTagQuery(e.target.value)}
                 placeholder="한국어로 태그 검색 (예: 긴머리, 파란눈, 교복, 노을, 홍조)..."
-                className="flex-1 h-10 px-3 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                className="kora-input flex-1 h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
               />
               <button
                 type="button"
                 disabled={!tagDraft.trim()}
                 onClick={() => void handleCopyTagDraft()}
-                className="h-10 px-3 rounded-xl border border-[#3B9EFF]/40 bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center gap-1 disabled:opacity-40 whitespace-nowrap"
+                className="h-10 px-3 rounded-xl border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center gap-1 disabled:opacity-40 whitespace-nowrap shrink-0"
               >
                 {copiedTagBar ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 {copiedTagBar ? '복사됨' : '조합 복사'}
@@ -517,7 +517,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                     key={entry.tag}
                     type="button"
                     onClick={() => handleAppendTag(entry.tag)}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-slate-50 dark:bg-[#1A1E28] hover:border-[#3B9EFF] text-xs flex items-center gap-1.5 transition-colors"
+                    className="kora-btn-glass px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5"
                   >
                     <span className="font-mono text-[#3B9EFF] font-medium">{entry.tag}</span>
                     {entry.ko && (
@@ -535,12 +535,12 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                   type="text"
                   value={tagDraft}
                   onChange={(e) => setTagDraft(e.target.value)}
-                  className="flex-1 h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#242834] bg-slate-50 dark:bg-[#191C24] text-xs font-mono text-slate-800 dark:text-slate-200"
+                  className="kora-input flex-1 h-9 px-2.5 rounded-xl text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none"
                 />
                 <button
                   type="button"
                   onClick={() => setTagDraft('')}
-                  className="text-xs text-slate-400 hover:text-rose-500 px-2"
+                  className="text-xs text-slate-400 hover:text-rose-500 px-2 whitespace-nowrap shrink-0"
                 >
                   지우기
                 </button>
@@ -555,7 +555,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
 
       {/* Live Unified Gallery Quick Strip (shows images auto-saved from AI Browser & all backends) */}
       {!fullscreen && (
-        <section className="rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#14171F] p-3.5 space-y-2.5">
+        <section className="kora-surface rounded-2xl p-3.5 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
               <Images className="w-4 h-4 text-[#3B9EFF]" />
@@ -566,7 +566,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                 type="button"
                 disabled={syncingGallery}
                 onClick={() => void handleManualSyncGallery()}
-                className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1"
+                className="kora-btn-glass min-h-[32px] px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
               >
                 <RefreshCw className={`w-3 h-3 text-[#3B9EFF] ${syncingGallery ? 'animate-spin' : ''}`} />
                 결과물 동기화
@@ -580,7 +580,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => onSelectGalleryImage(item)}
-                  className="w-16 h-16 rounded-xl overflow-hidden border border-slate-200 dark:border-[#242834] hover:border-[#3B9EFF] shrink-0 bg-slate-100 dark:bg-[#0D0F14]"
+                  className="kora-glass-tile w-16 h-16 rounded-xl overflow-hidden hover:border-[#3B9EFF] shrink-0"
                   title={`${item.model} · ${item.width}×${item.height}`}
                 >
                   <img
@@ -601,7 +601,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
 
       {/* Embedded Live Endpoint Viewport */}
       <section
-        className={`rounded-2xl border border-slate-200/90 dark:border-[#1E222C] bg-white dark:bg-[#0D0F14] overflow-hidden flex flex-col ${
+        className={`kora-surface rounded-2xl overflow-hidden flex flex-col ${
           fullscreen ? 'flex-1 min-h-0' : 'h-[66dvh] min-h-[340px]'
         }`}
       >
@@ -614,7 +614,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
               className="w-full flex-1 border-0 bg-[#0B0C0F]"
               allow="clipboard-read; clipboard-write; fullscreen"
             />
-            <div className="px-3.5 py-2 border-t border-slate-200/80 dark:border-[#1E222C] bg-slate-50 dark:bg-[#12151D] flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+            <div className="kora-glass-bar px-3.5 py-2 border-t border-white/40 dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
               <span className="truncate font-mono">{activeUrl}</span>
               <span>
                 원본 자동 다운로드·파일 업로드가 필요하면{' '}

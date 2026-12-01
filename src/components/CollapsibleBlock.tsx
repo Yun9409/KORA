@@ -54,7 +54,7 @@ export const CollapsibleBlock: React.FC<CollapsibleBlockProps> = ({
               </p>
             )}
           </div>
-          <span className="w-7 h-7 rounded-lg flex items-center justify-center bg-slate-100/80 dark:bg-white/[0.05] text-slate-500 dark:text-slate-400 shrink-0">
+          <span className="kora-btn-glass w-7 h-7 rounded-lg flex items-center justify-center text-slate-500 dark:text-slate-300 shrink-0">
             <ChevronDown
               className={`w-4 h-4 transition-transform duration-200 ease-out ${
                 isOpen ? 'rotate-180 text-[#3B9EFF]' : ''

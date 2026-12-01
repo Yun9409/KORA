@@ -236,6 +236,84 @@
   -webkit-backdrop-filter: blur(22px) saturate(190%);
 }
 
+/* Alias so any legacy .kora-glass-card matches .kora-surface optical glass */
+.kora-glass-card {
+  position: relative;
+  background: var(--kora-surface);
+  border: 1px solid var(--kora-border);
+  box-shadow:
+    var(--kora-highlight),
+    0 0 0 0.5px var(--kora-border-outer),
+    var(--kora-shadow);
+  backdrop-filter: blur(14px) saturate(180%);
+  -webkit-backdrop-filter: blur(14px) saturate(180%);
+}
+
+/* Translucent Optical Sub-Card / List Row / Code Panel inside Glass Surfaces */
+.kora-glass-tile {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.46) 0%,
+    rgba(255, 255, 255, 0.24) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.78),
+    0 1px 4px rgba(15, 23, 42, 0.04);
+}
+
+.dark .kora-glass-tile {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.062) 0%,
+    rgba(255, 255, 255, 0.026) 100%
+  );
+  border-color: rgba(255, 255, 255, 0.11);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 2px 8px -4px rgba(0, 0, 0, 0.42);
+}
+
+/* Translucent Frosted Sub-Toolbar / Sticky Composer Bar inside Mini-Apps */
+.kora-glass-bar {
+  background-color: var(--kora-header);
+  border-color: var(--kora-border);
+  backdrop-filter: blur(16px) saturate(180%);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+}
+
+/* Translucent Frosted Sidebar / Drawer Panel */
+.kora-glass-sidebar {
+  background: var(--kora-surface-modal);
+  border-color: var(--kora-border);
+  box-shadow:
+    var(--kora-highlight),
+    0 12px 36px -16px rgba(15, 23, 42, 0.24);
+  backdrop-filter: blur(20px) saturate(185%);
+  -webkit-backdrop-filter: blur(20px) saturate(185%);
+}
+
+.dark .kora-glass-sidebar {
+  box-shadow:
+    var(--kora-highlight),
+    0 16px 44px -16px rgba(0, 0, 0, 0.72);
+}
+
+/* Dark Optical Liquid Glass for Game Canvas HUD Overlays & Cheat Sheet */
+.kora-glass-dark {
+  background: linear-gradient(
+    155deg,
+    rgba(16, 23, 42, 0.78) 0%,
+    rgba(9, 13, 25, 0.84) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 18px 46px -16px rgba(0, 0, 0, 0.76);
+  backdrop-filter: blur(20px) saturate(185%);
+  -webkit-backdrop-filter: blur(20px) saturate(185%);
+}
+
 /* Interactive Ultra-Clear Glass Card with Bottom Linear Light Source Diffusing Upward */
 .kora-surface-interactive {
   position: relative;

@@ -117,7 +117,7 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
   {
     id: 'pack-rpgmaker',
     name: '쯔꾸르 플레이어',
-    subtitle: 'RPG Maker MV · MZ 실행 · 치트 툴 · 화면 번역 · 가상패드',
+    subtitle: 'MV·MZ·티라노(Tyrano)·HTML5 실행 · 치트 · AI/화면 번역',
     version: 'builtin',
     author: 'Kora',
     kind: 'builtin_rpgmaker',

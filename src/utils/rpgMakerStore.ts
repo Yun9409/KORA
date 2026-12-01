@@ -98,8 +98,15 @@ export function guessRpgMime(fileName: string): string {
   if (lower.endsWith('.m4a')) return 'audio/mp4';
   if (lower.endsWith('.mp3')) return 'audio/mpeg';
   if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.aac')) return 'audio/aac';
+  if (lower.endsWith('.flac')) return 'audio/flac';
   if (lower.endsWith('.webm')) return 'video/webm';
   if (lower.endsWith('.mp4')) return 'video/mp4';
+  if (lower.endsWith('.bmp')) return 'image/bmp';
+  if (lower.endsWith('.cur')) return 'image/x-icon';
+  if (lower.endsWith('.ks') || lower.endsWith('.tjs') || lower.endsWith('.txt') || lower.endsWith('.csv')) {
+    return 'text/plain';
+  }
   return 'application/octet-stream';
 }
 
@@ -134,6 +141,99 @@ function normalizeSlashPath(raw: string): string {
   return raw.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/');
 }
 
+interface AsarNode {
+  files?: Record<string, AsarNode>;
+  size?: number;
+  offset?: string;
+  unpacked?: boolean;
+}
+
+/**
+ * Unpacks an Electron `app.asar` archive (used by packaged TyranoBuilder / HTML5 PC .exe builds)
+ * directly in memory using the standard Chromium Pickle + JSON header format.
+ */
+function extractAsarEntries(
+  bytes: Uint8Array,
+  basePrefix: string
+): Array<{ path: string; blob: Blob }> {
+  if (bytes.byteLength < 16) return [];
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const headerSizeField = dv.getUint32(4, true);
+  const jsonLen = dv.getUint32(12, true);
+  if (jsonLen === 0 || 16 + jsonLen > bytes.byteLength) return [];
+  const baseOffset = 8 + headerSizeField;
+  if (baseOffset > bytes.byteLength) return [];
+
+  let root: AsarNode;
+  try {
+    const headerJson = new TextDecoder('utf-8').decode(
+      bytes.subarray(16, 16 + jsonLen)
+    );
+    root = JSON.parse(headerJson) as AsarNode;
+  } catch {
+    return [];
+  }
+
+  const out: Array<{ path: string; blob: Blob }> = [];
+  const walk = (node: AsarNode, prefix: string) => {
+    if (!node.files) return;
+    for (const [name, child] of Object.entries(node.files)) {
+      const rel = prefix ? `${prefix}/${name}` : name;
+      if (child.files) {
+        walk(child, rel);
+      } else if (!child.unpacked && typeof child.size === 'number' && child.offset !== undefined) {
+        const offsetNum = Number(child.offset);
+        const start = baseOffset + offsetNum;
+        const end = start + child.size;
+        if (
+          Number.isFinite(offsetNum) &&
+          offsetNum >= 0 &&
+          child.size >= 0 &&
+          start >= baseOffset &&
+          end >= start &&
+          end <= bytes.byteLength
+        ) {
+          const slice = new Uint8Array(child.size);
+          slice.set(bytes.subarray(start, end));
+          const fullPath = normalizeSlashPath(`${basePrefix}${rel}`);
+          out.push({
+            path: fullPath,
+            blob: new Blob([slice], { type: guessRpgMime(fullPath) }),
+          });
+        }
+      }
+    }
+  };
+  walk(root, '');
+  return out;
+}
+
+async function expandElectronAsarIfNeeded(
+  entries: Array<{ path: string; blob: Blob }>
+): Promise<Array<{ path: string; blob: Blob }>> {
+  const asarEntry = entries.find((e) => /(^|\/)app\.asar$/i.test(e.path));
+  if (!asarEntry) return entries;
+  try {
+    const buf = new Uint8Array(await asarEntry.blob.arrayBuffer());
+    const prefix = asarEntry.path.slice(0, asarEntry.path.length - 'app.asar'.length) + 'app_asar/';
+    const unpacked = extractAsarEntries(buf, prefix);
+    if (unpacked.length === 0) return entries;
+
+    // Also include sibling app.asar.unpacked/* files if present
+    const unpackedDirPrefix = asarEntry.path.toLowerCase() + '.unpacked/';
+    const extras: Array<{ path: string; blob: Blob }> = [];
+    for (const e of entries) {
+      if (e.path.toLowerCase().startsWith(unpackedDirPrefix)) {
+        const tail = e.path.slice(unpackedDirPrefix.length);
+        extras.push({ path: normalizeSlashPath(`${prefix}${tail}`), blob: e.blob });
+      }
+    }
+    return [...entries, ...unpacked, ...extras];
+  } catch {
+    return entries;
+  }
+}
+
 function detectRootAndEngine(
   entries: Array<{ path: string; blob: Blob }>
 ): { rootPrefix: string; engine: RpgMakerEngine } | null {
@@ -143,6 +243,7 @@ function detectRootAndEngine(
     .filter((p) => /(^|\/)index\.html$/i.test(p))
     .sort((a, b) => a.split('/').length - b.split('/').length);
 
+  // Pass 1: Specific known engines (MZ, MV, TyranoScript/TyranoBuilder)
   for (const idxPath of indexCandidates) {
     const prefix = idxPath.slice(0, idxPath.length - 'index.html'.length);
     const lp = prefix.toLowerCase();
@@ -156,7 +257,34 @@ function detectRootAndEngine(
       const hasLibs = Array.from(lowerSet).some((p) => p.startsWith(`${lp}js/libs/`));
       return { rootPrefix: prefix, engine: hasLibs ? 'MV' : 'MZ' };
     }
+    if (
+      lowerSet.has(`${lp}tyrano/tyrano.js`) ||
+      lowerSet.has(`${lp}tyrano/libs.js`) ||
+      lowerSet.has(`${lp}data/system/config.tjs`) ||
+      Array.from(lowerSet).some((p) => p.startsWith(`${lp}tyrano/`))
+    ) {
+      return { rootPrefix: prefix, engine: 'TYRANO' };
+    }
   }
+
+  // Pass 2: Generic NW.js / Electron HTML5 game builds (`package.json`, `resources/app/`, or `www/` with assets)
+  for (const idxPath of indexCandidates) {
+    const prefix = idxPath.slice(0, idxPath.length - 'index.html'.length);
+    const lp = prefix.toLowerCase();
+    const looksPackaged =
+      lowerSet.has(`${lp}package.json`) ||
+      /(^|\/)(resources\/app|app_asar|www)\/$/i.test(lp) ||
+      Array.from(lowerSet).some(
+        (p) =>
+          p.startsWith(`${lp}data/`) ||
+          p.startsWith(`${lp}js/`) ||
+          p.startsWith(`${lp}assets/`)
+      );
+    if (looksPackaged) {
+      return { rootPrefix: prefix, engine: 'HTML5' };
+    }
+  }
+
   return null;
 }
 
@@ -218,13 +346,14 @@ async function persistWebGameFiles(
 }
 
 async function finalizeWebGameImport(
-  entries: Array<{ path: string; blob: Blob }>,
+  rawEntries: Array<{ path: string; blob: Blob }>,
   fallbackTitle: string
 ): Promise<RpgMakerGameEntry> {
+  const entries = await expandElectronAsarIfNeeded(rawEntries);
   const detected = detectRootAndEngine(entries);
   if (!detected) {
     throw new Error(
-      'RPG Maker MV / MZ 게임을 찾지 못했습니다. (index.html 및 js/rpg_core.js 또는 js/rmmz_core.js가 포함된 폴더/ZIP을 선택해 주세요)'
+      '지원되는 게임을 찾지 못했습니다. (RPG Maker MV/MZ, TyranoScript/TyranoBuilder, 또는 Electron/NW.js HTML5 게임 폴더/ZIP을 선택해 주세요)'
     );
   }
 
@@ -246,24 +375,69 @@ async function finalizeWebGameImport(
   let title = fallbackTitle.trim();
   let locale = '';
   let title1Name = '';
-  const systemBlob = lowerMap.get('data/system.json');
-  if (systemBlob) {
-    try {
-      let text = await systemBlob.text();
-      if (text.startsWith('\uFEFF')) text = text.slice(1);
-      const parsed = JSON.parse(text) as {
-        gameTitle?: string;
-        locale?: string;
-        title1Name?: string;
-      };
-      if (parsed.gameTitle?.trim()) title = parsed.gameTitle.trim();
-      if (parsed.locale?.trim()) locale = parsed.locale.trim();
-      if (parsed.title1Name?.trim()) title1Name = parsed.title1Name.trim();
-    } catch {
-      // keep fallback title
+
+  if (engine === 'MV' || engine === 'MZ') {
+    const systemBlob = lowerMap.get('data/system.json');
+    if (systemBlob) {
+      try {
+        let text = await systemBlob.text();
+        if (text.startsWith('\uFEFF')) text = text.slice(1);
+        const parsed = JSON.parse(text) as {
+          gameTitle?: string;
+          locale?: string;
+          title1Name?: string;
+        };
+        if (parsed.gameTitle?.trim()) title = parsed.gameTitle.trim();
+        if (parsed.locale?.trim()) locale = parsed.locale.trim();
+        if (parsed.title1Name?.trim()) title1Name = parsed.title1Name.trim();
+      } catch {
+        // keep fallback title
+      }
+    }
+  } else {
+    // TyranoScript Config.tjs title extraction
+    const configTjs = lowerMap.get('data/system/config.tjs');
+    if (configTjs) {
+      try {
+        const tjs = await configTjs.text();
+        const m = tjs.match(/System\.title\s*=\s*["']([^"']+)["']/i);
+        if (m && m[1] && m[1].trim()) {
+          title = m[1].trim();
+        }
+      } catch {
+        // ignore
+      }
+    }
+    // Fallback: index.html <title> or package.json productName/name
+    if (!title || title === fallbackTitle.trim()) {
+      const idxBlob = lowerMap.get('index.html');
+      if (idxBlob) {
+        try {
+          const htmlText = await idxBlob.text();
+          const tm = htmlText.match(/<title[^>]*>([^<]+)<\/title>/i);
+          if (tm && tm[1] && tm[1].trim() && !/^loading|tyranoscript$/i.test(tm[1].trim())) {
+            title = tm[1].trim();
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+    const pkgBlob = lowerMap.get('package.json');
+    if (pkgBlob && (!title || title === fallbackTitle.trim())) {
+      try {
+        const pkg = JSON.parse(await pkgBlob.text()) as { productName?: string; name?: string };
+        const t = (pkg.productName || pkg.name || '').trim();
+        if (t) title = t;
+      } catch {
+        // ignore
+      }
     }
   }
-  if (!title) title = 'RPG Maker 게임';
+
+  if (!title) {
+    title = engine === 'TYRANO' ? 'TyranoScript 게임' : engine === 'HTML5' ? 'HTML5 게임' : 'RPG Maker 게임';
+  }
 
   let coverDataUrl = '';
   if (title1Name) {
@@ -276,15 +450,22 @@ async function finalizeWebGameImport(
     }
   }
   if (!coverDataUrl) {
-    for (const [k, b] of lowerMap.entries()) {
-      if (k.startsWith('img/titles1/') && /\.(png|webp|jpg|jpeg)$/i.test(k)) {
-        coverDataUrl = await blobToSmallCoverDataUrl(b);
-        if (coverDataUrl) break;
+    const coverPrefixes =
+      engine === 'TYRANO'
+        ? ['data/bgimage/title', 'data/bgimage/', 'data/image/title', 'data/image/', 'tyrano/images/system/']
+        : ['img/titles1/', 'data/bgimage/', 'assets/', 'images/'];
+    for (const pref of coverPrefixes) {
+      for (const [k, b] of lowerMap.entries()) {
+        if (k.startsWith(pref) && /\.(png|webp|jpg|jpeg)$/i.test(k)) {
+          coverDataUrl = await blobToSmallCoverDataUrl(b);
+          if (coverDataUrl) break;
+        }
       }
+      if (coverDataUrl) break;
     }
   }
   if (!coverDataUrl) {
-    const iconBlob = lowerMap.get('icon/icon.png');
+    const iconBlob = lowerMap.get('icon/icon.png') || lowerMap.get('icon.png');
     if (iconBlob) {
       coverDataUrl = await blobToSmallCoverDataUrl(iconBlob);
     }
@@ -376,7 +557,8 @@ export interface WebVirtualRunnerSession {
  */
 export async function createWebVirtualRunner(
   gameId: string,
-  localeProfile?: LocaleProfile | null
+  localeProfile?: LocaleProfile | null,
+  engine?: RpgMakerEngine
 ): Promise<WebVirtualRunnerSession> {
   const db = await openWebFsDb();
   const records = await new Promise<WebGameFileRecord[]>((resolve, reject) => {
@@ -464,6 +646,7 @@ export async function createWebVirtualRunner(
   const virtualResolverScript = `<script>
 (function(){
   window.__KORA_RPG_GAME_ID__ = ${JSON.stringify(gameId)};
+  window.__KORA_GAME_ENGINE__ = ${JSON.stringify(engine || 'MV')};
   window.__KORA_LOCALE_PROFILE__ = ${JSON.stringify(localeProfile || null)};
   var ASSET_MAP = ${JSON.stringify(assetMap)};
   function resolveAsset(raw) {
@@ -513,7 +696,7 @@ export async function createWebVirtualRunner(
   };
 })();
 </script>
-<script>${bridgeCode}</script>`;
+<script>${bridgeCode.replace(/<\/script>/gi, '<\\/script>')}</script>`;
 
   const headIdx = html.search(/<head[^>]*>/i);
   if (headIdx >= 0) {

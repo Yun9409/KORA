@@ -122,6 +122,45 @@
   })();
 
   var SAVE_PREFIX = 'kora_rm_' + GAME_ID + ':';
+  var DECLARED_ENGINE = window.__KORA_GAME_ENGINE__ ? String(window.__KORA_GAME_ENGINE__) : 'unknown';
+
+  // 0B. Per-game localStorage isolation for TyranoScript / HTML5 games (before game scripts run)
+  (function installGenericStorageIsolation() {
+    if (DECLARED_ENGINE !== 'TYRANO' && DECLARED_ENGINE !== 'HTML5') return;
+    try {
+      var ls = window.localStorage;
+      if (!ls) return;
+      var origGet = Storage.prototype.getItem;
+      var origSet = Storage.prototype.setItem;
+      var origRemove = Storage.prototype.removeItem;
+      var origKey = Storage.prototype.key;
+
+      Storage.prototype.getItem = function (k) {
+        if (this === ls && typeof k === 'string' && k.indexOf(SAVE_PREFIX) !== 0 && k.indexOf('kora_rm_') !== 0) {
+          return origGet.call(this, SAVE_PREFIX + k);
+        }
+        return origGet.call(this, k);
+      };
+      Storage.prototype.setItem = function (k, v) {
+        if (this === ls && typeof k === 'string' && k.indexOf(SAVE_PREFIX) !== 0 && k.indexOf('kora_rm_') !== 0) {
+          return origSet.call(this, SAVE_PREFIX + k, v);
+        }
+        return origSet.call(this, k, v);
+      };
+      Storage.prototype.removeItem = function (k) {
+        if (this === ls && typeof k === 'string' && k.indexOf(SAVE_PREFIX) !== 0 && k.indexOf('kora_rm_') !== 0) {
+          return origRemove.call(this, SAVE_PREFIX + k);
+        }
+        return origRemove.call(this, k);
+      };
+      Storage.prototype.key = function (idx) {
+        return origKey.call(this, idx);
+      };
+    } catch (_) {
+      // ignore if storage prototype is locked
+    }
+  })();
+
   var state = {
     muted: false,
     prevVolume: 1,
@@ -129,7 +168,7 @@
     fitMode: 'contain',
     translateEnabled: false,
     translateTargetLang: '한국어',
-    engine: 'unknown',
+    engine: DECLARED_ENGINE,
     readyPosted: false,
     pressedInputs: Object.create(null),
     translationCache: Object.create(null),
@@ -165,6 +204,7 @@
       (document.head || document.documentElement).appendChild(styleEl);
     }
     var objectFit = state.fitMode === 'fill' ? 'fill' : 'contain';
+    var isRpgMaker = state.engine === 'MV' || state.engine === 'MZ' || state.engine === 'unknown';
     styleEl.textContent =
       'html, body {' +
       '  margin: 0 !important; padding: 0 !important;' +
@@ -174,10 +214,12 @@
       '  -webkit-touch-callout: none !important;' +
       '  touch-action: manipulation !important;' +
       '}' +
-      '#GameCanvas, #gameCanvas, canvas {' +
-      '  object-fit: ' + objectFit + ' !important;' +
-      '  touch-action: none !important;' +
-      '}';
+      (isRpgMaker
+        ? '#GameCanvas, #gameCanvas {' +
+          '  object-fit: ' + objectFit + ' !important;' +
+          '  touch-action: none !important;' +
+          '}'
+        : '');
   }
   applyViewportStyle();
 
@@ -287,6 +329,7 @@
   var messageHooked = false;
   var audioHooked = false;
   var cheatHooked = false;
+  var tyranoObserverHooked = false;
 
   function cleanRpgEscapeCodesForTranslation(text) {
     return String(text || '')
@@ -474,7 +517,59 @@
       }
     }
 
-    if (!state.readyPosted && window.SceneManager && window.Graphics) {
+    // 5F. TyranoScript / Visual Novel Real-Time Dialogue & Choice Translation Observer
+    if (!tyranoObserverHooked && (window.TYRANO || document.getElementById('tyrano_base'))) {
+      tyranoObserverHooked = true;
+      if (window.TYRANO && state.engine !== 'TYRANO') {
+        state.engine = 'TYRANO';
+        applyViewportStyle();
+      }
+      var tyranoTimer = null;
+      var scanTyranoDialogue = function () {
+        if (!state.translateEnabled) return;
+        try {
+          var base = document.getElementById('tyrano_base') || document.body;
+          if (!base) return;
+          var msgEls = base.querySelectorAll('.message_inner');
+          var lines = [];
+          for (var i = 0; i < msgEls.length; i++) {
+            var el = msgEls[i];
+            if (!el || el.offsetParent === null) continue;
+            var txt = (el.innerText || el.textContent || '').trim();
+            if (txt) lines.push(txt);
+          }
+          var choiceEls = base.querySelectorAll('.glink_button, .button_graphic');
+          var choices = [];
+          for (var j = 0; j < choiceEls.length; j++) {
+            var cEl = choiceEls[j];
+            if (!cEl || cEl.offsetParent === null) continue;
+            var cTxt = (cEl.innerText || cEl.textContent || '').trim();
+            if (cTxt) choices.push(cTxt);
+          }
+          if (lines.length > 0 || choices.length > 0) {
+            requestDialogueTranslation(lines, choices);
+          }
+        } catch (_) {}
+      };
+      try {
+        var obsTarget = document.getElementById('tyrano_base') || document.body;
+        if (obsTarget && typeof MutationObserver !== 'undefined') {
+          var mo = new MutationObserver(function () {
+            if (!state.translateEnabled) return;
+            if (tyranoTimer) window.clearTimeout(tyranoTimer);
+            tyranoTimer = window.setTimeout(scanTyranoDialogue, 380);
+          });
+          mo.observe(obsTarget, { childList: true, subtree: true, characterData: true });
+        }
+      } catch (_) {}
+    }
+
+    var isReady =
+      (window.SceneManager && window.Graphics) ||
+      Boolean(window.TYRANO && window.TYRANO.kag) ||
+      (DECLARED_ENGINE === 'HTML5' && document.readyState === 'complete');
+
+    if (!state.readyPosted && isReady) {
       state.readyPosted = true;
       postParent({
         type: 'kora-rpg-ready',
@@ -487,7 +582,12 @@
 
   var hookInterval = window.setInterval(function () {
     tryInstallEngineHooks();
-    if (storageHooked && speedHooked && messageHooked && cheatHooked && state.readyPosted) {
+    if (
+      state.readyPosted &&
+      ((storageHooked && speedHooked && messageHooked && cheatHooked) ||
+        tyranoObserverHooked ||
+        DECLARED_ENGINE === 'HTML5')
+    ) {
       window.clearInterval(hookInterval);
     }
   }, 150);
@@ -496,8 +596,66 @@
     window.clearInterval(hookInterval);
   }, 30000);
 
-  // 6. Built-in RPG Maker MV / MZ Cheat Engine
+  // 6. Built-in RPG Maker MV / MZ & TyranoScript Cheat Engine
+  var tyranoKeyMap = Object.create(null);
+
+  function buildTyranoCheatSnapshot() {
+    var kag = window.TYRANO && window.TYRANO.kag;
+    if (!kag) return null;
+    tyranoKeyMap = Object.create(null);
+    var switches = [];
+    var variables = [];
+    var nextId = 1;
+
+    function collectVars(obj, prefixLabel, scope) {
+      if (!obj || typeof obj !== 'object') return;
+      var keys = Object.keys(obj);
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (!k || k.indexOf('_') === 0) continue;
+        var val = obj[k];
+        var t = typeof val;
+        if (t !== 'boolean' && t !== 'number' && t !== 'string') continue;
+        var id = nextId++;
+        tyranoKeyMap[id] = { scope: scope, key: k };
+        if (t === 'boolean') {
+          switches.push({ id: id, name: prefixLabel + '.' + k, value: val });
+        } else {
+          variables.push({ id: id, name: prefixLabel + '.' + k, value: val });
+        }
+      }
+    }
+
+    collectVars(kag.stat && kag.stat.f, '게임변수 f', 'f');
+    collectVars(kag.variable && kag.variable.sf, '시스템변수 sf', 'sf');
+
+    return {
+      inGame: true,
+      inBattle: false,
+      engine: 'TYRANO',
+      mapId: 0,
+      mapName: (kag.stat && kag.stat.current_scenario) ? String(kag.stat.current_scenario) : '',
+      playerX: 0,
+      playerY: 0,
+      gold: 0,
+      moveSpeed: 4,
+      godMode: false,
+      through: false,
+      noEncounter: false,
+      party: [],
+      items: [],
+      weapons: [],
+      armors: [],
+      switches: switches,
+      variables: variables,
+      maps: [],
+    };
+  }
+
   function buildCheatSnapshot() {
+    if (window.TYRANO && window.TYRANO.kag && !window.$gameParty) {
+      return buildTyranoCheatSnapshot();
+    }
     var inGame = Boolean(window.$gameParty && window.$gamePlayer && window.$gameMap);
     var inBattle = Boolean(
       window.SceneManager &&
@@ -639,6 +797,30 @@
       return { ok: true, snapshot: buildCheatSnapshot() };
     }
 
+    // TyranoScript variable/flag editing (`f.*` and `sf.*`)
+    if (window.TYRANO && window.TYRANO.kag && !window.$gameParty) {
+      var kag = window.TYRANO.kag;
+      if (action === 'setSwitch' || action === 'setVariable') {
+        var entry = tyranoKeyMap[Number(payload.id)];
+        if (entry) {
+          var bag = entry.scope === 'sf' ? (kag.variable && kag.variable.sf) : (kag.stat && kag.stat.f);
+          if (bag) {
+            if (action === 'setSwitch') {
+              bag[entry.key] = Boolean(payload.value);
+            } else {
+              var rv = payload.value;
+              var nv = Number(rv);
+              bag[entry.key] = rv !== '' && !isNaN(nv) ? nv : String(rv);
+            }
+            if (entry.scope === 'sf' && typeof kag.saveSystemVariable === 'function') {
+              try { kag.saveSystemVariable(); } catch (_) {}
+            }
+          }
+        }
+      }
+      return { ok: true, snapshot: buildCheatSnapshot() };
+    }
+
     if (!window.$gameParty || !window.$gamePlayer) {
       return { ok: false, error: '게임에 진입(새 게임 또는 이어하기)한 뒤 치트를 사용할 수 있습니다.' };
     }
@@ -776,8 +958,58 @@
     }
 
     var rectObj = null;
-    if (domCanvas && typeof domCanvas.getBoundingClientRect === 'function') {
-      var r = domCanvas.getBoundingClientRect();
+    var stageEl = domCanvas || document.getElementById('tyrano_base') || document.body;
+
+    // Fallback for DOM-based games (TyranoScript / Visual Novels): composite visible <img> + text onto offscreen 2D canvas
+    if (!dataUrl && stageEl) {
+      try {
+        var sr = stageEl.getBoundingClientRect();
+        var cw = Math.max(320, Math.min(1280, Math.round(sr.width || window.innerWidth || 960)));
+        var ch = Math.max(240, Math.min(960, Math.round(sr.height || window.innerHeight || 540)));
+        var off = document.createElement('canvas');
+        off.width = cw;
+        off.height = ch;
+        var ctx = off.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#000';
+          ctx.fillRect(0, 0, cw, ch);
+          var sx = cw / Math.max(1, sr.width || cw);
+          var sy = ch / Math.max(1, sr.height || ch);
+          var imgs = stageEl.querySelectorAll('img');
+          for (var i = 0; i < imgs.length; i++) {
+            var im = imgs[i];
+            if (!im.complete || im.naturalWidth === 0 || im.offsetParent === null) continue;
+            var ir = im.getBoundingClientRect();
+            if (ir.width < 2 || ir.height < 2) continue;
+            try {
+              ctx.drawImage(im, (ir.left - sr.left) * sx, (ir.top - sr.top) * sy, ir.width * sx, ir.height * sy);
+            } catch (_) {}
+          }
+          var textEls = stageEl.querySelectorAll('.message_inner, .glink_button, button, a, p, span');
+          ctx.font = 'bold 18px sans-serif';
+          for (var j = 0; j < textEls.length; j++) {
+            var te = textEls[j];
+            if (!te || te.offsetParent === null || te.children.length > 0) continue;
+            var tVal = (te.textContent || '').trim();
+            if (!tVal) continue;
+            var tr = te.getBoundingClientRect();
+            if (tr.width < 4 || tr.height < 4) continue;
+            var tx = (tr.left - sr.left) * sx;
+            var ty = (tr.top - sr.top) * sy;
+            ctx.fillStyle = 'rgba(0,0,0,0.65)';
+            ctx.fillRect(tx - 2, ty - 2, tr.width * sx + 4, tr.height * sy + 4);
+            ctx.fillStyle = '#fff';
+            ctx.fillText(tVal.slice(0, 80), tx + 2, ty + Math.min(20, tr.height * sy));
+          }
+          width = cw;
+          height = ch;
+          dataUrl = off.toDataURL('image/jpeg', 0.84);
+        }
+      } catch (_) {}
+    }
+
+    if (stageEl && typeof stageEl.getBoundingClientRect === 'function') {
+      var r = stageEl.getBoundingClientRect();
       var vw = window.innerWidth || 1;
       var vh = window.innerHeight || 1;
       rectObj = {

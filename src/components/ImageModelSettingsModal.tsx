@@ -195,13 +195,13 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
   const tokenConfigured = Boolean(getEffectiveImageToken(settings));
 
   const fieldClass =
-    'w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-xs sm:text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]';
+    'kora-input w-full h-11 px-3.5 rounded-xl text-xs sm:text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none';
 
   const compactFieldClass =
-    'w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]';
+    'kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none';
 
   const folderBtnClass =
-    'h-11 w-11 shrink-0 rounded-xl border border-slate-200 dark:border-[#2A303E] bg-slate-50 dark:bg-[#1E2330] text-[#3B9EFF] hover:border-[#3B9EFF] flex items-center justify-center transition-colors';
+    'kora-btn-glass h-11 w-11 shrink-0 rounded-xl text-[#3B9EFF] flex items-center justify-center';
 
   const handleSaveCustomPreset = () => {
     const cleanUrl = settings.customImageApiUrl.trim();
@@ -227,20 +227,20 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-xs p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-md p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-xl max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#111318] border border-slate-200 dark:border-[#232732] shadow-2xl overflow-hidden"
+        className="kora-glass-modal w-full sm:max-w-xl max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drag handle (mobile) */}
         <div className="sm:hidden flex justify-center pt-2.5 pb-1">
-          <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-[#2E3442]" />
+          <div className="w-10 h-1 rounded-full bg-slate-400/50 dark:bg-white/25" />
         </div>
 
         {/* Modal Header */}
-        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-200/80 dark:border-[#1E222B]">
+        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-white/40 dark:border-white/[0.08]">
           <div className="min-w-0">
             <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <Sliders className="w-4 h-4 text-[#3B9EFF] shrink-0" />
@@ -253,7 +253,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[40px] min-w-[40px] rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#1C2029] flex items-center justify-center shrink-0"
+            className="kora-btn-glass min-h-[40px] min-w-[40px] rounded-xl text-slate-500 dark:text-slate-300 flex items-center justify-center shrink-0"
             aria-label="닫기"
           >
             <X className="w-5 h-5" />
@@ -363,7 +363,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
               </button>
 
               {/* Optional Remote / LAN Nightmare override */}
-              <div className="pt-1 border-t border-slate-100 dark:border-[#1E222B]">
+              <div className="pt-1 border-t border-white/40 dark:border-white/[0.08]">
                 <button
                   type="button"
                   onClick={() => setShowNightmareRemote((v) => !v)}
@@ -608,7 +608,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                 </div>
               </div>
 
-              <hr className="border-slate-200/80 dark:border-[#1E222B]" />
+              <hr className="border-white/40 dark:border-white/[0.08]" />
 
               {/* Section: Text Encoders */}
               <div className="space-y-4">
@@ -720,7 +720,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                             <button
                               type="button"
                               onClick={() => void onPickSlotFile(enc.slot)}
-                              className="h-10 w-10 shrink-0 rounded-xl border border-slate-200 dark:border-[#2A303E] bg-slate-50 dark:bg-[#1E2330] text-[#3B9EFF] flex items-center justify-center"
+                              className="kora-btn-glass h-10 w-10 shrink-0 rounded-xl text-[#3B9EFF] flex items-center justify-center"
                             >
                               <FolderOpen className="w-4 h-4" />
                             </button>
@@ -732,7 +732,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                 )}
               </div>
 
-              <hr className="border-slate-200/80 dark:border-[#1E222B]" />
+              <hr className="border-white/40 dark:border-white/[0.08]" />
 
               {/* Section: LoRA & ControlNet */}
               <div className="space-y-4">
@@ -818,8 +818,8 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                         onClick={() => onUpdateSettings({ sdNativeLoraApplyMode: m })}
                         className={`min-h-[40px] rounded-xl border text-xs font-mono transition-colors ${
                           settings.sdNativeLoraApplyMode === m
-                            ? 'border-[#3B9EFF] bg-[#3B9EFF]/15 text-[#3B9EFF] font-semibold'
-                            : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-slate-600 dark:text-slate-300'
+                            ? 'border-[#3B9EFF]/70 bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF] font-semibold'
+                            : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                         }`}
                       >
                         {m}
@@ -829,7 +829,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                 </div>
               </div>
 
-              <hr className="border-slate-200/80 dark:border-[#1E222B]" />
+              <hr className="border-white/40 dark:border-white/[0.08]" />
 
               {/* Section: Runtime & Memory */}
               <div className="space-y-4">
@@ -857,10 +857,10 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                           key={acc.id}
                           type="button"
                           onClick={() => onUpdateSettings({ sdNativeAccelerator: acc.id })}
-                          className={`min-h-[40px] px-2 rounded-xl border text-xs font-semibold transition-colors ${
+                          className={`min-h-[40px] px-2 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors ${
                             active
-                              ? 'border-[#3B9EFF] bg-[#3B9EFF]/15 text-[#3B9EFF]'
-                              : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-slate-600 dark:text-slate-300'
+                              ? 'border-[#3B9EFF]/70 bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                              : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                           }`}
                         >
                           {acc.label}
@@ -910,7 +910,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                 </div>
 
                 {/* Clean hairline toggle list (no nested boxes) */}
-                <div className="divide-y divide-slate-100 dark:divide-[#1C2029]">
+                <div className="divide-y divide-white/35 dark:divide-white/[0.08]">
                   {(
                     [
                       {
@@ -1067,7 +1067,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                           <button
                             type="button"
                             onClick={() => void onPickRawPath('sdNativeControlNetPath')}
-                            className="h-10 w-10 shrink-0 rounded-xl border border-slate-200 dark:border-[#2A303E] bg-slate-50 dark:bg-[#1E2330] text-[#3B9EFF] flex items-center justify-center"
+                            className="kora-btn-glass h-10 w-10 shrink-0 rounded-xl text-[#3B9EFF] flex items-center justify-center"
                           >
                             <FolderOpen className="w-4 h-4" />
                           </button>
@@ -1205,8 +1205,8 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                     onClick={() => onUpdateSettings({ comfyModelLoader: 'checkpoint' })}
                     className={`min-h-[38px] rounded-xl border text-xs font-semibold ${
                       settings.comfyModelLoader !== 'unet'
-                        ? 'border-[#3B9EFF] bg-[#3B9EFF]/15 text-[#3B9EFF]'
-                        : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-slate-600 dark:text-slate-300'
+                        ? 'border-[#3B9EFF]/70 bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                        : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                     }`}
                   >
                     체크포인트 (SDXL 등)
@@ -1216,8 +1216,8 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                     onClick={() => onUpdateSettings({ comfyModelLoader: 'unet' })}
                     className={`min-h-[38px] rounded-xl border text-xs font-semibold ${
                       settings.comfyModelLoader === 'unet'
-                        ? 'border-[#3B9EFF] bg-[#3B9EFF]/15 text-[#3B9EFF]'
-                        : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-slate-600 dark:text-slate-300'
+                        ? 'border-[#3B9EFF]/70 bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                        : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                     }`}
                   >
                     UNET 분리 (MOSS/FLUX)
@@ -1319,7 +1319,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                 </div>
               )}
 
-              <div className="py-3 border-y border-slate-100 dark:border-[#1E222B] flex items-center justify-between gap-3">
+              <div className="py-3 border-y border-white/40 dark:border-white/[0.08] flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                     ComfyChair 커스텀 워크플로우 JSON
@@ -1469,7 +1469,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                         ...(tpl.sampleModel ? { customImageApiModel: tpl.sampleModel } : {}),
                       })
                     }
-                    className="min-h-[34px] px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#191C24] text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-[#3B9EFF]"
+                    className="kora-btn-glass min-h-[34px] px-3 rounded-xl text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap"
                   >
                     {tpl.label}
                   </button>
@@ -1522,7 +1522,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                   <button
                     type="button"
                     onClick={handleSaveCustomPreset}
-                    className="min-h-[40px] px-3.5 rounded-xl bg-[#3B9EFF] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+                    className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
                   >
                     <BookmarkPlus className="w-3.5 h-3.5" />
                     저장
@@ -1534,7 +1534,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                 type="button"
                 disabled={probing}
                 onClick={() => void onProbeBackend()}
-                className="w-full min-h-[44px] px-4 rounded-xl border border-[#3B9EFF] bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+                className="w-full min-h-[44px] px-4 rounded-xl border border-[#3B9EFF]/55 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 <RefreshCw className={`w-4 h-4 ${probing ? 'animate-spin' : ''}`} />
                 {probing ? '연결 확인 중...' : '연결 확인 · 모델 조회'}
@@ -1544,7 +1544,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
 
           {/* Centralized Key Status (for non-SD.cpp) */}
           {settings.imageBackend !== 'sd_native' && (
-            <div className="pt-3 border-t border-slate-100 dark:border-[#1E222B] flex items-center justify-between gap-2 text-xs">
+            <div className="pt-3 border-t border-white/40 dark:border-white/[0.08] flex items-center justify-between gap-2 text-xs">
               <span className="text-slate-500 dark:text-slate-400">
                 {tokenConfigured
                   ? '저장된 API 키/인증 정보 연결됨'
@@ -1556,7 +1556,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                   onClose();
                   onOpenSettingsApp();
                 }}
-                className="text-[#3B9EFF] font-semibold hover:underline flex items-center gap-1 whitespace-nowrap"
+                className="text-[#3B9EFF] font-semibold hover:underline flex items-center gap-1 whitespace-nowrap shrink-0"
               >
                 <KeyRound className="w-3.5 h-3.5" />
                 API 키 설정
@@ -1573,11 +1573,11 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
         </div>
 
         {/* Sticky Bottom Close / Save CTA */}
-        <div className="px-5 py-3.5 border-t border-slate-200/80 dark:border-[#1E222B] bg-white dark:bg-[#111318]">
+        <div className="kora-glass-bar px-5 py-3.5 pb-[max(0.875rem,var(--safe-bottom))] border-t border-white/40 dark:border-white/[0.08]">
           <button
             type="button"
             onClick={onClose}
-            className="w-full min-h-[48px] rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-sm font-semibold transition-colors"
+            className="kora-btn-primary w-full min-h-[48px] rounded-xl text-sm font-semibold"
           >
             설정 완료
           </button>

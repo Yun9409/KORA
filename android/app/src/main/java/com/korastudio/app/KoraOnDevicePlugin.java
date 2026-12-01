@@ -3331,15 +3331,38 @@ public class KoraOnDevicePlugin extends Plugin {
         if (!new File(gameRoot, "index.html").isFile() && findChildIgnoreCase(gameRoot, "index.html") == null) {
             return null;
         }
+        // 1. RPG Maker MZ / MV
         File jsDir = findChildIgnoreCase(gameRoot, "js");
-        if (jsDir == null || !jsDir.isDirectory()) return null;
-        if (findChildIgnoreCase(jsDir, "rmmz_core.js") != null) return "MZ";
-        if (findChildIgnoreCase(jsDir, "rpg_core.js") != null) return "MV";
-        // Fallback: MV/MZ games always have data/System.json + js/main.js
+        if (jsDir != null && jsDir.isDirectory()) {
+            if (findChildIgnoreCase(jsDir, "rmmz_core.js") != null) return "MZ";
+            if (findChildIgnoreCase(jsDir, "rpg_core.js") != null) return "MV";
+            File dataDir = findChildIgnoreCase(gameRoot, "data");
+            if (dataDir != null && dataDir.isDirectory() && findChildIgnoreCase(dataDir, "System.json") != null
+                    && findChildIgnoreCase(jsDir, "main.js") != null) {
+                return findChildIgnoreCase(jsDir, "libs") != null ? "MV" : "MZ";
+            }
+        }
+        // 2. TyranoScript / TyranoBuilder (PC .exe NW.js / Electron or Web export)
+        File tyranoDir = findChildIgnoreCase(gameRoot, "tyrano");
+        if (tyranoDir != null && tyranoDir.isDirectory()) {
+            return "TYRANO";
+        }
         File dataDir = findChildIgnoreCase(gameRoot, "data");
-        if (dataDir != null && dataDir.isDirectory() && findChildIgnoreCase(dataDir, "System.json") != null
-                && findChildIgnoreCase(jsDir, "main.js") != null) {
-            return findChildIgnoreCase(jsDir, "libs") != null ? "MV" : "MZ";
+        if (dataDir != null && dataDir.isDirectory()) {
+            File sysDir = findChildIgnoreCase(dataDir, "system");
+            if (sysDir != null && sysDir.isDirectory() && findChildIgnoreCase(sysDir, "Config.tjs") != null) {
+                return "TYRANO";
+            }
+        }
+        // 3. Generic NW.js / Electron HTML5 Visual Novel & Indie PC builds
+        boolean hasPkg = findChildIgnoreCase(gameRoot, "package.json") != null;
+        boolean hasAssets = (dataDir != null && dataDir.isDirectory())
+            || (jsDir != null && jsDir.isDirectory())
+            || (findChildIgnoreCase(gameRoot, "assets") != null);
+        String dirName = gameRoot.getName().toLowerCase(Locale.ROOT);
+        boolean isKnownContainer = "app".equals(dirName) || "www".equals(dirName) || "app_asar".equals(dirName);
+        if (hasPkg || (isKnownContainer && hasAssets)) {
+            return "HTML5";
         }
         return null;
     }
@@ -3358,6 +3381,144 @@ public class KoraOnDevicePlugin extends Plugin {
         return null;
     }
 
+    private File findElectronAsar(File baseDir, int maxDepth) {
+        if (baseDir == null || !baseDir.isDirectory() || maxDepth < 0) return null;
+        File direct = findChildIgnoreCase(baseDir, "app.asar");
+        if (direct != null && direct.isFile()) return direct;
+        File resDir = findChildIgnoreCase(baseDir, "resources");
+        if (resDir != null && resDir.isDirectory()) {
+            File inRes = findChildIgnoreCase(resDir, "app.asar");
+            if (inRes != null && inRes.isFile()) return inRes;
+        }
+        if (maxDepth == 0) return null;
+        File[] children = baseDir.listFiles();
+        if (children == null) return null;
+        for (File child : children) {
+            if (!child.isDirectory() || child.getName().startsWith(".")) continue;
+            File found = findElectronAsar(child, maxDepth - 1);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private static int readUint32Le(byte[] b, int off) {
+        return (b[off] & 0xFF)
+            | ((b[off + 1] & 0xFF) << 8)
+            | ((b[off + 2] & 0xFF) << 16)
+            | ((b[off + 3] & 0xFF) << 24);
+    }
+
+    private void copyDirectoryRecursive(File src, File dst) throws IOException {
+        if (src == null || !src.isDirectory()) return;
+        dst.mkdirs();
+        File[] children = src.listFiles();
+        if (children == null) return;
+        byte[] buf = new byte[65536];
+        for (File child : children) {
+            File target = new File(dst, child.getName());
+            if (child.isDirectory()) {
+                copyDirectoryRecursive(child, target);
+            } else if (child.isFile()) {
+                try (InputStream is = new FileInputStream(child);
+                     FileOutputStream fos = new FileOutputStream(target)) {
+                    int n;
+                    while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+                }
+            }
+        }
+    }
+
+    /**
+     * Unpacks an Electron `resources/app.asar` (used by packaged TyranoBuilder / HTML5 PC .exe games)
+     * into `destDir` so Kora's WebView can run the embedded game natively without a PC emulator.
+     */
+    private File extractElectronAsar(File asarFile, File destDir) throws IOException {
+        if (asarFile == null || !asarFile.isFile()) return null;
+        destDir.mkdirs();
+        File canonicalDest = destDir.getCanonicalFile();
+        String destPrefix = canonicalDest.getPath() + File.separator;
+
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(asarFile, "r")) {
+            if (raf.length() < 16) return null;
+            byte[] headerMeta = new byte[16];
+            raf.readFully(headerMeta);
+            int headerSizeField = readUint32Le(headerMeta, 4);
+            int jsonLen = readUint32Le(headerMeta, 12);
+            if (jsonLen <= 0 || jsonLen > 32 * 1024 * 1024) return null;
+            long baseOffset = 8L + (headerSizeField & 0xFFFFFFFFL);
+            if (baseOffset > raf.length()) return null;
+
+            byte[] jsonBytes = new byte[jsonLen];
+            raf.readFully(jsonBytes);
+            JSONObject root = new JSONObject(new String(jsonBytes, StandardCharsets.UTF_8));
+            byte[] buf = new byte[65536];
+            extractAsarNode(raf, root, "", baseOffset, canonicalDest, destPrefix, buf);
+        } catch (org.json.JSONException je) {
+            throw new IOException("ASAR 헤더 파싱 실패: " + je.getMessage());
+        }
+
+        // Also copy sibling `app.asar.unpacked` assets if present
+        File unpackedDir = new File(asarFile.getParentFile(), asarFile.getName() + ".unpacked");
+        if (unpackedDir.isDirectory()) {
+            copyDirectoryRecursive(unpackedDir, destDir);
+        }
+        return destDir;
+    }
+
+    private void extractAsarNode(
+        java.io.RandomAccessFile raf,
+        JSONObject node,
+        String relPrefix,
+        long baseOffset,
+        File canonicalDest,
+        String destPrefix,
+        byte[] buf
+    ) throws IOException {
+        JSONObject files = node.optJSONObject("files");
+        if (files == null) return;
+        java.util.Iterator<String> keys = files.keys();
+        while (keys.hasNext()) {
+            String name = keys.next();
+            if (name == null || name.isEmpty() || name.contains("..") || name.contains("/") || name.contains("\\")) {
+                continue;
+            }
+            JSONObject child = files.optJSONObject(name);
+            if (child == null) continue;
+            String childRel = relPrefix.isEmpty() ? name : (relPrefix + "/" + name);
+            if (child.has("files")) {
+                File dirOut = new File(canonicalDest, childRel).getCanonicalFile();
+                if (dirOut.getPath().startsWith(destPrefix)) {
+                    dirOut.mkdirs();
+                    extractAsarNode(raf, child, childRel, baseOffset, canonicalDest, destPrefix, buf);
+                }
+            } else if (!child.optBoolean("unpacked", false) && child.has("offset") && child.has("size")) {
+                long offsetVal;
+                try {
+                    offsetVal = Long.parseLong(String.valueOf(child.opt("offset")));
+                } catch (Exception ignored) {
+                    continue;
+                }
+                long sizeVal = child.optLong("size", 0L);
+                if (offsetVal < 0 || sizeVal < 0 || baseOffset + offsetVal < baseOffset || baseOffset + offsetVal + sizeVal > raf.length()) continue;
+                File outFile = new File(canonicalDest, childRel).getCanonicalFile();
+                if (!outFile.getPath().startsWith(destPrefix)) continue;
+                File parent = outFile.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+                raf.seek(baseOffset + offsetVal);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    long remaining = sizeVal;
+                    while (remaining > 0) {
+                        int toRead = (int) Math.min(buf.length, remaining);
+                        int n = raf.read(buf, 0, toRead);
+                        if (n <= 0) break;
+                        fos.write(buf, 0, n);
+                        remaining -= n;
+                    }
+                }
+            }
+        }
+    }
+
     private File findRpgMakerGameRoot(File baseDir, int maxDepth) {
         if (baseDir == null || !baseDir.isDirectory() || maxDepth < 0) return null;
         if (detectRpgMakerEngine(baseDir) != null) {
@@ -3367,6 +3528,14 @@ public class KoraOnDevicePlugin extends Plugin {
         File wwwDir = findChildIgnoreCase(baseDir, "www");
         if (wwwDir != null && wwwDir.isDirectory() && detectRpgMakerEngine(wwwDir) != null) {
             return wwwDir;
+        }
+        // Fast path for unpacked Electron TyranoBuilder / HTML5 PC builds (`resources/app/index.html`)
+        File resDir = findChildIgnoreCase(baseDir, "resources");
+        if (resDir != null && resDir.isDirectory()) {
+            File appDir = findChildIgnoreCase(resDir, "app");
+            if (appDir != null && appDir.isDirectory() && detectRpgMakerEngine(appDir) != null) {
+                return appDir;
+            }
         }
         if (maxDepth == 0) return null;
         File[] children = baseDir.listFiles();
@@ -3413,6 +3582,29 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
+    private String findFirstImageInDir(File dir, String preferPrefix) {
+        if (dir == null || !dir.isDirectory()) return "";
+        File[] files = dir.listFiles();
+        if (files == null) return "";
+        if (preferPrefix != null && !preferPrefix.isEmpty()) {
+            for (File f : files) {
+                String n = f.getName().toLowerCase(Locale.ROOT);
+                if (f.isFile() && n.startsWith(preferPrefix) && (n.endsWith(".png") || n.endsWith(".webp") || n.endsWith(".jpg") || n.endsWith(".jpeg"))) {
+                    String dataUrl = encodeThumbnailDataUrl(f);
+                    if (!dataUrl.isEmpty()) return dataUrl;
+                }
+            }
+        }
+        for (File f : files) {
+            String n = f.getName().toLowerCase(Locale.ROOT);
+            if (f.isFile() && (n.endsWith(".png") || n.endsWith(".webp") || n.endsWith(".jpg") || n.endsWith(".jpeg"))) {
+                String dataUrl = encodeThumbnailDataUrl(f);
+                if (!dataUrl.isEmpty()) return dataUrl;
+            }
+        }
+        return "";
+    }
+
     private String extractRpgMakerCover(File gameRoot, String title1Name) {
         File imgDir = findChildIgnoreCase(gameRoot, "img");
         if (imgDir != null && imgDir.isDirectory()) {
@@ -3428,17 +3620,19 @@ public class KoraOnDevicePlugin extends Plugin {
                         }
                     }
                 }
-                File[] titleFiles = titles1.listFiles();
-                if (titleFiles != null) {
-                    for (File tf : titleFiles) {
-                        String n = tf.getName().toLowerCase(Locale.ROOT);
-                        if (tf.isFile() && (n.endsWith(".png") || n.endsWith(".webp") || n.endsWith(".jpg") || n.endsWith(".jpeg"))) {
-                            String dataUrl = encodeThumbnailDataUrl(tf);
-                            if (!dataUrl.isEmpty()) return dataUrl;
-                        }
-                    }
-                }
+                String firstTitle = findFirstImageInDir(titles1, "");
+                if (!firstTitle.isEmpty()) return firstTitle;
             }
+        }
+        // TyranoScript / Visual Novel cover paths (`data/bgimage/title*`, `data/bgimage/*`, `data/image/*`)
+        File dataDir = findChildIgnoreCase(gameRoot, "data");
+        if (dataDir != null && dataDir.isDirectory()) {
+            File bgDir = findChildIgnoreCase(dataDir, "bgimage");
+            String bgCover = findFirstImageInDir(bgDir, "title");
+            if (!bgCover.isEmpty()) return bgCover;
+            File dImgDir = findChildIgnoreCase(dataDir, "image");
+            String imgCover = findFirstImageInDir(dImgDir, "title");
+            if (!imgCover.isEmpty()) return imgCover;
         }
         File iconDir = findChildIgnoreCase(gameRoot, "icon");
         if (iconDir != null && iconDir.isDirectory()) {
@@ -3446,6 +3640,10 @@ public class KoraOnDevicePlugin extends Plugin {
             if (iconPng != null && iconPng.isFile()) {
                 return encodeThumbnailDataUrl(iconPng);
             }
+        }
+        File rootIcon = findChildIgnoreCase(gameRoot, "icon.png");
+        if (rootIcon != null && rootIcon.isFile()) {
+            return encodeThumbnailDataUrl(rootIcon);
         }
         return "";
     }
@@ -3458,27 +3656,76 @@ public class KoraOnDevicePlugin extends Plugin {
         String locale = "";
         String title1Name = "";
         File dataDir = findChildIgnoreCase(gameRoot, "data");
-        if (dataDir != null && dataDir.isDirectory()) {
-            File sysFile = findChildIgnoreCase(dataDir, "System.json");
-            if (sysFile != null && sysFile.isFile()) {
-                try {
-                    String raw = readFileUtf8(sysFile);
-                    // Strip UTF-8 BOM if present
-                    if (raw.startsWith("\uFEFF")) raw = raw.substring(1);
-                    JSONObject sys = new JSONObject(raw);
-                    String t = sys.optString("gameTitle", "").trim();
-                    if (!t.isEmpty()) gameTitle = t;
-                    locale = sys.optString("locale", "").trim();
-                    title1Name = sys.optString("title1Name", "").trim();
-                } catch (Exception ignored) {
-                    // Use fallback title
+        if ("MV".equals(engine) || "MZ".equals(engine)) {
+            if (dataDir != null && dataDir.isDirectory()) {
+                File sysFile = findChildIgnoreCase(dataDir, "System.json");
+                if (sysFile != null && sysFile.isFile()) {
+                    try {
+                        String raw = readFileUtf8(sysFile);
+                        if (raw.startsWith("\uFEFF")) raw = raw.substring(1);
+                        JSONObject sys = new JSONObject(raw);
+                        String t = sys.optString("gameTitle", "").trim();
+                        if (!t.isEmpty()) gameTitle = t;
+                        locale = sys.optString("locale", "").trim();
+                        title1Name = sys.optString("title1Name", "").trim();
+                    } catch (Exception ignored) {
+                        // Use fallback title
+                    }
                 }
+            }
+        } else {
+            // TyranoScript `data/system/Config.tjs` title
+            if (dataDir != null && dataDir.isDirectory()) {
+                File sysDir = findChildIgnoreCase(dataDir, "system");
+                File cfgFile = sysDir != null ? findChildIgnoreCase(sysDir, "Config.tjs") : null;
+                if (cfgFile != null && cfgFile.isFile()) {
+                    try {
+                        String tjs = readFileUtf8(cfgFile);
+                        java.util.regex.Matcher m = java.util.regex.Pattern
+                            .compile("System\\.title\\s*=\\s*[\"']([^\"']+)[\"']")
+                            .matcher(tjs);
+                        if (m.find() && m.group(1) != null && !m.group(1).trim().isEmpty()) {
+                            gameTitle = m.group(1).trim();
+                        }
+                    } catch (Exception ignored) {}
+                }
+            }
+            // Fallback: index.html <title> or package.json productName/name
+            if (gameTitle.isEmpty() || gameTitle.equals(fallbackName != null ? fallbackName.trim() : "")) {
+                File idxFile = findChildIgnoreCase(gameRoot, "index.html");
+                if (idxFile != null && idxFile.isFile()) {
+                    try {
+                        String html = readFileUtf8(idxFile);
+                        java.util.regex.Matcher m = java.util.regex.Pattern
+                            .compile("<title[^>]*>([^<]+)</title>", java.util.regex.Pattern.CASE_INSENSITIVE)
+                            .matcher(html);
+                        if (m.find() && m.group(1) != null) {
+                            String t = m.group(1).trim();
+                            if (!t.isEmpty() && !t.equalsIgnoreCase("Loading") && !t.equalsIgnoreCase("TyranoScript")) {
+                                gameTitle = t;
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+            }
+            File pkgFile = findChildIgnoreCase(gameRoot, "package.json");
+            if (pkgFile != null && pkgFile.isFile() && (gameTitle.isEmpty() || gameTitle.equals(fallbackName != null ? fallbackName.trim() : ""))) {
+                try {
+                    JSONObject pkg = new JSONObject(readFileUtf8(pkgFile));
+                    String t = pkg.optString("productName", pkg.optString("name", "")).trim();
+                    if (!t.isEmpty()) gameTitle = t;
+                } catch (Exception ignored) {}
             }
         }
         if (gameTitle.isEmpty()) {
-            File displayDir = gameRoot.getName().equalsIgnoreCase("www") && gameRoot.getParentFile() != null
-                ? gameRoot.getParentFile()
-                : gameRoot;
+            File displayDir = gameRoot;
+            String n = displayDir.getName().toLowerCase(Locale.ROOT);
+            if (("www".equals(n) || "app".equals(n) || "app_asar".equals(n)) && displayDir.getParentFile() != null) {
+                displayDir = displayDir.getParentFile();
+                if ("resources".equalsIgnoreCase(displayDir.getName()) && displayDir.getParentFile() != null) {
+                    displayDir = displayDir.getParentFile();
+                }
+            }
             gameTitle = displayDir.getName();
         }
         String coverDataUrl = extractRpgMakerCover(gameRoot, title1Name);
@@ -3670,14 +3917,31 @@ public class KoraOnDevicePlugin extends Plugin {
                     return;
                 }
                 File gameRoot = findRpgMakerGameRoot(pickedDir, 2);
+                String gameId = "rm_" + System.currentTimeMillis() + "_" + Math.abs(pickedDir.getAbsolutePath().hashCode() % 10000);
+                boolean managedCopy = false;
+                String managedDirPath = "";
                 if (gameRoot == null) {
-                    call.reject("선택한 폴더에서 RPG Maker MV/MZ 게임(index.html 및 js/rpg_core.js 또는 js/rmmz_core.js)을 찾지 못했습니다.");
+                    // Check for packed Electron `resources/app.asar` (e.g. TyranoBuilder v2 PC .exe builds)
+                    File asarFile = findElectronAsar(pickedDir, 2);
+                    if (asarFile != null) {
+                        File extractDir = new File(getRpgMakerManagedGamesDir(), gameId);
+                        extractElectronAsar(asarFile, extractDir);
+                        gameRoot = findRpgMakerGameRoot(extractDir, 2);
+                        if (gameRoot != null) {
+                            managedCopy = true;
+                            managedDirPath = extractDir.getAbsolutePath();
+                        } else {
+                            deleteDirRecursive(extractDir);
+                        }
+                    }
+                }
+                if (gameRoot == null) {
+                    call.reject("선택한 폴더에서 지원되는 게임(RPG Maker MV/MZ, TyranoScript/TyranoBuilder, Electron/NW.js HTML5)을 찾지 못했습니다.");
                     return;
                 }
-                String gameId = "rm_" + System.currentTimeMillis() + "_" + Math.abs(gameRoot.getAbsolutePath().hashCode() % 10000);
-                JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, pickedDir.getName(), false, "");
+                JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, pickedDir.getName(), managedCopy, managedDirPath);
                 if (built == null) {
-                    call.reject("RPG Maker MV/MZ 메타데이터 분석에 실패했습니다.");
+                    call.reject("게임 메타데이터 분석에 실패했습니다.");
                     return;
                 }
                 JSONObject saved = upsertRpgMakerGame(built);
@@ -3720,20 +3984,28 @@ public class KoraOnDevicePlugin extends Plugin {
                 String displayName = queryDisplayName(getContext(), uri);
                 String fallbackTitle = displayName != null
                     ? displayName.replaceFirst("(?i)\\.zip$", "")
-                    : "RPG Maker Game";
+                    : "Game";
 
                 unzipRpgMakerStream(getContext(), uri, extractDir, chosenCharset);
 
                 File gameRoot = findRpgMakerGameRoot(extractDir, 3);
                 if (gameRoot == null) {
+                    File asarFile = findElectronAsar(extractDir, 3);
+                    if (asarFile != null) {
+                        File asarOut = new File(extractDir, "app_asar");
+                        extractElectronAsar(asarFile, asarOut);
+                        gameRoot = findRpgMakerGameRoot(asarOut, 2);
+                    }
+                }
+                if (gameRoot == null) {
                     deleteDirRecursive(extractDir);
-                    call.reject("ZIP 압축 안에 RPG Maker MV/MZ 게임(index.html + js/rpg_core.js 또는 rmmz_core.js)이 없습니다.");
+                    call.reject("ZIP 압축 안에 지원되는 게임(RPG Maker MV/MZ, TyranoScript, Electron/NW.js HTML5)이 없습니다.");
                     return;
                 }
                 JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, fallbackTitle, true, extractDir.getAbsolutePath());
                 if (built == null) {
                     deleteDirRecursive(extractDir);
-                    call.reject("RPG Maker MV/MZ 게임 구조를 인식하지 못했습니다.");
+                    call.reject("게임 구조를 인식하지 못했습니다.");
                     return;
                 }
                 JSONObject saved = upsertRpgMakerGame(built);
@@ -3760,14 +4032,30 @@ public class KoraOnDevicePlugin extends Plugin {
                     return;
                 }
                 File gameRoot = findRpgMakerGameRoot(dir, 2);
+                String gameId = "rm_" + System.currentTimeMillis() + "_" + Math.abs(dir.getAbsolutePath().hashCode() % 10000);
+                boolean managedCopy = false;
+                String managedDirPath = "";
                 if (gameRoot == null) {
-                    call.reject("해당 경로에서 RPG Maker MV/MZ 게임을 찾지 못했습니다.");
+                    File asarFile = findElectronAsar(dir, 2);
+                    if (asarFile != null) {
+                        File extractDir = new File(getRpgMakerManagedGamesDir(), gameId);
+                        extractElectronAsar(asarFile, extractDir);
+                        gameRoot = findRpgMakerGameRoot(extractDir, 2);
+                        if (gameRoot != null) {
+                            managedCopy = true;
+                            managedDirPath = extractDir.getAbsolutePath();
+                        } else {
+                            deleteDirRecursive(extractDir);
+                        }
+                    }
+                }
+                if (gameRoot == null) {
+                    call.reject("해당 경로에서 지원되는 게임(RPG Maker MV/MZ, TyranoScript, Electron/NW.js HTML5)을 찾지 못했습니다.");
                     return;
                 }
-                String gameId = "rm_" + System.currentTimeMillis() + "_" + Math.abs(gameRoot.getAbsolutePath().hashCode() % 10000);
-                JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, dir.getName(), false, "");
+                JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, dir.getName(), managedCopy, managedDirPath);
                 if (built == null) {
-                    call.reject("RPG Maker MV/MZ 게임 구조를 분석할 수 없습니다.");
+                    call.reject("게임 구조를 분석할 수 없습니다.");
                     return;
                 }
                 JSONObject saved = upsertRpgMakerGame(built);

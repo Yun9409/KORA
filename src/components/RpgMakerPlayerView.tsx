@@ -14,6 +14,7 @@ import {
   FolderSearch,
   Gamepad2,
   Globe,
+  Info,
   Languages,
   Maximize2,
   Minimize2,
@@ -123,11 +124,30 @@ function formatDateCompact(ts?: number): string {
   }
 }
 
+function formatEngineLabel(engine: RpgMakerGameEntry['engine']): string {
+  switch (engine) {
+    case 'MZ':
+      return 'RPG Maker MZ';
+    case 'MV':
+      return 'RPG Maker MV';
+    case 'TYRANO':
+      return 'TyranoScript';
+    case 'HTML5':
+      return 'HTML5 (Electron/NW.js)';
+    default:
+      return 'RPG Maker MV';
+  }
+}
+
 function nativeToEntry(g: RpgMakerNativeGame, prev?: RpgMakerGameEntry): RpgMakerGameEntry {
+  const engine: RpgMakerGameEntry['engine'] =
+    g.engine === 'MZ' || g.engine === 'TYRANO' || g.engine === 'HTML5'
+      ? g.engine
+      : 'MV';
   return {
     id: g.id,
-    title: g.title || prev?.title || 'RPG Maker 게임',
-    engine: g.engine === 'MZ' ? 'MZ' : 'MV',
+    title: g.title || prev?.title || '게임',
+    engine,
     locale: g.locale || prev?.locale || '',
     source: 'native',
     rootPath: g.rootPath,
@@ -163,6 +183,8 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [manualPathOpen, setManualPathOpen] = useState(false);
   const [manualPathInput, setManualPathInput] = useState('/storage/emulated/0/Download/');
+  const [guideOpen, setGuideOpen] = useState<boolean | null>(null);
+  const [vnPadEnabled, setVnPadEnabled] = useState(false);
 
   // Active game runner state
   const [activeGame, setActiveGame] = useState<RpgMakerGameEntry | null>(null);
@@ -630,6 +652,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
       setCheatOpen(false);
       setCheatSnapshot(null);
       setDashLatched(false);
+      setVnPadEnabled(false);
       setToolbarCollapsed(false);
 
       if (webSessionRef.current) {
@@ -657,7 +680,11 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
       setBusyMessage(`"${game.title}" 에셋 준비 중...`);
       try {
         const effectiveProfile = resolveEffectiveLocaleProfile(localeConfig, game.id);
-        const session = await createWebVirtualRunner(game.id, effectiveProfile);
+        const session = await createWebVirtualRunner(
+          game.id,
+          effectiveProfile,
+          game.engine
+        );
         webSessionRef.current = session;
         setActiveGame({ ...game, lastPlayedAt: now });
         setRunnerSrc(session.srcUrl);
@@ -691,7 +718,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   const handlePickFolder = useCallback(async () => {
     setStatusNotice(null);
     if (isAndroid) {
-      setBusyMessage('폴더에서 RPG Maker MV/MZ 게임 분석 중...');
+      setBusyMessage('폴더에서 지원 게임 빌드(MV·MZ·티라노·HTML5) 분석 중...');
       try {
         const res = await KoraOnDevice.pickRpgMakerFolder();
         const entry = nativeToEntry(res);
@@ -752,8 +779,8 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
         kind: 'info',
         text:
           res.addedCount > 0
-            ? `새 RPG Maker MV/MZ 게임 ${res.addedCount}개를 찾았습니다.`
-            : '스캔을 완료했습니다. 새로 발견된 MV/MZ 게임이 없습니다.',
+            ? `새 게임 ${res.addedCount}개를 찾았습니다.`
+            : '스캔을 완료했습니다. 새로 발견된 지원 게임이 없습니다.',
       });
     } catch (err) {
       setStatusNotice({
@@ -770,7 +797,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     const trimmed = manualPathInput.trim();
     if (!trimmed) return;
     setStatusNotice(null);
-    setBusyMessage('경로에서 MV/MZ 게임 확인 중...');
+    setBusyMessage('경로에서 게임 빌드 확인 중...');
     try {
       const res = await KoraOnDevice.registerRpgMakerGamePath({ path: trimmed });
       const entry = nativeToEntry(res);
@@ -778,7 +805,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
       setManualPathOpen(false);
       setStatusNotice({
         kind: 'info',
-        text: `"${entry.title}" (${entry.engine}) 경로를 등록했습니다.`,
+        text: `"${entry.title}" (${formatEngineLabel(entry.engine)}) 경로를 등록했습니다.`,
       });
     } catch (err) {
       setStatusNotice({
@@ -797,7 +824,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
       e.target.value = '';
       if (!files || files.length === 0) return;
       setStatusNotice(null);
-      setBusyMessage('RPG Maker MV/MZ 폴더를 앱 데이터에 저장 중...');
+      setBusyMessage('게임 폴더를 앱 데이터에 저장 중...');
       try {
         const entry = await importWebRpgMakerFolder(files);
         upsertGameState(entry);
@@ -1036,6 +1063,9 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   // ==================== ACTIVE GAME RUNNER VIEW ====================
   if (activeGame && runnerSrc) {
     const activeLocale = resolveEffectiveLocaleProfile(localeConfig, activeGame.id);
+    const isVnTouchEngine =
+      activeGame.engine === 'TYRANO' || activeGame.engine === 'HTML5';
+    const isPadVisible = isVnTouchEngine ? vnPadEnabled : prefs.showGamepad;
 
     return (
       <div className="relative flex flex-col h-full w-full bg-black overflow-hidden select-none">
@@ -1050,15 +1080,15 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
         {/* Compact Collapsible Top Control Strip */}
         {!toolbarCollapsed ? (
-          <div className="shrink-0 z-30 flex items-center justify-between gap-1.5 px-2.5 py-1.5 bg-[#0B0D14]/90 backdrop-blur-md border-b border-white/10 overflow-x-auto">
+          <div className="kora-glass-dark shrink-0 z-30 flex items-center justify-between gap-1.5 px-2.5 py-1.5 border-x-0 border-t-0 overflow-x-auto">
             <div className="flex items-center gap-1.5 min-w-0 shrink-0">
               <button
                 type="button"
                 onClick={handleExitGame}
-                className="min-h-[40px] px-2.5 rounded-xl bg-white/10 hover:bg-white/18 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-colors"
+                className="min-h-[40px] px-2.5 rounded-xl bg-white/10 hover:bg-white/18 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
                 aria-label="게임 종료하고 라이브러리로 돌아가기"
               >
-                <X className="w-4 h-4 text-rose-400" />
+                <X className="w-4 h-4 text-rose-400 shrink-0" />
                 <span>종료</span>
               </button>
               <div className="hidden md:flex flex-col min-w-0 max-w-[190px] pl-1">
@@ -1066,7 +1096,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                   {activeGame.title}
                 </span>
                 <span className="text-[11px] text-slate-400 truncate">
-                  RPG Maker {activeGame.engine}
+                  {formatEngineLabel(activeGame.engine)}
                   {activeLocale ? ` · ${activeLocale.locale}` : ''}
                 </span>
               </div>
@@ -1076,14 +1106,14 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               <button
                 type="button"
                 onClick={handleOpenCheatModal}
-                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                   cheatOpen
                     ? 'bg-amber-500/30 text-amber-200 border border-amber-400/40'
                     : 'bg-white/8 text-amber-300 hover:bg-white/14'
                 }`}
-                title="쯔꾸르 내장 치트 툴 열기"
+                title="내장 치트 · 변수 툴 열기"
               >
-                <Wrench className="w-4 h-4" />
+                <Wrench className="w-4 h-4 shrink-0" />
                 <span>치트</span>
               </button>
 
@@ -1091,7 +1121,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 type="button"
                 disabled={screenTranslating}
                 onClick={handleTriggerScreenTranslation}
-                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
+                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-50 ${
                   screenBoxes.length > 0
                     ? 'bg-violet-500/30 text-violet-200 border border-violet-400/40'
                     : 'bg-white/8 text-slate-200 hover:bg-white/14'
@@ -1099,9 +1129,9 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 title="현재 게임 화면 이미지 텍스트 번역 덮어쓰기"
               >
                 {screenTranslating ? (
-                  <RefreshCw className="w-4 h-4 animate-spin text-violet-300" />
+                  <RefreshCw className="w-4 h-4 animate-spin text-violet-300 shrink-0" />
                 ) : (
-                  <ScanText className="w-4 h-4 text-violet-300" />
+                  <ScanText className="w-4 h-4 text-violet-300 shrink-0" />
                 )}
                 <span className="hidden sm:inline">화면 번역</span>
               </button>
@@ -1109,42 +1139,48 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               <button
                 type="button"
                 onClick={() => updatePrefs({ aiTranslate: !prefs.aiTranslate })}
-                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                   prefs.aiTranslate
                     ? 'bg-sky-500/25 text-sky-300 border border-sky-400/30'
                     : 'bg-white/8 text-slate-300 hover:bg-white/14'
                 }`}
                 title="실시간 AI 대사 번역 켜기/끄기"
               >
-                <Languages className="w-4 h-4" />
+                <Languages className="w-4 h-4 shrink-0" />
                 <span className="hidden sm:inline">대사 번역</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => updatePrefs({ showGamepad: !prefs.showGamepad })}
-                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors ${
-                  prefs.showGamepad
+                onClick={() => {
+                  if (isVnTouchEngine) {
+                    setVnPadEnabled((v) => !v);
+                  } else {
+                    updatePrefs({ showGamepad: !prefs.showGamepad });
+                  }
+                }}
+                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                  isPadVisible
                     ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/30'
                     : 'bg-white/8 text-slate-300 hover:bg-white/14'
                 }`}
                 title="가상 게임패드 표시/숨김"
               >
-                <Gamepad2 className="w-4 h-4" />
+                <Gamepad2 className="w-4 h-4 shrink-0" />
                 <span className="hidden sm:inline">패드</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleCycleSpeed}
-                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-semibold tabular-nums flex items-center gap-1 transition-colors ${
+                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-semibold tabular-nums flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
                   prefs.speed > 1
                     ? 'bg-amber-500/25 text-amber-300 border border-amber-400/30'
                     : 'bg-white/8 text-slate-300 hover:bg-white/14'
                 }`}
                 title="게임 배속 전환 (1x / 1.5x / 2x)"
               >
-                <FastForward className="w-3.5 h-3.5" />
+                <FastForward className="w-3.5 h-3.5 shrink-0" />
                 <span>{prefs.speed}x</span>
               </button>
 
@@ -1228,7 +1264,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
         {/* Translation Engine / Save Backup / Pad Opacity Quick Sheet */}
         {saveDrawerOpen && (
-          <div className="absolute top-[56px] right-2.5 z-40 w-[min(92vw,330px)] max-h-[82vh] overflow-y-auto rounded-2xl bg-[#111520]/96 backdrop-blur-xl border border-white/14 p-3.5 text-slate-100 shadow-2xl space-y-3.5">
+          <div className="kora-glass-dark absolute top-[56px] right-2.5 z-40 w-[min(92vw,330px)] max-h-[82vh] overflow-y-auto rounded-2xl p-3.5 text-slate-100 space-y-3.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-white">
                 번역 엔진 · 세이브 · 패드 설정
@@ -1428,7 +1464,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               )}
 
               {/* Compact Dismiss / Rescan Bar */}
-              <div className="pointer-events-auto absolute top-2.5 left-1/2 -translate-x-1/2 max-w-[92%] rounded-2xl bg-[#101424]/92 backdrop-blur-md border border-violet-400/35 px-3 py-1.5 flex items-center gap-2 text-xs text-slate-100 shadow-xl">
+              <div className="kora-glass-dark pointer-events-auto absolute top-2.5 left-1/2 -translate-x-1/2 max-w-[92%] rounded-2xl !border-violet-400/35 px-3 py-1.5 flex items-center gap-2 text-xs text-slate-100">
                 <ScanText className="w-3.5 h-3.5 text-violet-300 shrink-0" />
                 <span className="truncate">
                   {screenNotice || `화면 이미지 번역 ${screenBoxes.length}개 영역 덮어쓰기`}
@@ -1437,7 +1473,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                   type="button"
                   disabled={screenTranslating}
                   onClick={handleTriggerScreenTranslation}
-                  className="min-h-[32px] px-2.5 rounded-lg bg-violet-500/30 hover:bg-violet-500/45 text-violet-100 font-semibold shrink-0"
+                  className="min-h-[32px] px-2.5 rounded-lg bg-violet-500/30 hover:bg-violet-500/45 text-violet-100 font-semibold whitespace-nowrap shrink-0"
                 >
                   재번역
                 </button>
@@ -1458,7 +1494,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
           {/* Non-blocking Runtime Error Recovery Strip */}
           {gameRuntimeError && (
-            <div className="absolute top-3 left-3 right-14 z-30 rounded-2xl bg-rose-950/90 backdrop-blur-md border border-rose-400/30 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-rose-100 shadow-lg">
+            <div className="kora-glass-dark absolute top-3 left-3 right-14 z-30 rounded-2xl !border-rose-400/35 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-rose-100">
               <span className="truncate">{gameRuntimeError}</span>
               <button
                 type="button"
@@ -1472,7 +1508,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
           {/* Non-blocking Live AI Translation Subtitle Overlay */}
           {prefs.aiTranslate && trSubtitle && (
-            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 w-[min(94%,640px)] rounded-2xl bg-[#0B0F1A]/88 backdrop-blur-lg border border-sky-400/25 px-4 py-2.5 text-slate-50 shadow-2xl pointer-events-auto">
+            <div className="kora-glass-dark absolute top-3 left-1/2 -translate-x-1/2 z-20 w-[min(94%,640px)] rounded-2xl !border-sky-400/30 px-4 py-2.5 text-slate-50 pointer-events-auto">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1 space-y-1.5">
                   {trSubtitle.error ? (
@@ -1514,7 +1550,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           )}
 
           {/* Multi-Touch Liquid Glass Virtual Gamepad Overlay */}
-          {prefs.showGamepad && (
+          {isPadVisible && (
             <div
               className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-between px-4 sm:px-6 pb-4 sm:pb-6"
               style={{ opacity: prefs.gamepadOpacity }}
@@ -1650,10 +1686,11 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
   // ==================== LIBRARY VIEW ====================
   const defaultLocaleProfile = resolveEffectiveLocaleProfile(localeConfig);
+  const showBuildGuide = guideOpen !== null ? guideOpen : games.length === 0;
 
   return (
-    <div className="h-full w-full overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 pb-12">
-      <div className="max-w-6xl mx-auto space-y-5">
+    <div className="kora-studio-canvas flex-1 overflow-y-auto overscroll-contain">
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-5 pb-[max(2rem,var(--safe-bottom))] sm:py-7 space-y-5">
         {/* Hidden Web File Pickers */}
         <input
           ref={webFolderInputRef}
@@ -1674,26 +1711,26 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
         />
 
         {/* Header + Primary Actions */}
-        <section className="kora-glass-card rounded-3xl p-5 sm:p-6 space-y-4">
+        <section className="kora-surface rounded-2xl p-5 sm:p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-            <div className="space-y-1">
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2.5">
-                <Gamepad2 className="w-6 h-6 text-emerald-500 shrink-0" />
-                <span>쯔꾸르 플레이어</span>
+            <div className="space-y-1 min-w-0">
+              <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2.5">
+                <Gamepad2 className="w-5 h-5 text-emerald-500 shrink-0" />
+                <span>쯔꾸르 · 티라노 플레이어</span>
               </h1>
-              <p className="text-sm text-slate-600 dark:text-slate-400">
-                RPG Maker MV · MZ 전용 실행기 · 내장 치트 툴 · 로컬/API 하이브리드 번역 · 화면 이미지 번역
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300/90 leading-relaxed">
+                RPG Maker MV · MZ · TyranoScript(티라노빌더) · Electron/NW.js HTML5 실행기 · 내장 치트 · AI/화면 번역
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 disabled={Boolean(busyMessage)}
                 onClick={() => void handlePickFolder()}
-                className="kora-btn-primary kora-press min-h-[44px] px-4 rounded-2xl text-sm font-semibold flex items-center gap-2 disabled:opacity-50"
+                className="kora-btn-primary kora-press min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-50"
               >
-                <FolderOpen className="w-4 h-4" />
+                <FolderOpen className="w-4 h-4 shrink-0" />
                 <span>폴더 추가</span>
               </button>
 
@@ -1701,9 +1738,9 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 type="button"
                 disabled={Boolean(busyMessage)}
                 onClick={() => void handlePickZip()}
-                className="kora-btn-glass kora-press min-h-[44px] px-4 rounded-2xl text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2 disabled:opacity-50"
+                className="kora-btn-glass kora-press min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-50"
               >
-                <FileArchive className="w-4 h-4 text-emerald-500" />
+                <FileArchive className="w-4 h-4 text-emerald-500 shrink-0" />
                 <span>ZIP 가져오기</span>
               </button>
 
@@ -1713,17 +1750,17 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                     type="button"
                     disabled={Boolean(busyMessage)}
                     onClick={() => void handleAutoScan()}
-                    className="kora-btn-glass kora-press min-h-[44px] px-3.5 rounded-2xl text-sm font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 disabled:opacity-50"
+                    className="kora-btn-glass kora-press min-h-[42px] px-3.5 rounded-xl text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
                   >
-                    <FolderSearch className="w-4 h-4 text-sky-500" />
+                    <FolderSearch className="w-4 h-4 text-sky-500 shrink-0" />
                     <span>자동 스캔</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setManualPathOpen((v) => !v)}
-                    className="kora-btn-glass kora-press min-h-[44px] px-3.5 rounded-2xl text-sm font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+                    className="kora-btn-glass kora-press min-h-[42px] px-3.5 rounded-xl text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
-                    <FolderPlus className="w-4 h-4" />
+                    <FolderPlus className="w-4 h-4 shrink-0" />
                     <span>경로 입력</span>
                   </button>
                 </>
@@ -1731,8 +1768,8 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             </div>
           </div>
 
-          {/* Locale Emulator Quick Status + Android ZIP Encoding Selector */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-slate-900/8 dark:border-white/8">
+          {/* Locale Emulator Quick Status + Android ZIP Encoding Selector + Build Guide Toggle */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-slate-900/8 dark:border-white/8">
             <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 min-w-0">
               <Globe className="w-4 h-4 text-orange-500 shrink-0" />
               <span className="truncate">
@@ -1750,33 +1787,99 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 <select
                   value={zipCharset}
                   onChange={(e) => setZipCharset(e.target.value)}
-                  className="min-h-[38px] rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.06] border border-slate-900/10 dark:border-white/12 px-2.5 text-xs text-slate-800 dark:text-slate-100"
+                  className="kora-input min-h-[38px] rounded-xl px-2.5 text-xs text-slate-800 dark:text-slate-100"
                   aria-label="ZIP 파일명 인코딩 선택"
                 >
                   {ZIP_CHARSET_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value} className="bg-slate-900 text-white">
+                    <option key={opt.value} value={opt.value}>
                       {opt.label}
                     </option>
                   ))}
                 </select>
               )}
 
+              <button
+                type="button"
+                onClick={() => setGuideOpen(!showBuildGuide)}
+                className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Info className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                <span>{showBuildGuide ? '지원 빌드 안내 숨기기' : '지원 빌드 · 파일 형식'}</span>
+              </button>
+
               {onOpenLocaleEmulator && (
                 <button
                   type="button"
                   onClick={onOpenLocaleEmulator}
-                  className="min-h-[38px] px-3 rounded-xl bg-orange-500/12 hover:bg-orange-500/20 border border-orange-500/25 text-xs font-semibold text-orange-700 dark:text-orange-300 flex items-center gap-1.5"
+                  className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl !border-orange-500/30 text-xs font-semibold text-orange-700 dark:text-orange-300 flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 >
-                  <Globe className="w-3.5 h-3.5" />
+                  <Globe className="w-3.5 h-3.5 shrink-0" />
                   <span>로케일 모듈 열기</span>
                 </button>
               )}
             </div>
           </div>
 
+          {/* Explicit Supported Builds & Import Formats Guide */}
+          {showBuildGuide && (
+            <div className="kora-glass-tile rounded-xl p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs leading-relaxed">
+              <div className="space-y-2">
+                <p className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <FolderOpen className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>불러오기 가능한 파일 형식 (폴더 vs .zip)</span>
+                </p>
+                <ul className="space-y-1.5 text-slate-700 dark:text-slate-300">
+                  <li>
+                    <strong className="text-slate-900 dark:text-white">• 폴더 추가 (압축 푼 폴더):</strong>{' '}
+                    PC판 게임의 최상위 폴더(<code className="font-mono text-[11px]">.exe</code>와 함께{' '}
+                    <code className="font-mono text-[11px]">www/</code>,{' '}
+                    <code className="font-mono text-[11px]">resources/app/</code>,{' '}
+                    <code className="font-mono text-[11px]">resources/app.asar</code>,{' '}
+                    <code className="font-mono text-[11px]">tyrano/</code>,{' '}
+                    <code className="font-mono text-[11px]">index.html</code>이 들어있는 폴더)를 통째로 선택하세요.
+                  </li>
+                  <li>
+                    <strong className="text-slate-900 dark:text-white">• ZIP 가져오기 (.zip 파일):</strong>{' '}
+                    압축을 풀지 않은 <code className="font-mono text-[11px]">.zip</code> 파일 그대로 불러올 수 있습니다.
+                    (일본어/중국어 압축 파일명이 깨지면 위 인코딩에서 <code className="font-mono text-[11px]">Shift-JIS</code> / <code className="font-mono text-[11px]">GBK</code> 선택)
+                  </li>
+                  <li className="text-slate-600 dark:text-slate-400">
+                    <strong className="text-rose-600 dark:text-rose-300">• 직접 열 수 없는 파일:</strong>{' '}
+                    <code className="font-mono text-[11px]">.exe</code> 파일 1개만 단독 선택하거나{' '}
+                    <code className="font-mono text-[11px]">.rar</code> · <code className="font-mono text-[11px]">.7z</code>는 바로 열리지 않습니다.
+                    (<code className="font-mono text-[11px]">.rar</code>/<code className="font-mono text-[11px]">.7z</code>는 압축을 먼저 푼 뒤 <strong>폴더 추가</strong>를 사용해 주세요.)
+                  </li>
+                </ul>
+              </div>
+
+              <div className="space-y-2">
+                <p className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Gamepad2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                  <span>실행 가능한 게임 빌드 안내</span>
+                </p>
+                <ul className="space-y-1.5 text-slate-700 dark:text-slate-300">
+                  <li>
+                    <strong className="text-emerald-700 dark:text-emerald-300">• 실행 가능:</strong>{' '}
+                    <strong>RPG Maker MV</strong> (<code className="font-mono text-[11px]">www/index.html</code>),{' '}
+                    <strong>RPG Maker MZ</strong> (<code className="font-mono text-[11px]">js/rmmz_core.js</code>),{' '}
+                    <strong>TyranoScript · 티라노빌더</strong> (<code className="font-mono text-[11px]">tyrano/</code> 및 PC <code className="font-mono text-[11px]">.exe</code> 내부{' '}
+                    <code className="font-mono text-[11px]">resources/app</code> · <code className="font-mono text-[11px]">app.asar</code> 자동 추출 포함),{' '}
+                    <strong>NW.js · Electron HTML5 게임</strong> (<code className="font-mono text-[11px]">index.html + package.json</code>)
+                  </li>
+                  <li className="text-slate-600 dark:text-slate-400">
+                    <strong className="text-rose-600 dark:text-rose-300">• 미지원 (PC 에뮬레이터 필요):</strong>{' '}
+                    RPG Maker XP/VX/VX Ace(<code className="font-mono text-[11px]">.rgss*</code>), Unity, Unreal,
+                    키리키리(Kirikiri <code className="font-mono text-[11px]">.xp3</code>), Wolf RPG, BGI/Artemis 등
+                    웹 엔진이 아닌 순수 Windows 네이티브 <code className="font-mono text-[11px]">.exe</code> 빌드
+                  </li>
+                </ul>
+              </div>
+            </div>
+          )}
+
           {/* Android Storage Permission Prompt (only shown if missing) */}
           {isAndroid && !hasAllFilesAccess && (
-            <div className="rounded-2xl bg-amber-500/10 border border-amber-500/25 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-2.5 text-xs sm:text-sm text-amber-800 dark:text-amber-200">
                 <ShieldCheck className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
                 <span>
@@ -1794,7 +1897,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                     // ignore
                   }
                 }}
-                className="shrink-0 min-h-[44px] px-4 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold"
+                className="kora-btn-primary kora-press shrink-0 min-h-[40px] px-4 rounded-xl text-xs font-bold whitespace-nowrap"
               >
                 권한 허용
               </button>
@@ -1803,19 +1906,19 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
           {/* Optional Manual Folder Path Input (Android) */}
           {isAndroid && manualPathOpen && (
-            <div className="rounded-2xl bg-slate-900/[0.04] dark:bg-white/[0.04] border border-slate-900/10 dark:border-white/10 p-3.5 flex flex-col sm:flex-row gap-2">
+            <div className="kora-glass-tile rounded-xl p-3 flex flex-col sm:flex-row sm:items-center gap-2">
               <input
                 type="text"
                 value={manualPathInput}
                 onChange={(e) => setManualPathInput(e.target.value)}
                 placeholder="/storage/emulated/0/Download/내게임폴더"
-                className="flex-1 min-h-[44px] rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-300/70 dark:border-white/12 px-3.5 text-sm text-slate-900 dark:text-white"
+                className="kora-input flex-1 min-h-[42px] rounded-xl px-3.5 text-sm text-slate-900 dark:text-white"
               />
               <button
                 type="button"
                 disabled={Boolean(busyMessage)}
                 onClick={() => void handleRegisterManualPath()}
-                className="min-h-[44px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-semibold shrink-0"
+                className="kora-btn-primary kora-press min-h-[42px] px-4 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0"
               >
                 등록
               </button>
@@ -1824,7 +1927,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
           {/* Busy Progress or Status Notice */}
           {busyMessage && (
-            <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/25 px-4 py-3 text-sm font-medium text-emerald-700 dark:text-emerald-300 flex items-center gap-2.5">
+            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-4 py-3 text-xs sm:text-sm font-medium text-emerald-700 dark:text-emerald-300 flex items-center gap-2.5">
               <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
               <span>{busyMessage}</span>
             </div>
@@ -1832,7 +1935,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
           {statusNotice && !busyMessage && (
             <div
-              className={`rounded-2xl px-4 py-3 text-sm flex items-center justify-between gap-3 border ${
+              className={`rounded-xl px-4 py-3 text-xs sm:text-sm flex items-center justify-between gap-3 border ${
                 statusNotice.kind === 'error'
                   ? 'bg-rose-500/10 border-rose-500/25 text-rose-700 dark:text-rose-200'
                   : 'bg-sky-500/10 border-sky-500/25 text-sky-800 dark:text-sky-200'
@@ -1843,6 +1946,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 type="button"
                 onClick={() => setStatusNotice(null)}
                 className="min-h-[36px] min-w-[36px] rounded-xl hover:bg-black/10 dark:hover:bg-white/10 flex items-center justify-center shrink-0"
+                aria-label="알림 닫기"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1853,33 +1957,33 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
         {/* Search Bar (only shown when 2+ games exist) */}
         {games.length > 1 && (
           <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="게임 제목 또는 엔진(MV, MZ) 검색..."
-              className="w-full min-h-[46px] pl-11 pr-4 rounded-2xl kora-glass-card text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+              placeholder="게임 제목 또는 엔진(MV, MZ, Tyrano, HTML5) 검색..."
+              className="kora-surface w-full min-h-[46px] pl-11 pr-4 rounded-2xl text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#3B9EFF]/40"
             />
           </div>
         )}
 
         {/* Game Grid or Clean Empty State */}
         {filteredGames.length === 0 ? (
-          <div className="kora-glass-card rounded-3xl p-8 sm:p-12 text-center space-y-5">
-            <div className="w-16 h-16 rounded-2xl bg-emerald-500/15 text-emerald-500 mx-auto flex items-center justify-center">
-              <Gamepad2 className="w-8 h-8" />
+          <div className="kora-surface rounded-2xl p-8 sm:p-12 text-center space-y-5">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 mx-auto flex items-center justify-center">
+              <Gamepad2 className="w-7 h-7" />
             </div>
             <div className="space-y-1.5 max-w-md mx-auto">
-              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
                 {games.length === 0
-                  ? '등록된 MV · MZ 게임이 아직 없습니다'
+                  ? '등록된 게임이 아직 없습니다'
                   : '검색 결과가 없습니다'}
               </h2>
-              <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                RPG Maker MV(<code className="font-mono text-xs">www/index.html</code>) 또는
-                MZ(<code className="font-mono text-xs">index.html</code>) 게임 폴더나{' '}
-                <code className="font-mono text-xs">.zip</code> 압축 파일을 선택하면 즉시 실행할 수 있습니다.
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                압축을 푼 게임 폴더(<strong>폴더 추가</strong>) 또는{' '}
+                <code className="font-mono text-xs">.zip</code> 파일(<strong>ZIP 가져오기</strong>)을 선택하면
+                MV · MZ · TyranoScript · Electron/NW.js HTML5 게임을 바로 실행할 수 있습니다.
               </p>
             </div>
             {games.length === 0 && (
@@ -1888,18 +1992,18 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                   type="button"
                   disabled={Boolean(busyMessage)}
                   onClick={() => void handlePickFolder()}
-                  className="kora-btn-primary kora-press min-h-[48px] px-5 rounded-2xl text-sm font-semibold flex items-center gap-2"
+                  className="kora-btn-primary kora-press min-h-[44px] px-5 rounded-xl text-sm font-semibold flex items-center gap-2 whitespace-nowrap"
                 >
-                  <FolderOpen className="w-4 h-4" />
+                  <FolderOpen className="w-4 h-4 shrink-0" />
                   <span>게임 폴더 추가</span>
                 </button>
                 <button
                   type="button"
                   disabled={Boolean(busyMessage)}
                   onClick={() => void handlePickZip()}
-                  className="kora-btn-glass kora-press min-h-[48px] px-5 rounded-2xl text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2"
+                  className="kora-btn-glass kora-press min-h-[44px] px-5 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2 whitespace-nowrap"
                 >
-                  <FileArchive className="w-4 h-4 text-emerald-500" />
+                  <FileArchive className="w-4 h-4 text-emerald-500 shrink-0" />
                   <span>ZIP 게임 가져오기</span>
                 </button>
               </div>
@@ -1911,8 +2015,14 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               const isConfirmingDelete = confirmDeleteId === game.id;
               const effectiveLoc = resolveEffectiveLocaleProfile(localeConfig, game.id);
               const overrideVal = localeConfig.gameOverrides[game.id] || '__default__';
+              const cardAccent =
+                game.engine === 'TYRANO'
+                  ? '#8B5CF6'
+                  : game.engine === 'HTML5'
+                    ? '#3B9EFF'
+                    : '#10B981';
               const metaParts = [
-                `RPG Maker ${game.engine}`,
+                formatEngineLabel(game.engine),
                 effectiveLoc ? effectiveLoc.locale : '시스템 기본',
                 game.managedCopy
                   ? '앱 보관'
@@ -1927,13 +2037,14 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               return (
                 <article
                   key={game.id}
-                  className="kora-glass-card rounded-3xl overflow-hidden flex flex-col justify-between transition-transform duration-150 hover:-translate-y-0.5"
+                  style={{ '--pack-accent': cardAccent } as React.CSSProperties}
+                  className="kora-cartridge group rounded-2xl overflow-hidden flex flex-col justify-between"
                 >
                   {/* 16:9 Cover Visual */}
                   <button
                     type="button"
                     onClick={() => void handleLaunchGame(game)}
-                    className="relative aspect-video w-full bg-slate-900 overflow-hidden text-left group focus:outline-none"
+                    className="relative z-10 aspect-video w-full bg-slate-900/90 overflow-hidden text-left focus:outline-none"
                   >
                     {game.coverDataUrl ? (
                       <img
@@ -1945,24 +2056,24 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                     ) : (
                       <div className="w-full h-full bg-gradient-to-br from-slate-900 via-emerald-950/80 to-slate-950 flex flex-col items-center justify-center gap-2 text-emerald-400/75">
                         <Gamepad2 className="w-10 h-10" />
-                        <span className="text-xs font-semibold tracking-wider uppercase opacity-80">
-                          RPG Maker {game.engine}
+                        <span className="text-xs font-semibold tracking-wider opacity-85">
+                          {formatEngineLabel(game.engine)}
                         </span>
                       </div>
                     )}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent opacity-80 group-hover:opacity-60 transition-opacity" />
-                    <div className="absolute bottom-3 right-3 w-11 h-11 rounded-2xl bg-emerald-500 text-white shadow-lg flex items-center justify-center transition-transform group-hover:scale-105">
+                    <div className="kora-btn-primary absolute bottom-3 right-3 w-11 h-11 rounded-xl flex items-center justify-center transition-transform group-hover:scale-105">
                       <Play className="w-5 h-5 fill-current ml-0.5" />
                     </div>
                   </button>
 
                   {/* Card Info & Actions */}
-                  <div className="p-4 flex flex-col gap-3 flex-1 justify-between">
-                    <div className="space-y-1.5 min-w-0">
-                      <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                  <div className="relative z-10 p-4 pb-5 flex flex-col gap-3 flex-1 justify-between">
+                    <div className="space-y-2 min-w-0">
+                      <h3 className="text-[15px] font-bold tracking-tight text-slate-900 dark:text-white truncate">
                         {game.title}
                       </h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                      <p className="text-xs text-slate-600 dark:text-slate-300/85 truncate tabular-nums">
                         {metaParts.join(' · ')}
                       </p>
                       <select
@@ -1971,20 +2082,16 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                           updateGameLocaleOverride(game.id, e.target.value)
                         }
                         aria-label={`${game.title} 로케일 프로필`}
-                        className="w-full min-h-[34px] rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.06] border border-slate-900/10 dark:border-white/10 px-2.5 text-[11px] text-slate-700 dark:text-slate-200"
+                        className="kora-input w-full min-h-[36px] rounded-xl px-2.5 text-[11px] text-slate-700 dark:text-slate-200"
                       >
-                        <option value="__default__" className="bg-slate-900 text-white">
+                        <option value="__default__">
                           로케일: 기본 설정 따름
                         </option>
-                        <option value="off" className="bg-slate-900 text-white">
+                        <option value="off">
                           로케일: 이 게임만 끄기
                         </option>
                         {localeConfig.profiles.map((p) => (
-                          <option
-                            key={p.id}
-                            value={p.id}
-                            className="bg-slate-900 text-white"
-                          >
+                          <option key={p.id} value={p.id}>
                             로케일: {p.name}
                           </option>
                         ))}
@@ -1997,42 +2104,42 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                     </div>
 
                     {isConfirmingDelete ? (
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-900/8 dark:border-white/8">
-                        <span className="text-xs text-rose-600 dark:text-rose-300 font-medium">
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-900/8 dark:border-white/8">
+                        <span className="text-xs text-rose-600 dark:text-rose-300 font-medium truncate">
                           {game.managedCopy ? '설치 파일을 삭제할까요?' : '목록에서 제거할까요?'}
                         </span>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(null)}
-                            className="min-h-[38px] px-3 rounded-xl bg-slate-900/6 dark:bg-white/10 text-xs font-medium text-slate-700 dark:text-slate-200"
+                            className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap"
                           >
                             취소
                           </button>
                           <button
                             type="button"
                             onClick={() => void handleDeleteGame(game)}
-                            className="min-h-[38px] px-3 rounded-xl bg-rose-500 text-white text-xs font-semibold"
+                            className="min-h-[36px] px-3 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold whitespace-nowrap"
                           >
                             제거
                           </button>
                         </div>
                       </div>
                     ) : (
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-900/8 dark:border-white/8">
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-900/8 dark:border-white/8">
                         <button
                           type="button"
                           disabled={game.exists === false}
                           onClick={() => void handleLaunchGame(game)}
-                          className="kora-btn-primary kora-press flex-1 min-h-[44px] rounded-xl text-sm font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40"
+                          className="kora-btn-primary kora-press flex-1 min-h-[42px] rounded-xl text-sm font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-40"
                         >
-                          <Play className="w-4 h-4 fill-current" />
+                          <Play className="w-4 h-4 fill-current shrink-0" />
                           <span>플레이</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(game.id)}
-                          className="min-h-[44px] min-w-[44px] rounded-xl text-slate-500 hover:text-rose-500 hover:bg-rose-500/10 flex items-center justify-center transition-colors"
+                          className="kora-btn-glass min-h-[42px] min-w-[42px] rounded-xl text-slate-500 dark:text-slate-300 hover:text-rose-500 flex items-center justify-center shrink-0"
                           aria-label={`${game.title} 제거`}
                         >
                           <Trash2 className="w-4 h-4" />
@@ -2040,6 +2147,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                       </div>
                     )}
                   </div>
+                  <div aria-hidden="true" className="kora-bottom-light-bar" />
                 </article>
               );
             })}

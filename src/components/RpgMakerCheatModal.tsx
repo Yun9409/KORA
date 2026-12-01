@@ -180,13 +180,18 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
 
   if (!open) return null;
 
-  const tabs: Array<{ id: CheatTab; label: string; icon: React.ReactNode }> = [
-    { id: 'basic', label: '기본 · 전투', icon: <Shield className="w-3.5 h-3.5" /> },
-    { id: 'party', label: '골드 · 파티', icon: <Coins className="w-3.5 h-3.5" /> },
-    { id: 'items', label: '아이템', icon: <Backpack className="w-3.5 h-3.5" /> },
-    { id: 'flags', label: '스위치 · 변수', icon: <Sliders className="w-3.5 h-3.5" /> },
-    { id: 'teleport', label: '맵 이동', icon: <Compass className="w-3.5 h-3.5" /> },
-  ];
+  const isTyrano = snapshot?.engine === 'TYRANO';
+  const activeTab: CheatTab = isTyrano ? 'flags' : tab;
+
+  const tabs: Array<{ id: CheatTab; label: string; icon: React.ReactNode }> = isTyrano
+    ? [{ id: 'flags', label: '게임 변수 · 회상 플래그 (f · sf)', icon: <Sliders className="w-3.5 h-3.5" /> }]
+    : [
+        { id: 'basic', label: '기본 · 전투', icon: <Shield className="w-3.5 h-3.5" /> },
+        { id: 'party', label: '골드 · 파티', icon: <Coins className="w-3.5 h-3.5" /> },
+        { id: 'items', label: '아이템', icon: <Backpack className="w-3.5 h-3.5" /> },
+        { id: 'flags', label: '스위치 · 변수', icon: <Sliders className="w-3.5 h-3.5" /> },
+        { id: 'teleport', label: '맵 이동', icon: <Compass className="w-3.5 h-3.5" /> },
+      ];
 
   const effectiveMapId = selectedMapId || snapshot?.mapId || cleanMaps[0]?.id || 0;
   const effectiveMapName =
@@ -195,14 +200,14 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
     '';
 
   return (
-    <div className="absolute inset-0 z-40 bg-black/65 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-4">
-      <div className="w-full max-w-2xl max-h-[90%] flex flex-col rounded-3xl bg-[#0F131D]/96 border border-white/14 text-slate-100 shadow-2xl overflow-hidden">
+    <div className="absolute inset-0 z-40 bg-black/55 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-4">
+      <div className="kora-glass-dark w-full max-w-2xl max-h-[90%] flex flex-col rounded-2xl text-slate-100 overflow-hidden">
         {/* Header */}
         <div className="shrink-0 px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-bold text-white flex items-center gap-2 truncate">
               <Wrench className="w-4 h-4 text-amber-400 shrink-0" />
-              <span className="truncate">쯔꾸르 치트 툴</span>
+              <span className="truncate">{isTyrano ? '티라노 변수 · 플래그 툴' : '쯔꾸르 치트 툴'}</span>
             </h2>
             <p className="text-[11px] text-slate-400 truncate">
               {gameTitle}
@@ -272,7 +277,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                   type="button"
                   onClick={() => setTab(t.id)}
                   className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
-                    tab === t.id
+                    activeTab === t.id
                       ? 'bg-amber-500/25 text-amber-200 border border-amber-400/35'
                       : 'bg-white/6 text-slate-300 hover:bg-white/12'
                   }`}
@@ -286,7 +291,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
             {/* Scrollable Body */}
             <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5">
               {/* TAB 1: 기본 · 전투 */}
-              {tab === 'basic' && (
+              {activeTab === 'basic' && (
                 <div className="space-y-3">
                   {/* Toggle Cards */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -478,7 +483,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
               )}
 
               {/* TAB 2: 골드 · 파티 */}
-              {tab === 'party' && (
+              {activeTab === 'party' && (
                 <div className="space-y-3.5">
                   {/* Gold */}
                   <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-3.5 space-y-3">
@@ -641,7 +646,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
               )}
 
               {/* TAB 3: 아이템 (빈 슬롯 0개) */}
-              {tab === 'items' && (
+              {activeTab === 'items' && (
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
@@ -744,7 +749,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
               )}
 
               {/* TAB 4: 스위치 · 변수 (이름 없는 빈 칸 절대 미출력) */}
-              {tab === 'flags' && (
+              {activeTab === 'flags' && (
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
@@ -964,7 +969,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
               )}
 
               {/* TAB 5: 맵 이동 */}
-              {tab === 'teleport' && (
+              {activeTab === 'teleport' && (
                 <div className="space-y-3">
                   <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-3.5 space-y-2.5">
                     <div>

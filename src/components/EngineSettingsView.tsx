@@ -610,7 +610,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         onChange={handleImportBackupFile}
       />
 
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-4 pb-12">
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-5 sm:py-7 pb-[max(3rem,var(--safe-bottom))] space-y-4">
         {/* Top Control Row */}
         <div className="flex items-center justify-between gap-3 px-1">
           <div>
@@ -861,7 +861,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </div>
 
               {showManifestEditor && (
-                <div className="space-y-2 p-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.03]">
+                <div className="kora-glass-tile space-y-2 p-3 rounded-xl">
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
                     통합 구성요소 매니페스트 JSON URL
                   </label>
@@ -899,10 +899,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onUpdateSettings({ theme: 'light' })}
-                      className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                      className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                         settings.theme === 'light'
-                          ? 'border-[#3B9EFF] bg-[#3B9EFF]/14 text-[#2B8AEF] dark:text-[#78C2FF]'
-                          : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-600 dark:text-slate-300'
+                          ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                          : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                       }`}
                     >
                       <Sun className="w-3.5 h-3.5 text-amber-400" />
@@ -911,10 +911,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onUpdateSettings({ theme: 'dark' })}
-                      className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                      className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                         settings.theme === 'dark'
-                          ? 'border-[#3B9EFF] bg-[#3B9EFF]/14 text-[#2B8AEF] dark:text-[#78C2FF]'
-                          : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-600 dark:text-slate-300'
+                          ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                          : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                       }`}
                     >
                       <Moon className="w-3.5 h-3.5 text-slate-400" />
@@ -939,7 +939,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 </div>
               </div>
 
-              <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.03] cursor-pointer">
+              <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                     API 토큰 기기에 안전하게 보관
@@ -975,7 +975,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           >
             <div className="space-y-4 pt-2">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <label className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.03] cursor-pointer">
+                <label className="kora-glass-tile flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl cursor-pointer">
                   <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                     출력 색상 구분
                   </span>
@@ -987,7 +987,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   />
                 </label>
 
-                <label className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.03] cursor-pointer">
+                <label className="kora-glass-tile flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl cursor-pointer">
                   <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                     내 입력에도 적용
                   </span>
@@ -1001,7 +1001,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   />
                 </label>
 
-                <label className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.03] cursor-pointer">
+                <label className="kora-glass-tile flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl cursor-pointer">
                   <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                     *별표* 기울임
                   </span>
@@ -1042,7 +1042,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                           ...preset.colors,
                         })
                       }
-                      className="min-h-[48px] px-3 py-2 rounded-xl border border-slate-200/80 dark:border-white/[0.09] bg-white/50 dark:bg-white/[0.03] hover:border-[#3B9EFF] text-left transition-colors"
+                      className="kora-glass-tile min-h-[48px] px-3 py-2 rounded-xl hover:border-[#3B9EFF]/60 text-left transition-colors"
                     >
                       <div className="flex items-center gap-1.5">
                         <span
@@ -1112,7 +1112,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   return (
                     <div
                       key={item.key}
-                      className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.025]"
+                      className="kora-glass-tile flex items-center justify-between gap-2.5 p-2.5 rounded-xl"
                     >
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
@@ -1153,7 +1153,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                   실시간 채팅 출력 미리보기 (1:1 · 그룹 채팅 공통 적용)
                 </div>
-                <div className="rounded-2xl border border-slate-200/90 dark:border-[#232732] bg-white dark:bg-[#14161C] p-3.5 space-y-2.5 text-sm leading-relaxed">
+                <div className="kora-glass-tile rounded-2xl p-3.5 space-y-2.5 text-sm leading-relaxed">
                   <div>
                     <ChatFormattedText
                       text={
@@ -1165,7 +1165,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   </div>
                   {chatColors.applyToUserMessages && (
                     <div className="flex justify-end">
-                      <div className="max-w-[90%] rounded-xl px-3 py-2 bg-[#EAF4FF] dark:bg-[#172338] border border-[#3B9EFF]/40 dark:border-[#3B9EFF]/45 text-slate-900 dark:text-white text-xs sm:text-sm">
+                      <div className="max-w-[90%] rounded-xl px-3 py-2 bg-[#3B9EFF]/14 border border-[#3B9EFF]/40 text-slate-900 dark:text-white text-xs sm:text-sm">
                         <ChatFormattedText
                           text={
                             '*우산을 접어두며* "괜찮아, 나도 방금 도착했어." \'생각보다 일찍 만났네.\''
@@ -1219,10 +1219,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                         setTimeout(() => baseUrlInputRef.current?.focus(), 0);
                       }
                     }}
-                    className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                    className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                       isSelected
-                        ? 'border-[#3B9EFF] bg-[#3B9EFF]/12 text-[#3B9EFF]'
-                        : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF]/60'
+                        ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                        : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                     }`}
                   >
                     {preset.label}
@@ -1236,7 +1236,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 {settings.customLlmApiPresets.map((cp) => (
                   <div
                     key={cp.id}
-                    className="inline-flex items-center rounded-lg border border-[#3B9EFF]/40 bg-[#3B9EFF]/10 overflow-hidden"
+                    className="inline-flex items-center rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 overflow-hidden"
                   >
                     <button
                       type="button"
@@ -1248,7 +1248,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                           activeLlmRuntime: 'api',
                         })
                       }
-                      className="min-h-[32px] px-2.5 text-[11px] font-semibold text-[#3B9EFF] whitespace-nowrap"
+                      className="min-h-[32px] px-2.5 text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] whitespace-nowrap"
                     >
                       {cp.name}
                     </button>
@@ -1279,7 +1279,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowCustomHeaders((v) => !v)}
-                  className="text-[11px] font-medium text-[#3B9EFF] hover:underline whitespace-nowrap"
+                  className="text-[11px] font-medium text-[#3B9EFF] hover:underline whitespace-nowrap shrink-0"
                 >
                   {showCustomHeaders ? '추가 헤더 닫기' : '커스텀 헤더 / 프리셋 저장'}
                 </button>
@@ -1298,12 +1298,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                className="kora-input w-full h-11 px-3.5 rounded-xl text-sm font-mono text-slate-900 dark:text-slate-100"
               />
             </div>
 
             {(showCustomHeaders || Boolean(settings.llmExtraHeadersJson?.trim())) && (
-              <div className="p-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50/70 dark:bg-[#151820] space-y-2.5">
+              <div className="kora-glass-tile p-3 rounded-xl space-y-2.5">
                 <div className="space-y-1">
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
                     추가 커스텀 HTTP 헤더 JSON (선택 · 특수 게이트웨이/프록시용)
@@ -1317,7 +1317,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     placeholder='{"X-Custom-Header": "value"}'
                     autoComplete="off"
                     spellCheck={false}
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+                    className="kora-input w-full h-9 px-3 rounded-lg text-xs font-mono text-slate-800 dark:text-slate-200"
                   />
                 </div>
                 <div className="flex items-center gap-2">
@@ -1326,7 +1326,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     value={customPresetName}
                     onChange={(e) => setCustomPresetName(e.target.value)}
                     placeholder="현재 주소·모델을 내 프리셋 버튼으로 저장 (별칭 입력)"
-                    className="flex-1 h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+                    className="kora-input flex-1 min-w-0 h-9 px-3 rounded-lg text-xs text-slate-800 dark:text-slate-200"
                   />
                   <button
                     type="button"
@@ -1359,7 +1359,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       setCustomPresetName('');
                       setApiNotice(`내 커스텀 API 프리셋 '${name}' 저장 완료`);
                     }}
-                    className="min-h-[36px] px-3 rounded-lg bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+                    className="kora-btn-primary h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
                   >
                     <BookmarkPlus className="w-3.5 h-3.5" />
                     프리셋 저장
@@ -1373,7 +1373,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
                   API 키 (OpenRouter / Bearer 토큰)
                 </label>
-                <label className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 cursor-pointer">
+                <label className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 cursor-pointer whitespace-nowrap">
                   <input
                     type="checkbox"
                     checked={settings.rememberTokens}
@@ -1404,7 +1404,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   autoCorrect="off"
                   autoCapitalize="none"
                   spellCheck={false}
-                  className="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                  className="kora-input flex-1 min-w-0 h-11 px-3.5 rounded-xl text-sm font-mono text-slate-900 dark:text-slate-100"
                 />
                 <button
                   type="button"
@@ -1412,7 +1412,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     syncTokenFromInput();
                     setShowToken((v) => !v);
                   }}
-                  className="h-11 w-11 shrink-0 flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-500 hover:text-[#3B9EFF]"
+                  className="kora-btn-glass h-11 w-11 shrink-0 flex items-center justify-center rounded-xl text-slate-500 hover:text-[#3B9EFF]"
                   aria-label={showToken ? '토큰 숨기기' : '토큰 보기'}
                 >
                   {showToken ? (
@@ -1444,7 +1444,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               type="button"
               disabled={testingApi || !settings.llmBaseUrl.trim()}
               onClick={() => void handleTestAndFetchModels()}
-              className="w-full min-h-[44px] px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+              className="kora-btn-primary w-full min-h-[44px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
             >
               <RefreshCw className={`w-4 h-4 ${testingApi ? 'animate-spin' : ''}`} />
               {testingApi ? '모델 목록 조회 중...' : '연결 확인 · 모델 목록 불러오기'}
@@ -1474,7 +1474,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   value={modelSearch}
                   onChange={(e) => setModelSearch(e.target.value)}
                   placeholder="모델 이름 필터 (예: claude, gemini, deepseek, qwen)..."
-                  className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                  className="kora-input w-full h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100"
                 />
               )}
 
@@ -1487,7 +1487,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     activeLlmRuntime: 'api',
                   })
                 }
-                className="w-full h-11 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs sm:text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF] disabled:opacity-50"
+                className="kora-input w-full h-11 px-3 rounded-xl text-xs sm:text-sm font-mono text-slate-900 dark:text-slate-100 disabled:opacity-50"
               >
                 {settings.llmFetchedModels.length === 0 && !settings.llmModelName && (
                   <option value="">
@@ -1515,7 +1515,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   })
                 }
                 placeholder="또는 모델 ID 직접 입력 (예: google/gemini-3.1-pro-preview, anthropic/claude-sonnet-4.5, deepseek/deepseek-v3.2)"
-                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#3B9EFF]"
+                className="kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-700 dark:text-slate-200"
               />
             </div>
           </div>
@@ -1558,7 +1558,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   setPresetError(null);
                 }}
                 aria-label="전역 RisuP 프리셋 선택"
-                className="flex-1 min-w-0 h-11 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                className="kora-input flex-1 min-w-0 h-11 px-3 rounded-xl text-sm text-slate-900 dark:text-slate-100"
               >
                 {presets.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -1571,7 +1571,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => risupInputRef.current?.click()}
-                  className="h-11 px-3.5 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                  className="kora-btn-primary h-11 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   .risup 가져오기
@@ -1579,7 +1579,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={handleCreateCustomRisuPreset}
-                  className="h-11 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap"
+                  className="kora-btn-glass h-11 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   새 프리셋
@@ -1591,7 +1591,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       onDeletePreset(activePreset.id);
                       setPresetNotice(`"${activePreset.name}" 프리셋을 삭제했습니다.`);
                     }}
-                    className="h-11 w-11 rounded-xl border border-slate-200 dark:border-[#262B36] text-slate-400 hover:text-rose-500 hover:border-rose-500/50 flex items-center justify-center"
+                    className="kora-btn-glass h-11 w-11 rounded-xl text-slate-400 hover:text-rose-500 flex items-center justify-center shrink-0"
                     aria-label="선택된 프리셋 삭제"
                     title="선택된 프리셋 삭제"
                   >
@@ -1611,7 +1611,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             )}
 
             {activePreset && (
-              <div className="rounded-xl border border-slate-200/80 dark:border-[#232734] bg-slate-50/70 dark:bg-[#151821] p-3.5 space-y-3">
+              <div className="kora-glass-tile rounded-xl p-3.5 space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div className="space-y-1">
                     <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
@@ -1623,7 +1623,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       onChange={(e) =>
                         onUpdatePreset({ ...activePreset, name: e.target.value })
                       }
-                      className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                      className="kora-input w-full h-9 px-3 rounded-lg text-xs text-slate-900 dark:text-slate-100"
                     />
                   </div>
                   <div className="flex items-end justify-between gap-2">
@@ -1674,7 +1674,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                             '프리셋의 샘플링 값을 전역 샘플링 설정에 반영했습니다.'
                           );
                         }}
-                        className="h-9 px-2.5 rounded-lg border border-[#3B9EFF]/40 bg-[#3B9EFF]/10 text-[#3B9EFF] text-[11px] font-semibold whitespace-nowrap shrink-0"
+                        className="h-9 px-2.5 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-[11px] font-semibold whitespace-nowrap shrink-0"
                       >
                         샘플링 전역 반영
                       </button>
@@ -1696,7 +1696,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       })
                     }
                     placeholder="비워두면 프리셋 내장 프롬프트 블록이나 기본 지침을 사용합니다."
-                    className="w-full rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                    className="kora-input w-full rounded-lg p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
                   />
                 </div>
 
@@ -1714,7 +1714,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       })
                     }
                     placeholder="대화 및 생성 지시 끝에 덧붙일 공통 규칙을 입력하세요."
-                    className="w-full rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                    className="kora-input w-full rounded-lg p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
                   />
                 </div>
 
@@ -1724,7 +1724,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     t.kind !== 'group' &&
                     t.kind !== 'caption'
                 ) && (
-                  <div className="pt-2 border-t border-slate-200/70 dark:border-[#232734] space-y-2">
+                  <div className="pt-2 border-t border-slate-200/60 dark:border-white/[0.08] space-y-2">
                     <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                       프리셋 토글 옵션
                     </p>
@@ -1761,7 +1761,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                             return (
                               <div
                                 key={t.id}
-                                className="rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] p-2 space-y-1"
+                                className="kora-glass-tile rounded-lg p-2 space-y-1"
                               >
                                 <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate">
                                   {t.label}
@@ -1771,7 +1771,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                                   onChange={(e) =>
                                     updateToggle({ value: e.target.value }, e.target.value)
                                   }
-                                  className="w-full h-8 px-2 rounded-md border border-slate-200 dark:border-[#2A303D] bg-slate-50 dark:bg-[#12141B] text-xs text-slate-900 dark:text-slate-100"
+                                  className="kora-input w-full h-8 px-2 rounded-md text-xs text-slate-900 dark:text-slate-100"
                                 >
                                   {t.options.map((opt, i) => (
                                     <option key={i} value={String(i)}>
@@ -1787,7 +1787,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                             return (
                               <div
                                 key={t.id}
-                                className="rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] p-2 space-y-1"
+                                className="kora-glass-tile rounded-lg p-2 space-y-1"
                               >
                                 <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate">
                                   {t.label}
@@ -1798,7 +1798,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                                   onChange={(e) =>
                                     updateToggle({ value: e.target.value }, e.target.value)
                                   }
-                                  className="w-full h-8 px-2 rounded-md border border-slate-200 dark:border-[#2A303D] bg-slate-50 dark:bg-[#12141B] text-xs text-slate-900 dark:text-slate-100"
+                                  className="kora-input w-full h-8 px-2 rounded-md text-xs text-slate-900 dark:text-slate-100"
                                 />
                               </div>
                             );
@@ -1807,7 +1807,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                           return (
                             <label
                               key={t.id}
-                              className="rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] px-2.5 py-2 flex items-center justify-between gap-2 cursor-pointer"
+                              className="kora-glass-tile rounded-lg px-2.5 py-2 flex items-center justify-between gap-2 cursor-pointer"
                             >
                               <span className="text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate">
                                 {t.label}
@@ -1865,7 +1865,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowImageTokens((v) => !v)}
-                  className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap shrink-0"
+                  className="kora-btn-glass min-h-[34px] px-2.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
                   {showImageTokens ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   {showImageTokens ? '키 숨기기' : '키 보기'}
@@ -1918,16 +1918,16 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       key={tool.id}
                       type="button"
                       onClick={() => onUpdateSettings({ imageBackend: tool.id })}
-                      className={`text-left p-2.5 rounded-xl border transition-colors ${
+                      className={`text-left p-2.5 rounded-xl transition-colors ${
                         selected
-                          ? 'border-[#3B9EFF] bg-[#3B9EFF]/12'
-                          : 'border-slate-200 dark:border-[#252A36] bg-slate-50 dark:bg-[#171A21] hover:border-[#3B9EFF]/50'
+                          ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14'
+                          : 'kora-glass-tile hover:border-[#3B9EFF]/50'
                       }`}
                     >
                       <p
                         className={`text-xs font-semibold truncate ${
                           selected
-                            ? 'text-[#3B9EFF]'
+                            ? 'text-[#1A7FE8] dark:text-[#7CC4FF]'
                             : 'text-slate-800 dark:text-slate-100'
                         }`}
                       >
@@ -2077,7 +2077,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             </div>
 
             {/* Custom ("기타") Image API */}
-            <div className="p-3.5 rounded-xl border border-slate-200 dark:border-[#242834] bg-slate-50/70 dark:bg-[#151820] space-y-2.5">
+            <div className="kora-glass-tile p-3.5 rounded-xl space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                   기타 커스텀 이미지 API (OpenAI · Together · Gemini REST · 사설 서버)
@@ -2095,7 +2095,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                         ...(tpl.sampleModel ? { customImageApiModel: tpl.sampleModel } : {}),
                       })
                     }
-                    className="min-h-[30px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#171A21] text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF]"
+                    className="kora-btn-glass min-h-[30px] px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap"
                   >
                     {tpl.label}
                   </button>
@@ -2198,7 +2198,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   setTestingImageApi(false);
                 }
               }}
-              className="w-full min-h-[42px] px-4 rounded-xl border border-[#3B9EFF] bg-[#3B9EFF]/10 text-[#3B9EFF] text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+              className="w-full min-h-[42px] px-4 rounded-xl border border-[#3B9EFF]/50 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50 transition-colors"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${testingImageApi ? 'animate-spin' : ''}`} />
               {testingImageApi
@@ -2271,10 +2271,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                             : {}),
                         })
                       }
-                      className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold transition-colors ${
+                      className={`min-h-[40px] px-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
                         active
-                          ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
-                          : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-700 dark:text-slate-300'
+                          ? 'kora-btn-primary'
+                          : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                       }`}
                     >
                       {acc.label}
@@ -2296,10 +2296,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ liteRtBackend: 'gpu' })}
-                  className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                  className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
                     settings.liteRtBackend === 'gpu'
-                      ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
-                      : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-700 dark:text-slate-300'
+                      ? 'kora-btn-primary'
+                      : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                   }`}
                 >
                   GPU 우선 (자동 CPU 폴백)
@@ -2307,10 +2307,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ liteRtBackend: 'cpu' })}
-                  className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                  className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
                     settings.liteRtBackend === 'cpu'
-                      ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
-                      : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-700 dark:text-slate-300'
+                      ? 'kora-btn-primary'
+                      : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                   }`}
                 >
                   CPU 전용 (호환성 우선)
@@ -2334,10 +2334,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     key={v}
                     type="button"
                     onClick={() => onUpdateSettings({ contextSize: v })}
-                    className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-mono tabular-nums transition-colors ${
+                    className={`min-h-[32px] px-2.5 rounded-lg text-xs font-mono tabular-nums whitespace-nowrap transition-colors ${
                       settings.contextSize === v
-                        ? 'border-[#3B9EFF] bg-[#3B9EFF]/12 text-[#3B9EFF] font-semibold'
-                        : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-600 dark:text-slate-300'
+                        ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF] font-semibold'
+                        : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                     }`}
                   >
                     {v}
@@ -2368,7 +2368,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       kvCacheTypeK: e.target.value as KvCacheQuantType,
                     })
                   }
-                  className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
+                  className="kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100"
                 >
                   {KV_CACHE_TYPES.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -2389,7 +2389,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       kvCacheTypeV: e.target.value as KvCacheQuantType,
                     })
                   }
-                  className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
+                  className="kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100"
                 >
                   {KV_CACHE_TYPES.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -2402,7 +2402,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
 
             {/* Flash Attention */}
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
                   Flash Attention (--flash-attn)
                 </span>
@@ -2422,10 +2422,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     key={item.v}
                     type="button"
                     onClick={() => onUpdateSettings({ flashAttn: item.v })}
-                    className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold transition-colors ${
+                    className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
                       settings.flashAttn === item.v
-                        ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
-                        : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-700 dark:text-slate-300'
+                        ? 'kora-btn-primary'
+                        : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                     }`}
                   >
                     {item.label}
@@ -2564,7 +2564,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               ].map((sw) => (
                 <label
                   key={sw.key}
-                  className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] cursor-pointer"
+                  className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer"
                 >
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
@@ -2592,7 +2592,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   type="button"
                   disabled={reloadingLocal}
                   onClick={() => void handleReloadActiveLocalModel()}
-                  className="w-full min-h-[44px] px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+                  className="kora-btn-primary w-full min-h-[44px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`w-4 h-4 ${reloadingLocal ? 'animate-spin' : ''}`}
@@ -2626,8 +2626,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, template: v }))}
         >
           <div className="space-y-4 pt-2">
-            <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] cursor-pointer">
-              <div>
+            <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+              <div className="min-w-0">
                 <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                   Jinja2 챗 템플릿 엔진 활성화 (--jinja)
                 </p>
@@ -2654,7 +2654,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     chatTemplateMode: e.target.value as ChatTemplatePreset,
                   })
                 }
-                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
+                className="kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100"
               >
                 {CHAT_TEMPLATE_PRESETS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -2676,7 +2676,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     onUpdateSettings({ customChatTemplate: e.target.value })
                   }
                   placeholder="{%- for message in messages -%}\n<|im_start|>{{ message['role'] }}\n{{ message['content'] }}<|im_end|>\n{%- endfor -%}\n{%- if add_generation_prompt -%}<|im_start|>assistant\n{%- endif -%}"
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                  className="kora-input w-full rounded-xl p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
                 />
               </div>
             )}
@@ -2692,7 +2692,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     systemRoleMode: e.target.value as EngineSettings['systemRoleMode'],
                   })
                 }
-                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100"
+                className="kora-input w-full h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100"
               >
                 <option value="system">표준 system 역할로 전송 (권장)</option>
                 <option value="developer">developer 역할로 전송 (OpenAI o-시리즈 호환)</option>
@@ -2703,8 +2703,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] cursor-pointer">
-                <div>
+              <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+                <div className="min-w-0">
                   <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                     추론/Thinking 허용 (enable_thinking)
                   </p>
@@ -2722,8 +2722,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 />
               </label>
 
-              <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] cursor-pointer">
-                <div>
+              <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+                <div className="min-w-0">
                   <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                     다중 턴 사칭 자동 차단
                   </p>
@@ -2760,10 +2760,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     key={r.v}
                     type="button"
                     onClick={() => onUpdateSettings({ reasoningEffort: r.v })}
-                    className={`min-h-[36px] rounded-lg border text-xs font-medium transition-colors ${
+                    className={`min-h-[36px] rounded-xl text-xs font-medium whitespace-nowrap transition-colors ${
                       settings.reasoningEffort === r.v
-                        ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
-                        : 'border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-700 dark:text-slate-300'
+                        ? 'kora-btn-primary'
+                        : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                     }`}
                   >
                     {r.l}
@@ -2788,7 +2788,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             <button
               type="button"
               onClick={handleResetSamplingDefaults}
-              className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] font-medium text-slate-500 hover:text-[#3B9EFF] flex items-center gap-1"
+              className="kora-btn-glass min-h-[32px] px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
               title="샘플링 기본값으로 초기화"
             >
               <RotateCcw className="w-3 h-3" />
@@ -2798,7 +2798,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         >
           <div className="space-y-4 pt-2">
             {/* Max Output Tokens with full clear & -1 = unlimited */}
-            <div className="p-3.5 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] space-y-2">
+            <div className="kora-glass-tile p-3.5 rounded-xl space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                   최대 출력 토큰 (-1 = 제한없음)
@@ -2822,10 +2822,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     key={chip.v}
                     type="button"
                     onClick={() => onUpdateSettings({ maxTokens: chip.v })}
-                    className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-mono tabular-nums transition-colors ${
+                    className={`min-h-[32px] px-2.5 rounded-lg text-xs font-mono tabular-nums whitespace-nowrap transition-colors ${
                       settings.maxTokens === chip.v
-                        ? 'border-[#3B9EFF] bg-[#3B9EFF]/12 text-[#3B9EFF] font-semibold'
-                        : 'border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#111318] text-slate-600 dark:text-slate-300'
+                        ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF] font-semibold'
+                        : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                     }`}
                   >
                     {chip.label}
@@ -3062,7 +3062,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             </div>
 
             {/* DRY Anti-Repetition Sampler */}
-            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-[#1E222B]">
+            <div className="space-y-2 pt-2 border-t border-slate-200/60 dark:border-white/[0.08]">
               <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                 DRY 반복 억제 샘플러 (문장·클리셰 복붙 방지 · 권장 배수 0.8)
               </p>
@@ -3126,7 +3126,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             </div>
 
             {/* XTC & Mirostat */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100 dark:border-[#1E222B]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-200/60 dark:border-white/[0.08]">
               <div className="space-y-2">
                 <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                   XTC 창의성 샘플러 (뻔한 토큰 제거)
@@ -3179,7 +3179,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                           mirostat: Number(e.target.value) as 0 | 1 | 2,
                         })
                       }
-                      className="w-full h-10 px-2 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
+                      className="kora-input w-full h-10 px-2 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100"
                     >
                       <option value={0}>OFF</option>
                       <option value={1}>v1</option>
@@ -3219,7 +3219,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             </div>
 
             {/* Sampler Chain Order & Stop Strings */}
-            <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-[#1E222B]">
+            <div className="space-y-1.5 pt-2 border-t border-slate-200/60 dark:border-white/[0.08]">
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                 llama.cpp 샘플러 실행 순서 (세미콜론 `;` 구분)
               </label>
@@ -3228,7 +3228,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 value={settings.samplersOrder}
                 onChange={(e) => onUpdateSettings({ samplersOrder: e.target.value })}
                 placeholder="penalties;dry;top_n_sigma;top_k;typ_p;top_p;min_p;xtc;temperature"
-                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
+                className="kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100"
               />
             </div>
 
@@ -3241,7 +3241,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 value={settings.stopStrings}
                 onChange={(e) => onUpdateSettings({ stopStrings: e.target.value })}
                 placeholder="예:&#10;사용자:&#10;###"
-                className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                className="kora-input w-full rounded-xl p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
               />
             </div>
           </div>
@@ -3258,7 +3258,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         >
           <div className="space-y-3.5 pt-2">
             {/* Live Unlimited Storage Diagnostics */}
-            <div className="p-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/45 dark:bg-white/[0.03] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="kora-glass-tile p-3 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 text-slate-800 dark:text-slate-100 font-semibold">
                 <HardDrive className="w-4 h-4 text-[#3B9EFF] shrink-0" />
                 <span>무제한 영구 저장소 (IndexedDB · 상한선 없음)</span>
@@ -3288,16 +3288,16 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
 
             {/* Clear Separation: App Data vs. Deletable Cache */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
-              <div className="p-3 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.04] space-y-1">
+              <div className="p-3 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] space-y-1">
                 <div className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
                   <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                   <span>앱 데이터 (영구 보존 · 캐시 삭제 시 절대 유지)</span>
                 </div>
                 <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                  RisuAI DB · 1:1 및 그룹 채팅 기록 · 장기기억(LTM) · 캐릭터 카드·에셋·로어북 · 세계관 · 프리셋·페르소나 · 통합 갤러리 · 쯔꾸르 MV/MZ 게임·세이브 · 커스텀 CSV · 카트리지 · API 키
+                  RisuAI DB · 1:1 및 그룹 채팅 기록 · 장기기억(LTM) · 캐릭터 카드·에셋·로어북 · 세계관 · 프리셋·페르소나 · 통합 갤러리 · 쯔꾸르·티라노 게임·세이브 · 커스텀 CSV · 카트리지 · API 키
                 </p>
               </div>
-              <div className="p-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.025] space-y-1">
+              <div className="kora-glass-tile p-3 rounded-xl space-y-1">
                 <div className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
                   <RotateCcw className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
                   <span>캐시 (임시 파일 · 캐시 삭제 시 정리)</span>
@@ -3312,17 +3312,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               <button
                 type="button"
                 onClick={onExportBackup}
-                className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-[#3B9EFF] flex items-center justify-center gap-2"
+                className="kora-btn-glass min-h-[44px] px-4 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 whitespace-nowrap"
               >
-                <Download className="w-4 h-4 text-[#3B9EFF]" />
+                <Download className="w-4 h-4 text-[#3B9EFF] shrink-0" />
                 JSON 백업 내보내기 (토큰 제외)
               </button>
               <button
                 type="button"
                 onClick={() => backupInputRef.current?.click()}
-                className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-[#3B9EFF] flex items-center justify-center gap-2"
+                className="kora-btn-glass min-h-[44px] px-4 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 whitespace-nowrap"
               >
-                <Upload className="w-4 h-4 text-[#3B9EFF]" />
+                <Upload className="w-4 h-4 text-[#3B9EFF] shrink-0" />
                 JSON 백업 복원
               </button>
             </div>
@@ -3333,11 +3333,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </p>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2.5 border-t border-slate-100 dark:border-[#1E222B]">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2.5 border-t border-slate-200/60 dark:border-white/[0.08]">
               <button
                 type="button"
                 onClick={onClearHistory}
-                className="w-full min-h-[44px] px-4 rounded-xl border border-rose-500/35 bg-rose-500/[0.04] text-rose-600 dark:text-rose-400 text-xs font-semibold hover:bg-rose-500/10 flex items-center justify-center gap-2 whitespace-nowrap"
+                className="w-full min-h-[44px] px-4 rounded-xl border border-rose-500/35 bg-rose-500/[0.07] text-rose-600 dark:text-rose-400 text-xs font-semibold hover:bg-rose-500/14 flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
               >
                 <Trash2 className="w-4 h-4 shrink-0" />
                 전체 대화 기록 초기화
@@ -3346,7 +3346,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 type="button"
                 disabled={clearingCache}
                 onClick={() => void handleClearAppCache()}
-                className="w-full min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-700 dark:text-slate-200 text-xs font-semibold hover:border-[#3B9EFF] disabled:opacity-50 flex items-center justify-center gap-2 whitespace-nowrap"
+                className="kora-btn-glass w-full min-h-[44px] px-4 rounded-xl text-slate-700 dark:text-slate-200 text-xs font-semibold disabled:opacity-50 flex items-center justify-center gap-2 whitespace-nowrap"
               >
                 <RotateCcw
                   className={`w-4 h-4 shrink-0 text-[#3B9EFF] ${
@@ -3361,7 +3361,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   onClearSavedTokens();
                   setApiNotice('기기에 저장된 API 토큰을 삭제했습니다.');
                 }}
-                className="w-full min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-slate-700 dark:text-slate-200 text-xs font-semibold hover:border-rose-500 hover:text-rose-500 flex items-center justify-center gap-2 whitespace-nowrap"
+                className="kora-btn-glass w-full min-h-[44px] px-4 rounded-xl text-slate-700 dark:text-slate-200 text-xs font-semibold hover:text-rose-500 flex items-center justify-center gap-2 whitespace-nowrap"
               >
                 <Trash2 className="w-4 h-4 shrink-0 text-slate-400" />
                 저장된 API 키 삭제

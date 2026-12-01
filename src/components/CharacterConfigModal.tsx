@@ -211,13 +211,13 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
   };
 
   const numInputClass =
-    'w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]';
+    'kora-input w-full h-9 px-2.5 rounded-lg text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-xs p-0 sm:p-4">
-      <div className="w-full sm:max-w-3xl max-h-[90%] flex flex-col rounded-t-3xl sm:rounded-2xl bg-[#F6F7F9] dark:bg-[#0E1015] border border-slate-200 dark:border-[#262B36] overflow-hidden shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-0 sm:p-4">
+      <div className="kora-glass-modal w-full sm:max-w-3xl max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-2xl overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-[#222630] bg-white dark:bg-[#12141A]">
+        <div className="kora-glass-bar flex items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-slate-200/60 dark:border-white/[0.08]">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
               {card.name} · RisuAI 캐릭터 & 채팅 상세 설정
@@ -230,7 +230,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
             <button
               type="button"
               onClick={toggleAll}
-              className="min-h-[38px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] flex items-center gap-1 whitespace-nowrap"
+              className="kora-btn-glass min-h-[38px] px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
             >
               {allOpen ? (
                 <>
@@ -247,16 +247,16 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#1C2029]"
+              className="kora-btn-glass min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 shrink-0"
               aria-label="닫기"
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
         {/* Scrollable Collapsible Blocks */}
-        <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-3.5">
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 pb-[max(1.5rem,var(--safe-bottom))] space-y-3.5">
           {/* Block 1: Current Chat Session — Author's Note & Memory Summary */}
           <CollapsibleBlock
             title="현재 채팅 · 작가의 노트 · 장기기억 요약"
@@ -276,7 +276,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                     type="text"
                     value={session.name}
                     onChange={(e) => onUpdateSession({ name: e.target.value })}
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100"
+                    className="kora-input w-full h-9 px-3 rounded-lg text-xs text-slate-900 dark:text-slate-100"
                   />
                 </div>
                 <div>
@@ -303,12 +303,12 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                   value={session.authorNote}
                   onChange={(e) => onUpdateSession({ authorNote: e.target.value })}
                   placeholder="예: [현재 분위기: 긴장감 넘치는 심문실. {{char}}는 속마음을 숨기고 있다.]"
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs text-slate-900 dark:text-slate-100 leading-relaxed"
+                  className="kora-input w-full rounded-xl p-3 text-xs text-slate-900 dark:text-slate-100 leading-relaxed"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
                     장기기억 / 대화 요약 메모리 (HypaMemory / SupaMemory 역할)
                   </label>
@@ -316,7 +316,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                     type="button"
                     disabled={isSummarizing || session.messages.length < 2}
                     onClick={() => void onSummarizeMemory()}
-                    className="min-h-[32px] px-2.5 rounded-lg bg-[#3B9EFF]/12 border border-[#3B9EFF]/40 text-[#3B9EFF] text-xs font-semibold hover:bg-[#3B9EFF]/20 flex items-center gap-1 disabled:opacity-40 whitespace-nowrap"
+                    className="min-h-[32px] px-2.5 rounded-lg bg-[#3B9EFF]/12 border border-[#3B9EFF]/45 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold hover:bg-[#3B9EFF]/20 flex items-center gap-1 disabled:opacity-40 whitespace-nowrap shrink-0 transition-colors"
                   >
                     {isSummarizing ? (
                       <>
@@ -336,12 +336,12 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                   value={session.memorySummary}
                   onChange={(e) => onUpdateSession({ memorySummary: e.target.value })}
                   placeholder="지금까지의 주요 사건·관계 변화·약속 등을 기록하거나 우측 [현재 모델로 대화 요약] 버튼으로 자동 요약할 수 있습니다."
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs text-slate-900 dark:text-slate-100 leading-relaxed"
+                  className="kora-input w-full rounded-xl p-3 text-xs text-slate-900 dark:text-slate-100 leading-relaxed"
                 />
               </div>
 
-              <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] cursor-pointer">
-                <div>
+              <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+                <div className="min-w-0">
                   <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                     첫 인사말 프롬프트 전송 제외 (firstMessageDisabled)
                   </p>
@@ -380,7 +380,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                     onChange={(e) =>
                       onUpdateCharacter({ ...card, name: e.target.value })
                     }
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100"
+                    className="kora-input w-full h-9 px-3 rounded-lg text-xs text-slate-900 dark:text-slate-100"
                   />
                 </div>
                 <div>
@@ -394,7 +394,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                       onUpdateCharacter({ ...card, nickname: e.target.value })
                     }
                     placeholder="비워두면 캐릭터 이름 사용"
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100"
+                    className="kora-input w-full h-9 px-3 rounded-lg text-xs text-slate-900 dark:text-slate-100"
                   />
                 </div>
               </div>
@@ -409,7 +409,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                   onChange={(e) =>
                     onUpdateCharacter({ ...card, description: e.target.value })
                   }
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs text-slate-900 dark:text-slate-100 leading-relaxed"
+                  className="kora-input w-full rounded-xl p-3 text-xs text-slate-900 dark:text-slate-100 leading-relaxed"
                 />
               </div>
 
@@ -423,7 +423,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                   onChange={(e) =>
                     onUpdateCharacter({ ...card, personality: e.target.value })
                   }
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs text-slate-900 dark:text-slate-100"
+                  className="kora-input w-full rounded-xl p-3 text-xs text-slate-900 dark:text-slate-100"
                 />
               </div>
 
@@ -437,7 +437,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                   onChange={(e) =>
                     onUpdateCharacter({ ...card, scenario: e.target.value })
                   }
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs text-slate-900 dark:text-slate-100"
+                  className="kora-input w-full rounded-xl p-3 text-xs text-slate-900 dark:text-slate-100"
                 />
               </div>
 
@@ -452,7 +452,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                     onUpdateCharacter({ ...card, creatorNotes: e.target.value })
                   }
                   placeholder="카드 제작자의 플레이 가이드나 안내 메모"
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs text-slate-700 dark:text-slate-300"
+                  className="kora-input w-full rounded-xl p-3 text-xs text-slate-700 dark:text-slate-300"
                 />
               </div>
             </div>
@@ -467,14 +467,14 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
           >
             <div className="space-y-3.5 pt-2">
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
                     기본 첫 인사말 (First Message #1)
                   </label>
                   <button
                     type="button"
                     onClick={onSyncFirstGreetingToChat}
-                    className="min-h-[30px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] font-medium text-[#3B9EFF] hover:border-[#3B9EFF]"
+                    className="kora-btn-glass min-h-[30px] px-2.5 rounded-lg text-[11px] font-medium text-[#1A7FE8] dark:text-[#7CC4FF] whitespace-nowrap shrink-0"
                   >
                     현재 채팅 첫 메시지에 반영
                   </button>
@@ -485,11 +485,11 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                   onChange={(e) =>
                     onUpdateCharacter({ ...card, firstMessage: e.target.value })
                   }
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs text-slate-900 dark:text-slate-100 leading-relaxed"
+                  className="kora-input w-full rounded-xl p-3 text-xs text-slate-900 dark:text-slate-100 leading-relaxed"
                 />
               </div>
 
-              <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-[#1E222B]">
+              <div className="space-y-2 pt-2 border-t border-slate-200/60 dark:border-white/[0.08]">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                     대체 인사말 (Alternate Greetings · {card.alternateGreetings.length}개)
@@ -502,7 +502,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                         alternateGreetings: [...card.alternateGreetings, ''],
                       })
                     }
-                    className="min-h-[32px] px-2.5 rounded-lg bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1"
+                    className="kora-btn-primary min-h-[32px] px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     오프닝 추가
@@ -512,7 +512,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                 {card.alternateGreetings.map((greet, gIdx) => (
                   <div
                     key={`alt-greet-${gIdx}`}
-                    className="p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] space-y-2"
+                    className="kora-glass-tile p-3 rounded-xl space-y-2"
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-mono font-semibold text-slate-600 dark:text-slate-300">
@@ -528,7 +528,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                             ),
                           })
                         }
-                        className="text-xs text-rose-500 hover:underline flex items-center gap-1"
+                        className="text-xs text-rose-500 hover:underline flex items-center gap-1 whitespace-nowrap"
                       >
                         <Trash2 className="w-3 h-3" />
                         삭제
@@ -542,7 +542,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                         next[gIdx] = e.target.value;
                         onUpdateCharacter({ ...card, alternateGreetings: next });
                       }}
-                      className="w-full rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#111318] p-2.5 text-xs text-slate-900 dark:text-slate-100 leading-relaxed"
+                      className="kora-input w-full rounded-lg p-2.5 text-xs text-slate-900 dark:text-slate-100 leading-relaxed"
                     />
                   </div>
                 ))}
@@ -568,7 +568,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                   onChange={(e) =>
                     onUpdateCharacter({ ...card, systemPrompt: e.target.value })
                   }
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
+                  className="kora-input w-full rounded-xl p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
                 />
               </div>
 
@@ -585,7 +585,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                       postHistoryInstructions: e.target.value,
                     })
                   }
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
+                  className="kora-input w-full rounded-xl p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
                 />
               </div>
 
@@ -600,16 +600,16 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                     onUpdateCharacter({ ...card, replaceGlobalNote: e.target.value })
                   }
                   placeholder="입력 시 프리셋의 기본 Global Note 대신 이 지시문이 적용됩니다"
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
+                  className="kora-input w-full rounded-xl p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
                 />
               </div>
 
-              <div className="p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] space-y-2">
+              <div className="kora-glass-tile p-3 rounded-xl space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                     심층 프롬프트 (Character Depth Prompt)
                   </span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <span className="text-[11px] text-slate-500">깊이:</span>
                     <div className="w-20">
                       <NumericInput
@@ -644,7 +644,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                     })
                   }
                   placeholder="대화 끝에서 지정한 깊이(Depth)에 삽입할 캐릭터 고유 유지 지침"
-                  className="w-full rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#111318] p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
+                  className="kora-input w-full rounded-lg p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
                 />
               </div>
 
@@ -659,7 +659,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                     onUpdateCharacter({ ...card, mesExample: e.target.value })
                   }
                   placeholder="<START>&#10;{{user}}: 안녕&#10;{{char}}: 반가워요!"
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
+                  className="kora-input w-full rounded-xl p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
                 />
               </div>
 
@@ -673,7 +673,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                   onChange={(e) =>
                     onUpdateCharacter({ ...card, additionalText: e.target.value })
                   }
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs text-slate-900 dark:text-slate-100"
+                  className="kora-input w-full rounded-xl p-3 text-xs text-slate-900 dark:text-slate-100"
                 />
               </div>
             </div>
@@ -728,10 +728,10 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                       onClick={() =>
                         onUpdateCharacter({ ...card, responseLang: lang })
                       }
-                      className={`min-h-[38px] px-2 rounded-lg text-xs font-medium border transition-colors ${
+                      className={`min-h-[38px] px-2 rounded-xl text-xs font-medium whitespace-nowrap transition-colors ${
                         card.responseLang === lang
-                          ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
-                          : 'border-slate-200 dark:border-[#262B36] text-slate-700 dark:text-slate-300'
+                          ? 'kora-btn-primary'
+                          : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                       }`}
                     >
                       {lang}
@@ -741,8 +741,8 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] cursor-pointer">
-                  <div>
+                <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+                  <div className="min-w-0">
                     <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                       리수 커스텀 UI · 에셋 렌더링
                     </p>
@@ -760,8 +760,8 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                   />
                 </label>
 
-                <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] cursor-pointer">
-                  <div>
+                <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+                  <div className="min-w-0">
                     <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                       큰 초상화 표시 (largePortrait)
                     </p>
@@ -779,8 +779,8 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                   />
                 </label>
 
-                <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] cursor-pointer">
-                  <div>
+                <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+                  <div className="min-w-0">
                     <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                       큰따옴표 자동 제거 (removedQuotes)
                     </p>
@@ -798,8 +798,8 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                   />
                 </label>
 
-                <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] cursor-pointer">
-                  <div>
+                <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+                  <div className="min-w-0">
                     <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                       메시지 내 이미지 모두 숨김
                     </p>
@@ -830,7 +830,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
               <button
                 type="button"
                 onClick={handleAddLorebookEntry}
-                className="min-h-[34px] px-2.5 rounded-lg bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+                className="kora-btn-primary min-h-[34px] px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 추가
@@ -839,7 +839,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
           >
             <div className="space-y-3 pt-2">
               {/* Global Lorebook Engine Settings */}
-              <div className="p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/80 dark:bg-[#161920] space-y-2.5">
+              <div className="kora-glass-tile p-3 rounded-xl space-y-2.5">
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <div>
                     <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
@@ -898,12 +898,12 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                   value={loreSearch}
                   onChange={(e) => setLoreSearch(e.target.value)}
                   placeholder="로어북 이름, 키워드, 2차 키워드, 본문으로 검색..."
-                  className="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#3B9EFF]"
+                  className="kora-input w-full h-9 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100"
                 />
               )}
 
               {card.lorebook.length === 0 ? (
-                <div className="p-5 text-center rounded-xl border border-dashed border-slate-200 dark:border-[#262B36] text-xs text-slate-500 dark:text-slate-400">
+                <div className="p-5 text-center rounded-xl border border-dashed border-slate-300/70 dark:border-white/10 text-xs text-slate-500 dark:text-slate-400">
                   등록된 로어북 항목이 없습니다. 우측 상단 [+ 추가] 또는 .charx 카드 불러오기로 추가하세요.
                 </div>
               ) : (
@@ -920,7 +920,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                     return (
                       <div
                         key={entry.id}
-                        className="rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] overflow-hidden"
+                        className="kora-glass-tile rounded-xl overflow-hidden"
                       >
                         <div className="flex items-center justify-between gap-2 px-3 py-2.5">
                           <button
@@ -964,7 +964,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                             className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
                               entry.enabled
                                 ? 'bg-[#3B9EFF]'
-                                : 'bg-slate-300 dark:bg-[#2C313E]'
+                                : 'bg-slate-300/80 dark:bg-white/15'
                             }`}
                           >
                             <span
@@ -976,7 +976,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                         </div>
 
                         {expanded && (
-                          <div className="px-3 pb-3 pt-2 border-t border-slate-200/80 dark:border-[#232732] space-y-2.5 bg-white dark:bg-[#111318]">
+                          <div className="px-3 pb-3 pt-2.5 border-t border-slate-200/60 dark:border-white/[0.08] space-y-2.5 bg-white/35 dark:bg-black/20">
                             <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                               <div className="sm:col-span-2">
                                 <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
@@ -990,7 +990,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                                       name: e.target.value,
                                     })
                                   }
-                                  className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100"
+                                  className="kora-input w-full h-9 px-2.5 rounded-lg text-xs text-slate-900 dark:text-slate-100"
                                 />
                               </div>
                               <div>
@@ -1104,7 +1104,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                                   })
                                 }
                                 placeholder="예: 호그와트, 대연회장"
-                                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
+                                className="kora-input w-full h-9 px-2.5 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100"
                               />
                             </div>
 
@@ -1125,7 +1125,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                                     })
                                   }
                                   placeholder="예: 비밀통로, 밤"
-                                  className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
+                                  className="kora-input w-full h-9 px-2.5 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100"
                                 />
                               </div>
                             )}
@@ -1142,7 +1142,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                                     content: e.target.value,
                                   })
                                 }
-                                className="w-full rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-2.5 text-xs text-slate-900 dark:text-slate-100 leading-relaxed"
+                                className="kora-input w-full rounded-lg p-2.5 text-xs text-slate-900 dark:text-slate-100 leading-relaxed"
                               />
                             </div>
 
@@ -1150,7 +1150,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleDeleteLorebookEntry(entry.id)}
-                                className="min-h-[32px] px-2.5 rounded-lg text-xs text-rose-500 hover:bg-rose-500/10 flex items-center gap-1"
+                                className="min-h-[32px] px-2.5 rounded-lg text-xs text-rose-500 hover:bg-rose-500/10 flex items-center gap-1 whitespace-nowrap"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                                 이 로어북 삭제
@@ -1175,7 +1175,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
               <button
                 type="button"
                 onClick={handleAddRegexScript}
-                className="min-h-[34px] px-2.5 rounded-lg bg-[#3B9EFF] hover:bg-[#2B8EF0] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+                className="kora-btn-primary min-h-[34px] px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 스크립트 추가
@@ -1184,7 +1184,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
           >
             <div className="space-y-2.5 pt-2">
               {card.regexScripts.length === 0 ? (
-                <div className="p-5 text-center rounded-xl border border-dashed border-slate-200 dark:border-[#262B36] text-xs text-slate-500 dark:text-slate-400">
+                <div className="p-5 text-center rounded-xl border border-dashed border-slate-300/70 dark:border-white/10 text-xs text-slate-500 dark:text-slate-400">
                   등록된 캐릭터 정규식 스크립트가 없습니다.
                 </div>
               ) : (
@@ -1193,7 +1193,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                   return (
                     <div
                       key={rx.id}
-                      className="rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161920] overflow-hidden"
+                      className="kora-glass-tile rounded-xl overflow-hidden"
                     >
                       <div className="flex items-center justify-between gap-2 px-3 py-2.5">
                         <button
@@ -1231,7 +1231,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                           className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
                             rx.enabled
                               ? 'bg-[#3B9EFF]'
-                              : 'bg-slate-300 dark:bg-[#2C313E]'
+                              : 'bg-slate-300/80 dark:bg-white/15'
                           }`}
                         >
                           <span
@@ -1243,7 +1243,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                       </div>
 
                       {expanded && (
-                        <div className="px-3 pb-3 pt-2 border-t border-slate-200/80 dark:border-[#232732] space-y-2.5 bg-white dark:bg-[#111318]">
+                        <div className="px-3 pb-3 pt-2.5 border-t border-slate-200/60 dark:border-white/[0.08] space-y-2.5 bg-white/35 dark:bg-black/20">
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             <div>
                               <label className="block text-[11px] text-slate-500 mb-1">
@@ -1255,7 +1255,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                                 onChange={(e) =>
                                   handleUpdateRegexScript(rx.id, { name: e.target.value })
                                 }
-                                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs text-slate-900 dark:text-slate-100"
+                                className="kora-input w-full h-9 px-2.5 rounded-lg text-xs text-slate-900 dark:text-slate-100"
                               />
                             </div>
                             <div>
@@ -1269,7 +1269,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                                     phase: e.target.value as RegexScript['phase'],
                                   })
                                 }
-                                className="w-full h-9 px-2 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
+                                className="kora-input w-full h-9 px-2 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100"
                               >
                                 <option value="editdisplay">editdisplay (화면 표시)</option>
                                 <option value="editoutput">editoutput (모델 응답)</option>
@@ -1288,7 +1288,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                                   handleUpdateRegexScript(rx.id, { flags: e.target.value })
                                 }
                                 placeholder="gims"
-                                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
+                                className="kora-input w-full h-9 px-2.5 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100"
                               />
                             </div>
                           </div>
@@ -1303,7 +1303,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                               onChange={(e) =>
                                 handleUpdateRegexScript(rx.id, { pattern: e.target.value })
                               }
-                              className="w-full rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
+                              className="kora-input w-full rounded-lg p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
                             />
                           </div>
 
@@ -1319,7 +1319,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                                   replacement: e.target.value,
                                 })
                               }
-                              className="w-full rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
+                              className="kora-input w-full rounded-lg p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
                             />
                           </div>
 
@@ -1327,7 +1327,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                             <button
                               type="button"
                               onClick={() => handleDeleteRegexScript(rx.id)}
-                              className="min-h-[32px] px-2.5 rounded-lg text-xs text-rose-500 hover:bg-rose-500/10 flex items-center gap-1"
+                              className="min-h-[32px] px-2.5 rounded-lg text-xs text-rose-500 hover:bg-rose-500/10 flex items-center gap-1 whitespace-nowrap"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                               이 스크립트 삭제
@@ -1353,14 +1353,14 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
           >
             <div className="space-y-4 pt-2">
               <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                     현재 채팅 실시간 CBS 변수 ({'{{getvar::키}}'} / {'{{setvar::키::값}}'})
                   </span>
                   <button
                     type="button"
                     onClick={handleResetScriptVarsToDefault}
-                    className="min-h-[30px] px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] text-[11px] text-slate-600 dark:text-slate-300 hover:border-[#3B9EFF] flex items-center gap-1"
+                    className="kora-btn-glass min-h-[30px] px-2.5 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
                   >
                     <RotateCcw className="w-3 h-3" />
                     카드 기본값으로 복원
@@ -1371,19 +1371,19 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                   <div className="space-y-1.5">
                     {Object.entries(mergedScriptState).map(([k, v]) => (
                       <div key={k} className="flex items-center gap-2">
-                        <span className="w-32 sm:w-44 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#171A21] text-xs font-mono text-slate-700 dark:text-slate-300 truncate">
+                        <span className="kora-glass-tile w-32 sm:w-44 h-9 px-2.5 rounded-lg text-xs font-mono text-slate-700 dark:text-slate-200 flex items-center truncate shrink-0">
                           {k}
                         </span>
                         <input
                           type="text"
                           value={v}
                           onChange={(e) => handleSetScriptVar(k, e.target.value)}
-                          className="flex-1 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-white dark:bg-[#111318] text-xs font-mono text-slate-900 dark:text-slate-100"
+                          className="kora-input flex-1 min-w-0 h-9 px-2.5 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100"
                         />
                         <button
                           type="button"
                           onClick={() => handleDeleteScriptVar(k)}
-                          className="p-1.5 text-slate-400 hover:text-rose-500"
+                          className="kora-btn-glass h-9 w-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-500 shrink-0"
                           aria-label={`${k} 변수 삭제`}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1399,14 +1399,14 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                     value={newVarKey}
                     onChange={(e) => setNewVarKey(e.target.value)}
                     placeholder="새 변수 이름"
-                    className="w-32 sm:w-44 h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
+                    className="kora-input w-32 sm:w-44 h-9 px-2.5 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 shrink-0"
                   />
                   <input
                     type="text"
                     value={newVarVal}
                     onChange={(e) => setNewVarVal(e.target.value)}
                     placeholder="초기값"
-                    className="flex-1 h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] text-xs font-mono text-slate-900 dark:text-slate-100"
+                    className="kora-input flex-1 min-w-0 h-9 px-2.5 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100"
                   />
                   <button
                     type="button"
@@ -1416,14 +1416,14 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                       setNewVarKey('');
                       setNewVarVal('');
                     }}
-                    className="h-9 px-3 rounded-lg bg-[#3B9EFF] text-white text-xs font-semibold disabled:opacity-40 whitespace-nowrap"
+                    className="kora-btn-primary h-9 px-3 rounded-lg text-xs font-semibold disabled:opacity-40 whitespace-nowrap shrink-0"
                   >
                     추가
                   </button>
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-slate-100 dark:border-[#1E222B]">
+              <div className="pt-2 border-t border-slate-200/60 dark:border-white/[0.08]">
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
                   카드 기본 변수 선언 (defaultVariables · 줄바꿈 `key=value`)
                 </label>
@@ -1434,7 +1434,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                     onUpdateCharacter({ ...card, defaultVariables: e.target.value })
                   }
                   placeholder="affection=0&#10;score=100"
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
+                  className="kora-input w-full rounded-xl p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
                 />
               </div>
 
@@ -1449,7 +1449,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                     onUpdateCharacter({ ...card, backgroundHTML: e.target.value })
                   }
                   placeholder="<style>&#10;.chattext { ... }&#10;</style>"
-                  className="w-full rounded-xl border border-slate-200 dark:border-[#262B36] bg-slate-50 dark:bg-[#171A21] p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
+                  className="kora-input w-full rounded-xl p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
                 />
               </div>
             </div>
