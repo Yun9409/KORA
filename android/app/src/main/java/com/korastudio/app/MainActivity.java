@@ -538,6 +538,137 @@ public class MainActivity extends BridgeActivity {
         );
     }
 
+    private File resolveRpgMakerOuterRoot(File canonicalRoot) {
+        if (canonicalRoot == null) return null;
+        try {
+            String name = canonicalRoot.getName().toLowerCase(Locale.ROOT);
+            File candidate = null;
+            if ("www".equals(name) || "app_asar".equals(name)) {
+                candidate = canonicalRoot.getParentFile();
+            } else if ("app".equals(name)) {
+                File parent = canonicalRoot.getParentFile();
+                if (parent != null && "resources".equalsIgnoreCase(parent.getName())) {
+                    candidate = parent.getParentFile();
+                }
+            }
+            if (candidate == null || !candidate.isDirectory()) return null;
+            File canonicalOuter = candidate.getCanonicalFile();
+            File filesDir = getFilesDir().getCanonicalFile();
+            File managedGamesDir = new File(filesDir, "rpgmaker_games").getCanonicalFile();
+            String outerPath = canonicalOuter.getPath();
+            if (canonicalOuter.equals(filesDir)
+                || canonicalOuter.equals(managedGamesDir)
+                || "/".equals(outerPath)
+                || "/storage/emulated/0".equals(outerPath)
+                || "/sdcard".equals(outerPath)) {
+                return null;
+            }
+            return canonicalOuter;
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    private File resolveDirCaseInsensitive(File canonicalBase, String relDir) {
+        if (canonicalBase == null || !canonicalBase.isDirectory()) return null;
+        if (relDir == null) return canonicalBase;
+        String clean = relDir.replace('\\', '/').trim();
+        while (clean.startsWith("/")) clean = clean.substring(1);
+        while (clean.endsWith("/")) clean = clean.substring(0, clean.length() - 1);
+        if (clean.isEmpty() || ".".equals(clean)) return canonicalBase;
+        String[] segments = clean.split("/");
+        File cur = canonicalBase;
+        for (String seg : segments) {
+            if (seg == null || seg.isEmpty() || ".".equals(seg)) continue;
+            if ("..".equals(seg)) return null;
+            File exact = new File(cur, seg);
+            if (exact.isDirectory()) {
+                cur = exact;
+                continue;
+            }
+            File[] children = cur.listFiles();
+            if (children == null) return null;
+            String segNfc = Normalizer.normalize(seg, Normalizer.Form.NFC);
+            File matched = null;
+            for (File child : children) {
+                if (!child.isDirectory()) continue;
+                String childName = child.getName();
+                if (childName.equalsIgnoreCase(seg)
+                    || Normalizer.normalize(childName, Normalizer.Form.NFC).equalsIgnoreCase(segNfc)) {
+                    matched = child;
+                    break;
+                }
+            }
+            if (matched == null) return null;
+            cur = matched;
+        }
+        return cur.isDirectory() ? cur : null;
+    }
+
+    private WebResourceResponse handleRpgFsList(File canonicalRoot, File canonicalOuter, String rawDir) {
+        try {
+            String dir = rawDir != null ? rawDir.replace('\\', '/').trim() : "";
+            while (dir.startsWith("/")) dir = dir.substring(1);
+            boolean isWwwRoot = "www".equalsIgnoreCase(canonicalRoot.getName());
+            java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
+            boolean foundAnyDir = false;
+
+            File rootTarget = resolveDirCaseInsensitive(canonicalRoot, dir);
+            if (rootTarget == null && isWwwRoot && dir.toLowerCase(Locale.ROOT).startsWith("www/")) {
+                rootTarget = resolveDirCaseInsensitive(canonicalRoot, dir.substring(4));
+            } else if (rootTarget == null && isWwwRoot && dir.equalsIgnoreCase("www")) {
+                rootTarget = canonicalRoot;
+            }
+            if (rootTarget != null) {
+                File cTarget = rootTarget.getCanonicalFile();
+                String rootPrefix = canonicalRoot.getPath() + File.separator;
+                if (cTarget.equals(canonicalRoot) || cTarget.getPath().startsWith(rootPrefix)) {
+                    foundAnyDir = true;
+                    File[] children = cTarget.listFiles();
+                    if (children != null) {
+                        for (File c : children) names.add(c.getName());
+                    }
+                }
+            }
+
+            if (canonicalOuter != null && (!foundAnyDir || dir.isEmpty() || ".".equals(dir))) {
+                File outerTarget = resolveDirCaseInsensitive(canonicalOuter, dir);
+                if (outerTarget != null) {
+                    File cOuterTarget = outerTarget.getCanonicalFile();
+                    String outerPrefix = canonicalOuter.getPath() + File.separator;
+                    if (cOuterTarget.equals(canonicalOuter) || cOuterTarget.getPath().startsWith(outerPrefix)) {
+                        foundAnyDir = true;
+                        File[] children = cOuterTarget.listFiles();
+                        if (children != null) {
+                            for (File c : children) names.add(c.getName());
+                        }
+                    }
+                }
+            }
+
+            if (!foundAnyDir) {
+                return makeRpg404Response();
+            }
+            JSONArray arr = new JSONArray();
+            for (String n : names) arr.put(n);
+            byte[] outBytes = arr.toString().getBytes(StandardCharsets.UTF_8);
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-store");
+            headers.put("Access-Control-Allow-Origin", "*");
+            headers.put("Content-Length", String.valueOf(outBytes.length));
+            return new WebResourceResponse(
+                "application/json",
+                "UTF-8",
+                200,
+                "OK",
+                headers,
+                new ByteArrayInputStream(outBytes)
+            );
+        } catch (IOException ignored) {
+            return makeRpg404Response();
+        }
+    }
+
     private WebResourceResponse tryServeRpgMakerFile(WebResourceRequest request) {
         if (request == null) return null;
         Uri uri = request.getUrl();
@@ -573,13 +704,34 @@ public class MainActivity extends BridgeActivity {
 
         try {
             File canonicalRoot = gameRoot.getCanonicalFile();
+            File canonicalOuter = resolveRpgMakerOuterRoot(canonicalRoot);
+
+            // Real directory listing endpoint for Node fs.readdirSync shim
+            if ("__kora_fs_list__".equals(relPath)) {
+                return handleRpgFsList(canonicalRoot, canonicalOuter, uri.getQueryParameter("dir"));
+            }
+
+            File allowedBase = canonicalRoot;
             File resolved = resolveFileCaseInsensitive(canonicalRoot, relPath);
+            if (resolved == null && "www".equalsIgnoreCase(canonicalRoot.getName())) {
+                if (relPath.toLowerCase(Locale.ROOT).startsWith("www/")) {
+                    resolved = resolveFileCaseInsensitive(canonicalRoot, relPath.substring(4));
+                }
+            }
+            if (resolved == null && canonicalOuter != null) {
+                // NW.js / Electron PC builds often read sibling files next to Game.exe (e.g. lng.txt, config.ini)
+                File outerResolved = resolveFileCaseInsensitive(canonicalOuter, relPath);
+                if (outerResolved != null) {
+                    resolved = outerResolved;
+                    allowedBase = canonicalOuter;
+                }
+            }
             if (resolved == null) {
                 return makeRpg404Response();
             }
             File target = resolved.getCanonicalFile();
-            String rootPrefix = canonicalRoot.getPath() + File.separator;
-            if (!target.getPath().startsWith(rootPrefix) && !target.equals(canonicalRoot)) {
+            String basePrefix = allowedBase.getPath() + File.separator;
+            if (!target.getPath().startsWith(basePrefix) && !target.equals(allowedBase)) {
                 return makeRpg404Response();
             }
             if (!target.isFile()) {

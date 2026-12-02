@@ -407,37 +407,94 @@
         };
       }
 
+      function stripLeadingDotDot(raw) {
+        var s = normVfsKey(raw);
+        while (s.indexOf('../') === 0) s = s.slice(3);
+        if (s === '..') s = '';
+        return s;
+      }
+
       function syncFetchAssetText(relKey) {
-        if (!relKey) return null;
+        var clean = stripLeadingDotDot(relKey);
+        if (!clean) return null;
         try {
           var xhr = new XMLHttpRequest();
-          xhr.open('GET', relKey, false);
+          xhr.open('GET', clean, false);
           xhr.send(null);
           if ((xhr.status >= 200 && xhr.status < 300) || (xhr.status === 0 && xhr.responseText)) {
-            xhrExistsCache[relKey] = true;
+            xhrExistsCache[clean] = true;
             return xhr.responseText;
           }
         } catch (_) {}
-        xhrExistsCache[relKey] = false;
+        xhrExistsCache[clean] = false;
+        return null;
+      }
+
+      function syncFetchAssetBytes(relKey) {
+        var clean = stripLeadingDotDot(relKey);
+        if (!clean) return null;
+        try {
+          var xhr = new XMLHttpRequest();
+          xhr.open('GET', clean, false);
+          if (typeof xhr.overrideMimeType === 'function') {
+            xhr.overrideMimeType('text/plain; charset=x-user-defined');
+          }
+          xhr.send(null);
+          if ((xhr.status >= 200 && xhr.status < 300) || (xhr.status === 0 && xhr.responseText)) {
+            xhrExistsCache[clean] = true;
+            var raw = xhr.responseText || '';
+            var u8 = new Uint8Array(raw.length);
+            for (var i = 0; i < raw.length; i++) u8[i] = raw.charCodeAt(i) & 0xff;
+            return window.Buffer.from(u8);
+          }
+        } catch (_) {}
+        xhrExistsCache[clean] = false;
+        return null;
+      }
+
+      var xhrDirCache = Object.create(null);
+      function syncListRealDir(relDir) {
+        var clean = stripLeadingDotDot(relDir);
+        if (Object.prototype.hasOwnProperty.call(xhrDirCache, clean)) {
+          return xhrDirCache[clean];
+        }
+        try {
+          var xhr = new XMLHttpRequest();
+          xhr.open('GET', '__kora_fs_list__?dir=' + encodeURIComponent(clean), false);
+          xhr.send(null);
+          if (xhr.status >= 200 && xhr.status < 300 && xhr.responseText) {
+            var parsed = JSON.parse(xhr.responseText);
+            if (Array.isArray(parsed)) {
+              xhrDirCache[clean] = parsed;
+              return parsed;
+            }
+          }
+        } catch (_) {}
+        xhrDirCache[clean] = null;
         return null;
       }
 
       function syncCheckAssetExists(relKey) {
-        if (!relKey) return false;
-        if (Object.prototype.hasOwnProperty.call(xhrExistsCache, relKey)) {
-          return xhrExistsCache[relKey];
+        var clean = stripLeadingDotDot(relKey);
+        if (!clean) return false;
+        if (Object.prototype.hasOwnProperty.call(xhrExistsCache, clean)) {
+          return xhrExistsCache[clean];
         }
         try {
           var xhr = new XMLHttpRequest();
-          xhr.open('HEAD', relKey, false);
+          xhr.open('HEAD', clean, false);
           xhr.send(null);
           if (xhr.status >= 200 && xhr.status < 300) {
-            xhrExistsCache[relKey] = true;
+            xhrExistsCache[clean] = true;
             return true;
           }
         } catch (_) {}
-        // Some WebView interceptors handle GET cleanly when HEAD isn't supported
-        return syncFetchAssetText(relKey) !== null;
+        if (syncFetchAssetText(clean) !== null) return true;
+        if (syncListRealDir(clean) !== null) {
+          vfsDirs[clean] = true;
+          return true;
+        }
+        return false;
       }
 
       function getEncodingOption(opts) {
@@ -449,13 +506,13 @@
       var fsShim = {
         constants: { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1 },
         existsSync: function (p) {
-          var key = normVfsKey(p);
+          var key = stripLeadingDotDot(p);
           if (Object.prototype.hasOwnProperty.call(vfsMemFiles, key)) return true;
           if (vfsDirs[key]) return true;
           return syncCheckAssetExists(key);
         },
         mkdirSync: function (p) {
-          var key = normVfsKey(p);
+          var key = stripLeadingDotDot(p);
           if (!key) return;
           var parts = key.split('/');
           var acc = '';
@@ -465,7 +522,7 @@
           }
         },
         writeFileSync: function (p, data, opts) {
-          var key = normVfsKey(p);
+          var key = stripLeadingDotDot(p);
           var parentDir = pathShim.dirname('/' + key).replace(/^\/+/, '');
           if (parentDir && parentDir !== '.') fsShim.mkdirSync(parentDir);
           var strData = typeof data === 'string'
@@ -477,39 +534,39 @@
           } catch (_) {}
         },
         appendFileSync: function (p, data, opts) {
-          var key = normVfsKey(p);
+          var key = stripLeadingDotDot(p);
           var prev = Object.prototype.hasOwnProperty.call(vfsMemFiles, key) ? vfsMemFiles[key] : '';
           var add = typeof data === 'string' ? data : String(data || '');
           fsShim.writeFileSync(key, prev + add, opts);
         },
         readFileSync: function (p, opts) {
-          var key = normVfsKey(p);
+          var key = stripLeadingDotDot(p);
           var enc = getEncodingOption(opts);
-          var content = null;
           if (Object.prototype.hasOwnProperty.call(vfsMemFiles, key)) {
-            content = vfsMemFiles[key];
+            return enc ? vfsMemFiles[key] : window.Buffer.from(vfsMemFiles[key], 'utf8');
+          }
+          if (enc) {
+            var content = syncFetchAssetText(key);
+            if (content !== null) return content;
           } else {
-            content = syncFetchAssetText(key);
+            var bytes = syncFetchAssetBytes(key);
+            if (bytes !== null) return bytes;
           }
-          if (content === null) {
-            var err = new Error("ENOENT: no such file or directory, open '" + p + "'");
-            err.code = 'ENOENT';
-            throw err;
-          }
-          if (enc) return content;
-          return window.Buffer.from(content, 'utf8');
+          var err = new Error("ENOENT: no such file or directory, open '" + p + "'");
+          err.code = 'ENOENT';
+          throw err;
         },
         unlinkSync: function (p) {
-          var key = normVfsKey(p);
+          var key = stripLeadingDotDot(p);
           delete vfsMemFiles[key];
           try {
             if (window.localStorage) window.localStorage.removeItem(VFS_PREFIX + key);
           } catch (_) {}
         },
         rmSync: function (p) { fsShim.unlinkSync(p); },
-        rmdirSync: function (p) { delete vfsDirs[normVfsKey(p)]; },
+        rmdirSync: function (p) { delete vfsDirs[stripLeadingDotDot(p)]; },
         renameSync: function (oldP, newP) {
-          var oldKey = normVfsKey(oldP);
+          var oldKey = stripLeadingDotDot(oldP);
           if (Object.prototype.hasOwnProperty.call(vfsMemFiles, oldKey)) {
             fsShim.writeFileSync(newP, vfsMemFiles[oldKey]);
             fsShim.unlinkSync(oldKey);
@@ -519,9 +576,15 @@
           fsShim.writeFileSync(dest, fsShim.readFileSync(src, 'utf8'));
         },
         readdirSync: function (p) {
-          var dirKey = normVfsKey(p);
+          var dirKey = stripLeadingDotDot(p);
           var prefix = dirKey ? (dirKey + '/') : '';
           var names = Object.create(null);
+          var realList = syncListRealDir(dirKey);
+          if (Array.isArray(realList)) {
+            for (var ri = 0; ri < realList.length; ri++) {
+              if (realList[ri]) names[realList[ri]] = true;
+            }
+          }
           Object.keys(vfsMemFiles).forEach(function (k) {
             if (k.indexOf(prefix) === 0) {
               var rest = k.slice(prefix.length);
@@ -539,11 +602,16 @@
           return Object.keys(names);
         },
         statSync: function (p) {
-          var key = normVfsKey(p);
+          var key = stripLeadingDotDot(p);
           if (Object.prototype.hasOwnProperty.call(vfsMemFiles, key)) {
             return makeStatObj(false, vfsMemFiles[key].length);
           }
           if (vfsDirs[key]) return makeStatObj(true, 0);
+          var realList = syncListRealDir(key);
+          if (realList !== null) {
+            vfsDirs[key] = true;
+            return makeStatObj(true, 0);
+          }
           var txt = syncFetchAssetText(key);
           if (txt !== null) return makeStatObj(false, txt.length);
           var err = new Error("ENOENT: no such file or directory, stat '" + p + "'");

@@ -382,6 +382,24 @@ async function finalizeWebGameImport(
     lowerMap.set(relPath.toLowerCase(), typedBlob);
   }
 
+  // Also keep non-binary sibling files next to www/ (e.g. lng.txt, package.json, config.ini)
+  if (/(^|\/)www\/$/i.test(rootPrefix)) {
+    const outerPrefix = rootPrefix.slice(0, rootPrefix.length - 'www/'.length);
+    for (const item of entries) {
+      if (!item.path.startsWith(outerPrefix) || item.path.startsWith(rootPrefix)) continue;
+      const outerRel = item.path.slice(outerPrefix.length);
+      if (!outerRel || outerRel.endsWith('/')) continue;
+      if (/\.(exe|dll|pak|bin|dat|so|dylib|node|ico|pdb)$/i.test(outerRel)) continue;
+      const lowerOuter = outerRel.toLowerCase();
+      if (lowerMap.has(lowerOuter)) continue;
+      const mime = guessRpgMime(outerRel);
+      const typedBlob =
+        item.blob.type === mime ? item.blob : new Blob([item.blob], { type: mime });
+      gameFiles.push({ relPath: outerRel, blob: typedBlob, mime });
+      lowerMap.set(lowerOuter, typedBlob);
+    }
+  }
+
   let title = fallbackTitle.trim();
   let locale = '';
   let title1Name = '';
