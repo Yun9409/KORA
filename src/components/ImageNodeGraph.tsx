@@ -80,7 +80,6 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
   const llmEncModel = allLocalFiles.find((m) => m.id === settings.sdNativeLlmEncoderId);
   const t5Model = allLocalFiles.find((m) => m.id === settings.sdNativeT5xxlId);
   const clipLModel = allLocalFiles.find((m) => m.id === settings.sdNativeClipLId);
-  const clipGModel = allLocalFiles.find((m) => m.id === settings.sdNativeClipGId);
   const localLoras = allLocalFiles.filter((m) => m.category === 'lora');
 
   const isStandaloneDit = Boolean(

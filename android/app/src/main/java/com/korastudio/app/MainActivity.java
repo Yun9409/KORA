@@ -29,10 +29,13 @@ import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -348,17 +351,41 @@ public class MainActivity extends BridgeActivity {
     }
 
     private File resolveFileCaseInsensitive(File canonicalRoot, String relPath) {
-        String cacheKey = canonicalRoot.getPath() + "::" + relPath.toLowerCase(Locale.ROOT);
+        if (relPath == null || relPath.isEmpty()) return null;
+        String cleanRel = relPath.replace('\\', '/');
+        while (cleanRel.startsWith("/")) cleanRel = cleanRel.substring(1);
+        String cacheKey = canonicalRoot.getPath() + "::" + cleanRel.toLowerCase(Locale.ROOT);
         File cached = rpgResolvedFileCache.get(cacheKey);
         if (cached != null && cached.isFile()) {
             return cached;
         }
-        File direct = new File(canonicalRoot, relPath);
+        File direct = new File(canonicalRoot, cleanRel);
         if (direct.isFile()) {
             if (rpgResolvedFileCache.size() > 4000) rpgResolvedFileCache.clear();
             rpgResolvedFileCache.put(cacheKey, direct);
             return direct;
         }
+        File found = walkSegmentsIgnoreCase(canonicalRoot, cleanRel);
+        if (found == null && cleanRel.contains("%")) {
+            // Fallback for RPG Maker MV/MZ plugins that double-encode non-ASCII paths (e.g. %25E3%25...)
+            try {
+                String decodedOnce = Uri.decode(cleanRel);
+                if (decodedOnce != null && !decodedOnce.equals(cleanRel)) {
+                    found = walkSegmentsIgnoreCase(canonicalRoot, decodedOnce);
+                }
+            } catch (Exception ignored) {
+                // ignore malformed percent sequence
+            }
+        }
+        if (found != null && found.isFile()) {
+            if (rpgResolvedFileCache.size() > 4000) rpgResolvedFileCache.clear();
+            rpgResolvedFileCache.put(cacheKey, found);
+            return found;
+        }
+        return null;
+    }
+
+    private File walkSegmentsIgnoreCase(File canonicalRoot, String relPath) {
         String[] segments = relPath.split("/");
         File cur = canonicalRoot;
         for (String seg : segments) {
@@ -371,9 +398,15 @@ public class MainActivity extends BridgeActivity {
             }
             File[] children = cur.listFiles();
             if (children == null) return null;
+            String segNfc = Normalizer.normalize(seg, Normalizer.Form.NFC);
             File matched = null;
             for (File child : children) {
-                if (child.getName().equalsIgnoreCase(seg)) {
+                String childName = child.getName();
+                if (childName.equalsIgnoreCase(seg)) {
+                    matched = child;
+                    break;
+                }
+                if (Normalizer.normalize(childName, Normalizer.Form.NFC).equalsIgnoreCase(segNfc)) {
                     matched = child;
                     break;
                 }
@@ -381,12 +414,7 @@ public class MainActivity extends BridgeActivity {
             if (matched == null) return null;
             cur = matched;
         }
-        if (cur.isFile()) {
-            if (rpgResolvedFileCache.size() > 4000) rpgResolvedFileCache.clear();
-            rpgResolvedFileCache.put(cacheKey, cur);
-            return cur;
-        }
-        return null;
+        return cur.isFile() ? cur : null;
     }
 
     private synchronized JSONObject getEffectiveLocaleProfile(String gameId) {
@@ -441,7 +469,25 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private static byte[] transcodeToUtf8IfNeeded(byte[] rawBytes, String charsetName) {
+    private static boolean isCoreEngineScript(String relPath) {
+        String lower = relPath.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("js/libs/") || lower.contains("/js/libs/")) return true;
+        if (lower.startsWith("tyrano/libs/") || lower.contains("/tyrano/libs/")) return true;
+        return lower.equals("js/rpg_core.js")
+            || lower.equals("js/rpg_managers.js")
+            || lower.equals("js/rpg_objects.js")
+            || lower.equals("js/rpg_scenes.js")
+            || lower.equals("js/rpg_sprites.js")
+            || lower.equals("js/rpg_windows.js")
+            || lower.equals("js/rmmz_core.js")
+            || lower.equals("js/rmmz_managers.js")
+            || lower.equals("js/rmmz_objects.js")
+            || lower.equals("js/rmmz_scenes.js")
+            || lower.equals("js/rmmz_sprites.js")
+            || lower.equals("js/rmmz_windows.js");
+    }
+
+    private static byte[] transcodeToUtf8IfNeeded(byte[] rawBytes, String charsetName, boolean isJavaScript) {
         if (rawBytes == null || rawBytes.length == 0) return rawBytes;
         if (charsetName == null || charsetName.isEmpty() || "UTF-8".equalsIgnoreCase(charsetName)) {
             return rawBytes;
@@ -449,13 +495,47 @@ public class MainActivity extends BridgeActivity {
         if (isValidUtf8(rawBytes)) {
             return rawBytes;
         }
+        // Strictly validate against targetCharset (REPORT instead of REPLACE) so Latin-1/Windows-1252
+        // characters (e.g. copyright symbols in pixi.js/plugins) are never corrupted by Shift-JIS lead bytes!
         try {
             Charset cs = Charset.forName(charsetName);
-            String decoded = new String(rawBytes, cs);
+            CharsetDecoder strictDecoder = cs.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+            String decoded = strictDecoder.decode(ByteBuffer.wrap(rawBytes)).toString();
             return decoded.getBytes(StandardCharsets.UTF_8);
+        } catch (CharacterCodingException strictFailed) {
+            if (isJavaScript) {
+                // Never corrupt JS syntax when bytes aren't valid in targetCharset (preserve original bytes)
+                return rawBytes;
+            }
+            try {
+                Charset cs = Charset.forName(charsetName);
+                String decoded = new String(rawBytes, cs);
+                return decoded.getBytes(StandardCharsets.UTF_8);
+            } catch (Exception ignored) {
+                return rawBytes;
+            }
         } catch (Exception ignored) {
             return rawBytes;
         }
+    }
+
+    private static final Pattern HEAD_OPEN_TAG_PATTERN =
+        Pattern.compile("<head(?:\\s[^>]*)?>", Pattern.CASE_INSENSITIVE);
+
+    private static WebResourceResponse makeRpg404Response() {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-store");
+        headers.put("Access-Control-Allow-Origin", "*");
+        return new WebResourceResponse(
+            "text/plain",
+            "UTF-8",
+            404,
+            "Not Found",
+            headers,
+            new ByteArrayInputStream(new byte[0])
+        );
     }
 
     private WebResourceResponse tryServeRpgMakerFile(WebResourceRequest request) {
@@ -470,6 +550,7 @@ public class MainActivity extends BridgeActivity {
             return null;
         }
 
+        // Own the entire /rpgmaker/* namespace: never fall through to Capacitor's SPA index.html on 404!
         String remainder = path.substring("/rpgmaker/".length());
         int slashIdx = remainder.indexOf('/');
         String gameId;
@@ -487,22 +568,22 @@ public class MainActivity extends BridgeActivity {
 
         File gameRoot = resolveRpgMakerGameRoot(gameId);
         if (gameRoot == null || !gameRoot.isDirectory()) {
-            return null;
+            return makeRpg404Response();
         }
 
         try {
             File canonicalRoot = gameRoot.getCanonicalFile();
             File resolved = resolveFileCaseInsensitive(canonicalRoot, relPath);
             if (resolved == null) {
-                return null;
+                return makeRpg404Response();
             }
             File target = resolved.getCanonicalFile();
             String rootPrefix = canonicalRoot.getPath() + File.separator;
             if (!target.getPath().startsWith(rootPrefix) && !target.equals(canonicalRoot)) {
-                return null;
+                return makeRpg404Response();
             }
             if (!target.isFile()) {
-                return null;
+                return makeRpg404Response();
             }
 
             String mime = guessMimeType(target.getName());
@@ -516,7 +597,7 @@ public class MainActivity extends BridgeActivity {
                 ? localeProfile.optString("charset", "UTF-8")
                 : "UTF-8";
 
-            // Auto-inject Kora RPG Maker MV/MZ Runtime Bridge + Locale Emulator profile at top of <head>
+            // Auto-inject Kora RPG Maker MV/MZ/Tyrano Runtime Bridge + Locale Emulator profile at top of <head>
             if ("text/html".equals(mime) && target.getName().equalsIgnoreCase("index.html")) {
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 try (InputStream is = new FileInputStream(target)) {
@@ -524,31 +605,28 @@ public class MainActivity extends BridgeActivity {
                     int n;
                     while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
                 }
-                byte[] htmlBytes = transcodeToUtf8IfNeeded(baos.toByteArray(), targetCharset);
+                byte[] htmlBytes = transcodeToUtf8IfNeeded(baos.toByteArray(), targetCharset, false);
                 String html = new String(htmlBytes, StandardCharsets.UTF_8);
                 String safeGameIdJson = JSONObject.quote(gameId);
                 String safeEngineJson = JSONObject.quote(rpgEngineById.getOrDefault(gameId, "MV"));
-                String localeJson = localeProfile != null ? localeProfile.toString() : "null";
+                String localeJson = localeProfile != null
+                    ? localeProfile.toString().replace("</", "<\\/")
+                    : "null";
                 String bridgeTag =
                     "<script>window.__KORA_RPG_GAME_ID__=" + safeGameIdJson + ";" +
                     "window.__KORA_GAME_ENGINE__=" + safeEngineJson + ";" +
                     "window.__KORA_LOCALE_PROFILE__=" + localeJson + ";</script>" +
                     "<script src=\"/kora-rpgmaker-bridge.js\"></script>";
                 if (!html.contains("kora-rpgmaker-bridge.js")) {
-                    String lowerHtml = html.toLowerCase(Locale.ROOT);
-                    int headOpen = lowerHtml.indexOf("<head");
-                    if (headOpen >= 0) {
-                        int headTagEnd = html.indexOf('>', headOpen);
-                        if (headTagEnd >= 0) {
-                            html = html.substring(0, headTagEnd + 1) + bridgeTag + html.substring(headTagEnd + 1);
-                        } else {
-                            html = bridgeTag + html;
-                        }
+                    Matcher m = HEAD_OPEN_TAG_PATTERN.matcher(html);
+                    if (m.find()) {
+                        html = html.substring(0, m.end()) + bridgeTag + html.substring(m.end());
                     } else {
                         html = bridgeTag + html;
                     }
                 }
                 byte[] outBytes = html.getBytes(StandardCharsets.UTF_8);
+                headers.put("Content-Length", String.valueOf(outBytes.length));
                 return new WebResourceResponse(
                     "text/html",
                     "UTF-8",
@@ -559,15 +637,22 @@ public class MainActivity extends BridgeActivity {
                 );
             }
 
-            // Transparent non-UTF-8 (Shift-JIS / GBK / Big5 / EUC-KR) to UTF-8 transcoding for JSON/JS/TXT
-            if (isTextMime(mime) && !"UTF-8".equalsIgnoreCase(targetCharset) && target.length() <= 16L * 1024L * 1024L) {
+            // Transparent non-UTF-8 (Shift-JIS / GBK / Big5 / EUC-KR) to UTF-8 transcoding
+            // Skip core engine libraries (pixi.js, rpg_*.js, rmmz_*.js) to guarantee zero JS syntax corruption
+            boolean isJs = "application/javascript".equals(mime);
+            if (isTextMime(mime)
+                && !"UTF-8".equalsIgnoreCase(targetCharset)
+                && !isCoreEngineScript(relPath)
+                && target.length() <= 16L * 1024L * 1024L) {
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 try (InputStream is = new FileInputStream(target)) {
                     byte[] buf = new byte[8192];
                     int n;
                     while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
                 }
-                byte[] transcoded = transcodeToUtf8IfNeeded(baos.toByteArray(), targetCharset);
+                byte[] rawBytes = baos.toByteArray();
+                byte[] transcoded = transcodeToUtf8IfNeeded(rawBytes, targetCharset, isJs);
+                headers.put("Content-Length", String.valueOf(transcoded.length));
                 return new WebResourceResponse(
                     mime,
                     "UTF-8",
@@ -578,6 +663,50 @@ public class MainActivity extends BridgeActivity {
                 );
             }
 
+            // HTTP Range support (206 Partial Content) for WebView <audio> / <video> playback
+            long fileLen = target.length();
+            Map<String, String> reqHeaders = request.getRequestHeaders();
+            String rangeHeader = reqHeaders != null
+                ? (reqHeaders.get("Range") != null ? reqHeaders.get("Range") : reqHeaders.get("range"))
+                : null;
+            if (rangeHeader != null && rangeHeader.startsWith("bytes=") && fileLen > 0) {
+                try {
+                    String rangeSpec = rangeHeader.substring("bytes=".length()).split(",")[0].trim();
+                    String[] parts = rangeSpec.split("-", 2);
+                    long start = parts[0].isEmpty() ? 0L : Long.parseLong(parts[0].trim());
+                    long end = (parts.length > 1 && !parts[1].trim().isEmpty())
+                        ? Long.parseLong(parts[1].trim())
+                        : (fileLen - 1L);
+                    if (start < 0) start = 0L;
+                    if (end >= fileLen) end = fileLen - 1L;
+                    if (start <= end) {
+                        long contentLen = (end - start) + 1L;
+                        FileInputStream fis = new FileInputStream(target);
+                        long toSkip = start;
+                        while (toSkip > 0) {
+                            long skipped = fis.skip(toSkip);
+                            if (skipped <= 0) break;
+                            toSkip -= skipped;
+                        }
+                        headers.put("Accept-Ranges", "bytes");
+                        headers.put("Content-Range", "bytes " + start + "-" + end + "/" + fileLen);
+                        headers.put("Content-Length", String.valueOf(contentLen));
+                        return new WebResourceResponse(
+                            mime,
+                            encoding,
+                            206,
+                            "Partial Content",
+                            headers,
+                            new BoundedInputStream(fis, contentLen)
+                        );
+                    }
+                } catch (Exception ignored) {
+                    // Fall back to full 200 response
+                }
+            }
+
+            headers.put("Accept-Ranges", "bytes");
+            headers.put("Content-Length", String.valueOf(fileLen));
             return new WebResourceResponse(
                 mime,
                 encoding,
@@ -587,7 +716,7 @@ public class MainActivity extends BridgeActivity {
                 new FileInputStream(target)
             );
         } catch (IOException ignored) {
-            return null;
+            return makeRpg404Response();
         }
     }
 
@@ -625,7 +754,51 @@ public class MainActivity extends BridgeActivity {
         if (lower.endsWith(".mp4")) return "video/mp4";
         if (lower.endsWith(".bmp")) return "image/bmp";
         if (lower.endsWith(".cur")) return "image/x-icon";
+        if (lower.endsWith(".rpgmvp") || lower.endsWith(".rpgmvo") || lower.endsWith(".rpgmvm")
+            || lower.endsWith(".png_") || lower.endsWith(".ogg_") || lower.endsWith(".m4a_")) {
+            return "application/octet-stream";
+        }
         if (lower.endsWith(".txt") || lower.endsWith(".lua") || lower.endsWith(".ks") || lower.endsWith(".tjs") || lower.endsWith(".csv") || lower.endsWith(".ini")) return "text/plain";
         return "application/octet-stream";
+    }
+
+    private static final class BoundedInputStream extends InputStream {
+        private final InputStream delegate;
+        private long remaining;
+
+        BoundedInputStream(InputStream delegate, long maxBytes) {
+            this.delegate = delegate;
+            this.remaining = Math.max(0L, maxBytes);
+        }
+
+        @Override
+        public int read() throws IOException {
+            if (remaining <= 0L) return -1;
+            int b = delegate.read();
+            if (b != -1) remaining--;
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (remaining <= 0L) return -1;
+            int toRead = (int) Math.min(len, remaining);
+            int n = delegate.read(b, off, toRead);
+            if (n > 0) remaining -= n;
+            return n;
+        }
+
+        @Override
+        public long skip(long n) throws IOException {
+            if (remaining <= 0L || n <= 0L) return 0L;
+            long skipped = delegate.skip(Math.min(n, remaining));
+            if (skipped > 0L) remaining -= skipped;
+            return skipped;
+        }
+
+        @Override
+        public void close() throws IOException {
+            delegate.close();
+        }
     }
 }

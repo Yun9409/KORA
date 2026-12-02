@@ -434,8 +434,13 @@ public class KoraOnDevicePlugin extends Plugin {
         if (lowerName.contains("t5xxl") || lowerName.contains("umt5") || lowerName.contains("clip_l") ||
             lowerName.contains("clip_g") || lowerName.contains("clip-l") || lowerName.contains("clip-g") ||
             lowerName.contains("mmproj") || lowerName.contains("qwen2vl") ||
-            lowerName.contains("text_encoder") || lowerName.contains("qwen_3") ||
-            lowerName.contains("qwen3_4b") || lowerName.contains("qwen3.5") || lowerName.contains("qwen-3")) {
+            lowerName.contains("text_encoder")) {
+            return "encoder";
+        }
+        // Safetensors Qwen text encoders cannot run in llama.cpp, so keep them as SD.cpp encoders;
+        // GGUF Qwen3 / Qwen3.5 models are full chat LLMs that also work as SD.cpp --llm text encoders!
+        if ((lowerName.endsWith(".safetensors") || lowerName.endsWith(".ckpt")) &&
+            (lowerName.contains("qwen_3") || lowerName.contains("qwen3_4b") || lowerName.contains("qwen3.5") || lowerName.contains("qwen-3"))) {
             return "encoder";
         }
         if (lowerName.endsWith(".safetensors") || lowerName.endsWith(".ckpt")) {
@@ -3334,8 +3339,8 @@ public class KoraOnDevicePlugin extends Plugin {
         // 1. RPG Maker MZ / MV
         File jsDir = findChildIgnoreCase(gameRoot, "js");
         if (jsDir != null && jsDir.isDirectory()) {
-            if (findChildIgnoreCase(jsDir, "rmmz_core.js") != null) return "MZ";
-            if (findChildIgnoreCase(jsDir, "rpg_core.js") != null) return "MV";
+            if (findChildIgnoreCase(jsDir, "rmmz_core.js") != null || findChildIgnoreCase(jsDir, "rmmz_managers.js") != null) return "MZ";
+            if (findChildIgnoreCase(jsDir, "rpg_core.js") != null || findChildIgnoreCase(jsDir, "rpg_managers.js") != null) return "MV";
             File dataDir = findChildIgnoreCase(gameRoot, "data");
             if (dataDir != null && dataDir.isDirectory() && findChildIgnoreCase(dataDir, "System.json") != null
                     && findChildIgnoreCase(jsDir, "main.js") != null) {
@@ -3521,10 +3526,12 @@ public class KoraOnDevicePlugin extends Plugin {
 
     private File findRpgMakerGameRoot(File baseDir, int maxDepth) {
         if (baseDir == null || !baseDir.isDirectory() || maxDepth < 0) return null;
-        if (detectRpgMakerEngine(baseDir) != null) {
+        String selfEngine = detectRpgMakerEngine(baseDir);
+        // Prefer specific known engines (MZ, MV, TYRANO) immediately
+        if (selfEngine != null && !"HTML5".equals(selfEngine)) {
             return baseDir;
         }
-        // Fast path for RPG Maker MV outer folder (`www/index.html`)
+        // Fast path for RPG Maker MV outer folder (`www/index.html`) — check BEFORE accepting outer generic HTML5!
         File wwwDir = findChildIgnoreCase(baseDir, "www");
         if (wwwDir != null && wwwDir.isDirectory() && detectRpgMakerEngine(wwwDir) != null) {
             return wwwDir;
@@ -3536,6 +3543,9 @@ public class KoraOnDevicePlugin extends Plugin {
             if (appDir != null && appDir.isDirectory() && detectRpgMakerEngine(appDir) != null) {
                 return appDir;
             }
+        }
+        if (selfEngine != null) {
+            return baseDir;
         }
         if (maxDepth == 0) return null;
         File[] children = baseDir.listFiles();
@@ -3916,17 +3926,17 @@ public class KoraOnDevicePlugin extends Plugin {
                     call.reject("폴더에 접근할 수 없습니다: " + realPath + " (모든 파일 접근 권한을 확인해 주세요)");
                     return;
                 }
-                File gameRoot = findRpgMakerGameRoot(pickedDir, 2);
+                File gameRoot = findRpgMakerGameRoot(pickedDir, 4);
                 String gameId = "rm_" + System.currentTimeMillis() + "_" + Math.abs(pickedDir.getAbsolutePath().hashCode() % 10000);
                 boolean managedCopy = false;
                 String managedDirPath = "";
                 if (gameRoot == null) {
                     // Check for packed Electron `resources/app.asar` (e.g. TyranoBuilder v2 PC .exe builds)
-                    File asarFile = findElectronAsar(pickedDir, 2);
+                    File asarFile = findElectronAsar(pickedDir, 3);
                     if (asarFile != null) {
                         File extractDir = new File(getRpgMakerManagedGamesDir(), gameId);
                         extractElectronAsar(asarFile, extractDir);
-                        gameRoot = findRpgMakerGameRoot(extractDir, 2);
+                        gameRoot = findRpgMakerGameRoot(extractDir, 3);
                         if (gameRoot != null) {
                             managedCopy = true;
                             managedDirPath = extractDir.getAbsolutePath();
@@ -3988,13 +3998,13 @@ public class KoraOnDevicePlugin extends Plugin {
 
                 unzipRpgMakerStream(getContext(), uri, extractDir, chosenCharset);
 
-                File gameRoot = findRpgMakerGameRoot(extractDir, 3);
+                File gameRoot = findRpgMakerGameRoot(extractDir, 4);
                 if (gameRoot == null) {
-                    File asarFile = findElectronAsar(extractDir, 3);
+                    File asarFile = findElectronAsar(extractDir, 4);
                     if (asarFile != null) {
                         File asarOut = new File(extractDir, "app_asar");
                         extractElectronAsar(asarFile, asarOut);
-                        gameRoot = findRpgMakerGameRoot(asarOut, 2);
+                        gameRoot = findRpgMakerGameRoot(asarOut, 3);
                     }
                 }
                 if (gameRoot == null) {
@@ -4031,16 +4041,16 @@ public class KoraOnDevicePlugin extends Plugin {
                     call.reject("폴더에 접근할 수 없습니다: " + rawPath.trim());
                     return;
                 }
-                File gameRoot = findRpgMakerGameRoot(dir, 2);
+                File gameRoot = findRpgMakerGameRoot(dir, 4);
                 String gameId = "rm_" + System.currentTimeMillis() + "_" + Math.abs(dir.getAbsolutePath().hashCode() % 10000);
                 boolean managedCopy = false;
                 String managedDirPath = "";
                 if (gameRoot == null) {
-                    File asarFile = findElectronAsar(dir, 2);
+                    File asarFile = findElectronAsar(dir, 3);
                     if (asarFile != null) {
                         File extractDir = new File(getRpgMakerManagedGamesDir(), gameId);
                         extractElectronAsar(asarFile, extractDir);
-                        gameRoot = findRpgMakerGameRoot(extractDir, 2);
+                        gameRoot = findRpgMakerGameRoot(extractDir, 3);
                         if (gameRoot != null) {
                             managedCopy = true;
                             managedDirPath = extractDir.getAbsolutePath();

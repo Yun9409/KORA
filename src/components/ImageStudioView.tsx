@@ -404,6 +404,15 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
       if (!existing) {
         modelId = `picked-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const lower = picked.name.toLowerCase();
+        const isDedicatedEncoder =
+          lower.includes('t5xxl') ||
+          lower.includes('umt5') ||
+          lower.includes('clip_l') ||
+          lower.includes('clip-l') ||
+          lower.includes('clip_g') ||
+          lower.includes('clip-g') ||
+          lower.includes('mmproj') ||
+          lower.includes('text_encoder');
         const category: LocalModel['category'] =
           slot === 'vae'
             ? 'vae'
@@ -411,7 +420,9 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
               ? 'lora'
               : slot === 'image'
                 ? 'image'
-                : 'encoder';
+                : slot === 'llm' && lower.endsWith('.gguf') && !isDedicatedEncoder
+                  ? 'llm'
+                  : 'encoder';
         onAddModel({
           id: modelId,
           name: picked.name.replace(/\.(safetensors|gguf|ckpt|json)$/i, ''),
@@ -423,8 +434,13 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
             : lower.endsWith('.ckpt')
               ? 'CKPT'
               : 'SAFETENSORS',
-          engine: 'sd.cpp',
-          baseArch: isStandaloneDitModelName(picked.name) ? 'MOSS' : 'SDXL / Illustrious',
+          engine: category === 'llm' ? 'llama.cpp' : 'sd.cpp',
+          baseArch:
+            category === 'llm'
+              ? 'LLM'
+              : isStandaloneDitModelName(picked.name)
+                ? 'MOSS'
+                : 'SDXL / Illustrious',
           quantization: lower.includes('q4') ? 'Q4_K_M' : lower.includes('q8') ? 'Q8_0' : 'FP16',
           sizeMB: Math.max(1, Math.round(picked.sizeBytes / (1024 * 1024))),
           addedAt: new Date().toISOString().slice(0, 10),

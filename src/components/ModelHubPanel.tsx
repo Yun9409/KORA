@@ -6,7 +6,6 @@ import {
   Cpu,
   Download,
   ExternalLink,
-  FolderOpen,
   RefreshCw,
   Search,
   Square,
@@ -726,13 +725,39 @@ EOF`;
                         files.map((f) => {
                           const baseName = f.path.split('/').pop() || f.path;
                           const lower = baseName.toLowerCase();
-                          const cat: LocalModel['category'] = lower.includes('vae')
-                            ? 'vae'
-                            : lower.includes('lora')
-                              ? 'lora'
-                              : lower.includes('qwen') || lower.includes('t5') || lower.includes('clip')
-                                ? 'encoder'
-                                : 'image';
+                          const isDedicatedEnc =
+                            lower.includes('t5') ||
+                            lower.includes('clip') ||
+                            lower.includes('mmproj') ||
+                            lower.includes('text_encoder') ||
+                            lower.endsWith('.json');
+                          const isDiffusionName =
+                            lower.includes('moss') ||
+                            lower.includes('flux') ||
+                            lower.includes('sdxl') ||
+                            lower.includes('sd3') ||
+                            lower.includes('chroma') ||
+                            lower.includes('z-image') ||
+                            lower.includes('z_image') ||
+                            lower.includes('qwen-image') ||
+                            lower.includes('qwen_image') ||
+                            lower.includes('anima') ||
+                            lower.includes('illustrious') ||
+                            lower.includes('noobai') ||
+                            lower.includes('pony') ||
+                            lower.includes('wan2');
+                          const cat: LocalModel['category'] =
+                            lower.endsWith('.litertlm') || lower.endsWith('.task')
+                              ? 'llm'
+                              : lower.includes('vae')
+                                ? 'vae'
+                                : lower.includes('lora')
+                                  ? 'lora'
+                                  : isDedicatedEnc
+                                    ? 'encoder'
+                                    : lower.endsWith('.gguf') && !isDiffusionName
+                                      ? 'llm'
+                                      : 'image';
                           const sizeMB = Math.max(1, Math.round(f.size / (1024 * 1024)));
                           const sizeLabel =
                             sizeMB >= 1024
@@ -761,7 +786,16 @@ EOF`;
                                     subtitle: repo.repoId,
                                     source: 'huggingface',
                                     category: cat,
-                                    subdir: cat === 'lora' ? 'loras' : cat === 'vae' ? 'vae' : cat === 'encoder' ? 'encoders' : 'checkpoints',
+                                    subdir:
+                                      cat === 'llm'
+                                        ? 'llm'
+                                        : cat === 'lora'
+                                          ? 'loras'
+                                          : cat === 'vae'
+                                            ? 'vae'
+                                            : cat === 'encoder'
+                                              ? 'encoders'
+                                              : 'checkpoints',
                                     fileName: baseName,
                                     downloadUrl: f.downloadUrl,
                                     sizeLabel,

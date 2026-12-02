@@ -118,14 +118,44 @@ function loadSavedState<T>(key: string, fallback: T): T {
  */
 function sanitizeLoadedModels(raw: unknown): LocalModel[] {
   if (!Array.isArray(raw)) return INITIAL_MODELS;
-  return (raw as LocalModel[]).filter(
-    (m) =>
-      Boolean(m) &&
-      typeof m.filePath === 'string' &&
-      m.filePath.trim().length > 0 &&
-      ['llm', 'image', 'lora', 'vae', 'encoder'].includes(m.category) &&
-      /\.(gguf|litertlm|task|safetensors|ckpt)$/i.test(m.fileName || '')
-  );
+  return (raw as LocalModel[])
+    .filter(
+      (m) =>
+        Boolean(m) &&
+        typeof m.filePath === 'string' &&
+        m.filePath.trim().length > 0 &&
+        ['llm', 'image', 'lora', 'vae', 'encoder'].includes(m.category) &&
+        /\.(gguf|litertlm|task|safetensors|ckpt)$/i.test(m.fileName || '')
+    )
+    .map((m) => {
+      const lower = (m.fileName || '').toLowerCase();
+      const isDedicatedEncoder =
+        lower.includes('t5xxl') ||
+        lower.includes('umt5') ||
+        lower.includes('clip_l') ||
+        lower.includes('clip-l') ||
+        lower.includes('clip_g') ||
+        lower.includes('clip-g') ||
+        lower.includes('mmproj') ||
+        lower.includes('qwen2vl') ||
+        lower.includes('text_encoder');
+      const isGeneralQwenGguf =
+        lower.endsWith('.gguf') &&
+        !isDedicatedEncoder &&
+        (lower.includes('qwen3.5') ||
+          lower.includes('qwen3') ||
+          lower.includes('qwen-3') ||
+          lower.includes('qwen_3'));
+      if (m.category === 'encoder' && isGeneralQwenGguf) {
+        return {
+          ...m,
+          category: 'llm' as const,
+          engine: 'llama.cpp' as const,
+          baseArch: 'LLM',
+        };
+      }
+      return m;
+    });
 }
 
 function createInitialSessionForChar(

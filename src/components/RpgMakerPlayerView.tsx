@@ -422,7 +422,13 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
       if (data.type === 'kora-rpg-error') {
         const msg = String(data.message || '').trim();
         if (msg) {
-          setGameRuntimeError(msg.slice(0, 220));
+          setGameRuntimeError((prev) => {
+            if (!prev) return msg.slice(0, 320);
+            if (prev.includes(msg.slice(0, 80))) return prev;
+            // Preserve the FIRST root-cause error so cascading errors (e.g. PluginManager.setup) don't hide it
+            if (prev.includes('\n↳ ')) return prev;
+            return `${prev}\n↳ ${msg.slice(0, 180)}`;
+          });
         }
         return;
       }
@@ -1494,15 +1500,30 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
           {/* Non-blocking Runtime Error Recovery Strip */}
           {gameRuntimeError && (
-            <div className="kora-glass-dark absolute top-3 left-3 right-14 z-30 rounded-2xl !border-rose-400/35 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-rose-100">
-              <span className="truncate">{gameRuntimeError}</span>
-              <button
-                type="button"
-                onClick={() => setGameRuntimeError(null)}
-                className="shrink-0 min-h-[32px] min-w-[32px] rounded-lg hover:bg-white/10 flex items-center justify-center"
-              >
-                <X className="w-4 h-4" />
-              </button>
+            <div className="kora-glass-dark absolute top-3 left-3 right-3 sm:right-14 z-30 rounded-2xl !border-rose-400/40 px-3.5 py-2.5 flex items-start justify-between gap-2 text-xs text-rose-100">
+              <p className="min-w-0 flex-1 whitespace-pre-wrap break-words leading-relaxed font-mono text-[11px]">
+                {gameRuntimeError}
+              </p>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGameRuntimeError(null);
+                    setRunnerReloadKey((k) => k + 1);
+                  }}
+                  className="min-h-[32px] px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white whitespace-nowrap"
+                >
+                  새로고침
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGameRuntimeError(null)}
+                  className="min-h-[32px] min-w-[32px] rounded-lg hover:bg-white/10 flex items-center justify-center"
+                  aria-label="오류 메시지 닫기"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           )}
 

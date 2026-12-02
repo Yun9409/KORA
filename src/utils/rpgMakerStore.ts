@@ -104,6 +104,16 @@ export function guessRpgMime(fileName: string): string {
   if (lower.endsWith('.mp4')) return 'video/mp4';
   if (lower.endsWith('.bmp')) return 'image/bmp';
   if (lower.endsWith('.cur')) return 'image/x-icon';
+  if (
+    lower.endsWith('.rpgmvp') ||
+    lower.endsWith('.rpgmvo') ||
+    lower.endsWith('.rpgmvm') ||
+    lower.endsWith('.png_') ||
+    lower.endsWith('.ogg_') ||
+    lower.endsWith('.m4a_')
+  ) {
+    return 'application/octet-stream';
+  }
   if (lower.endsWith('.ks') || lower.endsWith('.tjs') || lower.endsWith('.txt') || lower.endsWith('.csv')) {
     return 'text/plain';
   }
@@ -591,6 +601,10 @@ export async function createWebVirtualRunner(
     const url = URL.createObjectURL(rec.blob);
     blobUrls.push(url);
     assetMap[rec.lowerPath] = url;
+    const nfcKey = rec.lowerPath.normalize('NFC');
+    if (nfcKey !== rec.lowerPath) {
+      assetMap[nfcKey] = url;
+    }
   }
 
   // Rewrite url(...) references inside CSS files (e.g. fonts/gamefont.css) to Blob URLs
@@ -654,6 +668,12 @@ export async function createWebVirtualRunner(
     var s = raw.trim();
     if (!s || /^(blob:|data:|https?:|javascript:|#)/i.test(s)) return raw;
     try { s = decodeURIComponent(s); } catch(_) {}
+    if (s.indexOf('%') !== -1) {
+      try { s = decodeURIComponent(s); } catch(_) {}
+    }
+    if (typeof s.normalize === 'function') {
+      try { s = s.normalize('NFC'); } catch(_) {}
+    }
     s = s.split('?')[0].split('#')[0].replace(/\\\\/g, '/').replace(/^\\.\\//, '').replace(/^\\/+/, '').toLowerCase();
     return ASSET_MAP[s] || raw;
   }
@@ -698,9 +718,9 @@ export async function createWebVirtualRunner(
 </script>
 <script>${bridgeCode.replace(/<\/script>/gi, '<\\/script>')}</script>`;
 
-  const headIdx = html.search(/<head[^>]*>/i);
-  if (headIdx >= 0) {
-    const closeTag = html.indexOf('>', headIdx) + 1;
+  const headMatch = html.match(/<head(?:\s[^>]*)?>/i);
+  if (headMatch && typeof headMatch.index === 'number') {
+    const closeTag = headMatch.index + headMatch[0].length;
     html = html.slice(0, closeTag) + virtualResolverScript + html.slice(closeTag);
   } else {
     html = virtualResolverScript + html;

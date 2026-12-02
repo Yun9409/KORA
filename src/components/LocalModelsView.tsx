@@ -23,7 +23,6 @@ import type {
   QuantType,
 } from '../types/studio';
 import {
-  buildStartLlamaParams,
   isNativeAndroidApp,
   KoraOnDevice,
   type OnDeviceEngineStatus,
@@ -83,38 +82,65 @@ function inferImageArchFromName(name: string): ImageBaseArch {
   return 'SDXL / Illustrious';
 }
 
+function isDedicatedEncoderName(lower: string): boolean {
+  return (
+    lower.includes('t5xxl') ||
+    lower.includes('umt5') ||
+    lower.includes('clip_l') ||
+    lower.includes('clip-l') ||
+    lower.includes('clip_g') ||
+    lower.includes('clip-g') ||
+    lower.includes('mmproj') ||
+    lower.includes('qwen2vl') ||
+    lower.includes('text_encoder')
+  );
+}
+
 function inferCategoryFromFile(
   fileName: string,
   filePath: string,
   sizeBytes: number,
   nativeCategory?: LocalModel['category']
 ): LocalModel['category'] {
+  const lower = `${filePath} ${fileName}`.toLowerCase();
+  const lowerName = fileName.toLowerCase();
+  if (lowerName.endsWith('.litertlm') || lowerName.endsWith('.task')) return 'llm';
+
+  // Override legacy native 'encoder' tag for general chat LLM GGUFs (e.g. Qwen3.5-9B, Qwen3-4B)
+  const isGeneralQwenGguf =
+    lowerName.endsWith('.gguf') &&
+    !isDedicatedEncoderName(lowerName) &&
+    (lowerName.includes('qwen3.5') ||
+      lowerName.includes('qwen3') ||
+      lowerName.includes('qwen-3') ||
+      lowerName.includes('qwen_3'));
+  if (isGeneralQwenGguf) {
+    return 'llm';
+  }
+
   if (
     nativeCategory &&
     ['llm', 'image', 'lora', 'vae', 'encoder'].includes(nativeCategory)
   ) {
     return nativeCategory;
   }
-  const lower = `${filePath} ${fileName}`.toLowerCase();
-  if (lower.endsWith('.litertlm') || lower.endsWith('.task')) return 'llm';
-  if (lower.includes('vae') && sizeBytes < 1_200_000_000) return 'vae';
-  if (lower.includes('lora') || (lower.endsWith('.safetensors') && sizeBytes < 450_000_000)) {
+  if (lowerName.includes('vae') && sizeBytes < 1_200_000_000) return 'vae';
+  if (lowerName.includes('lora') || (lowerName.endsWith('.safetensors') && sizeBytes < 450_000_000)) {
     return 'lora';
   }
+  if (isDedicatedEncoderName(lowerName)) {
+    return 'encoder';
+  }
   if (
-    lower.includes('t5xxl') ||
-    lower.includes('clip_l') ||
-    lower.includes('clip-l') ||
-    lower.includes('clip_g') ||
-    lower.includes('text_encoder') ||
-    lower.includes('qwen3.5') ||
-    lower.includes('qwen3_4b') ||
-    lower.includes('qwen_3') ||
-    lower.includes('umt5')
+    (lowerName.endsWith('.safetensors') || lowerName.endsWith('.ckpt')) &&
+    (lowerName.includes('qwen3.5') ||
+      lowerName.includes('qwen3_4b') ||
+      lowerName.includes('qwen_3') ||
+      lowerName.includes('qwen-3'))
   ) {
     return 'encoder';
   }
-  if (lower.endsWith('.safetensors') || lower.endsWith('.ckpt')) {
+  if (lowerName.endsWith('.safetensors') || lowerName.endsWith('.ckpt')) {
     return 'image';
   }
   if (
@@ -180,7 +206,6 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
   const [filterTab, setFilterTab] = useState<ModelFilterTab>('all');
   const [scanning, setScanning] = useState(false);
   const [picking, setPicking] = useState(false);
-  const [loadingModelId, setLoadingModelId] = useState<string | null>(null);
   const [unloading, setUnloading] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -274,8 +299,23 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     if (!onUpdateModel) return;
     const isLiteRt = /\.(litertlm|task)$/i.test(model.fileName);
     if (isLiteRt) return;
-    const nextCategory: LocalModel['category'] =
-      model.category === 'llm' ? 'image' : 'llm';
+    const isGguf = /\.gguf$/i.test(model.fileName) || model.format === 'GGUF';
+    let nextCategory: LocalModel['category'];
+    if (isGguf) {
+      // GGUF files can be used as Chat LLM, SD.cpp image model, or SD.cpp text encoder
+      if (model.category === 'encoder') {
+        nextCategory = 'llm';
+      } else if (model.category === 'llm') {
+        nextCategory = 'image';
+      } else if (model.category === 'image') {
+        nextCategory = 'encoder';
+      } else {
+        nextCategory = 'llm';
+      }
+    } else {
+      // Safetensors / CKPT cannot run in llama.cpp; toggle between Image and Text Encoder
+      nextCategory = model.category === 'image' ? 'encoder' : 'image';
+    }
     onUpdateModel({
       ...model,
       category: nextCategory,
@@ -799,7 +839,15 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                       settings.sdNativeT5xxlId === model.id ||
                       settings.sdNativeClipLId === model.id ||
                       settings.sdNativeClipGId === model.id));
-                const isLoading = loadingModelId === model.id;
+                const isAlsoSdEncoder =
+                  model.category === 'llm' && settings.sdNativeLlmEncoderId === model.id;
+                const canSwitchCategory =
+                  !isLiteRt &&
+                  Boolean(onUpdateModel) &&
+                  (model.format === 'GGUF' ||
+                    /\.gguf$/i.test(model.fileName) ||
+                    model.category === 'image' ||
+                    model.category === 'encoder');
 
                 const engineLabel =
                   model.category === 'llm'
@@ -832,6 +880,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                       <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
                         {engineLabel} · {model.quantization}
                         {running ? ' · 실행 중' : isSelected ? ' · 선택됨 (자동 로드)' : ''}
+                        {isAlsoSdEncoder ? ' · 이미지 인코더 겸용' : ''}
                       </p>
 
                       {model.filePath && (
@@ -875,9 +924,8 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                       ) : (
                         <button
                           type="button"
-                          disabled={isLoading || loadingModelId !== null}
                           onClick={() => void handleLoadModel(model)}
-                          className={`flex-1 min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap ${
+                          className={`flex-1 min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap ${
                             isSelected
                               ? 'border border-[#3B9EFF]/60 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF]'
                               : 'kora-btn-primary'
@@ -894,13 +942,19 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                         </button>
                       )}
 
-                      {!isLiteRt && onUpdateModel && (model.category === 'llm' || model.category === 'image') && (
+                      {canSwitchCategory && (
                         <button
                           type="button"
                           onClick={() => handleToggleCategory(model)}
                           className="kora-btn-glass min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl text-slate-500 hover:text-[#3B9EFF] shrink-0"
-                          aria-label="LLM / 이미지 모델 용도 전환"
-                          title="LLM ↔ 이미지 생성(SD.cpp) 용도 전환"
+                          aria-label="모델 용도 전환"
+                          title={
+                            model.category === 'encoder'
+                              ? 'LLM 채팅 모델로 전환'
+                              : model.category === 'llm'
+                                ? '이미지 생성(SD.cpp) / 보조 인코더로 용도 전환'
+                                : 'LLM 채팅 / 보조 인코더로 용도 전환'
+                          }
                         >
                           <ArrowLeftRight className="w-4 h-4" />
                         </button>

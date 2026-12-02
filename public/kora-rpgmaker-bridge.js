@@ -18,6 +18,33 @@
   if (window.__KORA_RPGMAKER_BRIDGE_LOADED__) return;
   window.__KORA_RPGMAKER_BRIDGE_LOADED__ = true;
 
+  // 0A. Restore pristine native browser XMLHttpRequest & fetch inside the game iframe!
+  // Capacitor's DOCUMENT_START_SCRIPT injects CapacitorHttp into same-origin iframes, which
+  // replaces window.XMLHttpRequest (dropping xhr.open's 3rd `async` arg and breaking instanceof/prototype)
+  // and wraps window.fetch. Games under /rpgmaker/* only load local same-origin assets and need native XHR/fetch.
+  (function restoreNativeHttpInGameFrame() {
+    try {
+      if (typeof window.CapacitorWebFetch === 'function') {
+        window.fetch = window.CapacitorWebFetch;
+      }
+      var origXhr = window.CapacitorWebXMLHttpRequest;
+      if (origXhr && typeof origXhr.fullObject === 'function') {
+        var proto = origXhr.prototype || origXhr.fullObject.prototype;
+        if (proto) {
+          if (typeof origXhr.open === 'function') proto.open = origXhr.open;
+          if (typeof origXhr.send === 'function') proto.send = origXhr.send;
+          if (typeof origXhr.abort === 'function') proto.abort = origXhr.abort;
+          if (typeof origXhr.setRequestHeader === 'function') proto.setRequestHeader = origXhr.setRequestHeader;
+          if (typeof origXhr.getAllResponseHeaders === 'function') proto.getAllResponseHeaders = origXhr.getAllResponseHeaders;
+          if (typeof origXhr.getResponseHeader === 'function') proto.getResponseHeader = origXhr.getResponseHeader;
+        }
+        window.XMLHttpRequest = origXhr.fullObject;
+      }
+    } catch (_) {
+      // Never block game boot
+    }
+  })();
+
   var GAME_ID = (function detectGameId() {
     if (window.__KORA_RPG_GAME_ID__) return String(window.__KORA_RPG_GAME_ID__);
     try {
@@ -29,7 +56,7 @@
     return 'default';
   })();
 
-  // 0. Early Locale Emulator Spoofing (must run BEFORE RPG Maker core scripts read navigator/Intl/fonts)
+  // 0B. Early Locale Emulator Spoofing (must run BEFORE RPG Maker core scripts read navigator/Intl/fonts)
   (function applyEarlyLocaleEmulator() {
     var prof = window.__KORA_LOCALE_PROFILE__;
     if (!prof || typeof prof !== 'object') return;
@@ -590,7 +617,10 @@
     ) {
       window.clearInterval(hookInterval);
     }
-  }, 150);
+  }, 50);
+
+  document.addEventListener('DOMContentLoaded', tryInstallEngineHooks);
+  window.addEventListener('load', tryInstallEngineHooks);
 
   window.setTimeout(function () {
     window.clearInterval(hookInterval);
@@ -1178,19 +1208,56 @@
     }
   });
 
-  // 10. Error reporting to parent Kora UI
-  window.addEventListener('error', function (e) {
-    if (!e) return;
-    var msg = e.message || (e.error && e.error.message) || '';
-    if (msg) {
-      postParent({ type: 'kora-rpg-error', message: String(msg), filename: e.filename || '' });
-    }
-  });
+  // 10. Error reporting to parent Kora UI (captures BOTH script load failures & runtime errors)
+  var reportedErrorCount = 0;
+  function reportGameError(message, filename, lineno) {
+    if (!message) return;
+    reportedErrorCount++;
+    postParent({
+      type: 'kora-rpg-error',
+      message: String(message),
+      filename: filename ? String(filename) : '',
+      lineno: typeof lineno === 'number' ? lineno : 0,
+      isFirst: reportedErrorCount === 1,
+    });
+  }
+
+  window.addEventListener(
+    'error',
+    function (e) {
+      if (!e) return;
+      var target = e.target;
+      if (target && target !== window && target.tagName) {
+        var tag = String(target.tagName).toUpperCase();
+        if (tag === 'SCRIPT') {
+          var src = target.getAttribute('src') || target.src || '(unknown script)';
+          reportGameError('스크립트 로드 실패: ' + src, src, 0);
+        }
+        return;
+      }
+      var msg = e.message || (e.error && e.error.message) || '';
+      if (msg) {
+        var shortFile = '';
+        if (e.filename) {
+          try {
+            var parts = String(e.filename).split('/');
+            shortFile = parts.slice(-2).join('/');
+          } catch (_) {
+            shortFile = String(e.filename);
+          }
+        }
+        var loc = shortFile ? ' [' + shortFile + (e.lineno ? ':' + e.lineno : '') + ']' : '';
+        reportGameError(String(msg) + loc, e.filename || '', e.lineno || 0);
+      }
+    },
+    true
+  );
+
   window.addEventListener('unhandledrejection', function (e) {
     if (!e || !e.reason) return;
     var msg = e.reason.message || String(e.reason);
     if (msg) {
-      postParent({ type: 'kora-rpg-error', message: String(msg) });
+      reportGameError(String(msg), '', 0);
     }
   });
 })();
