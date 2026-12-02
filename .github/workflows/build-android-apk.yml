@@ -262,6 +262,18 @@ jobs:
           git clone --depth 1 https://github.com/leejet/stable-diffusion.cpp.git /tmp/native-build/sdcpp
           git -C /tmp/native-build/sdcpp submodule update --init --depth 1 ggml thirdparty/libwebp
           echo "Latest stable-diffusion.cpp HEAD: $(git -C /tmp/native-build/sdcpp log -1 --oneline)"
+          # Workaround upstream sd.cpp (#2480) missing <webp/encode.h> under #ifdef SD_USE_WEBP when SD_WEBM=OFF
+          python3 - << 'PY_SD_PATCH'
+          from pathlib import Path
+          p = Path("/tmp/native-build/sdcpp/src/dgl/ops/video_encoding.cpp")
+          if p.is_file():
+              src = p.read_text(encoding="utf-8")
+              old = "#ifdef SD_USE_WEBP\n#include <webp/decode.h>\n#include <webp/mux.h>\n#endif"
+              new = "#ifdef SD_USE_WEBP\n#include <webp/decode.h>\n#include <webp/encode.h>\n#include <webp/mux.h>\n#endif"
+              if old in src:
+                  p.write_text(src.replace(old, new, 1), encoding="utf-8")
+                  print("Patched stable-diffusion.cpp video_encoding.cpp to include <webp/encode.h> under SD_USE_WEBP")
+          PY_SD_PATCH
           {
             echo "SD_SHA=$(git -C /tmp/native-build/sdcpp rev-parse HEAD)"
             echo "SD_SHORT=$(git -C /tmp/native-build/sdcpp rev-parse --short HEAD)"
