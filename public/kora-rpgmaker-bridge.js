@@ -225,6 +225,12 @@
       MiniEventEmitter.prototype.setMaxListeners = function () { return this; };
 
       // Process shim
+      // NOTE: Deliberately omit `versions.node` so Emscripten WASM runtimes (RPG Maker MZ
+      // effekseer.min.js & vorbisdecoder.js) detect ENVIRONMENT_IS_WEB instead of Node CLI
+      // and load .wasm cleanly via fetch/WebAssembly.instantiateStreaming, while Utils.isNwjs()
+      // (`typeof require === 'function' && typeof process === 'object'`) remains true!
+      if (typeof window.__dirname === 'undefined') window.__dirname = '/';
+      if (typeof window.__filename === 'undefined') window.__filename = '/index.html';
       if (typeof window.process === 'undefined') {
         var proc = new MiniEventEmitter();
         proc.platform = 'win32';
@@ -235,7 +241,7 @@
         proc.execArgv = [];
         proc.pid = 1001;
         proc.version = 'v18.18.0';
-        proc.versions = { node: '18.18.0', nw: '0.78.0', chromium: '116.0.0.0', v8: '11.6.0' };
+        proc.versions = { nw: '0.78.0', chromium: '116.0.0.0', v8: '11.6.0' };
         proc.mainModule = { filename: '/index.html', id: '.', exports: {}, loaded: true, paths: ['/node_modules'] };
         proc.cwd = function () { return '/'; };
         proc.chdir = function () {};
@@ -363,11 +369,18 @@
 
       function normVfsKey(rawPath) {
         if (typeof rawPath !== 'string') rawPath = String(rawPath || '');
-        var s = rawPath.replace(/\\/g, '/').replace(/^[a-zA-Z]:/, '');
+        var s = rawPath.replace(/\\/g, '/');
+        // Strip http(s)://host/rpgmaker/<id>/, /rpgmaker/<id>/, and file:// prefixes cleanly
+        s = s.replace(/^https?:\/\/[^/]+\/rpgmaker\/[^/]+\//i, '');
+        s = s.replace(/^\/rpgmaker\/[^/]+\//i, '');
+        s = s.replace(/^file:\/+/i, '/');
+        s = s.replace(/^[a-zA-Z]:/, '');
         s = normalizePath(s).replace(/^\/+/, '').replace(/^\.\//, '');
         if (s === '.') s = '';
         return s;
       }
+
+      var VFS_BIN_TAG = '__kora_b64__:';
 
       // Hydrate previously persisted VFS files for this game
       try {
@@ -377,7 +390,12 @@
             var lk = ls.key(li);
             if (lk && lk.indexOf(VFS_PREFIX) === 0) {
               var rel = lk.slice(VFS_PREFIX.length);
-              vfsMemFiles[rel] = ls.getItem(lk) || '';
+              var storedVal = ls.getItem(lk) || '';
+              if (storedVal.indexOf(VFS_BIN_TAG) === 0) {
+                vfsMemFiles[rel] = window.Buffer.from(storedVal.slice(VFS_BIN_TAG.length), 'base64');
+              } else {
+                vfsMemFiles[rel] = storedVal;
+              }
               var parentDir = pathShim.dirname('/' + rel).replace(/^\/+/, '');
               if (parentDir && parentDir !== '.') vfsDirs[parentDir] = true;
             }
@@ -414,9 +432,13 @@
         return s;
       }
 
+      function isVirtualSaveOnlyPath(cleanKey) {
+        return cleanKey === 'save' || cleanKey.indexOf('save/') === 0;
+      }
+
       function syncFetchAssetText(relKey) {
         var clean = stripLeadingDotDot(relKey);
-        if (!clean) return null;
+        if (!clean || isVirtualSaveOnlyPath(clean)) return null;
         try {
           var xhr = new XMLHttpRequest();
           xhr.open('GET', clean, false);
@@ -432,7 +454,7 @@
 
       function syncFetchAssetBytes(relKey) {
         var clean = stripLeadingDotDot(relKey);
-        if (!clean) return null;
+        if (!clean || isVirtualSaveOnlyPath(clean)) return null;
         try {
           var xhr = new XMLHttpRequest();
           xhr.open('GET', clean, false);
@@ -476,7 +498,7 @@
 
       function syncCheckAssetExists(relKey) {
         var clean = stripLeadingDotDot(relKey);
-        if (!clean) return false;
+        if (!clean || isVirtualSaveOnlyPath(clean)) return false;
         if (Object.prototype.hasOwnProperty.call(xhrExistsCache, clean)) {
           return xhrExistsCache[clean];
         }
@@ -497,6 +519,9 @@
         return false;
       }
 
+      // Share internal asset probe helper with the bridge's PluginManager dependency checker
+      window.__KORA_ASSET_EXISTS__ = syncCheckAssetExists;
+
       function getEncodingOption(opts) {
         if (typeof opts === 'string') return opts;
         if (opts && typeof opts === 'object' && typeof opts.encoding === 'string') return opts.encoding;
@@ -509,6 +534,7 @@
           var key = stripLeadingDotDot(p);
           if (Object.prototype.hasOwnProperty.call(vfsMemFiles, key)) return true;
           if (vfsDirs[key]) return true;
+          if (isVirtualSaveOnlyPath(key)) return false;
           return syncCheckAssetExists(key);
         },
         mkdirSync: function (p) {
@@ -525,6 +551,17 @@
           var key = stripLeadingDotDot(p);
           var parentDir = pathShim.dirname('/' + key).replace(/^\/+/, '');
           if (parentDir && parentDir !== '.') fsShim.mkdirSync(parentDir);
+          var isBin = data && (data._isBuffer || data instanceof Uint8Array || data instanceof ArrayBuffer);
+          if (isBin) {
+            var buf = window.Buffer.from(data);
+            vfsMemFiles[key] = buf;
+            try {
+              if (window.localStorage) {
+                window.localStorage.setItem(VFS_PREFIX + key, VFS_BIN_TAG + buf.toString('base64'));
+              }
+            } catch (_) {}
+            return;
+          }
           var strData = typeof data === 'string'
             ? data
             : (data && typeof data.toString === 'function' ? data.toString(getEncodingOption(opts) || 'utf8') : String(data || ''));
@@ -535,7 +572,8 @@
         },
         appendFileSync: function (p, data, opts) {
           var key = stripLeadingDotDot(p);
-          var prev = Object.prototype.hasOwnProperty.call(vfsMemFiles, key) ? vfsMemFiles[key] : '';
+          var prevRaw = Object.prototype.hasOwnProperty.call(vfsMemFiles, key) ? vfsMemFiles[key] : '';
+          var prev = typeof prevRaw === 'string' ? prevRaw : (prevRaw && typeof prevRaw.toString === 'function' ? prevRaw.toString('utf8') : '');
           var add = typeof data === 'string' ? data : String(data || '');
           fsShim.writeFileSync(key, prev + add, opts);
         },
@@ -543,14 +581,21 @@
           var key = stripLeadingDotDot(p);
           var enc = getEncodingOption(opts);
           if (Object.prototype.hasOwnProperty.call(vfsMemFiles, key)) {
-            return enc ? vfsMemFiles[key] : window.Buffer.from(vfsMemFiles[key], 'utf8');
+            var memVal = vfsMemFiles[key];
+            if (typeof memVal === 'string') {
+              return enc ? memVal : window.Buffer.from(memVal, 'utf8');
+            }
+            var memBuf = window.Buffer.from(memVal);
+            return enc ? memBuf.toString(enc) : memBuf;
           }
-          if (enc) {
-            var content = syncFetchAssetText(key);
-            if (content !== null) return content;
-          } else {
-            var bytes = syncFetchAssetBytes(key);
-            if (bytes !== null) return bytes;
+          if (!isVirtualSaveOnlyPath(key)) {
+            if (enc) {
+              var content = syncFetchAssetText(key);
+              if (content !== null) return content;
+            } else {
+              var bytes = syncFetchAssetBytes(key);
+              if (bytes !== null) return bytes;
+            }
           }
           var err = new Error("ENOENT: no such file or directory, open '" + p + "'");
           err.code = 'ENOENT';
@@ -1359,13 +1404,198 @@
   }
   window.addEventListener('blur', releaseAllVirtualKeys);
 
-  // 5. RPG Maker MV / MZ Engine Hooks (Save Isolation, Speed, Audio, Live AI Translation, Cheats)
+  // 5. RPG Maker MV / MZ Engine Hooks (Plugin Serialization, Save Isolation, Speed, Audio, Live AI Translation, Cheats, Boot Watchdog)
+  var pluginManagerHooked = false;
+  var sceneRunHooked = false;
   var storageHooked = false;
+  var audioExtHooked = false;
+  var graphicsErrorHooked = false;
   var speedHooked = false;
   var messageHooked = false;
   var audioHooked = false;
   var cheatHooked = false;
   var tyranoObserverHooked = false;
+
+  // Strict sequential plugin loader state (guarantees base plugins like PluginCommonBase.js and
+  // CGMZ_Core.js finish executing BEFORE dependent plugins and BEFORE SceneManager.run starts)
+  var pluginQueue = [];
+  var pluginLoading = false;
+  var pendingSceneRunClass = null;
+  var failedAssetUrls = [];
+
+  function recordFailedAsset(url, status) {
+    if (!url) return;
+    var s = String(url);
+    if (s.indexOf('__kora_fs_list__') !== -1 || s.indexOf('favicon.ico') !== -1 || /(^|\/)save\//i.test(s)) {
+      return;
+    }
+    var shortPath = s.replace(/^https?:\/\/[^/]+\/rpgmaker\/[^/]+\//i, '').replace(/^\/rpgmaker\/[^/]+\//i, '');
+    var label = shortPath + (status ? ' (HTTP ' + status + ')' : '');
+    if (failedAssetUrls.indexOf(label) === -1 && failedAssetUrls.length < 12) {
+      failedAssetUrls.push(label);
+    }
+  }
+
+  // Track 404 XHRs during boot so silent "Now Loading..." stalls surface the exact missing file
+  (function installBootXhrTracker() {
+    try {
+      var XHR = window.XMLHttpRequest;
+      if (!XHR || !XHR.prototype || XHR.prototype.__koraTracked) return;
+      XHR.prototype.__koraTracked = true;
+      var origOpen = XHR.prototype.open;
+      var origSend = XHR.prototype.send;
+      XHR.prototype.open = function (method, url) {
+        this.__koraUrl = url ? String(url) : '';
+        this.__koraAsync = arguments.length < 3 ? true : Boolean(arguments[2]);
+        return origOpen.apply(this, arguments);
+      };
+      XHR.prototype.send = function () {
+        if (this.__koraAsync && this.__koraUrl) {
+          this.addEventListener(
+            'loadend',
+            function () {
+              if (this.status === 404 || this.status >= 500) {
+                recordFailedAsset(this.__koraUrl, this.status);
+              }
+            },
+            { once: true }
+          );
+        }
+        return origSend.apply(this, arguments);
+      };
+    } catch (_) {}
+  })();
+
+  function flushNextPluginScript() {
+    if (pluginLoading) return;
+    if (pluginQueue.length === 0) {
+      if (pendingSceneRunClass !== null && window.SceneManager && typeof window.SceneManager.run === 'function') {
+        var sceneCls = pendingSceneRunClass;
+        pendingSceneRunClass = null;
+        try {
+          window.SceneManager.run(sceneCls);
+        } catch (err) {
+          reportGameError(String(err && err.message ? err.message : err), '', 0);
+        }
+      }
+      return;
+    }
+    pluginLoading = true;
+    var item = pluginQueue.shift();
+    var script = document.createElement('script');
+    script.type = 'text/javascript';
+    script.src = item.url;
+    script.async = false;
+    script._url = item.url;
+    script.__koraManagedPlugin = true;
+    var settled = false;
+    var safetyTimer = null;
+    var finish = function () {
+      if (settled) return;
+      settled = true;
+      if (safetyTimer) window.clearTimeout(safetyTimer);
+      pluginLoading = false;
+      tryInstallEngineHooks();
+      flushNextPluginScript();
+    };
+    safetyTimer = window.setTimeout(finish, 15000);
+    script.onload = finish;
+    script.onerror = function (ev) {
+      recordFailedAsset(item.url, 404);
+      try {
+        if (typeof item.onError === 'function') item.onError(ev);
+      } catch (_) {}
+      finish();
+    };
+    (document.body || document.head || document.documentElement).appendChild(script);
+  }
+
+  function extractBasePluginName(rawName) {
+    var s = String(rawName || '').replace(/\\/g, '/').replace(/\.js$/i, '');
+    var idx = s.lastIndexOf('/');
+    return (idx >= 0 ? s.slice(idx + 1) : s).toLowerCase();
+  }
+
+  function prepareOrderedPlugins(rawPlugins) {
+    if (!Array.isArray(rawPlugins)) return rawPlugins;
+    var list = rawPlugins.slice();
+    var checkExists = typeof window.__KORA_ASSET_EXISTS__ === 'function' ? window.__KORA_ASSET_EXISTS__ : null;
+
+    function findEnabledIndex(baseLower) {
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].status && extractBasePluginName(list[i].name) === baseLower) {
+          return i;
+        }
+      }
+      return -1;
+    }
+
+    function findFirstPrefixEnabledIndex(prefixLower, excludeBaseLower) {
+      for (var i = 0; i < list.length; i++) {
+        if (!list[i] || !list[i].status) continue;
+        var b = extractBasePluginName(list[i].name);
+        if (b !== excludeBaseLower && b.indexOf(prefixLower) === 0) {
+          return i;
+        }
+      }
+      return -1;
+    }
+
+    // 1. Guarantee known core/base plugins always load before any dependent plugins that require them
+    var corePrefixRules = [
+      { base: 'plugincommonbase', candidates: ['PluginCommonBase', 'official/PluginCommonBase'], prefix: null },
+      { base: 'cgmz_core', candidates: ['CGMZ_Core', 'CGMZ/CGMZ_Core'], prefix: 'cgmz_' },
+      { base: 'visumz_0_coreengine', candidates: ['VisuMZ_0_CoreEngine'], prefix: 'visumz_' },
+      { base: 'yep_coreengine', candidates: ['YEP_CoreEngine'], prefix: 'yep_' },
+      { base: 'nuun_base', candidates: ['NUUN_Base'], prefix: 'nuun_' },
+      { base: 'torigoyamz_frametween', candidates: ['TorigoyaMZ_FrameTween'], prefix: 'torigoyamz_' },
+      { base: 'elimz_book', candidates: ['EliMZ_Book'], prefix: 'elimz_' },
+      { base: 'dktools', candidates: ['DKTools'], prefix: 'dktools_' },
+    ];
+
+    for (var r = 0; r < corePrefixRules.length; r++) {
+      var rule = corePrefixRules[r];
+      var baseIdx = findEnabledIndex(rule.base);
+      var depIdx = rule.prefix ? findFirstPrefixEnabledIndex(rule.prefix, rule.base) : 0;
+
+      if (baseIdx > 0 && (rule.prefix === null || (depIdx >= 0 && baseIdx > depIdx))) {
+        var moved = list.splice(baseIdx, 1)[0];
+        var insertAt = rule.prefix === null ? 0 : Math.min(depIdx, list.length);
+        list.splice(insertAt, 0, moved);
+      } else if (baseIdx === -1 && checkExists) {
+        // If a dependent plugin is enabled (or MZ game has PluginCommonBase.js on disk) and base wasn't enabled,
+        // check if the base plugin file exists in js/plugins/ and auto-prepend it safely!
+        var shouldProbe = rule.prefix !== null
+          ? depIdx >= 0
+          : (state.engine === 'MZ' || (window.Utils && window.Utils.RPGMAKER_NAME === 'MZ'));
+        if (shouldProbe) {
+          for (var c = 0; c < rule.candidates.length; c++) {
+            var candName = rule.candidates[c];
+            if (checkExists('js/plugins/' + candName + '.js')) {
+              var existingDisabled = null;
+              for (var k = 0; k < list.length; k++) {
+                if (list[k] && extractBasePluginName(list[k].name) === rule.base) {
+                  existingDisabled = list[k];
+                  break;
+                }
+              }
+              var injected = {
+                name: existingDisabled ? existingDisabled.name : candName,
+                status: true,
+                description: (existingDisabled && existingDisabled.description) || '',
+                parameters: (existingDisabled && existingDisabled.parameters) || {},
+              };
+              var at = rule.prefix === null ? 0 : Math.max(0, depIdx);
+              list.splice(at, 0, injected);
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    return list;
+  }
 
   function cleanRpgEscapeCodesForTranslation(text) {
     return String(text || '')
@@ -1417,13 +1647,59 @@
       else if (window.Utils.RPGMAKER_NAME === 'MV') state.engine = 'MV';
     }
 
-    // 5A. Per-game Save Isolation Hook (MV & MZ)
+    // 5-0. Strict Sequential PluginManager Hook + Base Plugin Dependency Ordering (MV & MZ)
+    if (!pluginManagerHooked && window.PluginManager && typeof window.PluginManager.loadScript === 'function') {
+      pluginManagerHooked = true;
+      var pm = window.PluginManager;
+      var origPmSetup = typeof pm.setup === 'function' ? pm.setup.bind(pm) : null;
+      pm.loadScript = function (filename) {
+        var url = typeof this.makeUrl === 'function'
+          ? this.makeUrl(filename)
+          : (this._path || 'js/plugins/') + filename;
+        pluginQueue.push({
+          url: url,
+          onError: typeof this.onError === 'function' ? this.onError.bind(this) : null,
+        });
+        flushNextPluginScript();
+      };
+      if (origPmSetup) {
+        pm.setup = function (plugins) {
+          var ordered = prepareOrderedPlugins(plugins);
+          return origPmSetup(ordered);
+        };
+      }
+    }
+
+    // 5-0B. SceneManager.run Barrier (guarantees ALL plugins finish executing before Scene_Boot starts)
+    if (!sceneRunHooked && window.SceneManager && typeof window.SceneManager.run === 'function') {
+      sceneRunHooked = true;
+      var origSceneRun = window.SceneManager.run;
+      window.SceneManager.run = function (sceneClass) {
+        if (pluginLoading || pluginQueue.length > 0) {
+          pendingSceneRunClass = sceneClass;
+          return;
+        }
+        return origSceneRun.apply(this, arguments);
+      };
+    }
+
+    // 5A. Per-game Save Isolation Hook (MV localStorage & MZ localforage)
     if (!storageHooked && window.StorageManager) {
       storageHooked = true;
       if (typeof window.StorageManager.webStorageKey === 'function') {
         var origWebStorageKey = window.StorageManager.webStorageKey.bind(window.StorageManager);
         window.StorageManager.webStorageKey = function (savefileId) {
           var baseKey = origWebStorageKey(savefileId);
+          if (typeof baseKey === 'string' && baseKey.indexOf(SAVE_PREFIX) !== 0) {
+            return SAVE_PREFIX + baseKey;
+          }
+          return baseKey;
+        };
+      }
+      if (typeof window.StorageManager.forageKey === 'function') {
+        var origForageKey = window.StorageManager.forageKey.bind(window.StorageManager);
+        window.StorageManager.forageKey = function (saveName) {
+          var baseKey = origForageKey(saveName);
           if (typeof baseKey === 'string' && baseKey.indexOf(SAVE_PREFIX) !== 0) {
             return SAVE_PREFIX + baseKey;
           }
@@ -1442,6 +1718,44 @@
       }
       if (typeof window.StorageManager.isLocalMode === 'function') {
         window.StorageManager.isLocalMode = function () { return false; };
+      }
+    }
+
+    // 5A-2. AudioManager Android OGG Fix (PC MV games often ship only .ogg, while MV forces .m4a on mobile)
+    if (!audioExtHooked && window.AudioManager && typeof window.AudioManager.audioFileExt === 'function') {
+      audioExtHooked = true;
+      var origAudioFileExt = window.AudioManager.audioFileExt.bind(window.AudioManager);
+      window.AudioManager.audioFileExt = function () {
+        try {
+          if (window.WebAudio && typeof window.WebAudio.canPlayOgg === 'function' && window.WebAudio.canPlayOgg()) {
+            return '.ogg';
+          }
+        } catch (_) {}
+        return origAudioFileExt();
+      };
+    }
+
+    // 5A-3. Surface RPG Maker internal Graphics.printError / printLoadingError to Kora UI banner
+    if (!graphicsErrorHooked && window.Graphics) {
+      graphicsErrorHooked = true;
+      if (typeof window.Graphics.printError === 'function') {
+        var origPrintError = window.Graphics.printError.bind(window.Graphics);
+        window.Graphics.printError = function (name, message) {
+          try {
+            var combined = (name ? String(name) + ': ' : '') + String(message || '');
+            if (combined.trim()) reportGameError(combined.trim(), '', 0);
+          } catch (_) {}
+          return origPrintError.apply(window.Graphics, arguments);
+        };
+      }
+      if (typeof window.Graphics.printLoadingError === 'function') {
+        var origPrintLoadErr = window.Graphics.printLoadingError.bind(window.Graphics);
+        window.Graphics.printLoadingError = function (url) {
+          try {
+            if (url) reportGameError('에셋 로드 실패: ' + String(url), String(url), 0);
+          } catch (_) {}
+          return origPrintLoadErr.apply(window.Graphics, arguments);
+        };
       }
     }
 
@@ -1616,11 +1930,53 @@
     }
   }
 
+  // Zero-delay early hook triggers: intercept dynamic <script> additions (MZ main.js) and
+  // static <script> parsing (MV index.html) so PluginManager & StorageManager are hooked
+  // synchronously BEFORE plugins.js or Scene_Boot ever runs!
+  (function installZeroDelayScriptObserver() {
+    try {
+      function inspectAddedScript(node) {
+        if (!node || node.nodeType !== 1 || String(node.tagName).toUpperCase() !== 'SCRIPT') return;
+        if (node.__koraManagedPlugin) return;
+        var src = node.getAttribute('src') || node.src || '';
+        if (!src) return;
+        if (/(?:^|\/)js\/(?:libs\/|plugins\/|rmmz_|rpg_|plugins\.js)/i.test(src)) {
+          node.async = false;
+        }
+        node.addEventListener('load', tryInstallEngineHooks, { once: true });
+      }
+
+      var origAppendChild = Node.prototype.appendChild;
+      Node.prototype.appendChild = function (child) {
+        inspectAddedScript(child);
+        return origAppendChild.call(this, child);
+      };
+      var origInsertBefore = Node.prototype.insertBefore;
+      Node.prototype.insertBefore = function (child, ref) {
+        inspectAddedScript(child);
+        return origInsertBefore.call(this, child, ref);
+      };
+
+      if (typeof MutationObserver !== 'undefined' && document.documentElement) {
+        var scriptObserver = new MutationObserver(function () {
+          tryInstallEngineHooks();
+          if (pluginManagerHooked && storageHooked && sceneRunHooked && speedHooked && messageHooked && cheatHooked) {
+            scriptObserver.disconnect();
+          }
+        });
+        scriptObserver.observe(document.documentElement, { childList: true, subtree: true });
+        window.setTimeout(function () {
+          try { scriptObserver.disconnect(); } catch (_) {}
+        }, 20000);
+      }
+    } catch (_) {}
+  })();
+
   var hookInterval = window.setInterval(function () {
     tryInstallEngineHooks();
     if (
       state.readyPosted &&
-      ((storageHooked && speedHooked && messageHooked && cheatHooked) ||
+      ((pluginManagerHooked && storageHooked && speedHooked && messageHooked && cheatHooked) ||
         tyranoObserverHooked ||
         DECLARED_ENGINE === 'HTML5')
     ) {
@@ -1634,6 +1990,110 @@
   window.setTimeout(function () {
     window.clearInterval(hookInterval);
   }, 30000);
+
+  // 5G. Boot Watchdog & Safe Auto-Recovery for silent "Now Loading..." stalls
+  (function installBootWatchdog() {
+    if (DECLARED_ENGINE === 'TYRANO' || DECLARED_ENGINE === 'HTML5') return;
+    var bootStartMs = Date.now();
+    var effekseerFallbackTried = false;
+    var stallReported = false;
+
+    var watchdog = window.setInterval(function () {
+      var elapsed = Date.now() - bootStartMs;
+      if (elapsed > 24000) {
+        window.clearInterval(watchdog);
+        return;
+      }
+      var sm = window.SceneManager;
+      var sb = window.Scene_Boot;
+      if (!sm || !sb) return;
+
+      // Once Scene_Boot has transitioned to Title/Map/Custom scene, stop watching!
+      if (sm._scene && !(sm._scene instanceof sb)) {
+        window.clearInterval(watchdog);
+        return;
+      }
+
+      // 1) Safe auto-unblock after 6s if Scene_Boot is stuck solely on fonts or localforage/config
+      if (elapsed >= 6000 && sm._scene && sm._scene instanceof sb) {
+        try {
+          var dbLoaded = !window.DataManager || typeof window.DataManager.isDatabaseLoaded !== 'function'
+            || window.DataManager.isDatabaseLoaded();
+          if (dbLoaded) {
+            // MV custom GameFont timeout rescue (avoids 20s hang/crash when TTF is missing on Android)
+            if (window.Graphics && window.Graphics._fontLoaded && !window.Graphics._fontLoaded['GameFont']) {
+              window.Graphics._fontLoaded['GameFont'] = true;
+            }
+            // MZ localforage keys stall rescue
+            if (window.StorageManager && window.StorageManager._forageKeysUpdated === false) {
+              if (!Array.isArray(window.StorageManager._forageKeys)) {
+                window.StorageManager._forageKeys = [];
+              }
+              window.StorageManager._forageKeysUpdated = true;
+            }
+            // MZ ConfigManager / DataManager globalInfo stall rescue
+            if (window.ConfigManager && window.ConfigManager._isLoaded === false) {
+              window.ConfigManager._isLoaded = true;
+            }
+            if (window.DataManager && typeof window.DataManager.isGlobalInfoLoaded === 'function' && !window.DataManager.isGlobalInfoLoaded()) {
+              window.DataManager._globalInfo = [];
+            }
+          }
+        } catch (_) {}
+      }
+
+      // 2) Safe fallback after 8s if MZ effekseer.initRuntime stalled silently before SceneManager.run(Scene_Boot)
+      if (
+        !effekseerFallbackTried &&
+        elapsed >= 8000 &&
+        document.readyState === 'complete' &&
+        !sm._scene &&
+        !pluginLoading &&
+        pluginQueue.length === 0 &&
+        reportedErrorCount === 0
+      ) {
+        effekseerFallbackTried = true;
+        try {
+          var spinner = document.getElementById('loadingSpinner');
+          if (spinner && spinner.parentNode) spinner.parentNode.removeChild(spinner);
+          sm.run(sb);
+        } catch (_) {}
+      }
+
+      // 3) If still stuck after 12s with no error banner, report the exact bottleneck to user
+      if (!stallReported && elapsed >= 12000 && reportedErrorCount === 0) {
+        stallReported = true;
+        var reasons = [];
+        try {
+          if (pluginLoading || pluginQueue.length > 0) {
+            reasons.push('플러그인 로드 대기(' + pluginQueue.length + ')');
+          }
+          if (!sm._scene) {
+            reasons.push('엔진 부트 시작 실패(Effekseer/main.js)');
+          } else {
+            if (window.DataManager && typeof window.DataManager.isDatabaseLoaded === 'function' && !window.DataManager.isDatabaseLoaded()) {
+              reasons.push('data/*.json 데이터베이스 로드 미완료');
+            }
+            if (window.ImageManager && typeof window.ImageManager.isReady === 'function' && !window.ImageManager.isReady()) {
+              reasons.push('이미지 리소스 로드 미완료');
+            }
+            if (window.FontManager && typeof window.FontManager.isReady === 'function' && !window.FontManager.isReady()) {
+              reasons.push('폰트 로드 미완료');
+            }
+            if (window.ConfigManager && typeof window.ConfigManager.isLoaded === 'function' && !window.ConfigManager.isLoaded()) {
+              reasons.push('설정(Config) 로드 미완료');
+            }
+          }
+        } catch (_) {}
+
+        var detail = reasons.length > 0 ? reasons.join(', ') : 'Scene_Boot 대기 중';
+        if (failedAssetUrls.length > 0) {
+          detail += ' · 누락 파일: ' + failedAssetUrls.slice(0, 3).join(', ');
+        }
+        reportGameError('로딩 지연 감지: ' + detail, '', 0);
+      }
+    }, 1000);
+  })();
 
   // 6. Built-in RPG Maker MV / MZ & TyranoScript Cheat Engine
   var tyranoKeyMap = Object.create(null);
@@ -2217,14 +2677,20 @@
     }
   });
 
-  // 10. Error reporting to parent Kora UI (captures BOTH script load failures & runtime errors)
+  // 10. Error reporting to parent Kora UI (captures script/resource load failures & runtime errors)
   var reportedErrorCount = 0;
   function reportGameError(message, filename, lineno) {
     if (!message) return;
     reportedErrorCount++;
+    var msgText = String(message);
+    if (msgText.indexOf('PluginManagerEx is not defined') !== -1) {
+      msgText += ' (기반 플러그인 PluginCommonBase.js 누락/비활성)';
+    } else if (msgText.indexOf('CGMZ_Temp is not defined') !== -1) {
+      msgText += ' (기반 플러그인 CGMZ_Core.js 누락/버전 불일치)';
+    }
     postParent({
       type: 'kora-rpg-error',
-      message: String(message),
+      message: msgText,
       filename: filename ? String(filename) : '',
       lineno: typeof lineno === 'number' ? lineno : 0,
       isFirst: reportedErrorCount === 1,
@@ -2238,9 +2704,12 @@
       var target = e.target;
       if (target && target !== window && target.tagName) {
         var tag = String(target.tagName).toUpperCase();
+        var src = target.getAttribute('src') || target.src || '';
         if (tag === 'SCRIPT') {
-          var src = target.getAttribute('src') || target.src || '(unknown script)';
-          reportGameError('스크립트 로드 실패: ' + src, src, 0);
+          recordFailedAsset(src, 404);
+          reportGameError('스크립트 로드 실패: ' + (src || '(unknown script)'), src, 0);
+        } else if (tag === 'IMG' || tag === 'AUDIO' || tag === 'VIDEO') {
+          recordFailedAsset(src, 404);
         }
         return;
       }

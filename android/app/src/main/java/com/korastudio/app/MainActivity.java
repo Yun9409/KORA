@@ -487,12 +487,44 @@ public class MainActivity extends BridgeActivity {
             || lower.equals("js/rmmz_windows.js");
     }
 
+    private static boolean hasLikelyEastAsianMultibyte(byte[] bytes) {
+        // Count genuine multi-byte CJK lead/trail sequences vs isolated 0x80-0xFF Latin-1 bytes
+        // so English/UTF-8-ish JS plugins with a stray © (0xA9) or smart quote aren't corrupted as MS932.
+        int multiBytePairs = 0;
+        int i = 0;
+        while (i < bytes.length) {
+            int b = bytes[i] & 0xFF;
+            if (b < 0x80) {
+                i++;
+                continue;
+            }
+            if (i + 1 < bytes.length) {
+                int b2 = bytes[i + 1] & 0xFF;
+                boolean sjisLead = (b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC);
+                boolean sjisTrail = (b2 >= 0x40 && b2 <= 0xFC && b2 != 0x7F);
+                boolean gbkOrEuc = (b >= 0xA1 && b <= 0xFE && b2 >= 0xA1 && b2 <= 0xFE);
+                if ((sjisLead && sjisTrail) || gbkOrEuc) {
+                    multiBytePairs++;
+                    if (multiBytePairs >= 4) return true;
+                    i += 2;
+                    continue;
+                }
+            }
+            i++;
+        }
+        return false;
+    }
+
     private static byte[] transcodeToUtf8IfNeeded(byte[] rawBytes, String charsetName, boolean isJavaScript) {
         if (rawBytes == null || rawBytes.length == 0) return rawBytes;
         if (charsetName == null || charsetName.isEmpty() || "UTF-8".equalsIgnoreCase(charsetName)) {
             return rawBytes;
         }
         if (isValidUtf8(rawBytes)) {
+            return rawBytes;
+        }
+        if (isJavaScript && !hasLikelyEastAsianMultibyte(rawBytes)) {
+            // Preserve Western/Latin-1 JS plugin files (e.g. copyright symbols in headers) safely
             return rawBytes;
         }
         // Strictly validate against targetCharset (REPORT instead of REPLACE) so Latin-1/Windows-1252
@@ -519,6 +551,18 @@ public class MainActivity extends BridgeActivity {
         } catch (Exception ignored) {
             return rawBytes;
         }
+    }
+
+    private static String alternateAudioExtPath(String relPath) {
+        if (relPath == null || relPath.isEmpty()) return null;
+        String lower = relPath.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".m4a")) return relPath.substring(0, relPath.length() - 4) + ".ogg";
+        if (lower.endsWith(".ogg")) return relPath.substring(0, relPath.length() - 4) + ".m4a";
+        if (lower.endsWith(".m4a_")) return relPath.substring(0, relPath.length() - 5) + ".ogg_";
+        if (lower.endsWith(".ogg_")) return relPath.substring(0, relPath.length() - 5) + ".m4a_";
+        if (lower.endsWith(".rpgmvm")) return relPath.substring(0, relPath.length() - 7) + ".rpgmvo";
+        if (lower.endsWith(".rpgmvo")) return relPath.substring(0, relPath.length() - 7) + ".rpgmvm";
+        return null;
     }
 
     private static final Pattern HEAD_OPEN_TAG_PATTERN =
@@ -716,6 +760,13 @@ public class MainActivity extends BridgeActivity {
             if (resolved == null && "www".equalsIgnoreCase(canonicalRoot.getName())) {
                 if (relPath.toLowerCase(Locale.ROOT).startsWith("www/")) {
                     resolved = resolveFileCaseInsensitive(canonicalRoot, relPath.substring(4));
+                }
+            }
+            if (resolved == null) {
+                // PC-only RPG Maker MV/MZ games often ship only .ogg (no .m4a), while Android MV defaults to .m4a.
+                String altAudio = alternateAudioExtPath(relPath);
+                if (altAudio != null) {
+                    resolved = resolveFileCaseInsensitive(canonicalRoot, altAudio);
                 }
             }
             if (resolved == null && canonicalOuter != null) {
