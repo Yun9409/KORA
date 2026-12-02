@@ -227,6 +227,7 @@ export default function App() {
   const [cartridges, setCartridges] = useState<KoraCartridge[]>(() => loadCartridges());
   const [storageHydrated, setStorageHydrated] = useState(false);
   const [risuVisited, setRisuVisited] = useState(false);
+  const [immersiveGameActive, setImmersiveGameActive] = useState(false);
 
   const tabStackRef = useRef<AppTab[]>(['home']);
   const activeTabRef = useRef<AppTab>('home');
@@ -241,6 +242,9 @@ export default function App() {
   useEffect(() => {
     if (activeTab === 'risu') {
       setRisuVisited(true);
+    }
+    if (activeTab !== 'rpgmaker') {
+      setImmersiveGameActive(false);
     }
   }, [activeTab]);
 
@@ -1174,20 +1178,21 @@ export default function App() {
       {/* Fixed Luminous Ambient Light Backdrop (refracts cleanly through all scrolling Liquid Glass layers) */}
       <div aria-hidden="true" className="kora-ambient-backdrop" />
 
-      {/* Liquid Glass 3-Zone Top Bar with Safe-Area Support */}
+      {/* Liquid Glass 3-Zone Top Bar with Safe-Area Support (hidden during immersive full-screen gameplay) */}
+      {!(immersiveGameActive && activeTab === 'rpgmaker') && (
       <header className="kora-header relative shrink-0 pt-[var(--safe-top)] z-30">
-        <div className="h-[54px] flex items-center justify-between gap-4 lg:gap-8 px-3 sm:px-4 lg:px-6">
+        <div className="kora-header-inner h-[54px] flex items-center justify-between gap-3 sm:gap-4 lg:gap-8 px-3 sm:px-4 lg:px-6 pl-[max(0.75rem,var(--safe-left))] pr-[max(0.75rem,var(--safe-right))]">
           {/* Zone 1: Brand Wordmark or Back + Active Title */}
           <div className="flex items-center gap-2 min-w-0 shrink-0">
             {activeTab !== 'home' ? (
               <button
                 type="button"
                 onClick={() => stepBackNavigation()}
-                className="kora-press min-h-[44px] px-2.5 -ml-1.5 rounded-xl flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap shrink-0"
+                className="kora-press min-h-[40px] sm:min-h-[44px] px-2.5 -ml-1.5 rounded-xl flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap shrink-0"
                 aria-label="이전 화면으로 돌아가기"
               >
                 <ArrowLeft className="w-4 h-4 text-[#3B9EFF]" />
-                <span className="truncate max-w-[180px] sm:max-w-[260px]">
+                <span className="truncate max-w-[160px] sm:max-w-[260px]">
                   {currentHeaderTitle}
                 </span>
               </button>
@@ -1195,15 +1200,15 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateToTab('home')}
-                className="min-h-[44px] text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 flex items-center gap-2"
+                className="min-h-[40px] sm:min-h-[44px] text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 flex items-center gap-2"
               >
                 코라 스튜디오
               </button>
             )}
           </div>
 
-          {/* Zone 2: Desktop Single-Line Liquid Glass Navigation */}
-          <nav className="hidden md:flex items-center gap-1 overflow-x-auto">
+          {/* Zone 2: Desktop / Landscape Single-Line Liquid Glass Navigation */}
+          <nav className="no-scrollbar hidden md:flex items-center gap-1 overflow-x-auto">
             <button
               type="button"
               onClick={() => navigateToTab('home')}
@@ -1326,9 +1331,14 @@ export default function App() {
           </div>
         </div>
       </header>
+      )}
 
       {/* Main Content Viewport — Persistent Home Layer + Overlapping GPU-Composited Mini-App Layer */}
-      <main className="relative z-10 flex-1 min-h-0 overflow-hidden pb-[var(--safe-bottom)]">
+      <main
+        className={`relative z-10 flex-1 min-h-0 overflow-hidden ${
+          immersiveGameActive && activeTab === 'rpgmaker' ? 'pb-0' : 'pb-[var(--safe-bottom)]'
+        }`}
+      >
         {/* Persistent Home Launcher stays mounted behind active apps for zero-jank silky return & recede */}
         <div
           aria-hidden={activeTab !== 'home'}
@@ -1664,6 +1674,7 @@ export default function App() {
                 settings={settings}
                 models={models}
                 onOpenLocaleEmulator={() => navigateToTab('locale')}
+                onImmersiveChange={setImmersiveGameActive}
               />
             )}
 

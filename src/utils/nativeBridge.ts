@@ -403,6 +403,12 @@ export interface KoraOnDevicePlugin {
     repairedCount: number;
     samples: Array<{ before: string; after: string }>;
   }>;
+  setScreenOrientation(options: {
+    orientation: 'landscape' | 'portrait' | 'auto';
+  }): Promise<{ ok: boolean; orientation: string }>;
+  setImmersiveMode(options: {
+    enabled: boolean;
+  }): Promise<{ ok: boolean; enabled: boolean }>;
 }
 
 export const KoraOnDevice = registerPlugin<KoraOnDevicePlugin>('KoraOnDevice');

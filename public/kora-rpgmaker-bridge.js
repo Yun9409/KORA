@@ -1164,7 +1164,8 @@
       styleEl.id = styleId;
       (document.head || document.documentElement).appendChild(styleEl);
     }
-    var objectFit = state.fitMode === 'fill' ? 'fill' : 'contain';
+    var isFill = state.fitMode === 'fill';
+    var objectFit = isFill ? 'fill' : 'contain';
     var isRpgMaker = state.engine === 'MV' || state.engine === 'MZ' || state.engine === 'unknown';
     styleEl.textContent =
       'html, body {' +
@@ -1179,10 +1180,84 @@
         ? '#GameCanvas, #gameCanvas {' +
           '  object-fit: ' + objectFit + ' !important;' +
           '  touch-action: none !important;' +
+          (isFill
+            ? '  width: 100% !important; height: 100% !important;'
+            : '  max-width: 100vw !important; max-height: 100vh !important;') +
           '}'
         : '');
   }
   applyViewportStyle();
+
+  // Keep MV/MZ native Graphics aspect-ratio scaler synced on orientation or immersive viewport changes
+  var rescaleTimer = null;
+  function scheduleCanvasRescale() {
+    if (rescaleTimer) clearTimeout(rescaleTimer);
+    rescaleTimer = setTimeout(function () {
+      try {
+        if (window.Graphics) {
+          if (typeof window.Graphics._updateRealScale === 'function') {
+            window.Graphics._updateRealScale();
+          }
+          if (typeof window.Graphics._updateAllElements === 'function') {
+            window.Graphics._updateAllElements();
+          } else if (typeof window.Graphics._onWindowResize === 'function') {
+            window.Graphics._onWindowResize();
+          }
+        }
+      } catch (_) {}
+    }, 90);
+  }
+  window.addEventListener('orientationchange', scheduleCanvasRescale, { passive: true });
+  window.addEventListener('resize', scheduleCanvasRescale, { passive: true });
+
+  // Top-edge swipe-down gesture inside game iframe -> reveal parent Kora floating toolbar
+  (function installTopEdgeSwipeReveal() {
+    var swipeActive = false;
+    var startX = 0;
+    var startY = 0;
+    var triggered = false;
+    window.addEventListener(
+      'touchstart',
+      function (ev) {
+        if (!ev.touches || ev.touches.length !== 1) {
+          swipeActive = false;
+          return;
+        }
+        var t = ev.touches[0];
+        if (t.clientY <= 52) {
+          swipeActive = true;
+          triggered = false;
+          startX = t.clientX;
+          startY = t.clientY;
+        } else {
+          swipeActive = false;
+        }
+      },
+      { passive: true, capture: true }
+    );
+    window.addEventListener(
+      'touchmove',
+      function (ev) {
+        if (!swipeActive || triggered || !ev.touches || ev.touches.length !== 1) return;
+        var t = ev.touches[0];
+        var dy = t.clientY - startY;
+        var dx = Math.abs(t.clientX - startX);
+        if (dy >= 26 && dy > dx * 1.15) {
+          triggered = true;
+          swipeActive = false;
+          postParent({ type: 'kora-rpg-reveal-toolbar' });
+        }
+      },
+      { passive: true, capture: true }
+    );
+    window.addEventListener(
+      'touchend',
+      function () {
+        swipeActive = false;
+      },
+      { passive: true, capture: true }
+    );
+  })();
 
   // 2. WebAudio auto-unlock on first user gesture (Android WebView / Chrome autoplay policy)
   function unlockWebAudio() {

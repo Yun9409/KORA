@@ -4403,6 +4403,79 @@ public class KoraOnDevicePlugin extends Plugin {
         executeMojibakeRepair(call, new File(path.trim()), cs, dryRun);
     }
 
+    @PluginMethod
+    public void setScreenOrientation(PluginCall call) {
+        String orientation = call.getString("orientation", "auto");
+        Activity activity = getActivity();
+        if (activity == null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            call.resolve(ret);
+            return;
+        }
+        int requested;
+        if ("landscape".equalsIgnoreCase(orientation)) {
+            requested = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        } else if ("portrait".equalsIgnoreCase(orientation)) {
+            requested = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
+        } else {
+            requested = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                activity.setRequestedOrientation(requested);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("orientation", orientation);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("화면 방향 전환 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void setImmersiveMode(PluginCall call) {
+        boolean enabled = safeBool(call, "enabled", false);
+        Activity activity = getActivity();
+        if (activity == null || activity.getWindow() == null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            call.resolve(ret);
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                android.view.Window win = activity.getWindow();
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    android.view.WindowManager.LayoutParams lp = win.getAttributes();
+                    lp.layoutInDisplayCutoutMode = enabled
+                        ? android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                        : android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+                    win.setAttributes(lp);
+                }
+                androidx.core.view.WindowInsetsControllerCompat controller =
+                    androidx.core.view.WindowCompat.getInsetsController(win, win.getDecorView());
+                if (controller != null) {
+                    if (enabled) {
+                        controller.setSystemBarsBehavior(
+                            androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        );
+                        controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars());
+                    } else {
+                        controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars());
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("enabled", enabled);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("전체화면 모드 전환 실패: " + e.getMessage());
+            }
+        });
+    }
+
     @Override
     protected void handleOnDestroy() {
         stopLlamaInternal();

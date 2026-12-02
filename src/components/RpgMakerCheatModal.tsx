@@ -200,10 +200,10 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
     '';
 
   return (
-    <div className="absolute inset-0 z-40 bg-black/55 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-4">
-      <div className="kora-glass-dark w-full max-w-2xl max-h-[90%] flex flex-col rounded-2xl text-slate-100 overflow-hidden">
+    <div className="fixed inset-0 z-[95] bg-black/60 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 pl-[max(0.5rem,var(--safe-left))] pr-[max(0.5rem,var(--safe-right))] pt-[max(0.5rem,var(--safe-top))] pb-[max(0.5rem,var(--safe-bottom))]">
+      <div className="kora-glass-dark kora-landscape-modal w-full max-w-2xl max-h-[94dvh] flex flex-col rounded-2xl text-slate-100 overflow-hidden">
         {/* Header */}
-        <div className="shrink-0 px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2">
+        <div className="shrink-0 px-3.5 sm:px-4 py-2 sm:py-3 border-b border-white/10 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-bold text-white flex items-center gap-2 truncate">
               <Wrench className="w-4 h-4 text-amber-400 shrink-0" />
@@ -220,7 +220,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
             <button
               type="button"
               onClick={onRefresh}
-              className="min-h-[40px] min-w-[40px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 flex items-center justify-center"
+              className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 flex items-center justify-center"
               aria-label="게임 상태 새로고침"
               title="게임 상태 새로고침"
             >
@@ -229,7 +229,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[40px] min-w-[40px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 flex items-center justify-center"
+              className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 flex items-center justify-center"
               aria-label="치트 패널 닫기"
             >
               <X className="w-4 h-4" />
@@ -239,16 +239,16 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
 
         {/* Optional Feedback Notice */}
         {notice && (
-          <div className="shrink-0 mx-4 mt-3 rounded-xl bg-amber-500/15 border border-amber-400/30 px-3 py-2 text-xs text-amber-200">
+          <div className="shrink-0 mx-3.5 mt-2 rounded-xl bg-amber-500/15 border border-amber-400/30 px-3 py-1.5 text-xs text-amber-200">
             {notice}
           </div>
         )}
 
         {/* Not in game yet (Title Screen) */}
         {!snapshot?.inGame ? (
-          <div className="p-6 text-center space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-amber-500/15 text-amber-400 mx-auto flex items-center justify-center">
-              <Wrench className="w-6 h-6" />
+          <div className="p-5 sm:p-6 overflow-y-auto text-center space-y-3.5">
+            <div className="w-11 h-11 rounded-2xl bg-amber-500/15 text-amber-400 mx-auto flex items-center justify-center">
+              <Wrench className="w-5 h-5" />
             </div>
             <div className="space-y-1.5 max-w-md mx-auto">
               <p className="text-sm font-semibold text-white">
@@ -261,7 +261,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
             <button
               type="button"
               onClick={onRefresh}
-              className="min-h-[44px] px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center gap-2"
+              className="min-h-[40px] px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center gap-2"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>게임 상태 다시 확인</span>
@@ -270,13 +270,13 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
         ) : (
           <>
             {/* 5 Korean Section Tabs */}
-            <div className="shrink-0 px-3 pt-2.5 pb-2 border-b border-white/10 flex items-center gap-1.5 overflow-x-auto">
+            <div className="no-scrollbar shrink-0 px-3 py-1.5 sm:py-2 border-b border-white/10 flex items-center gap-1.5 overflow-x-auto">
               {tabs.map((t) => (
                 <button
                   key={t.id}
                   type="button"
                   onClick={() => setTab(t.id)}
-                  className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                  className={`min-h-[34px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                     activeTab === t.id
                       ? 'bg-amber-500/25 text-amber-200 border border-amber-400/35'
                       : 'bg-white/6 text-slate-300 hover:bg-white/12'
@@ -289,7 +289,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
             </div>
 
             {/* Scrollable Body */}
-            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 sm:p-4 space-y-3">
               {/* TAB 1: 기본 · 전투 */}
               {activeTab === 'basic' && (
                 <div className="space-y-3">

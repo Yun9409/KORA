@@ -5,7 +5,6 @@ import {
   ChevronRight,
   ChevronUp,
   Download,
-  Eye,
   EyeOff,
   FastForward,
   FileArchive,
@@ -20,6 +19,7 @@ import {
   Minimize2,
   Play,
   RefreshCw,
+  RotateCw,
   ScanText,
   Search,
   ShieldCheck,
@@ -73,6 +73,7 @@ interface RpgMakerPlayerViewProps {
   settings: EngineSettings;
   models: LocalModel[];
   onOpenLocaleEmulator?: () => void;
+  onImmersiveChange?: (active: boolean) => void;
 }
 
 interface VirtualKeySpec {
@@ -164,6 +165,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   settings,
   models,
   onOpenLocaleEmulator,
+  onImmersiveChange,
 }) => {
   const isAndroid = isNativeAndroidApp();
 
@@ -191,6 +193,9 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   const [runnerSrc, setRunnerSrc] = useState<string>('');
   const [runnerReloadKey, setRunnerReloadKey] = useState(0);
   const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
+  const [screenOrientation, setScreenOrientation] = useState<
+    'landscape' | 'portrait' | 'auto'
+  >('landscape');
   const [saveDrawerOpen, setSaveDrawerOpen] = useState(false);
   const [gameRuntimeError, setGameRuntimeError] = useState<string | null>(null);
   const [dashLatched, setDashLatched] = useState(false);
@@ -230,6 +235,8 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   const saveImportInputRef = useRef<HTMLInputElement | null>(null);
   const trAbortRef = useRef<AbortController | null>(null);
   const screenAbortRef = useRef<AbortController | null>(null);
+  const autoHideTimerRef = useRef<number | null>(null);
+  const swipeStartYRef = useRef<number | null>(null);
   const dpadPointerRef = useRef<number | null>(null);
   const dpadDirRef = useRef<string | null>(null);
   const activeGameRef = useRef<RpgMakerGameEntry | null>(null);
@@ -433,6 +440,11 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
         return;
       }
 
+      if (data.type === 'kora-rpg-reveal-toolbar') {
+        setToolbarCollapsed(false);
+        return;
+      }
+
       if (data.type === 'kora-rpg-cheat-res') {
         setCheatLoading(false);
         if (data.ok && data.snapshot) {
@@ -608,11 +620,84 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     return () => window.removeEventListener('message', onMessage);
   }, [postToGame]);
 
+  // Sync Android immersive full-screen & screen orientation while playing
+  const isPlayingGame = Boolean(activeGame && runnerSrc);
+  useEffect(() => {
+    onImmersiveChange?.(isPlayingGame);
+    if (!isAndroid) return;
+    if (isPlayingGame) {
+      void KoraOnDevice.setImmersiveMode({ enabled: true }).catch(() => {});
+      void KoraOnDevice.setScreenOrientation({ orientation: screenOrientation }).catch(() => {});
+    } else {
+      void KoraOnDevice.setImmersiveMode({ enabled: false }).catch(() => {});
+      void KoraOnDevice.setScreenOrientation({ orientation: 'auto' }).catch(() => {});
+    }
+  }, [isAndroid, isPlayingGame, screenOrientation, onImmersiveChange]);
+
+  // Restore orientation & system bars if player view unmounts while in a game
+  useEffect(() => {
+    return () => {
+      onImmersiveChange?.(false);
+      if (autoHideTimerRef.current !== null) {
+        window.clearTimeout(autoHideTimerRef.current);
+      }
+      if (isAndroid) {
+        void KoraOnDevice.setImmersiveMode({ enabled: false }).catch(() => {});
+        void KoraOnDevice.setScreenOrientation({ orientation: 'auto' }).catch(() => {});
+      }
+    };
+  }, [isAndroid, onImmersiveChange]);
+
+  // Auto-hide floating top toolbar during gameplay unless a drawer/modal/error is open
+  const toolbarPinnedOpen =
+    cheatOpen || saveDrawerOpen || Boolean(gameRuntimeError) || screenBoxes.length > 0;
+
+  const scheduleToolbarAutoHide = useCallback(
+    (delayMs: number) => {
+      if (autoHideTimerRef.current !== null) {
+        window.clearTimeout(autoHideTimerRef.current);
+        autoHideTimerRef.current = null;
+      }
+      if (!isPlayingGame || toolbarPinnedOpen) return;
+      autoHideTimerRef.current = window.setTimeout(() => {
+        setToolbarCollapsed(true);
+      }, delayMs);
+    },
+    [isPlayingGame, toolbarPinnedOpen]
+  );
+
+  useEffect(() => {
+    if (!isPlayingGame) {
+      if (autoHideTimerRef.current !== null) {
+        window.clearTimeout(autoHideTimerRef.current);
+        autoHideTimerRef.current = null;
+      }
+      return;
+    }
+    if (!toolbarCollapsed && !toolbarPinnedOpen) {
+      scheduleToolbarAutoHide(3800);
+    } else if (autoHideTimerRef.current !== null) {
+      window.clearTimeout(autoHideTimerRef.current);
+      autoHideTimerRef.current = null;
+    }
+  }, [isPlayingGame, toolbarCollapsed, toolbarPinnedOpen, scheduleToolbarAutoHide]);
+
+  const handleCycleOrientation = useCallback(() => {
+    setScreenOrientation((prev) =>
+      prev === 'landscape' ? 'portrait' : prev === 'portrait' ? 'auto' : 'landscape'
+    );
+    scheduleToolbarAutoHide(4200);
+  }, [scheduleToolbarAutoHide]);
+
   // Close running game cleanly
   const handleExitGame = useCallback(() => {
     postToGame({ type: 'kora-rpg-release-all' });
     trAbortRef.current?.abort();
     screenAbortRef.current?.abort();
+    if (autoHideTimerRef.current !== null) {
+      window.clearTimeout(autoHideTimerRef.current);
+      autoHideTimerRef.current = null;
+    }
     if (webSessionRef.current) {
       webSessionRef.current.revoke();
       webSessionRef.current = null;
@@ -659,6 +744,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
       setCheatSnapshot(null);
       setDashLatched(false);
       setVnPadEnabled(false);
+      setScreenOrientation('landscape');
       setToolbarCollapsed(false);
 
       if (webSessionRef.current) {
@@ -1074,7 +1160,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     const isPadVisible = isVnTouchEngine ? vnPadEnabled : prefs.showGamepad;
 
     return (
-      <div className="relative flex flex-col h-full w-full bg-black overflow-hidden select-none">
+      <div className="relative h-full w-full bg-black overflow-hidden select-none">
         {/* Hidden Save Import Input */}
         <input
           ref={saveImportInputRef}
@@ -1084,193 +1170,255 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           onChange={handleImportSavesFile}
         />
 
-        {/* Compact Collapsible Top Control Strip */}
-        {!toolbarCollapsed ? (
-          <div className="kora-glass-dark shrink-0 z-30 flex items-center justify-between gap-1.5 px-2.5 py-1.5 border-x-0 border-t-0 overflow-x-auto">
-            <div className="flex items-center gap-1.5 min-w-0 shrink-0">
-              <button
-                type="button"
-                onClick={handleExitGame}
-                className="min-h-[40px] px-2.5 rounded-xl bg-white/10 hover:bg-white/18 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
-                aria-label="게임 종료하고 라이브러리로 돌아가기"
-              >
-                <X className="w-4 h-4 text-rose-400 shrink-0" />
-                <span>종료</span>
-              </button>
-              <div className="hidden md:flex flex-col min-w-0 max-w-[190px] pl-1">
-                <span className="text-xs font-semibold text-white truncate">
-                  {activeGame.title}
-                </span>
-                <span className="text-[11px] text-slate-400 truncate">
-                  {formatEngineLabel(activeGame.engine)}
-                  {activeLocale ? ` · ${activeLocale.locale}` : ''}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={handleOpenCheatModal}
-                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
-                  cheatOpen
-                    ? 'bg-amber-500/30 text-amber-200 border border-amber-400/40'
-                    : 'bg-white/8 text-amber-300 hover:bg-white/14'
-                }`}
-                title="내장 치트 · 변수 툴 열기"
-              >
-                <Wrench className="w-4 h-4 shrink-0" />
-                <span>치트</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={screenTranslating}
-                onClick={handleTriggerScreenTranslation}
-                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-50 ${
-                  screenBoxes.length > 0
-                    ? 'bg-violet-500/30 text-violet-200 border border-violet-400/40'
-                    : 'bg-white/8 text-slate-200 hover:bg-white/14'
-                }`}
-                title="현재 게임 화면 이미지 텍스트 번역 덮어쓰기"
-              >
-                {screenTranslating ? (
-                  <RefreshCw className="w-4 h-4 animate-spin text-violet-300 shrink-0" />
-                ) : (
-                  <ScanText className="w-4 h-4 text-violet-300 shrink-0" />
-                )}
-                <span className="hidden sm:inline">화면 번역</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => updatePrefs({ aiTranslate: !prefs.aiTranslate })}
-                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
-                  prefs.aiTranslate
-                    ? 'bg-sky-500/25 text-sky-300 border border-sky-400/30'
-                    : 'bg-white/8 text-slate-300 hover:bg-white/14'
-                }`}
-                title="실시간 AI 대사 번역 켜기/끄기"
-              >
-                <Languages className="w-4 h-4 shrink-0" />
-                <span className="hidden sm:inline">대사 번역</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (isVnTouchEngine) {
-                    setVnPadEnabled((v) => !v);
-                  } else {
-                    updatePrefs({ showGamepad: !prefs.showGamepad });
-                  }
-                }}
-                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
-                  isPadVisible
-                    ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/30'
-                    : 'bg-white/8 text-slate-300 hover:bg-white/14'
-                }`}
-                title="가상 게임패드 표시/숨김"
-              >
-                <Gamepad2 className="w-4 h-4 shrink-0" />
-                <span className="hidden sm:inline">패드</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleCycleSpeed}
-                className={`min-h-[40px] px-2.5 rounded-xl text-xs font-semibold tabular-nums flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
-                  prefs.speed > 1
-                    ? 'bg-amber-500/25 text-amber-300 border border-amber-400/30'
-                    : 'bg-white/8 text-slate-300 hover:bg-white/14'
-                }`}
-                title="게임 배속 전환 (1x / 1.5x / 2x)"
-              >
-                <FastForward className="w-3.5 h-3.5 shrink-0" />
-                <span>{prefs.speed}x</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  updatePrefs({
-                    fitMode: prefs.fitMode === 'contain' ? 'fill' : 'contain',
-                  })
-                }
-                className="min-h-[40px] min-w-[40px] px-2 rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 text-xs flex items-center justify-center gap-1 transition-colors"
-                title={prefs.fitMode === 'contain' ? '화면 꽉 채우기' : '원본 비율 맞추기'}
-              >
-                {prefs.fitMode === 'contain' ? (
-                  <Maximize2 className="w-4 h-4" />
-                ) : (
-                  <Minimize2 className="w-4 h-4" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => updatePrefs({ muted: !prefs.muted })}
-                className="min-h-[40px] min-w-[40px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 flex items-center justify-center transition-colors"
-                title={prefs.muted ? '음소거 해제' : '음소거'}
-              >
-                {prefs.muted ? (
-                  <VolumeX className="w-4 h-4 text-rose-400" />
-                ) : (
-                  <Volume2 className="w-4 h-4" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSaveDrawerOpen((v) => !v)}
-                className={`min-h-[40px] min-w-[40px] px-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1 transition-colors ${
-                  saveDrawerOpen
-                    ? 'bg-indigo-500/30 text-indigo-200 border border-indigo-400/30'
-                    : 'bg-white/8 text-slate-200 hover:bg-white/14'
-                }`}
-                title="번역 엔진 · 세이브 설정"
-              >
-                <Download className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setGameRuntimeError(null);
-                  setScreenBoxes([]);
-                  setScreenNotice(null);
-                  setRunnerReloadKey((k) => k + 1);
-                }}
-                className="min-h-[40px] min-w-[40px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 flex items-center justify-center transition-colors"
-                title="게임 새로고침"
-              >
-                <RefreshCw className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setToolbarCollapsed(true)}
-                className="min-h-[40px] min-w-[40px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-300 flex items-center justify-center transition-colors"
-                title="상단 바 숨기기"
-              >
-                <EyeOff className="w-4 h-4" />
-              </button>
+        {/* Auto-Hiding Floating Liquid Glass Top Control Overlay (slides out upward so canvas stays 100% full-height) */}
+        <div
+          onPointerDown={(e) => {
+            swipeStartYRef.current = e.clientY;
+            scheduleToolbarAutoHide(4500);
+          }}
+          onPointerMove={(e) => {
+            if (swipeStartYRef.current !== null && swipeStartYRef.current - e.clientY >= 24) {
+              swipeStartYRef.current = null;
+              setToolbarCollapsed(true);
+            }
+          }}
+          onPointerUp={() => {
+            swipeStartYRef.current = null;
+          }}
+          onPointerCancel={() => {
+            swipeStartYRef.current = null;
+          }}
+          className={`kora-glass-dark no-scrollbar absolute top-0 inset-x-0 z-40 flex items-center justify-between gap-1.5 px-2.5 pl-[max(0.625rem,var(--safe-left))] pr-[max(0.625rem,var(--safe-right))] pt-[max(0.375rem,var(--safe-top))] pb-1.5 border-x-0 border-t-0 overflow-x-auto transition-all duration-300 ease-out ${
+            toolbarCollapsed
+              ? '-translate-y-full opacity-0 pointer-events-none'
+              : 'translate-y-0 opacity-100 pointer-events-auto'
+          }`}
+        >
+          <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+            <button
+              type="button"
+              onClick={handleExitGame}
+              className="min-h-[38px] px-2.5 rounded-xl bg-white/10 hover:bg-white/18 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              aria-label="게임 종료하고 라이브러리로 돌아가기"
+            >
+              <X className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>종료</span>
+            </button>
+            <div className="hidden md:flex flex-col min-w-0 max-w-[180px] pl-1">
+              <span className="text-xs font-semibold text-white truncate">
+                {activeGame.title}
+              </span>
+              <span className="text-[11px] text-slate-400 truncate">
+                {formatEngineLabel(activeGame.engine)}
+                {activeLocale ? ` · ${activeLocale.locale}` : ''}
+              </span>
             </div>
           </div>
-        ) : (
-          <button
-            type="button"
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={handleOpenCheatModal}
+              className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                cheatOpen
+                  ? 'bg-amber-500/30 text-amber-200 border border-amber-400/40'
+                  : 'bg-white/8 text-amber-300 hover:bg-white/14'
+              }`}
+              title="내장 치트 · 변수 툴 열기"
+            >
+              <Wrench className="w-4 h-4 shrink-0" />
+              <span>치트</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={screenTranslating}
+              onClick={handleTriggerScreenTranslation}
+              className={`min-h-[38px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-50 ${
+                screenBoxes.length > 0
+                  ? 'bg-violet-500/30 text-violet-200 border border-violet-400/40'
+                  : 'bg-white/8 text-slate-200 hover:bg-white/14'
+              }`}
+              title="현재 게임 화면 이미지 텍스트 번역 덮어쓰기"
+            >
+              {screenTranslating ? (
+                <RefreshCw className="w-4 h-4 animate-spin text-violet-300 shrink-0" />
+              ) : (
+                <ScanText className="w-4 h-4 text-violet-300 shrink-0" />
+              )}
+              <span className="hidden sm:inline">화면 번역</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => updatePrefs({ aiTranslate: !prefs.aiTranslate })}
+              className={`min-h-[38px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                prefs.aiTranslate
+                  ? 'bg-sky-500/25 text-sky-300 border border-sky-400/30'
+                  : 'bg-white/8 text-slate-300 hover:bg-white/14'
+              }`}
+              title="실시간 AI 대사 번역 켜기/끄기"
+            >
+              <Languages className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">대사 번역</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (isVnTouchEngine) {
+                  setVnPadEnabled((v) => !v);
+                } else {
+                  updatePrefs({ showGamepad: !prefs.showGamepad });
+                }
+              }}
+              className={`min-h-[38px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                isPadVisible
+                  ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/30'
+                  : 'bg-white/8 text-slate-300 hover:bg-white/14'
+              }`}
+              title="가상 게임패드 표시/숨김"
+            >
+              <Gamepad2 className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">패드</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCycleSpeed}
+              className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold tabular-nums flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+                prefs.speed > 1
+                  ? 'bg-amber-500/25 text-amber-300 border border-amber-400/30'
+                  : 'bg-white/8 text-slate-300 hover:bg-white/14'
+              }`}
+              title="게임 배속 전환 (1x / 1.5x / 2x)"
+            >
+              <FastForward className="w-3.5 h-3.5 shrink-0" />
+              <span>{prefs.speed}x</span>
+            </button>
+
+            {isAndroid && (
+              <button
+                type="button"
+                onClick={handleCycleOrientation}
+                className="min-h-[38px] px-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-sky-200 text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                title="화면 방향 전환 (가로 / 세로 / 자동)"
+              >
+                <RotateCw className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {screenOrientation === 'landscape'
+                    ? '가로'
+                    : screenOrientation === 'portrait'
+                      ? '세로'
+                      : '자동'}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() =>
+                updatePrefs({
+                  fitMode: prefs.fitMode === 'contain' ? 'fill' : 'contain',
+                })
+              }
+              className={`min-h-[38px] min-w-[38px] px-2 rounded-xl text-xs flex items-center justify-center gap-1 transition-colors ${
+                prefs.fitMode === 'contain'
+                  ? 'bg-white/8 hover:bg-white/14 text-slate-200'
+                  : 'bg-sky-500/25 text-sky-200 border border-sky-400/30'
+              }`}
+              title={
+                prefs.fitMode === 'contain'
+                  ? '현재: 원본 비율 유지 (누르면 강제 채우기)'
+                  : '현재: 강제 채우기 (누르면 원본 비율 유지)'
+              }
+            >
+              {prefs.fitMode === 'contain' ? (
+                <Maximize2 className="w-4 h-4" />
+              ) : (
+                <Minimize2 className="w-4 h-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => updatePrefs({ muted: !prefs.muted })}
+              className="min-h-[38px] min-w-[38px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 flex items-center justify-center transition-colors"
+              title={prefs.muted ? '음소거 해제' : '음소거'}
+            >
+              {prefs.muted ? (
+                <VolumeX className="w-4 h-4 text-rose-400" />
+              ) : (
+                <Volume2 className="w-4 h-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSaveDrawerOpen((v) => !v)}
+              className={`min-h-[38px] min-w-[38px] px-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1 transition-colors ${
+                saveDrawerOpen
+                  ? 'bg-indigo-500/30 text-indigo-200 border border-indigo-400/30'
+                  : 'bg-white/8 text-slate-200 hover:bg-white/14'
+              }`}
+              title="번역 엔진 · 세이브 설정"
+            >
+              <Download className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setGameRuntimeError(null);
+                setScreenBoxes([]);
+                setScreenNotice(null);
+                setRunnerReloadKey((k) => k + 1);
+              }}
+              className="min-h-[38px] min-w-[38px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 flex items-center justify-center transition-colors"
+              title="게임 새로고침"
+            >
+              <RefreshCw className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setToolbarCollapsed(true)}
+              className="min-h-[38px] min-w-[38px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-300 flex items-center justify-center transition-colors"
+              title="상단 바 숨기기"
+            >
+              <EyeOff className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Top-Edge Swipe-Down Pull Handle (visible only when floating toolbar is hidden) */}
+        {toolbarCollapsed && (
+          <div
+            onPointerDown={(e) => {
+              swipeStartYRef.current = e.clientY;
+            }}
+            onPointerMove={(e) => {
+              if (swipeStartYRef.current !== null && e.clientY - swipeStartYRef.current >= 18) {
+                swipeStartYRef.current = null;
+                setToolbarCollapsed(false);
+              }
+            }}
+            onPointerUp={() => {
+              swipeStartYRef.current = null;
+            }}
             onClick={() => setToolbarCollapsed(false)}
-            className="absolute top-2.5 right-2.5 z-30 min-h-[44px] min-w-[44px] rounded-2xl bg-black/55 backdrop-blur-md border border-white/15 text-white/80 hover:text-white flex items-center justify-center shadow-lg"
-            aria-label="플레이어 컨트롤 바 열기"
+            style={{ touchAction: 'none' }}
+            className="absolute top-0 inset-x-0 z-30 h-8 flex items-start justify-center pt-1.5 cursor-pointer"
+            role="button"
+            aria-label="상단 툴바 아래로 내려서 열기"
           >
-            <Eye className="w-4 h-4" />
-          </button>
+            <div className="w-14 h-1.5 rounded-full bg-white/35 backdrop-blur-sm border border-white/20 shadow" />
+          </div>
         )}
 
         {/* Translation Engine / Save Backup / Pad Opacity Quick Sheet */}
         {saveDrawerOpen && (
-          <div className="kora-glass-dark absolute top-[56px] right-2.5 z-40 w-[min(92vw,330px)] max-h-[82vh] overflow-y-auto rounded-2xl p-3.5 text-slate-100 space-y-3.5">
+          <div className="kora-glass-dark absolute top-[54px] right-2.5 z-50 w-[min(92vw,330px)] max-h-[82dvh] overflow-y-auto rounded-2xl p-3.5 text-slate-100 space-y-3.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-white">
                 번역 엔진 · 세이브 · 패드 설정
@@ -1427,8 +1575,8 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           </div>
         )}
 
-        {/* Game Canvas Viewport */}
-        <div className="relative flex-1 min-h-0 w-full bg-black overflow-hidden">
+        {/* Full-Screen Game Canvas Viewport (100% height preserving exact native game aspect ratio) */}
+        <div className="relative h-full w-full bg-black overflow-hidden">
           <iframe
             key={`${activeGame.id}-${runnerReloadKey}`}
             ref={iframeRef}
@@ -1570,10 +1718,10 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             </div>
           )}
 
-          {/* Multi-Touch Liquid Glass Virtual Gamepad Overlay */}
+          {/* Multi-Touch Semi-Transparent Liquid Glass Virtual Gamepad Overlay */}
           {isPadVisible && (
             <div
-              className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-between px-4 sm:px-6 pb-4 sm:pb-6"
+              className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-between pl-[max(0.875rem,var(--safe-left))] pr-[max(0.875rem,var(--safe-right))] pb-[max(0.875rem,var(--safe-bottom))] sm:px-6 sm:pb-5"
               style={{ opacity: prefs.gamepadOpacity }}
             >
               {/* Left Thumb Zone: Continuous-Slide 4-Way D-Pad */}
@@ -1583,7 +1731,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 onPointerUp={handleDpadPointerEnd}
                 onPointerCancel={handleDpadPointerEnd}
                 style={{ touchAction: 'none' }}
-                className="pointer-events-auto relative w-[144px] h-[144px] rounded-full bg-slate-900/55 backdrop-blur-md border border-white/18 shadow-2xl flex items-center justify-center"
+                className="pointer-events-auto relative w-[132px] h-[132px] sm:w-[144px] sm:h-[144px] rounded-full bg-slate-900/45 backdrop-blur-md border border-white/18 shadow-2xl flex items-center justify-center"
                 aria-label="방향 패드"
               >
                 <div

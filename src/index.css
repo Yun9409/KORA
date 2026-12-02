@@ -837,6 +837,28 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
   background: rgba(148, 163, 184, 0.45);
 }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Clean compact layout on phone landscape viewports */
+@media (orientation: landscape) and (max-height: 540px) {
+  .kora-header-inner {
+    height: 44px !important;
+  }
+
+  .kora-landscape-modal {
+    max-height: 94dvh !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

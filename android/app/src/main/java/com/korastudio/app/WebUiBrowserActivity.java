@@ -8,6 +8,8 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -16,6 +18,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.net.http.SslError;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
@@ -24,11 +27,14 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.Base64;
+import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
@@ -45,6 +51,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -60,6 +67,7 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -113,9 +121,13 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     private Runnable splashWatchdogRunnable;
 
     private WebView webView;
+    private LinearLayout chromeContainer;
+    private FrameLayout pullRevealStrip;
     private EditText urlInput;
     private ProgressBar progressBar;
     private TextView desktopBtn;
+    private TextView scalePresetBtn;
+    private TextView orientationBtn;
     private TextView autoDownloadBtn;
     private TextView savedCountBadge;
     private LinearLayout errorBanner;
@@ -125,6 +137,10 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     private String lastAutoFallbackUrl = "";
 
     private boolean desktopMode = true;
+    private int viewportPreset = 0; // 0 = 맞춤, 1 = 넓게, 2 = 크게
+    private int orientationMode = 0; // 0 = 자동, 1 = 가로, 2 = 세로
+    private boolean chromeHidden = false;
+    private float pullStartY = 0f;
     private boolean autoDownloadEnabled = true;
     private int savedCount = 0;
     private String defaultUserAgent = "";
@@ -135,6 +151,10 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
     private static final Pattern HEAD_TAG_PATTERN = Pattern.compile("<head[^>]*>", Pattern.CASE_INSENSITIVE);
     private static final Pattern HTML_TAG_PATTERN = Pattern.compile("<html[^>]*>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern VIEWPORT_META_PATTERN = Pattern.compile(
+        "<meta\\s+[^>]*name\\s*=\\s*[\"']viewport[\"'][^>]*>",
+        Pattern.CASE_INSENSITIVE
+    );
     private static final Pattern CHROME_VER_PATTERN = Pattern.compile("Chrome/[0-9.]+");
 
     private ValueCallback<Uri[]> filePathCallback;
@@ -217,12 +237,17 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             return windowInsets;
         });
 
+        // Collapsible top chrome container (Row 1 + Row 2) so ComfyUI / WebUI can run full-screen
+        chromeContainer = new LinearLayout(this);
+        chromeContainer.setOrientation(LinearLayout.VERTICAL);
+        chromeContainer.setBackgroundColor(Color.parseColor("#12141A"));
+
         // Row 1: Navigation + Address Bar
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setBackgroundColor(Color.parseColor("#12141A"));
-        topBar.setPadding(dp(8), dp(6), dp(8), dp(4));
+        topBar.setPadding(dp(8), dp(5), dp(8), dp(3));
 
         TextView closeBtn = makeToolButton("코라로", "#FFFFFF", "#2563EB");
         closeBtn.setOnClickListener(v -> finish());
@@ -282,17 +307,22 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         desktopBtn.setOnClickListener(v -> {
             desktopMode = !desktopMode;
             applyViewportMode();
+            applyDesktopViewportJs();
             if (webView != null) webView.reload();
         });
         topBar.addView(desktopBtn);
 
-        root.addView(topBar);
+        TextView hideChromeBtn = makeToolButton("▲", "#CBD5E1", "#1A1E28");
+        hideChromeBtn.setOnClickListener(v -> setChromeHidden(true));
+        topBar.addView(hideChromeBtn);
 
-        // Row 2: AI-API Specialized Quick Strip (Endpoints + Auto-Download + 1-Tap Original Download + Korean CSV Tag Inject)
+        chromeContainer.addView(topBar);
+
+        // Row 2: AI-API Specialized Quick Strip (Endpoints + Ratio + Rotation + Auto-Download + Original Save + Korean Tags)
         HorizontalScrollView stripScroll = new HorizontalScrollView(this);
         stripScroll.setHorizontalScrollBarEnabled(false);
         stripScroll.setBackgroundColor(Color.parseColor("#12141A"));
-        stripScroll.setPadding(dp(8), dp(2), dp(8), dp(6));
+        stripScroll.setPadding(dp(8), dp(2), dp(8), dp(5));
 
         LinearLayout aiBar = new LinearLayout(this);
         aiBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -339,6 +369,23 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         tagInjectBtn.setOnClickListener(v -> showKoreanTagPickerDialog());
         aiBar.addView(tagInjectBtn);
 
+        scalePresetBtn = makeChipButton("비율: 맞춤", "#7DD3FC", "#10283A");
+        scalePresetBtn.setOnClickListener(v -> {
+            desktopMode = true;
+            viewportPreset = (viewportPreset + 1) % 3;
+            updateScalePresetButtonUi();
+            applyViewportMode();
+            applyDesktopViewportJs();
+        });
+        aiBar.addView(scalePresetBtn);
+
+        orientationBtn = makeChipButton("회전: 자동", "#E2E8F0", "#1B202C");
+        orientationBtn.setOnClickListener(v -> {
+            orientationMode = (orientationMode + 1) % 3;
+            applyScreenOrientationMode();
+        });
+        aiBar.addView(orientationBtn);
+
         savedCountBadge = makeChipButton("갤러리 +0", "#34D399", "#0F2922");
         savedCountBadge.setVisibility(View.GONE);
         savedCountBadge.setOnClickListener(v -> {
@@ -351,7 +398,8 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         aiBar.addView(savedCountBadge);
 
         stripScroll.addView(aiBar);
-        root.addView(stripScroll);
+        chromeContainer.addView(stripScroll);
+        root.addView(chromeContainer);
 
         // Progress bar
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -407,14 +455,64 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
         root.addView(errorBanner);
 
-        // Full-height AI WebView
+        // Full-height AI WebView wrapped with top-edge swipe-down handle when top bar is hidden
+        FrameLayout webContainer = new FrameLayout(this);
+        webContainer.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ));
+        webContainer.setBackgroundColor(Color.parseColor("#0B0C0F"));
+
         WebView.setWebContentsDebuggingEnabled(true);
         webView = new WebView(this);
-        webView.setLayoutParams(new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        webView.setLayoutParams(new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
         ));
         webView.setBackgroundColor(Color.parseColor("#0B0C0F"));
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        webContainer.addView(webView);
+
+        // Subtle top-edge pull-down reveal bar (visible only while top toolbar is hidden)
+        pullRevealStrip = new FrameLayout(this);
+        FrameLayout.LayoutParams pullParams = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(26),
+            Gravity.TOP | Gravity.CENTER_HORIZONTAL
+        );
+        pullRevealStrip.setLayoutParams(pullParams);
+        pullRevealStrip.setVisibility(View.GONE);
+
+        View handlePill = new View(this);
+        FrameLayout.LayoutParams pillParams = new FrameLayout.LayoutParams(
+            dp(54), dp(5), Gravity.TOP | Gravity.CENTER_HORIZONTAL
+        );
+        pillParams.topMargin = dp(6);
+        handlePill.setLayoutParams(pillParams);
+        GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setColor(Color.parseColor("#99E2E8F0"));
+        pillBg.setCornerRadius(dp(4));
+        handlePill.setBackground(pillBg);
+        pullRevealStrip.addView(handlePill);
+
+        pullRevealStrip.setOnTouchListener((v, ev) -> {
+            if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+                pullStartY = ev.getRawY();
+                return true;
+            }
+            if (ev.getAction() == MotionEvent.ACTION_MOVE) {
+                if (ev.getRawY() - pullStartY > dp(14)) {
+                    setChromeHidden(false);
+                    return true;
+                }
+            }
+            if (ev.getAction() == MotionEvent.ACTION_UP) {
+                setChromeHidden(false);
+                return true;
+            }
+            return false;
+        });
+        webContainer.addView(pullRevealStrip);
+        root.addView(webContainer);
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -506,6 +604,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 if (url != null && urlInput != null) {
                     urlInput.setText(url);
                 }
+                applyDesktopViewportJs();
                 injectAiOutputDownloaderHook();
                 scheduleSplashWatchdog();
             }
@@ -931,21 +1030,25 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             conn.disconnect();
 
             String html = new String(baos.toByteArray(), StandardCharsets.UTF_8);
-            String scriptTag = "<script data-kora-polyfill=\"1\">" + BUILD_SECURE_CONTEXT_POLYFILL_JS + "</script>";
+            String viewportTag = desktopMode ? buildDesktopViewportMetaTag() : "";
+            if (desktopMode) {
+                html = VIEWPORT_META_PATTERN.matcher(html).replaceAll("");
+            }
+            String injectBlock = viewportTag + "<script data-kora-polyfill=\"1\">" + BUILD_SECURE_CONTEXT_POLYFILL_JS + "</script>";
             String patched;
             Matcher headMatcher = HEAD_TAG_PATTERN.matcher(html);
             if (headMatcher.find()) {
                 int idx = headMatcher.end();
-                patched = html.substring(0, idx) + scriptTag + html.substring(idx);
+                patched = html.substring(0, idx) + injectBlock + html.substring(idx);
                 lastHtmlPatchStatus = "head-injected";
             } else {
                 Matcher htmlMatcher = HTML_TAG_PATTERN.matcher(html);
                 if (htmlMatcher.find()) {
                     int idx = htmlMatcher.end();
-                    patched = html.substring(0, idx) + "<head>" + scriptTag + "</head>" + html.substring(idx);
+                    patched = html.substring(0, idx) + "<head>" + injectBlock + "</head>" + html.substring(idx);
                     lastHtmlPatchStatus = "html-injected";
                 } else {
-                    patched = scriptTag + html;
+                    patched = injectBlock + html;
                     lastHtmlPatchStatus = "prepend-injected";
                 }
             }
@@ -1736,6 +1839,132 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         autoDownloadBtn.setBackground(bg);
     }
 
+    private int computeDesktopTargetWidth() {
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        boolean isLandscape = dm.widthPixels > dm.heightPixels;
+        if (viewportPreset == 1) {
+            return isLandscape ? 1680 : 1440; // 넓게
+        }
+        if (viewportPreset == 2) {
+            return isLandscape ? 1100 : 960; // 크게
+        }
+        return isLandscape ? 1360 : 1180; // 맞춤
+    }
+
+    private float computeDesktopFitScale(int targetWidth) {
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        float density = dm.density > 0f ? dm.density : 1f;
+        float screenWidthDp = dm.widthPixels / density;
+        if (screenWidthDp <= 0f || targetWidth <= 0) return 0.5f;
+        float raw = screenWidthDp / (float) targetWidth;
+        return Math.max(0.24f, Math.min(1.0f, raw));
+    }
+
+    private String buildDesktopViewportMetaTag() {
+        int targetWidth = computeDesktopTargetWidth();
+        float scale = computeDesktopFitScale(targetWidth);
+        return String.format(
+            Locale.US,
+            "<meta name=\"viewport\" content=\"width=%d, initial-scale=%.3f, minimum-scale=0.2, maximum-scale=5.0, user-scalable=yes\" data-kora-vp=\"1\">",
+            targetWidth,
+            scale
+        );
+    }
+
+    private void updateScalePresetButtonUi() {
+        if (scalePresetBtn == null) return;
+        String label = viewportPreset == 1 ? "비율: 넓게" : (viewportPreset == 2 ? "비율: 크게" : "비율: 맞춤");
+        scalePresetBtn.setText(label);
+    }
+
+    private void applyScreenOrientationMode() {
+        if (orientationMode == 1) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            if (orientationBtn != null) orientationBtn.setText("회전: 가로");
+        } else if (orientationMode == 2) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+            if (orientationBtn != null) orientationBtn.setText("회전: 세로");
+        } else {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            if (orientationBtn != null) orientationBtn.setText("회전: 자동");
+        }
+        mainHandler.postDelayed(() -> {
+            applyViewportMode();
+            applyDesktopViewportJs();
+        }, 180);
+    }
+
+    private void setChromeHidden(boolean hidden) {
+        chromeHidden = hidden;
+        if (chromeContainer != null) {
+            chromeContainer.setVisibility(hidden ? View.GONE : View.VISIBLE);
+        }
+        if (pullRevealStrip != null) {
+            pullRevealStrip.setVisibility(hidden ? View.VISIBLE : View.GONE);
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                lp.layoutInDisplayCutoutMode = hidden
+                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+                getWindow().setAttributes(lp);
+            }
+            WindowInsetsControllerCompat controller =
+                WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+            if (controller != null) {
+                if (hidden) {
+                    controller.setSystemBarsBehavior(
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    );
+                    controller.hide(WindowInsetsCompat.Type.systemBars());
+                } else {
+                    controller.show(WindowInsetsCompat.Type.systemBars());
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        mainHandler.postDelayed(this::applyDesktopViewportJs, 120);
+    }
+
+    private void applyDesktopViewportJs() {
+        if (webView == null) return;
+        final String content;
+        if (desktopMode) {
+            int targetWidth = computeDesktopTargetWidth();
+            float scale = computeDesktopFitScale(targetWidth);
+            content = String.format(
+                Locale.US,
+                "width=%d, initial-scale=%.3f, minimum-scale=0.2, maximum-scale=5.0, user-scalable=yes",
+                targetWidth,
+                scale
+            );
+        } else {
+            content = "width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=5.0, user-scalable=yes";
+        }
+        String js =
+            "(function(){" +
+            "try{" +
+            "var metas=document.querySelectorAll('meta[name=\"viewport\"]');" +
+            "var m=metas&&metas.length?metas[0]:null;" +
+            "for(var i=1;i<metas.length;i++){try{metas[i].remove();}catch(_){}}" +
+            "if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).prepend(m);}" +
+            "m.setAttribute('content','" + content + "');" +
+            "window.dispatchEvent(new Event('resize'));" +
+            "}catch(_){}" +
+            "})();";
+        webView.evaluateJavascript(js, null);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        mainHandler.postDelayed(() -> {
+            applyViewportMode();
+            applyDesktopViewportJs();
+        }, 120);
+    }
+
     private void applyViewportMode() {
         if (webView == null) return;
         WebSettings settings = webView.getSettings();
@@ -1743,9 +1972,12 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         if (!chromeToken.startsWith("Chrome/")) chromeToken = FALLBACK_CHROME_TOKEN;
         String desktopUa = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " + chromeToken + " Safari/537.36";
         if (desktopMode) {
+            int targetWidth = computeDesktopTargetWidth();
+            float scale = computeDesktopFitScale(targetWidth);
             settings.setUserAgentString(desktopUa);
             settings.setUseWideViewPort(true);
             settings.setLoadWithOverviewMode(true);
+            webView.setInitialScale(Math.max(20, Math.round(scale * 100f)));
             if (desktopBtn != null) desktopBtn.setText("PC");
         } else {
             String cleanMobileUa = defaultUserAgent != null && !defaultUserAgent.isEmpty()
@@ -1754,8 +1986,10 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             settings.setUserAgentString(cleanMobileUa);
             settings.setUseWideViewPort(true);
             settings.setLoadWithOverviewMode(false);
+            webView.setInitialScale(0);
             if (desktopBtn != null) desktopBtn.setText("모바일");
         }
+        updateScalePresetButtonUi();
     }
 
     private void loadNormalizedUrl(String raw) {
