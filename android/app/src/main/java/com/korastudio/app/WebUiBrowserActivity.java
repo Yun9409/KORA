@@ -776,7 +776,6 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             }
         });
 
-        root.addView(webView);
         setContentView(root);
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -784,6 +783,8 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             public void handleOnBackPressed() {
                 if (webView != null && webView.canGoBack()) {
                     webView.goBack();
+                } else if (chromeHidden) {
+                    setChromeHidden(false);
                 } else {
                     finish();
                 }

@@ -1026,3 +1026,234 @@ Rules:
     });
 }
 
+// ==================== Cheat Tool Batch Label Translator ====================
+
+const HAS_FOREIGN_SCRIPT_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9fA-Za-z]/;
+const KOREAN_ONLY_RE = /^[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f0-9\s\p{P}\p{S}]+$/u;
+
+export function needsCheatLabelTranslation(raw: string, targetLang: string): boolean {
+  const s = (raw || '').trim();
+  if (!s) return false;
+  if (targetLang === '한국어' && KOREAN_ONLY_RE.test(s)) return false;
+  return HAS_FOREIGN_SCRIPT_RE.test(s);
+}
+
+export async function loadCachedRpgMakerLabels(
+  targetLang: string
+): Promise<Record<string, string>> {
+  const cache = await ensureTranslationCacheLoaded();
+  const prefix = `label::${targetLang}::`;
+  const result: Record<string, string> = {};
+  for (const [k, v] of Object.entries(cache)) {
+    if (k.startsWith(prefix) && v && typeof v.translated === 'string' && v.translated.trim()) {
+      result[k.slice(prefix.length)] = v.translated;
+    }
+  }
+  return result;
+}
+
+function parseBatchTranslations(raw: string, expectedCount: number): string[] {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return [];
+
+  // 1) Try JSON array or object { "translations": [...] }
+  try {
+    const arrMatch = trimmed.match(/\[[\s\S]*\]/);
+    if (arrMatch) {
+      const parsed = JSON.parse(arrMatch[0]);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((x) => String(x ?? '').trim());
+      }
+    }
+  } catch {
+    // fall through to line parser
+  }
+
+  // 2) Try numbered lines: "1. 번역문" or "[1] 번역문"
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const out: string[] = new Array(expectedCount).fill('');
+  let matchedNumbered = 0;
+  for (const line of lines) {
+    const m = line.match(/^(?:\[)?(\d+)(?:\])?[.):\-\s]+(.+)$/);
+    if (m) {
+      const idx = Number(m[1]) - 1;
+      if (idx >= 0 && idx < expectedCount) {
+        out[idx] = m[2].trim().replace(/^["']|["']$/g, '');
+        matchedNumbered++;
+      }
+    }
+  }
+  if (matchedNumbered > 0) return out;
+
+  // 3) Plain line-for-line fallback when counts match
+  if (lines.length === expectedCount) {
+    return lines.map((l) => l.replace(/^["']|["']$/g, '').trim());
+  }
+  return [];
+}
+
+export async function translateRpgMakerBatchLabels(params: {
+  texts: string[];
+  targetLang: string;
+  settings: EngineSettings;
+  models: LocalModel[];
+  translationEngine?: 'auto' | 'local' | 'api';
+  translationLocalModelId?: string;
+  fallbackToLocalOnRefusal?: boolean;
+  signal?: AbortSignal;
+  onProgress?: (done: number, total: number, newlyTranslated: Record<string, string>) => void;
+}): Promise<{ translations: Record<string, string>; translatedCount: number; usedEngine: string }> {
+  const cache = await ensureTranslationCacheLoaded();
+  const prefix = `label::${params.targetLang}::`;
+
+  const uniquePending: string[] = [];
+  const seen = new Set<string>();
+  const resolved: Record<string, string> = {};
+
+  for (const raw of params.texts) {
+    const s = (raw || '').trim();
+    if (!s || seen.has(s)) continue;
+    seen.add(s);
+    const cached = cache[prefix + s];
+    if (cached && cached.translated) {
+      resolved[s] = cached.translated;
+      continue;
+    }
+    if (needsCheatLabelTranslation(s, params.targetLang)) {
+      uniquePending.push(s);
+    }
+  }
+
+  if (uniquePending.length === 0) {
+    return { translations: resolved, translatedCount: 0, usedEngine: '캐시' };
+  }
+
+  const engineMode = params.translationEngine || 'auto';
+  let effectiveSettings: EngineSettings = { ...params.settings };
+  let usedEngineLabel =
+    effectiveSettings.activeLlmRuntime === 'api' ? 'API' : '로컬 모델';
+
+  if (engineMode === 'local') {
+    const localSettings = resolveLocalTranslationSettings(
+      params.settings,
+      params.models,
+      params.translationLocalModelId
+    );
+    if (!localSettings) {
+      throw new Error(
+        '로컬 번역 모델(.gguf / .litertlm)이 등록되어 있지 않습니다. [설정 -> 추론 설정]에서 모델을 추가하거나 상단 설정에서 번역 엔진을 API로 전환해 주세요.'
+      );
+    }
+    effectiveSettings = localSettings;
+    usedEngineLabel = '로컬 모델';
+  } else if (engineMode === 'api') {
+    effectiveSettings = { ...params.settings, activeLlmRuntime: 'api' };
+    usedEngineLabel = 'API';
+  }
+
+  const runChunkWith = async (targetSettings: EngineSettings, chunk: string[]) => {
+    await ensureLocalLlmLoaded(targetSettings, params.models);
+    const fastSettings: EngineSettings = {
+      ...targetSettings,
+      temperature: Math.min(targetSettings.temperature, 0.25),
+      maxTokens:
+        targetSettings.maxTokens > 0 ? Math.min(targetSettings.maxTokens, 1536) : 1536,
+      enableThinking: false,
+      keepThinking: false,
+    };
+    const systemInstruction = `당신은 픽션 RPG 게임 데이터베이스(아이템명·설명·스위치·변수·맵 이름) 전문 로컬라이제이션 번역기입니다.
+입력된 번호 목록의 각 항목을 자연스럽고 간결한 ${params.targetLang}로 충실하게 번역하세요.
+기호(■, ★, ◇ 등)는 유지해도 되며, 반드시 입력 순서와 동일한 길이의 JSON 문자열 배열(["번역1","번역2",...])만 출력하고 다른 설명은 절대 쓰지 마세요.`;
+    const userPrompt = chunk.map((t, i) => `${i + 1}. ${t}`).join('\n');
+    return await sendLocalLlmChat(
+      fastSettings,
+      systemInstruction,
+      [{ role: 'user', content: userPrompt }],
+      params.signal
+    );
+  };
+
+  const CHUNK_SIZE = 20;
+  let doneCount = 0;
+  let newlyTranslatedTotal = 0;
+
+  for (let offset = 0; offset < uniquePending.length; offset += CHUNK_SIZE) {
+    if (params.signal?.aborted) break;
+    const chunk = uniquePending.slice(offset, offset + CHUNK_SIZE);
+
+    let rawText = '';
+    try {
+      const res = await runChunkWith(effectiveSettings, chunk);
+      rawText = (res.text || '').trim();
+    } catch (err) {
+      if (
+        effectiveSettings.activeLlmRuntime === 'api' &&
+        params.fallbackToLocalOnRefusal !== false
+      ) {
+        const localFallback = resolveLocalTranslationSettings(
+          params.settings,
+          params.models,
+          params.translationLocalModelId
+        );
+        if (localFallback) {
+          const res = await runChunkWith(localFallback, chunk);
+          rawText = (res.text || '').trim();
+          usedEngineLabel = '로컬 자동 전환';
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
+
+    if (
+      effectiveSettings.activeLlmRuntime === 'api' &&
+      params.fallbackToLocalOnRefusal !== false &&
+      looksLikeApiRefusal(rawText)
+    ) {
+      const localFallback = resolveLocalTranslationSettings(
+        params.settings,
+        params.models,
+        params.translationLocalModelId
+      );
+      if (localFallback) {
+        const res = await runChunkWith(localFallback, chunk);
+        const localText = (res.text || '').trim();
+        if (localText) {
+          rawText = localText;
+          usedEngineLabel = '로컬 자동 전환';
+        }
+      }
+    }
+
+    const parsed = parseBatchTranslations(rawText, chunk.length);
+    const chunkMap: Record<string, string> = {};
+    for (let i = 0; i < chunk.length; i++) {
+      const orig = chunk[i];
+      const tr = (parsed[i] || '').trim();
+      if (tr) {
+        resolved[orig] = tr;
+        chunkMap[orig] = tr;
+        cache[prefix + orig] = { translated: tr, choices: [] };
+        newlyTranslatedTotal++;
+      }
+    }
+    if (Object.keys(chunkMap).length > 0) {
+      schedulePersistedWrite(PERSIST_KEYS.RPGMAKER_TR_CACHE, cache, 300);
+    }
+    doneCount = Math.min(uniquePending.length, offset + chunk.length);
+    params.onProgress?.(doneCount, uniquePending.length, chunkMap);
+  }
+
+  return {
+    translations: resolved,
+    translatedCount: newlyTranslatedTotal,
+    usedEngine: usedEngineLabel,
+  };
+}
+
+

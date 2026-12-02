@@ -56,10 +56,12 @@ import {
   deleteWebRpgMakerGame,
   importWebRpgMakerFolder,
   importWebRpgMakerZip,
+  loadCachedRpgMakerLabels,
   loadRpgMakerLibrary,
   loadRpgMakerPrefs,
   saveRpgMakerLibrary,
   saveRpgMakerPrefs,
+  translateRpgMakerBatchLabels,
   translateRpgMakerDialogue,
   translateRpgMakerScreenImage,
   type WebVirtualRunnerSession,
@@ -207,6 +209,9 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   const [cheatSnapshot, setCheatSnapshot] = useState<RpgCheatSnapshot | null>(null);
   const [cheatLoading, setCheatLoading] = useState(false);
   const [cheatNotice, setCheatNotice] = useState<string | null>(null);
+  const [cheatTranslations, setCheatTranslations] = useState<Record<string, string>>({});
+  const [cheatTranslating, setCheatTranslating] = useState(false);
+  const [cheatTranslateProgress, setCheatTranslateProgress] = useState<string | null>(null);
 
   // Live AI Dialogue Translation HUD state
   const [trSubtitle, setTrSubtitle] = useState<{
@@ -235,6 +240,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   const saveImportInputRef = useRef<HTMLInputElement | null>(null);
   const trAbortRef = useRef<AbortController | null>(null);
   const screenAbortRef = useRef<AbortController | null>(null);
+  const cheatTrAbortRef = useRef<AbortController | null>(null);
   const autoHideTimerRef = useRef<number | null>(null);
   const swipeStartYRef = useRef<number | null>(null);
   const dpadPointerRef = useRef<number | null>(null);
@@ -315,7 +321,75 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     setSaveDrawerOpen(false);
     setCheatOpen(true);
     requestCheatAction('snapshot');
+    const targetLang = prefsRef.current.translateTargetLang || '한국어';
+    void loadCachedRpgMakerLabels(targetLang)
+      .then((cached) => {
+        if (Object.keys(cached).length > 0) {
+          setCheatTranslations((prev) => ({ ...cached, ...prev }));
+        }
+      })
+      .catch(() => {});
   }, [requestCheatAction]);
+
+  const handleCancelCheatTranslate = useCallback(() => {
+    cheatTrAbortRef.current?.abort();
+    cheatTrAbortRef.current = null;
+    setCheatTranslating(false);
+    setCheatTranslateProgress(null);
+  }, []);
+
+  const handleTranslateCheatTexts = useCallback(async (texts: string[]) => {
+    cheatTrAbortRef.current?.abort();
+    const controller = new AbortController();
+    cheatTrAbortRef.current = controller;
+
+    const targetLang = prefsRef.current.translateTargetLang || '한국어';
+    setCheatTranslating(true);
+    setCheatTranslateProgress('준비 중...');
+    setCheatNotice(null);
+
+    try {
+      const res = await translateRpgMakerBatchLabels({
+        texts,
+        targetLang,
+        settings: settingsRef.current,
+        models: modelsRef.current,
+        translationEngine: prefsRef.current.translationEngine || 'auto',
+        translationLocalModelId: prefsRef.current.translationLocalModelId || '',
+        fallbackToLocalOnRefusal: prefsRef.current.fallbackToLocalOnRefusal !== false,
+        signal: controller.signal,
+        onProgress: (done, total, newlyTranslated) => {
+          if (controller.signal.aborted) return;
+          setCheatTranslateProgress(`${done}/${total}`);
+          if (Object.keys(newlyTranslated).length > 0) {
+            setCheatTranslations((prev) => ({ ...prev, ...newlyTranslated }));
+          }
+        },
+      });
+      if (controller.signal.aborted) return;
+      if (Object.keys(res.translations).length > 0) {
+        setCheatTranslations((prev) => ({ ...prev, ...res.translations }));
+      }
+      setCheatNotice(
+        res.translatedCount > 0
+          ? `항목 ${res.translatedCount}개를 ${targetLang}로 번역했습니다. (${res.usedEngine} · 자동 저장됨)`
+          : '현재 목록의 항목은 이미 모두 번역되어 있거나 번역할 외국어가 없습니다.'
+      );
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setCheatNotice(
+        msg.includes('127.0.0.1:8080')
+          ? '로컬 LLM 서버가 꺼져 있습니다. 상단 설정에서 로컬 모델(GGUF/LiteRT)을 지정하거나 API(OpenRouter 등)를 연결해 주세요.'
+          : `치트 목록 번역 실패: ${msg.slice(0, 180)}`
+      );
+    } finally {
+      if (!controller.signal.aborted) {
+        setCheatTranslating(false);
+        setCheatTranslateProgress(null);
+      }
+    }
+  }, []);
 
   const handleTriggerScreenTranslation = useCallback(() => {
     setScreenNotice(null);
@@ -694,6 +768,9 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     postToGame({ type: 'kora-rpg-release-all' });
     trAbortRef.current?.abort();
     screenAbortRef.current?.abort();
+    cheatTrAbortRef.current?.abort();
+    setCheatTranslating(false);
+    setCheatTranslateProgress(null);
     if (autoHideTimerRef.current !== null) {
       window.clearTimeout(autoHideTimerRef.current);
       autoHideTimerRef.current = null;
@@ -1844,7 +1921,15 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             snapshot={cheatSnapshot}
             loading={cheatLoading}
             notice={cheatNotice}
-            onClose={() => setCheatOpen(false)}
+            translations={cheatTranslations}
+            translating={cheatTranslating}
+            translateProgress={cheatTranslateProgress}
+            onTranslateTexts={(texts) => void handleTranslateCheatTexts(texts)}
+            onCancelTranslate={handleCancelCheatTranslate}
+            onClose={() => {
+              handleCancelCheatTranslate();
+              setCheatOpen(false);
+            }}
             onRefresh={() => requestCheatAction('snapshot')}
             onAction={requestCheatAction}
           />

@@ -4,6 +4,7 @@ import {
   Coins,
   Compass,
   Heart,
+  Languages,
   RefreshCw,
   Save,
   Search,
@@ -85,6 +86,11 @@ interface RpgMakerCheatModalProps {
   snapshot: RpgCheatSnapshot | null;
   loading: boolean;
   notice: string | null;
+  translations?: Record<string, string>;
+  translating?: boolean;
+  translateProgress?: string | null;
+  onTranslateTexts?: (texts: string[]) => void;
+  onCancelTranslate?: () => void;
   onClose: () => void;
   onRefresh: () => void;
   onAction: (action: string, payload?: Record<string, unknown>) => void;
@@ -114,11 +120,17 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
   snapshot,
   loading,
   notice,
+  translations = {},
+  translating = false,
+  translateProgress = null,
+  onTranslateTexts,
+  onCancelTranslate,
   onClose,
   onRefresh,
   onAction,
 }) => {
   const [tab, setTab] = useState<CheatTab>('basic');
+  const [showTranslated, setShowTranslated] = useState(true);
   const [goldInput, setGoldInput] = useState('');
   const [itemCategory, setItemCategory] = useState<'item' | 'weapon' | 'armor'>('item');
   const [itemSearch, setItemSearch] = useState('');
@@ -133,6 +145,20 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
   const [teleportX, setTeleportX] = useState('1');
   const [teleportY, setTeleportY] = useState('1');
 
+  const getTranslated = (raw?: string): string | null => {
+    if (!showTranslated || !raw) return null;
+    const tr = translations[raw.trim()];
+    if (!tr || tr.trim() === raw.trim()) return null;
+    return tr;
+  };
+
+  const trText = (raw?: string): string => {
+    if (!raw) return '';
+    return getTranslated(raw) || raw;
+  };
+
+  const hasAnyTranslation = Object.keys(translations).length > 0;
+
   const cleanItems = useMemo(() => {
     const src =
       itemCategory === 'weapon'
@@ -143,40 +169,48 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
     const named = src.filter((x) => hasCleanLabel(x.name));
     const q = itemSearch.trim().toLowerCase();
     if (!q) return named;
-    return named.filter(
-      (x) =>
+    return named.filter((x) => {
+      const trName = (translations[x.name.trim()] || '').toLowerCase();
+      const trDesc = (translations[(x.description || '').trim()] || '').toLowerCase();
+      return (
         x.name.toLowerCase().includes(q) ||
+        trName.includes(q) ||
         (x.description || '').toLowerCase().includes(q) ||
+        trDesc.includes(q) ||
         String(x.id) === q
-    );
-  }, [snapshot, itemCategory, itemSearch]);
+      );
+    });
+  }, [snapshot, itemCategory, itemSearch, translations]);
 
   const cleanSwitches = useMemo(() => {
     const named = (snapshot?.switches || []).filter((x) => hasCleanLabel(x.name));
     const q = flagSearch.trim().toLowerCase();
     if (!q) return named;
-    return named.filter(
-      (x) => x.name.toLowerCase().includes(q) || String(x.id) === q
-    );
-  }, [snapshot, flagSearch]);
+    return named.filter((x) => {
+      const trName = (translations[x.name.trim()] || '').toLowerCase();
+      return x.name.toLowerCase().includes(q) || trName.includes(q) || String(x.id) === q;
+    });
+  }, [snapshot, flagSearch, translations]);
 
   const cleanVariables = useMemo(() => {
     const named = (snapshot?.variables || []).filter((x) => hasCleanLabel(x.name));
     const q = flagSearch.trim().toLowerCase();
     if (!q) return named;
-    return named.filter(
-      (x) => x.name.toLowerCase().includes(q) || String(x.id) === q
-    );
-  }, [snapshot, flagSearch]);
+    return named.filter((x) => {
+      const trName = (translations[x.name.trim()] || '').toLowerCase();
+      return x.name.toLowerCase().includes(q) || trName.includes(q) || String(x.id) === q;
+    });
+  }, [snapshot, flagSearch, translations]);
 
   const cleanMaps = useMemo(() => {
     const named = (snapshot?.maps || []).filter((m) => hasCleanLabel(m.name));
     const q = mapSearch.trim().toLowerCase();
     if (!q) return named;
-    return named.filter(
-      (m) => m.name.toLowerCase().includes(q) || String(m.id) === q
-    );
-  }, [snapshot, mapSearch]);
+    return named.filter((m) => {
+      const trName = (translations[m.name.trim()] || '').toLowerCase();
+      return m.name.toLowerCase().includes(q) || trName.includes(q) || String(m.id) === q;
+    });
+  }, [snapshot, mapSearch, translations]);
 
   if (!open) return null;
 
@@ -192,6 +226,44 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
         { id: 'flags', label: '스위치 · 변수', icon: <Sliders className="w-3.5 h-3.5" /> },
         { id: 'teleport', label: '맵 이동', icon: <Compass className="w-3.5 h-3.5" /> },
       ];
+
+  const handleTranslateCurrentTab = () => {
+    if (translating) {
+      onCancelTranslate?.();
+      return;
+    }
+    if (!snapshot || !onTranslateTexts) return;
+    setShowTranslated(true);
+    const texts: string[] = [];
+    if (snapshot.mapName) texts.push(snapshot.mapName);
+
+    if (activeTab === 'items') {
+      for (const item of cleanItems.slice(0, 60)) {
+        texts.push(item.name);
+        if (item.description) texts.push(item.description);
+      }
+    } else if (activeTab === 'flags') {
+      const list = flagKind === 'switch' ? cleanSwitches : cleanVariables;
+      for (const entry of list.slice(0, 80)) {
+        texts.push(entry.name);
+      }
+    } else if (activeTab === 'teleport') {
+      for (const m of cleanMaps.slice(0, 80)) {
+        texts.push(m.name);
+      }
+    } else if (activeTab === 'party') {
+      for (const actor of snapshot.party) {
+        if (actor.name) texts.push(actor.name);
+      }
+    } else {
+      for (const actor of snapshot.party) {
+        if (actor.name) texts.push(actor.name);
+      }
+      for (const sw of cleanSwitches.slice(0, 25)) texts.push(sw.name);
+      for (const item of cleanItems.slice(0, 25)) texts.push(item.name);
+    }
+    onTranslateTexts(texts);
+  };
 
   const effectiveMapId = selectedMapId || snapshot?.mapId || cleanMaps[0]?.id || 0;
   const effectiveMapName =
@@ -212,11 +284,44 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
             <p className="text-[11px] text-slate-400 truncate">
               {gameTitle}
               {snapshot?.inGame && snapshot.mapName
-                ? ` · 현재 맵: ${snapshot.mapName} (${snapshot.playerX}, ${snapshot.playerY})`
+                ? ` · 현재 맵: ${trText(snapshot.mapName)} (${snapshot.playerX}, ${snapshot.playerY})`
                 : ''}
             </p>
           </div>
           <div className="flex items-center gap-1 shrink-0">
+            {snapshot?.inGame && onTranslateTexts && (
+              <button
+                type="button"
+                onClick={handleTranslateCurrentTab}
+                className={`min-h-[36px] sm:min-h-[40px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  translating
+                    ? 'bg-sky-500/30 text-sky-200 border border-sky-400/40'
+                    : 'bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-400/30'
+                }`}
+                title="현재 탭의 일본어·외국어 항목을 AI로 한국어 번역"
+              >
+                {translating ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Languages className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{translating ? translateProgress || '번역 중...' : '목록 번역'}</span>
+              </button>
+            )}
+            {snapshot?.inGame && hasAnyTranslation && (
+              <button
+                type="button"
+                onClick={() => setShowTranslated((v) => !v)}
+                className={`min-h-[36px] sm:min-h-[40px] px-2.5 rounded-xl text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                  showTranslated
+                    ? 'bg-white/12 text-white'
+                    : 'bg-white/6 text-slate-400 hover:bg-white/12'
+                }`}
+                title="번역문 / 원문 표시 전환"
+              >
+                {showTranslated ? '원문 보기' : '번역 보기'}
+              </button>
+            )}
             <button
               type="button"
               onClick={onRefresh}
@@ -559,13 +664,18 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
                               <p className="text-sm font-bold text-white">
-                                {actor.name}{' '}
+                                {trText(actor.name)}{' '}
+                                {getTranslated(actor.name) && (
+                                  <span className="text-[11px] font-normal text-slate-400 mr-1">
+                                    ({actor.name})
+                                  </span>
+                                )}
                                 <span className="text-amber-300 text-xs tabular-nums">
                                   Lv.{actor.level}
                                 </span>
                               </p>
                               <p className="text-[11px] text-slate-400 tabular-nums">
-                                HP {actor.hp}/{actor.mhp} · MP {actor.mp}/{actor.mmp} · 적용 대상: {actor.name} 능력치
+                                HP {actor.hp}/{actor.mhp} · MP {actor.mp}/{actor.mmp} · 적용 대상: {trText(actor.name)} 능력치
                               </p>
                             </div>
                             <div className="flex items-center gap-1.5">
@@ -706,15 +816,20 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                                 #{item.id}
                               </span>
                               <span className="text-xs font-semibold text-white truncate">
-                                {item.name}
+                                {trText(item.name)}
                               </span>
+                              {getTranslated(item.name) && (
+                                <span className="text-[10px] text-slate-400 truncate hidden sm:inline">
+                                  ({item.name})
+                                </span>
+                              )}
                               <span className="text-[11px] text-emerald-300 tabular-nums shrink-0">
                                 보유 {item.owned}개
                               </span>
                             </div>
                             {item.description && (
-                              <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                                {item.description}
+                              <p className="text-[11px] text-slate-300 truncate mt-0.5">
+                                {trText(item.description)}
                               </p>
                             )}
                           </div>
@@ -808,13 +923,20 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                             key={sw.id}
                             className="rounded-xl bg-white/[0.04] border border-white/8 px-3 py-2 flex items-center justify-between gap-2"
                           >
-                            <div className="min-w-0 flex items-center gap-2">
-                              <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
-                                #{sw.id}
-                              </span>
-                              <span className="text-xs font-medium text-white truncate">
-                                {sw.name}
-                              </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                                  #{sw.id}
+                                </span>
+                                <span className="text-xs font-medium text-white truncate">
+                                  {trText(sw.name)}
+                                </span>
+                              </div>
+                              {getTranslated(sw.name) && (
+                                <p className="text-[10px] text-slate-400 truncate pl-6">
+                                  {sw.name}
+                                </p>
+                              )}
                             </div>
                             <button
                               type="button"
@@ -849,13 +971,20 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                             key={vr.id}
                             className="rounded-xl bg-white/[0.04] border border-white/8 px-3 py-2 flex items-center justify-between gap-2"
                           >
-                            <div className="min-w-0 flex items-center gap-2 flex-1">
-                              <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
-                                #{vr.id}
-                              </span>
-                              <span className="text-xs font-medium text-white truncate">
-                                {vr.name}
-                              </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                                  #{vr.id}
+                                </span>
+                                <span className="text-xs font-medium text-white truncate">
+                                  {trText(vr.name)}
+                                </span>
+                              </div>
+                              {getTranslated(vr.name) && (
+                                <p className="text-[10px] text-slate-400 truncate pl-6">
+                                  {vr.name}
+                                </p>
+                              )}
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <input
@@ -976,7 +1105,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                       <p className="text-xs font-bold text-white">플레이어 강제 맵 이동</p>
                       <p className="text-[11px] text-slate-400">
                         적용 대상: 플레이어 현재 위치 · 현재 맵:{' '}
-                        {snapshot.mapName || `맵 #${snapshot.mapId}`} ({snapshot.playerX},{' '}
+                        {trText(snapshot.mapName) || `맵 #${snapshot.mapId}`} ({snapshot.playerX},{' '}
                         {snapshot.playerY})
                       </p>
                     </div>
@@ -986,7 +1115,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                         <span className="text-[10px] text-slate-400 block">선택된 목적지</span>
                         <span className="text-xs font-semibold text-amber-300 truncate block">
                           {effectiveMapId
-                            ? `#${effectiveMapId} ${effectiveMapName}`
+                            ? `#${effectiveMapId} ${trText(effectiveMapName)}`
                             : '맵 선택'}
                         </span>
                       </div>
@@ -1052,7 +1181,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                           key={m.id}
                           type="button"
                           onClick={() => setSelectedMapId(m.id)}
-                          className={`min-h-[42px] px-3 rounded-xl text-left text-xs flex items-center gap-2 border transition-colors ${
+                          className={`min-h-[42px] px-3 py-1.5 rounded-xl text-left text-xs flex items-center gap-2 border transition-colors ${
                             effectiveMapId === m.id
                               ? 'bg-amber-500/22 border-amber-400/45 text-amber-100 font-semibold'
                               : 'bg-white/[0.04] border-white/8 text-slate-200 hover:bg-white/[0.09]'
@@ -1061,7 +1190,14 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                           <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
                             #{m.id}
                           </span>
-                          <span className="truncate">{m.name}</span>
+                          <div className="min-w-0 flex-1">
+                            <span className="truncate block">{trText(m.name)}</span>
+                            {getTranslated(m.name) && (
+                              <span className="text-[10px] text-slate-400 truncate block">
+                                {m.name}
+                              </span>
+                            )}
+                          </div>
                         </button>
                       ))}
                     </div>
