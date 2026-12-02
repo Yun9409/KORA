@@ -51,6 +51,7 @@ import {
   type RpgMakerNativeGame,
 } from '../utils/nativeBridge';
 import {
+  clearCachedRpgMakerLabels,
   createWebVirtualRunner,
   DEFAULT_RPGMAKER_PREFS,
   deleteWebRpgMakerGame,
@@ -338,58 +339,89 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     setCheatTranslateProgress(null);
   }, []);
 
-  const handleTranslateCheatTexts = useCallback(async (texts: string[]) => {
+  const handleClearCheatTranslations = useCallback(async () => {
     cheatTrAbortRef.current?.abort();
-    const controller = new AbortController();
-    cheatTrAbortRef.current = controller;
-
+    cheatTrAbortRef.current = null;
+    setCheatTranslating(false);
+    setCheatTranslateProgress(null);
     const targetLang = prefsRef.current.translateTargetLang || '한국어';
-    setCheatTranslating(true);
-    setCheatTranslateProgress('준비 중...');
-    setCheatNotice(null);
-
     try {
-      const res = await translateRpgMakerBatchLabels({
-        texts,
-        targetLang,
-        settings: settingsRef.current,
-        models: modelsRef.current,
-        translationEngine: prefsRef.current.translationEngine || 'auto',
-        translationLocalModelId: prefsRef.current.translationLocalModelId || '',
-        fallbackToLocalOnRefusal: prefsRef.current.fallbackToLocalOnRefusal !== false,
-        signal: controller.signal,
-        onProgress: (done, total, newlyTranslated) => {
-          if (controller.signal.aborted) return;
-          setCheatTranslateProgress(`${done}/${total}`);
-          if (Object.keys(newlyTranslated).length > 0) {
-            setCheatTranslations((prev) => ({ ...prev, ...newlyTranslated }));
-          }
-        },
-      });
-      if (controller.signal.aborted) return;
-      if (Object.keys(res.translations).length > 0) {
-        setCheatTranslations((prev) => ({ ...prev, ...res.translations }));
-      }
-      setCheatNotice(
-        res.translatedCount > 0
-          ? `항목 ${res.translatedCount}개를 ${targetLang}로 번역했습니다. (${res.usedEngine} · 자동 저장됨)`
-          : '현재 목록의 항목은 이미 모두 번역되어 있거나 번역할 외국어가 없습니다.'
-      );
-    } catch (err) {
-      if (controller.signal.aborted) return;
-      const msg = err instanceof Error ? err.message : String(err);
-      setCheatNotice(
-        msg.includes('127.0.0.1:8080')
-          ? '로컬 LLM 서버가 꺼져 있습니다. 상단 설정에서 로컬 모델(GGUF/LiteRT)을 지정하거나 API(OpenRouter 등)를 연결해 주세요.'
-          : `치트 목록 번역 실패: ${msg.slice(0, 180)}`
-      );
-    } finally {
-      if (!controller.signal.aborted) {
-        setCheatTranslating(false);
-        setCheatTranslateProgress(null);
-      }
+      await clearCachedRpgMakerLabels(targetLang);
+    } catch {
+      // ignore storage errors
     }
+    setCheatTranslations({});
+    setCheatNotice('저장된 치트 번역 목록을 모두 삭제했습니다.');
   }, []);
+
+  const handleTranslateCheatTexts = useCallback(
+    async (texts: string[], options?: { forceRetranslate?: boolean }) => {
+      cheatTrAbortRef.current?.abort();
+      const controller = new AbortController();
+      cheatTrAbortRef.current = controller;
+
+      const targetLang = prefsRef.current.translateTargetLang || '한국어';
+      setCheatTranslating(true);
+      setCheatTranslateProgress('준비 중...');
+      setCheatNotice(null);
+
+      try {
+        const res = await translateRpgMakerBatchLabels({
+          texts,
+          targetLang,
+          settings: settingsRef.current,
+          models: modelsRef.current,
+          translationEngine: prefsRef.current.translationEngine || 'auto',
+          translationLocalModelId: prefsRef.current.translationLocalModelId || '',
+          fallbackToLocalOnRefusal: prefsRef.current.fallbackToLocalOnRefusal !== false,
+          forceRetranslate: Boolean(options?.forceRetranslate),
+          signal: controller.signal,
+          onProgress: (done, total, newlyTranslated) => {
+            if (controller.signal.aborted) return;
+            setCheatTranslateProgress(`${done}/${total}`);
+            if (Object.keys(newlyTranslated).length > 0) {
+              setCheatTranslations((prev) => ({ ...prev, ...newlyTranslated }));
+            }
+          },
+        });
+        if (controller.signal.aborted) return;
+        if (Object.keys(res.translations).length > 0) {
+          setCheatTranslations((prev) => ({ ...prev, ...res.translations }));
+        }
+        if (res.translatedCount > 0 && res.failedCount > 0) {
+          setCheatNotice(
+            `항목 ${res.translatedCount}개 번역 완료 (${res.failedCount}개는 모델 응답 형식 오류로 미번역 — [목록 번역]을 한 번 더 누르면 남은 항목만 이어서 번역합니다).`
+          );
+        } else if (res.translatedCount > 0) {
+          setCheatNotice(
+            `항목 ${res.translatedCount}개를 ${targetLang}로 번역했습니다. (${res.usedEngine} · 자동 저장됨)`
+          );
+        } else if (res.failedCount > 0) {
+          setCheatNotice(
+            `모델이 ${res.failedCount}개 항목의 번역 결과를 반환하지 않았습니다. [재번역]을 누르거나 다른 번역 모델로 변경해 주세요.`
+          );
+        } else {
+          setCheatNotice(
+            '현재 표시 중인 목록은 모두 번역되어 있거나 번역할 외국어가 없습니다.'
+          );
+        }
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        setCheatNotice(
+          msg.includes('127.0.0.1:8080')
+            ? '로컬 LLM 서버가 꺼져 있습니다. 상단 설정에서 로컬 모델(GGUF/LiteRT)을 지정하거나 API(OpenRouter 등)를 연결해 주세요.'
+            : `치트 목록 번역 실패: ${msg.slice(0, 180)}`
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setCheatTranslating(false);
+          setCheatTranslateProgress(null);
+        }
+      }
+    },
+    []
+  );
 
   const handleTriggerScreenTranslation = useCallback(() => {
     setScreenNotice(null);
@@ -1924,8 +1956,9 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             translations={cheatTranslations}
             translating={cheatTranslating}
             translateProgress={cheatTranslateProgress}
-            onTranslateTexts={(texts) => void handleTranslateCheatTexts(texts)}
+            onTranslateTexts={(texts, opts) => void handleTranslateCheatTexts(texts, opts)}
             onCancelTranslate={handleCancelCheatTranslate}
+            onClearTranslations={() => void handleClearCheatTranslations()}
             onClose={() => {
               handleCancelCheatTranslate();
               setCheatOpen(false);

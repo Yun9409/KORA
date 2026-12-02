@@ -6,12 +6,14 @@ import {
   Heart,
   Languages,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   Shield,
   Sliders,
   Sparkles,
   Swords,
+  Trash2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -89,8 +91,9 @@ interface RpgMakerCheatModalProps {
   translations?: Record<string, string>;
   translating?: boolean;
   translateProgress?: string | null;
-  onTranslateTexts?: (texts: string[]) => void;
+  onTranslateTexts?: (texts: string[], options?: { forceRetranslate?: boolean }) => void;
   onCancelTranslate?: () => void;
+  onClearTranslations?: () => void;
   onClose: () => void;
   onRefresh: () => void;
   onAction: (action: string, payload?: Record<string, unknown>) => void;
@@ -125,12 +128,15 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
   translateProgress = null,
   onTranslateTexts,
   onCancelTranslate,
+  onClearTranslations,
   onClose,
   onRefresh,
   onAction,
 }) => {
   const [tab, setTab] = useState<CheatTab>('basic');
   const [showTranslated, setShowTranslated] = useState(true);
+  const [confirmClearTr, setConfirmClearTr] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(160);
   const [goldInput, setGoldInput] = useState('');
   const [itemCategory, setItemCategory] = useState<'item' | 'weapon' | 'armor'>('item');
   const [itemSearch, setItemSearch] = useState('');
@@ -227,28 +233,23 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
         { id: 'teleport', label: '맵 이동', icon: <Compass className="w-3.5 h-3.5" /> },
       ];
 
-  const handleTranslateCurrentTab = () => {
-    if (translating) {
-      onCancelTranslate?.();
-      return;
-    }
-    if (!snapshot || !onTranslateTexts) return;
-    setShowTranslated(true);
+  const collectCurrentTabTexts = (): string[] => {
+    if (!snapshot) return [];
     const texts: string[] = [];
     if (snapshot.mapName) texts.push(snapshot.mapName);
 
     if (activeTab === 'items') {
-      for (const item of cleanItems.slice(0, 60)) {
+      for (const item of cleanItems.slice(0, visibleLimit)) {
         texts.push(item.name);
         if (item.description) texts.push(item.description);
       }
     } else if (activeTab === 'flags') {
       const list = flagKind === 'switch' ? cleanSwitches : cleanVariables;
-      for (const entry of list.slice(0, 80)) {
+      for (const entry of list.slice(0, visibleLimit)) {
         texts.push(entry.name);
       }
     } else if (activeTab === 'teleport') {
-      for (const m of cleanMaps.slice(0, 80)) {
+      for (const m of cleanMaps.slice(0, visibleLimit)) {
         texts.push(m.name);
       }
     } else if (activeTab === 'party') {
@@ -259,10 +260,33 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
       for (const actor of snapshot.party) {
         if (actor.name) texts.push(actor.name);
       }
-      for (const sw of cleanSwitches.slice(0, 25)) texts.push(sw.name);
-      for (const item of cleanItems.slice(0, 25)) texts.push(item.name);
+      for (const sw of cleanSwitches.slice(0, 40)) texts.push(sw.name);
+      for (const item of cleanItems.slice(0, 40)) texts.push(item.name);
     }
-    onTranslateTexts(texts);
+    return texts;
+  };
+
+  const handleTranslateCurrentTab = (forceRetranslate = false) => {
+    if (translating) {
+      onCancelTranslate?.();
+      return;
+    }
+    if (!snapshot || !onTranslateTexts) return;
+    setConfirmClearTr(false);
+    setShowTranslated(true);
+    const allTexts = collectCurrentTabTexts();
+    if (forceRetranslate) {
+      onTranslateTexts(allTexts.slice(0, 160), { forceRetranslate: true });
+      return;
+    }
+    // Filter untranslated first so clicking again always continues into remaining items (#81, #121, ...)
+    const pending = allTexts.filter((t) => {
+      const trimmed = t.trim();
+      if (!trimmed) return false;
+      const existing = translations[trimmed];
+      return !existing || existing.trim() === trimmed;
+    });
+    onTranslateTexts(pending.length > 0 ? pending : allTexts, { forceRetranslate: false });
   };
 
   const effectiveMapId = selectedMapId || snapshot?.mapId || cleanMaps[0]?.id || 0;
@@ -288,17 +312,17 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                 : ''}
             </p>
           </div>
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="no-scrollbar flex items-center gap-1 shrink-0 overflow-x-auto">
             {snapshot?.inGame && onTranslateTexts && (
               <button
                 type="button"
-                onClick={handleTranslateCurrentTab}
-                className={`min-h-[36px] sm:min-h-[40px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                onClick={() => handleTranslateCurrentTab(false)}
+                className={`min-h-[36px] sm:min-h-[40px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                   translating
                     ? 'bg-sky-500/30 text-sky-200 border border-sky-400/40'
                     : 'bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-400/30'
                 }`}
-                title="현재 탭의 일본어·외국어 항목을 AI로 한국어 번역"
+                title="현재 탭의 미번역 일본어·외국어 항목을 한국어로 번역 (진행 중 누르면 중지)"
               >
                 {translating ? (
                   <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
@@ -308,24 +332,60 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                 <span>{translating ? translateProgress || '번역 중...' : '목록 번역'}</span>
               </button>
             )}
+            {snapshot?.inGame && onTranslateTexts && !translating && (
+              <button
+                type="button"
+                onClick={() => handleTranslateCurrentTab(true)}
+                className="min-h-[36px] sm:min-h-[40px] px-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                title="현재 탭 목록을 캐시 무시하고 처음부터 다시 번역"
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">재번역</span>
+              </button>
+            )}
             {snapshot?.inGame && hasAnyTranslation && (
               <button
                 type="button"
                 onClick={() => setShowTranslated((v) => !v)}
-                className={`min-h-[36px] sm:min-h-[40px] px-2.5 rounded-xl text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                className={`min-h-[36px] sm:min-h-[40px] px-2.5 rounded-xl text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
                   showTranslated
                     ? 'bg-white/12 text-white'
                     : 'bg-white/6 text-slate-400 hover:bg-white/12'
                 }`}
                 title="번역문 / 원문 표시 전환"
               >
-                {showTranslated ? '원문 보기' : '번역 보기'}
+                {showTranslated ? '원문' : '번역'}
               </button>
+            )}
+            {snapshot?.inGame && hasAnyTranslation && onClearTranslations && !translating && (
+              confirmClearTr ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmClearTr(false);
+                    onClearTranslations();
+                  }}
+                  className="min-h-[36px] sm:min-h-[40px] px-2.5 rounded-xl bg-rose-500/30 border border-rose-400/50 text-rose-100 text-[11px] font-bold whitespace-nowrap shrink-0"
+                  title="누르면 저장된 번역 목록을 완전히 삭제합니다"
+                >
+                  삭제 확인
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearTr(true)}
+                  className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/8 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 flex items-center justify-center shrink-0 transition-colors"
+                  aria-label="번역 목록 삭제"
+                  title="저장된 치트 번역 목록 삭제"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )
             )}
             <button
               type="button"
               onClick={onRefresh}
-              className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 flex items-center justify-center"
+              className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 flex items-center justify-center shrink-0"
               aria-label="게임 상태 새로고침"
               title="게임 상태 새로고침"
             >
@@ -334,7 +394,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 flex items-center justify-center"
+              className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 flex items-center justify-center shrink-0"
               aria-label="치트 패널 닫기"
             >
               <X className="w-4 h-4" />
@@ -805,7 +865,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      {cleanItems.slice(0, 120).map((item) => (
+                      {cleanItems.slice(0, visibleLimit).map((item) => (
                         <div
                           key={`${itemCategory}-${item.id}`}
                           className="rounded-xl bg-white/[0.04] border border-white/8 px-3 py-2.5 flex items-center justify-between gap-3"
@@ -853,10 +913,14 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                           </div>
                         </div>
                       ))}
-                      {cleanItems.length > 120 && (
-                        <p className="text-[11px] text-center text-slate-400 pt-1">
-                          상위 120개만 표시 중입니다. 검색어로 원하는 항목을 바로 찾아 주세요.
-                        </p>
+                      {cleanItems.length > visibleLimit && (
+                        <button
+                          type="button"
+                          onClick={() => setVisibleLimit((n) => n + 160)}
+                          className="w-full min-h-[38px] rounded-xl bg-white/8 hover:bg-white/14 text-xs font-semibold text-slate-200"
+                        >
+                          더 보기 ({visibleLimit}/{cleanItems.length})
+                        </button>
                       )}
                     </div>
                   )}
@@ -918,7 +982,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                       </div>
                     ) : (
                       <div className="space-y-1.5">
-                        {cleanSwitches.slice(0, 120).map((sw) => (
+                        {cleanSwitches.slice(0, visibleLimit).map((sw) => (
                           <div
                             key={sw.id}
                             className="rounded-xl bg-white/[0.04] border border-white/8 px-3 py-2 flex items-center justify-between gap-2"
@@ -953,6 +1017,15 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                             </button>
                           </div>
                         ))}
+                        {cleanSwitches.length > visibleLimit && (
+                          <button
+                            type="button"
+                            onClick={() => setVisibleLimit((n) => n + 160)}
+                            className="w-full min-h-[38px] rounded-xl bg-white/8 hover:bg-white/14 text-xs font-semibold text-slate-200"
+                          >
+                            더 보기 ({visibleLimit}/{cleanSwitches.length})
+                          </button>
+                        )}
                       </div>
                     )
                   ) : cleanVariables.length === 0 ? (
@@ -961,7 +1034,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-1.5">
-                      {cleanVariables.slice(0, 120).map((vr) => {
+                      {cleanVariables.slice(0, visibleLimit).map((vr) => {
                         const draft =
                           varEdits[vr.id] !== undefined
                             ? varEdits[vr.id]
@@ -1011,6 +1084,15 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                           </div>
                         );
                       })}
+                      {cleanVariables.length > visibleLimit && (
+                        <button
+                          type="button"
+                          onClick={() => setVisibleLimit((n) => n + 160)}
+                          className="w-full min-h-[38px] rounded-xl bg-white/8 hover:bg-white/14 text-xs font-semibold text-slate-200"
+                        >
+                          더 보기 ({visibleLimit}/{cleanVariables.length})
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -1175,31 +1257,42 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                       이동 가능한 맵 목록을 찾지 못했습니다.
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                      {cleanMaps.slice(0, 120).map((m) => (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {cleanMaps.slice(0, visibleLimit).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => setSelectedMapId(m.id)}
+                            className={`min-h-[42px] px-3 py-1.5 rounded-xl text-left text-xs flex items-center gap-2 border transition-colors ${
+                              effectiveMapId === m.id
+                                ? 'bg-amber-500/22 border-amber-400/45 text-amber-100 font-semibold'
+                                : 'bg-white/[0.04] border-white/8 text-slate-200 hover:bg-white/[0.09]'
+                            }`}
+                          >
+                            <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                              #{m.id}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <span className="truncate block">{trText(m.name)}</span>
+                              {getTranslated(m.name) && (
+                                <span className="text-[10px] text-slate-400 truncate block">
+                                  {m.name}
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                      {cleanMaps.length > visibleLimit && (
                         <button
-                          key={m.id}
                           type="button"
-                          onClick={() => setSelectedMapId(m.id)}
-                          className={`min-h-[42px] px-3 py-1.5 rounded-xl text-left text-xs flex items-center gap-2 border transition-colors ${
-                            effectiveMapId === m.id
-                              ? 'bg-amber-500/22 border-amber-400/45 text-amber-100 font-semibold'
-                              : 'bg-white/[0.04] border-white/8 text-slate-200 hover:bg-white/[0.09]'
-                          }`}
+                          onClick={() => setVisibleLimit((n) => n + 160)}
+                          className="w-full min-h-[38px] rounded-xl bg-white/8 hover:bg-white/14 text-xs font-semibold text-slate-200"
                         >
-                          <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
-                            #{m.id}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <span className="truncate block">{trText(m.name)}</span>
-                            {getTranslated(m.name) && (
-                              <span className="text-[10px] text-slate-400 truncate block">
-                                {m.name}
-                              </span>
-                            )}
-                          </div>
+                          더 보기 ({visibleLimit}/{cleanMaps.length})
                         </button>
-                      ))}
+                      )}
                     </div>
                   )}
                 </div>

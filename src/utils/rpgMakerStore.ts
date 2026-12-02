@@ -1029,6 +1029,8 @@ Rules:
 // ==================== Cheat Tool Batch Label Translator ====================
 
 const HAS_FOREIGN_SCRIPT_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9fA-Za-z]/;
+const HAS_JAPANESE_KANA_RE = /[\u3040-\u30ff\uff66-\uff9f]/;
+const HAS_HANGUL_RE = /[\uac00-\ud7a3]/;
 const KOREAN_ONLY_RE = /^[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f0-9\s\p{P}\p{S}]+$/u;
 
 export function needsCheatLabelTranslation(raw: string, targetLang: string): boolean {
@@ -1038,6 +1040,19 @@ export function needsCheatLabelTranslation(raw: string, targetLang: string): boo
   return HAS_FOREIGN_SCRIPT_RE.test(s);
 }
 
+function isUsableLabelTranslation(orig: string, translated: string, targetLang: string): boolean {
+  const o = (orig || '').trim();
+  const t = (translated || '').trim();
+  if (!t) return false;
+  // Reject unchanged Japanese/Chinese/foreign output so it won't poison cache
+  if (t === o && HAS_FOREIGN_SCRIPT_RE.test(o)) return false;
+  // When translating to Korean, reject outputs that still contain Japanese kana with zero Hangul
+  if (targetLang === '한국어' && HAS_JAPANESE_KANA_RE.test(t) && !HAS_HANGUL_RE.test(t)) {
+    return false;
+  }
+  return true;
+}
+
 export async function loadCachedRpgMakerLabels(
   targetLang: string
 ): Promise<Record<string, string>> {
@@ -1045,20 +1060,42 @@ export async function loadCachedRpgMakerLabels(
   const prefix = `label::${targetLang}::`;
   const result: Record<string, string> = {};
   for (const [k, v] of Object.entries(cache)) {
-    if (k.startsWith(prefix) && v && typeof v.translated === 'string' && v.translated.trim()) {
-      result[k.slice(prefix.length)] = v.translated;
+    if (k.startsWith(prefix) && v && typeof v.translated === 'string') {
+      const orig = k.slice(prefix.length);
+      if (isUsableLabelTranslation(orig, v.translated, targetLang)) {
+        result[orig] = v.translated;
+      }
     }
   }
   return result;
+}
+
+export async function clearCachedRpgMakerLabels(
+  targetLang?: string
+): Promise<number> {
+  const cache = await ensureTranslationCacheLoaded();
+  const prefix = targetLang ? `label::${targetLang}::` : 'label::';
+  let removed = 0;
+  for (const key of Object.keys(cache)) {
+    if (key.startsWith(prefix)) {
+      delete cache[key];
+      removed++;
+    }
+  }
+  if (removed > 0) {
+    schedulePersistedWrite(PERSIST_KEYS.RPGMAKER_TR_CACHE, cache, 50);
+  }
+  return removed;
 }
 
 function parseBatchTranslations(raw: string, expectedCount: number): string[] {
   const trimmed = (raw || '').trim();
   if (!trimmed) return [];
 
-  // 1) Try JSON array or object { "translations": [...] }
+  // 1) Try JSON array (strip markdown code fences if present)
   try {
-    const arrMatch = trimmed.match(/\[[\s\S]*\]/);
+    const unfenced = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
+    const arrMatch = unfenced.match(/\[[\s\S]*\]/);
     if (arrMatch) {
       const parsed = JSON.parse(arrMatch[0]);
       if (Array.isArray(parsed) && parsed.length > 0) {
@@ -1103,9 +1140,15 @@ export async function translateRpgMakerBatchLabels(params: {
   translationEngine?: 'auto' | 'local' | 'api';
   translationLocalModelId?: string;
   fallbackToLocalOnRefusal?: boolean;
+  forceRetranslate?: boolean;
   signal?: AbortSignal;
   onProgress?: (done: number, total: number, newlyTranslated: Record<string, string>) => void;
-}): Promise<{ translations: Record<string, string>; translatedCount: number; usedEngine: string }> {
+}): Promise<{
+  translations: Record<string, string>;
+  translatedCount: number;
+  failedCount: number;
+  usedEngine: string;
+}> {
   const cache = await ensureTranslationCacheLoaded();
   const prefix = `label::${params.targetLang}::`;
 
@@ -1118,7 +1161,11 @@ export async function translateRpgMakerBatchLabels(params: {
     if (!s || seen.has(s)) continue;
     seen.add(s);
     const cached = cache[prefix + s];
-    if (cached && cached.translated) {
+    if (
+      !params.forceRetranslate &&
+      cached &&
+      isUsableLabelTranslation(s, cached.translated, params.targetLang)
+    ) {
       resolved[s] = cached.translated;
       continue;
     }
@@ -1128,7 +1175,12 @@ export async function translateRpgMakerBatchLabels(params: {
   }
 
   if (uniquePending.length === 0) {
-    return { translations: resolved, translatedCount: 0, usedEngine: '캐시' };
+    return {
+      translations: resolved,
+      translatedCount: 0,
+      failedCount: 0,
+      usedEngine: '캐시',
+    };
   }
 
   const engineMode = params.translationEngine || 'auto';
@@ -1166,7 +1218,7 @@ export async function translateRpgMakerBatchLabels(params: {
     };
     const systemInstruction = `당신은 픽션 RPG 게임 데이터베이스(아이템명·설명·스위치·변수·맵 이름) 전문 로컬라이제이션 번역기입니다.
 입력된 번호 목록의 각 항목을 자연스럽고 간결한 ${params.targetLang}로 충실하게 번역하세요.
-기호(■, ★, ◇ 등)는 유지해도 되며, 반드시 입력 순서와 동일한 길이의 JSON 문자열 배열(["번역1","번역2",...])만 출력하고 다른 설명은 절대 쓰지 마세요.`;
+기호(■, ★, ◇ 등)는 유지해도 되며, 반드시 입력 순서와 동일한 길이(${chunk.length}개)의 JSON 문자열 배열(["번역1","번역2",...])만 출력하고 다른 설명은 절대 쓰지 마세요.`;
     const userPrompt = chunk.map((t, i) => `${i + 1}. ${t}`).join('\n');
     return await sendLocalLlmChat(
       fastSettings,
@@ -1179,6 +1231,7 @@ export async function translateRpgMakerBatchLabels(params: {
   const CHUNK_SIZE = 20;
   let doneCount = 0;
   let newlyTranslatedTotal = 0;
+  let failedTotal = 0;
 
   for (let offset = 0; offset < uniquePending.length; offset += CHUNK_SIZE) {
     if (params.signal?.aborted) break;
@@ -1235,11 +1288,13 @@ export async function translateRpgMakerBatchLabels(params: {
     for (let i = 0; i < chunk.length; i++) {
       const orig = chunk[i];
       const tr = (parsed[i] || '').trim();
-      if (tr) {
+      if (isUsableLabelTranslation(orig, tr, params.targetLang)) {
         resolved[orig] = tr;
         chunkMap[orig] = tr;
         cache[prefix + orig] = { translated: tr, choices: [] };
         newlyTranslatedTotal++;
+      } else {
+        failedTotal++;
       }
     }
     if (Object.keys(chunkMap).length > 0) {
@@ -1252,6 +1307,7 @@ export async function translateRpgMakerBatchLabels(params: {
   return {
     translations: resolved,
     translatedCount: newlyTranslatedTotal,
+    failedCount: failedTotal,
     usedEngine: usedEngineLabel,
   };
 }
