@@ -96,15 +96,15 @@ async function fetchJsonSafe<T>(url: string, timeoutMs = 10000): Promise<T | nul
   try {
     const res = await fetch(url, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json, text/plain, */*' },
       signal: controller.signal,
     });
     if (!res.ok) return null;
-    const ct = res.headers.get('content-type') || '';
-    if (!ct.includes('json') && !ct.includes('text') && !url.endsWith('.json')) {
+    const raw = (await res.text()).replace(/^\uFEFF/, '').trim();
+    if (!raw || (raw[0] !== '{' && raw[0] !== '[')) {
       return null;
     }
-    return (await res.json()) as T;
+    return JSON.parse(raw) as T;
   } catch {
     return null;
   } finally {

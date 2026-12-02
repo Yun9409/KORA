@@ -56,6 +56,872 @@
     return 'default';
   })();
 
+  // 0A-2. Node.js / NW.js Compatibility Shim for PC-targeted RPG Maker MV/MZ & TyranoScript builds
+  // Fixes games whose js/rpg_managers.js or PC-only plugins call require('fs'), require('path'),
+  // require('nw.gui'), process.mainModule.filename, or Buffer at top level without checking browser mode.
+  (function installNodeNwjsCompatShim() {
+    try {
+      if (typeof window.global === 'undefined') {
+        window.global = window;
+      }
+
+      // Lightweight Buffer polyfill backed by Uint8Array
+      if (typeof window.Buffer === 'undefined') {
+        var utf8Enc = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+        var utf8Dec = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
+
+        function strToBytes(str, encoding) {
+          var enc = String(encoding || 'utf8').toLowerCase();
+          if (enc === 'base64') {
+            var bin = atob(str);
+            var out = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+            return out;
+          }
+          if (enc === 'hex') {
+            var clean = str.replace(/[^0-9a-f]/gi, '');
+            var hexOut = new Uint8Array(Math.floor(clean.length / 2));
+            for (var h = 0; h < hexOut.length; h++) {
+              hexOut[h] = parseInt(clean.substr(h * 2, 2), 16) || 0;
+            }
+            return hexOut;
+          }
+          if (enc === 'latin1' || enc === 'binary' || enc === 'ascii') {
+            var raw = new Uint8Array(str.length);
+            for (var j = 0; j < str.length; j++) raw[j] = str.charCodeAt(j) & 0xff;
+            return raw;
+          }
+          if (utf8Enc) return utf8Enc.encode(str);
+          var fallback = new Uint8Array(str.length);
+          for (var k = 0; k < str.length; k++) fallback[k] = str.charCodeAt(k) & 0xff;
+          return fallback;
+        }
+
+        function attachBufferMethods(u8) {
+          u8._isBuffer = true;
+          u8.toString = function (encoding, start, end) {
+            var slice = (start !== undefined || end !== undefined) ? u8.subarray(start || 0, end) : u8;
+            var enc = String(encoding || 'utf8').toLowerCase();
+            if (enc === 'base64') {
+              var chunks = [];
+              for (var i = 0; i < slice.length; i += 0x8000) {
+                chunks.push(String.fromCharCode.apply(null, slice.subarray(i, i + 0x8000)));
+              }
+              return btoa(chunks.join(''));
+            }
+            if (enc === 'hex') {
+              var s = '';
+              for (var h = 0; h < slice.length; h++) {
+                s += (slice[h] < 16 ? '0' : '') + slice[h].toString(16);
+              }
+              return s;
+            }
+            if (enc === 'latin1' || enc === 'binary' || enc === 'ascii') {
+              var bin = '';
+              for (var j = 0; j < slice.length; j++) bin += String.fromCharCode(slice[j]);
+              return bin;
+            }
+            if (utf8Dec) return utf8Dec.decode(slice);
+            var txt = '';
+            for (var k = 0; k < slice.length; k++) txt += String.fromCharCode(slice[k]);
+            return txt;
+          };
+          u8.equals = function (other) {
+            if (!other || other.length !== u8.length) return false;
+            for (var i = 0; i < u8.length; i++) if (u8[i] !== other[i]) return false;
+            return true;
+          };
+          return u8;
+        }
+
+        var BufferShim = function (arg, encoding) {
+          if (typeof arg === 'number') return attachBufferMethods(new Uint8Array(arg));
+          return BufferShim.from(arg, encoding);
+        };
+        BufferShim.from = function (input, encoding) {
+          if (typeof input === 'string') return attachBufferMethods(strToBytes(input, encoding));
+          if (input instanceof ArrayBuffer) return attachBufferMethods(new Uint8Array(input));
+          if (ArrayBuffer.isView(input)) {
+            return attachBufferMethods(new Uint8Array(input.buffer, input.byteOffset, input.byteLength));
+          }
+          if (Array.isArray(input)) return attachBufferMethods(new Uint8Array(input));
+          return attachBufferMethods(new Uint8Array(0));
+        };
+        BufferShim.alloc = function (size, fill) {
+          var u8 = new Uint8Array(Math.max(0, Number(size) || 0));
+          if (typeof fill === 'number') u8.fill(fill);
+          return attachBufferMethods(u8);
+        };
+        BufferShim.allocUnsafe = function (size) {
+          return BufferShim.alloc(size);
+        };
+        BufferShim.isBuffer = function (obj) {
+          return Boolean(obj && (obj._isBuffer || obj instanceof Uint8Array));
+        };
+        BufferShim.byteLength = function (str, encoding) {
+          if (typeof str !== 'string') return (str && str.byteLength) || 0;
+          return strToBytes(str, encoding).length;
+        };
+        BufferShim.concat = function (list, totalLength) {
+          var arr = Array.isArray(list) ? list : [];
+          var len = typeof totalLength === 'number'
+            ? totalLength
+            : arr.reduce(function (acc, item) { return acc + (item ? item.length : 0); }, 0);
+          var out = new Uint8Array(len);
+          var offset = 0;
+          for (var i = 0; i < arr.length && offset < len; i++) {
+            var item = arr[i];
+            if (!item) continue;
+            var take = Math.min(item.length, len - offset);
+            out.set(item.subarray ? item.subarray(0, take) : item.slice(0, take), offset);
+            offset += take;
+          }
+          return attachBufferMethods(out);
+        };
+        window.Buffer = BufferShim;
+      }
+
+      // EventEmitter helper for process / nw.Window / streams
+      function MiniEventEmitter() {
+        this._events = Object.create(null);
+      }
+      MiniEventEmitter.prototype.on = function (ev, fn) {
+        if (typeof fn !== 'function') return this;
+        if (!this._events[ev]) this._events[ev] = [];
+        this._events[ev].push(fn);
+        return this;
+      };
+      MiniEventEmitter.prototype.addListener = MiniEventEmitter.prototype.on;
+      MiniEventEmitter.prototype.once = function (ev, fn) {
+        if (typeof fn !== 'function') return this;
+        var self = this;
+        var wrap = function () {
+          self.removeListener(ev, wrap);
+          fn.apply(self, arguments);
+        };
+        return this.on(ev, wrap);
+      };
+      MiniEventEmitter.prototype.removeListener = function (ev, fn) {
+        var list = this._events[ev];
+        if (!list) return this;
+        this._events[ev] = list.filter(function (f) { return f !== fn; });
+        return this;
+      };
+      MiniEventEmitter.prototype.off = MiniEventEmitter.prototype.removeListener;
+      MiniEventEmitter.prototype.removeAllListeners = function (ev) {
+        if (ev) delete this._events[ev];
+        else this._events = Object.create(null);
+        return this;
+      };
+      MiniEventEmitter.prototype.emit = function (ev) {
+        var list = this._events[ev];
+        if (!list || !list.length) return false;
+        var args = Array.prototype.slice.call(arguments, 1);
+        for (var i = 0; i < list.length; i++) {
+          try { list[i].apply(this, args); } catch (_) {}
+        }
+        return true;
+      };
+      MiniEventEmitter.prototype.setMaxListeners = function () { return this; };
+
+      // Process shim
+      if (typeof window.process === 'undefined') {
+        var proc = new MiniEventEmitter();
+        proc.platform = 'win32';
+        proc.arch = 'x64';
+        proc.env = {};
+        proc.argv = ['nw', '/index.html'];
+        proc.execPath = '/Game.exe';
+        proc.execArgv = [];
+        proc.pid = 1001;
+        proc.version = 'v18.18.0';
+        proc.versions = { node: '18.18.0', nw: '0.78.0', chromium: '116.0.0.0', v8: '11.6.0' };
+        proc.mainModule = { filename: '/index.html', id: '.', exports: {}, loaded: true, paths: ['/node_modules'] };
+        proc.cwd = function () { return '/'; };
+        proc.chdir = function () {};
+        proc.exit = function () {};
+        proc.nextTick = function (fn) {
+          var args = Array.prototype.slice.call(arguments, 1);
+          Promise.resolve().then(function () { if (typeof fn === 'function') fn.apply(null, args); });
+        };
+        proc.hrtime = function (prev) {
+          var ms = performance && performance.now ? performance.now() : Date.now();
+          var sec = Math.floor(ms / 1000);
+          var ns = Math.floor((ms % 1000) * 1e6);
+          if (Array.isArray(prev)) {
+            sec -= prev[0];
+            ns -= prev[1];
+            if (ns < 0) { sec -= 1; ns += 1e9; }
+          }
+          return [sec, ns];
+        };
+        window.process = proc;
+      }
+
+      // Path shim (POSIX + Windows backslash aware)
+      function normalizePath(p) {
+        if (typeof p !== 'string' || !p) return '.';
+        var s = p.replace(/\\/g, '/');
+        var isAbs = s.charAt(0) === '/';
+        var parts = s.split('/');
+        var out = [];
+        for (var i = 0; i < parts.length; i++) {
+          var seg = parts[i];
+          if (!seg || seg === '.') continue;
+          if (seg === '..') {
+            if (out.length && out[out.length - 1] !== '..') out.pop();
+            else if (!isAbs) out.push('..');
+          } else {
+            out.push(seg);
+          }
+        }
+        var res = (isAbs ? '/' : '') + out.join('/');
+        return res || (isAbs ? '/' : '.');
+      }
+
+      var pathShim = {
+        sep: '/',
+        delimiter: ':',
+        normalize: normalizePath,
+        isAbsolute: function (p) {
+          return typeof p === 'string' && (/^\//.test(p) || /^[a-zA-Z]:[\\/]/.test(p));
+        },
+        join: function () {
+          var parts = [];
+          for (var i = 0; i < arguments.length; i++) {
+            var a = arguments[i];
+            if (typeof a === 'string' && a.length > 0) parts.push(a);
+          }
+          return parts.length ? normalizePath(parts.join('/')) : '.';
+        },
+        resolve: function () {
+          var resolved = '';
+          for (var i = arguments.length - 1; i >= 0; i--) {
+            var seg = arguments[i];
+            if (typeof seg !== 'string' || !seg) continue;
+            resolved = resolved ? (seg + '/' + resolved) : seg;
+            if (pathShim.isAbsolute(seg)) break;
+          }
+          if (!pathShim.isAbsolute(resolved)) resolved = '/' + resolved;
+          return normalizePath(resolved);
+        },
+        dirname: function (p) {
+          var s = normalizePath(p);
+          if (s === '/' || s === '.') return s;
+          var idx = s.lastIndexOf('/');
+          if (idx < 0) return '.';
+          if (idx === 0) return '/';
+          return s.slice(0, idx);
+        },
+        basename: function (p, ext) {
+          var s = normalizePath(p);
+          if (s === '/') return '';
+          var idx = s.lastIndexOf('/');
+          var base = idx >= 0 ? s.slice(idx + 1) : s;
+          if (ext && base.endsWith(ext)) base = base.slice(0, base.length - ext.length);
+          return base;
+        },
+        extname: function (p) {
+          var base = pathShim.basename(p);
+          var dot = base.lastIndexOf('.');
+          return dot > 0 ? base.slice(dot) : '';
+        },
+        relative: function (from, to) {
+          var f = pathShim.resolve(from).split('/').filter(Boolean);
+          var t = pathShim.resolve(to).split('/').filter(Boolean);
+          var i = 0;
+          while (i < f.length && i < t.length && f[i] === t[i]) i++;
+          var up = [];
+          for (var j = i; j < f.length; j++) up.push('..');
+          return up.concat(t.slice(i)).join('/') || '.';
+        },
+        parse: function (p) {
+          var dir = pathShim.dirname(p);
+          var base = pathShim.basename(p);
+          var ext = pathShim.extname(p);
+          var name = ext ? base.slice(0, base.length - ext.length) : base;
+          return { root: pathShim.isAbsolute(p) ? '/' : '', dir: dir, base: base, ext: ext, name: name };
+        },
+        format: function (obj) {
+          if (!obj) return '';
+          var dir = obj.dir || obj.root || '';
+          var base = obj.base || ((obj.name || '') + (obj.ext || ''));
+          return dir ? pathShim.join(dir, base) : base;
+        },
+      };
+      pathShim.posix = pathShim;
+      pathShim.win32 = pathShim;
+
+      // Virtual FS shim: localStorage-persisted writes + sync-XHR game-asset reads
+      var VFS_PREFIX = 'kora_vfs_' + GAME_ID + ':';
+      var vfsMemFiles = Object.create(null);
+      var vfsDirs = Object.create(null);
+      var xhrExistsCache = Object.create(null);
+      ['', 'save', 'data', 'js', 'js/libs', 'js/plugins', 'img', 'audio', 'fonts', 'icon', 'movies'].forEach(function (d) {
+        vfsDirs[d] = true;
+      });
+
+      function normVfsKey(rawPath) {
+        if (typeof rawPath !== 'string') rawPath = String(rawPath || '');
+        var s = rawPath.replace(/\\/g, '/').replace(/^[a-zA-Z]:/, '');
+        s = normalizePath(s).replace(/^\/+/, '').replace(/^\.\//, '');
+        if (s === '.') s = '';
+        return s;
+      }
+
+      // Hydrate previously persisted VFS files for this game
+      try {
+        var ls = window.localStorage;
+        if (ls) {
+          for (var li = 0; li < ls.length; li++) {
+            var lk = ls.key(li);
+            if (lk && lk.indexOf(VFS_PREFIX) === 0) {
+              var rel = lk.slice(VFS_PREFIX.length);
+              vfsMemFiles[rel] = ls.getItem(lk) || '';
+              var parentDir = pathShim.dirname('/' + rel).replace(/^\/+/, '');
+              if (parentDir && parentDir !== '.') vfsDirs[parentDir] = true;
+            }
+          }
+        }
+      } catch (_) {}
+
+      function makeStatObj(isDir, size) {
+        var now = new Date();
+        return {
+          size: size || 0,
+          mtime: now,
+          ctime: now,
+          atime: now,
+          birthtime: now,
+          mtimeMs: now.getTime(),
+          ctimeMs: now.getTime(),
+          atimeMs: now.getTime(),
+          birthtimeMs: now.getTime(),
+          isFile: function () { return !isDir; },
+          isDirectory: function () { return Boolean(isDir); },
+          isSymbolicLink: function () { return false; },
+          isBlockDevice: function () { return false; },
+          isCharacterDevice: function () { return false; },
+          isFIFO: function () { return false; },
+          isSocket: function () { return false; },
+        };
+      }
+
+      function syncFetchAssetText(relKey) {
+        if (!relKey) return null;
+        try {
+          var xhr = new XMLHttpRequest();
+          xhr.open('GET', relKey, false);
+          xhr.send(null);
+          if ((xhr.status >= 200 && xhr.status < 300) || (xhr.status === 0 && xhr.responseText)) {
+            xhrExistsCache[relKey] = true;
+            return xhr.responseText;
+          }
+        } catch (_) {}
+        xhrExistsCache[relKey] = false;
+        return null;
+      }
+
+      function syncCheckAssetExists(relKey) {
+        if (!relKey) return false;
+        if (Object.prototype.hasOwnProperty.call(xhrExistsCache, relKey)) {
+          return xhrExistsCache[relKey];
+        }
+        try {
+          var xhr = new XMLHttpRequest();
+          xhr.open('HEAD', relKey, false);
+          xhr.send(null);
+          if (xhr.status >= 200 && xhr.status < 300) {
+            xhrExistsCache[relKey] = true;
+            return true;
+          }
+        } catch (_) {}
+        // Some WebView interceptors handle GET cleanly when HEAD isn't supported
+        return syncFetchAssetText(relKey) !== null;
+      }
+
+      function getEncodingOption(opts) {
+        if (typeof opts === 'string') return opts;
+        if (opts && typeof opts === 'object' && typeof opts.encoding === 'string') return opts.encoding;
+        return null;
+      }
+
+      var fsShim = {
+        constants: { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1 },
+        existsSync: function (p) {
+          var key = normVfsKey(p);
+          if (Object.prototype.hasOwnProperty.call(vfsMemFiles, key)) return true;
+          if (vfsDirs[key]) return true;
+          return syncCheckAssetExists(key);
+        },
+        mkdirSync: function (p) {
+          var key = normVfsKey(p);
+          if (!key) return;
+          var parts = key.split('/');
+          var acc = '';
+          for (var i = 0; i < parts.length; i++) {
+            acc = acc ? (acc + '/' + parts[i]) : parts[i];
+            vfsDirs[acc] = true;
+          }
+        },
+        writeFileSync: function (p, data, opts) {
+          var key = normVfsKey(p);
+          var parentDir = pathShim.dirname('/' + key).replace(/^\/+/, '');
+          if (parentDir && parentDir !== '.') fsShim.mkdirSync(parentDir);
+          var strData = typeof data === 'string'
+            ? data
+            : (data && typeof data.toString === 'function' ? data.toString(getEncodingOption(opts) || 'utf8') : String(data || ''));
+          vfsMemFiles[key] = strData;
+          try {
+            if (window.localStorage) window.localStorage.setItem(VFS_PREFIX + key, strData);
+          } catch (_) {}
+        },
+        appendFileSync: function (p, data, opts) {
+          var key = normVfsKey(p);
+          var prev = Object.prototype.hasOwnProperty.call(vfsMemFiles, key) ? vfsMemFiles[key] : '';
+          var add = typeof data === 'string' ? data : String(data || '');
+          fsShim.writeFileSync(key, prev + add, opts);
+        },
+        readFileSync: function (p, opts) {
+          var key = normVfsKey(p);
+          var enc = getEncodingOption(opts);
+          var content = null;
+          if (Object.prototype.hasOwnProperty.call(vfsMemFiles, key)) {
+            content = vfsMemFiles[key];
+          } else {
+            content = syncFetchAssetText(key);
+          }
+          if (content === null) {
+            var err = new Error("ENOENT: no such file or directory, open '" + p + "'");
+            err.code = 'ENOENT';
+            throw err;
+          }
+          if (enc) return content;
+          return window.Buffer.from(content, 'utf8');
+        },
+        unlinkSync: function (p) {
+          var key = normVfsKey(p);
+          delete vfsMemFiles[key];
+          try {
+            if (window.localStorage) window.localStorage.removeItem(VFS_PREFIX + key);
+          } catch (_) {}
+        },
+        rmSync: function (p) { fsShim.unlinkSync(p); },
+        rmdirSync: function (p) { delete vfsDirs[normVfsKey(p)]; },
+        renameSync: function (oldP, newP) {
+          var oldKey = normVfsKey(oldP);
+          if (Object.prototype.hasOwnProperty.call(vfsMemFiles, oldKey)) {
+            fsShim.writeFileSync(newP, vfsMemFiles[oldKey]);
+            fsShim.unlinkSync(oldKey);
+          }
+        },
+        copyFileSync: function (src, dest) {
+          fsShim.writeFileSync(dest, fsShim.readFileSync(src, 'utf8'));
+        },
+        readdirSync: function (p) {
+          var dirKey = normVfsKey(p);
+          var prefix = dirKey ? (dirKey + '/') : '';
+          var names = Object.create(null);
+          Object.keys(vfsMemFiles).forEach(function (k) {
+            if (k.indexOf(prefix) === 0) {
+              var rest = k.slice(prefix.length);
+              var seg = rest.split('/')[0];
+              if (seg) names[seg] = true;
+            }
+          });
+          Object.keys(vfsDirs).forEach(function (d) {
+            if (d && d.indexOf(prefix) === 0) {
+              var rest = d.slice(prefix.length);
+              var seg = rest.split('/')[0];
+              if (seg) names[seg] = true;
+            }
+          });
+          return Object.keys(names);
+        },
+        statSync: function (p) {
+          var key = normVfsKey(p);
+          if (Object.prototype.hasOwnProperty.call(vfsMemFiles, key)) {
+            return makeStatObj(false, vfsMemFiles[key].length);
+          }
+          if (vfsDirs[key]) return makeStatObj(true, 0);
+          var txt = syncFetchAssetText(key);
+          if (txt !== null) return makeStatObj(false, txt.length);
+          var err = new Error("ENOENT: no such file or directory, stat '" + p + "'");
+          err.code = 'ENOENT';
+          throw err;
+        },
+        lstatSync: function (p) { return fsShim.statSync(p); },
+        accessSync: function (p) {
+          if (!fsShim.existsSync(p)) {
+            var err = new Error("ENOENT: no such file or directory, access '" + p + "'");
+            err.code = 'ENOENT';
+            throw err;
+          }
+        },
+        chmodSync: function () {},
+        realpathSync: function (p) { return '/' + normVfsKey(p); },
+        openSync: function () { return 1; },
+        closeSync: function () {},
+        writeSync: function () { return 0; },
+        readSync: function () { return 0; },
+        watch: function () { return { close: function () {} }; },
+        createWriteStream: function (p) {
+          var chunks = [];
+          var emitter = new MiniEventEmitter();
+          emitter.write = function (c) { chunks.push(String(c || '')); return true; };
+          emitter.end = function (c, cb) {
+            if (c !== undefined && typeof c !== 'function') chunks.push(String(c));
+            fsShim.writeFileSync(p, chunks.join(''));
+            emitter.emit('finish');
+            if (typeof c === 'function') c();
+            if (typeof cb === 'function') cb();
+          };
+          return emitter;
+        },
+        createReadStream: function (p) {
+          var emitter = new MiniEventEmitter();
+          Promise.resolve().then(function () {
+            try {
+              var data = fsShim.readFileSync(p);
+              emitter.emit('data', data);
+              emitter.emit('end');
+            } catch (e) {
+              emitter.emit('error', e);
+            }
+          });
+          return emitter;
+        },
+      };
+      // Callback async wrappers + fs.promises
+      function wrapAsync(syncFn) {
+        return function () {
+          var args = Array.prototype.slice.call(arguments);
+          var cb = typeof args[args.length - 1] === 'function' ? args.pop() : null;
+          Promise.resolve().then(function () {
+            try {
+              var res = syncFn.apply(fsShim, args);
+              if (cb) cb(null, res);
+            } catch (e) {
+              if (cb) cb(e);
+            }
+          });
+        };
+      }
+      fsShim.readFile = wrapAsync(fsShim.readFileSync);
+      fsShim.writeFile = wrapAsync(fsShim.writeFileSync);
+      fsShim.appendFile = wrapAsync(fsShim.appendFileSync);
+      fsShim.mkdir = wrapAsync(fsShim.mkdirSync);
+      fsShim.unlink = wrapAsync(fsShim.unlinkSync);
+      fsShim.rm = wrapAsync(fsShim.rmSync);
+      fsShim.rmdir = wrapAsync(fsShim.rmdirSync);
+      fsShim.readdir = wrapAsync(fsShim.readdirSync);
+      fsShim.stat = wrapAsync(fsShim.statSync);
+      fsShim.lstat = wrapAsync(fsShim.lstatSync);
+      fsShim.rename = wrapAsync(fsShim.renameSync);
+      fsShim.copyFile = wrapAsync(fsShim.copyFileSync);
+      fsShim.access = wrapAsync(fsShim.accessSync);
+      fsShim.exists = function (p, cb) {
+        Promise.resolve().then(function () { if (typeof cb === 'function') cb(fsShim.existsSync(p)); });
+      };
+      fsShim.promises = {
+        readFile: function (p, o) { return Promise.resolve().then(function () { return fsShim.readFileSync(p, o); }); },
+        writeFile: function (p, d, o) { return Promise.resolve().then(function () { fsShim.writeFileSync(p, d, o); }); },
+        appendFile: function (p, d, o) { return Promise.resolve().then(function () { fsShim.appendFileSync(p, d, o); }); },
+        mkdir: function (p) { return Promise.resolve().then(function () { fsShim.mkdirSync(p); }); },
+        unlink: function (p) { return Promise.resolve().then(function () { fsShim.unlinkSync(p); }); },
+        rm: function (p) { return Promise.resolve().then(function () { fsShim.rmSync(p); }); },
+        rmdir: function (p) { return Promise.resolve().then(function () { fsShim.rmdirSync(p); }); },
+        readdir: function (p) { return Promise.resolve().then(function () { return fsShim.readdirSync(p); }); },
+        stat: function (p) { return Promise.resolve().then(function () { return fsShim.statSync(p); }); },
+        lstat: function (p) { return Promise.resolve().then(function () { return fsShim.lstatSync(p); }); },
+        rename: function (a, b) { return Promise.resolve().then(function () { fsShim.renameSync(a, b); }); },
+        copyFile: function (a, b) { return Promise.resolve().then(function () { fsShim.copyFileSync(a, b); }); },
+        access: function (p) { return Promise.resolve().then(function () { fsShim.accessSync(p); }); },
+      };
+
+      // NW.js (nw / nw.gui) shim
+      var nwWin = new MiniEventEmitter();
+      nwWin.window = window;
+      nwWin.title = document.title || 'RPG Maker';
+      nwWin.width = window.innerWidth || 816;
+      nwWin.height = window.innerHeight || 624;
+      nwWin.x = 0;
+      nwWin.y = 0;
+      nwWin.zoomLevel = 0;
+      nwWin.isFullscreen = false;
+      nwWin.menu = null;
+      ['show', 'hide', 'focus', 'blur', 'close', 'reload', 'reloadIgnoringCache',
+       'maximize', 'unmaximize', 'minimize', 'restore', 'resizeTo', 'resizeBy',
+       'moveTo', 'moveBy', 'setPosition', 'setMaximumSize', 'setMinimumSize',
+       'setResizable', 'setAlwaysOnTop', 'showDevTools', 'closeDevTools',
+       'setShowInTaskbar', 'setTitle', 'requestAttention'].forEach(function (m) {
+        nwWin[m] = function () {};
+      });
+      nwWin.enterFullscreen = function () { nwWin.isFullscreen = true; };
+      nwWin.leaveFullscreen = function () { nwWin.isFullscreen = false; };
+      nwWin.toggleFullscreen = function () { nwWin.isFullscreen = !nwWin.isFullscreen; };
+
+      function DummyMenu() { this.items = []; }
+      DummyMenu.prototype.append = function (item) { this.items.push(item); };
+      DummyMenu.prototype.insert = function (item) { this.items.push(item); };
+      DummyMenu.prototype.remove = function () {};
+      DummyMenu.prototype.createMacBuiltin = function () {};
+      function DummyMenuItem(opts) { Object.assign(this, opts || {}); }
+
+      var nwShim = {
+        Window: {
+          get: function () { return nwWin; },
+          open: function () { return nwWin; },
+        },
+        App: {
+          argv: [],
+          fullArgv: [],
+          filteredArgv: [],
+          dataPath: '/kora-data',
+          manifest: {},
+          quit: function () {},
+          closeAllWindows: function () {},
+          clearCache: function () {},
+          registerGlobalHotKey: function () {},
+          unregisterGlobalHotKey: function () {},
+          on: function () {},
+        },
+        Shell: {
+          openExternal: function () {},
+          openItem: function () {},
+          showItemInFolder: function () {},
+        },
+        Screen: {
+          Init: function () {},
+          screens: [{
+            id: 0,
+            bounds: { x: 0, y: 0, width: window.innerWidth || 1280, height: window.innerHeight || 720 },
+            work_area: { x: 0, y: 0, width: window.innerWidth || 1280, height: window.innerHeight || 720 },
+            scaleFactor: window.devicePixelRatio || 1,
+            isBuiltIn: true,
+          }],
+          on: function () {},
+        },
+        Menu: DummyMenu,
+        MenuItem: DummyMenuItem,
+        Clipboard: { get: function () { return { get: function () { return ''; }, set: function () {}, clear: function () {} }; } },
+        Shortcut: function () {},
+      };
+      if (typeof window.nw === 'undefined') {
+        window.nw = nwShim;
+      }
+
+      // Additional lightweight Node core modules
+      var osShim = {
+        platform: function () { return 'win32'; },
+        type: function () { return 'Windows_NT'; },
+        arch: function () { return 'x64'; },
+        release: function () { return '10.0.19045'; },
+        homedir: function () { return '/home'; },
+        tmpdir: function () { return '/tmp'; },
+        hostname: function () { return 'kora-mobile'; },
+        EOL: '\n',
+        cpus: function () { return [{ model: 'ARM64', speed: 2400 }]; },
+        totalmem: function () { return 4 * 1024 * 1024 * 1024; },
+        freemem: function () { return 2 * 1024 * 1024 * 1024; },
+        userInfo: function () { return { username: 'player', homedir: '/home' }; },
+      };
+
+      var cryptoShim = {
+        randomBytes: function (n) {
+          var arr = new Uint8Array(Math.max(0, Number(n) || 0));
+          if (window.crypto && window.crypto.getRandomValues) {
+            window.crypto.getRandomValues(arr);
+          } else {
+            for (var i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
+          }
+          return window.Buffer.from(arr);
+        },
+        randomUUID: function () {
+          if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+          return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+            var r = (Math.random() * 16) | 0;
+            return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+          });
+        },
+        createHash: function () {
+          var acc = '';
+          return {
+            update: function (d) { acc += String(d || ''); return this; },
+            digest: function () {
+              var h = 2166136261;
+              for (var i = 0; i < acc.length; i++) {
+                h ^= acc.charCodeAt(i);
+                h = Math.imul(h, 16777619);
+              }
+              return ('00000000' + (h >>> 0).toString(16)).slice(-8);
+            },
+          };
+        },
+      };
+
+      var utilShim = {
+        format: function () { return Array.prototype.slice.call(arguments).join(' '); },
+        inspect: function (v) { try { return JSON.stringify(v); } catch (_) { return String(v); } },
+        inherits: function (ctor, superCtor) {
+          ctor.super_ = superCtor;
+          ctor.prototype = Object.create(superCtor.prototype, {
+            constructor: { value: ctor, enumerable: false, writable: true, configurable: true },
+          });
+        },
+        promisify: function (fn) {
+          return function () {
+            var args = Array.prototype.slice.call(arguments);
+            return new Promise(function (resolve, reject) {
+              args.push(function (err, val) { if (err) reject(err); else resolve(val); });
+              fn.apply(null, args);
+            });
+          };
+        },
+        TextDecoder: typeof TextDecoder !== 'undefined' ? TextDecoder : undefined,
+        TextEncoder: typeof TextEncoder !== 'undefined' ? TextEncoder : undefined,
+      };
+
+      var childProcessShim = {
+        exec: function (_cmd, _opts, cb) {
+          var fn = typeof _opts === 'function' ? _opts : cb;
+          if (typeof fn === 'function') fn(null, '', '');
+          return new MiniEventEmitter();
+        },
+        execSync: function () { return ''; },
+        spawn: function () { return new MiniEventEmitter(); },
+        execFile: function (_f, _a, _o, cb) {
+          var fn = typeof _a === 'function' ? _a : (typeof _o === 'function' ? _o : cb);
+          if (typeof fn === 'function') fn(null, '', '');
+          return new MiniEventEmitter();
+        },
+      };
+
+      var electronShim = {
+        ipcRenderer: Object.assign(new MiniEventEmitter(), {
+          send: function () {},
+          sendSync: function () { return null; },
+          invoke: function () { return Promise.resolve(null); },
+        }),
+        shell: nwShim.Shell,
+        clipboard: { readText: function () { return ''; }, writeText: function () {} },
+        remote: {
+          getCurrentWindow: function () { return nwWin; },
+          app: { getPath: function () { return '/kora-data'; }, getAppPath: function () { return '/'; }, quit: function () {} },
+        },
+      };
+
+      var builtinModules = {
+        fs: fsShim,
+        'fs/promises': fsShim.promises,
+        path: pathShim,
+        os: osShim,
+        'nw.gui': nwShim,
+        nw: nwShim,
+        electron: electronShim,
+        crypto: cryptoShim,
+        events: Object.assign(MiniEventEmitter, { EventEmitter: MiniEventEmitter }),
+        util: utilShim,
+        buffer: { Buffer: window.Buffer },
+        process: window.process,
+        child_process: childProcessShim,
+        url: {
+          URL: window.URL,
+          URLSearchParams: window.URLSearchParams,
+          parse: function (u) { try { return new URL(u, window.location.href); } catch (_) { return { href: u, pathname: u }; } },
+          format: function (o) { return (o && o.href) || String(o || ''); },
+          fileURLToPath: function (u) { return String(u || '').replace(/^file:\/+/i, '/'); },
+          pathToFileURL: function (p) { return new URL('file:///' + normVfsKey(p)); },
+        },
+        querystring: {
+          parse: function (s) {
+            var res = {};
+            new URLSearchParams(String(s || '')).forEach(function (v, k) { res[k] = v; });
+            return res;
+          },
+          stringify: function (o) { return new URLSearchParams(o || {}).toString(); },
+        },
+        stream: { Stream: MiniEventEmitter, Readable: MiniEventEmitter, Writable: MiniEventEmitter, Duplex: MiniEventEmitter, Transform: MiniEventEmitter },
+        assert: function (cond, msg) { if (!cond) throw new Error(msg || 'Assertion failed'); },
+        http: { get: function () { return new MiniEventEmitter(); }, request: function () { return new MiniEventEmitter(); } },
+        https: { get: function () { return new MiniEventEmitter(); }, request: function () { return new MiniEventEmitter(); } },
+        zlib: {
+          gzipSync: function (b) { return window.Buffer.from(b); },
+          gunzipSync: function (b) { return window.Buffer.from(b); },
+          deflateSync: function (b) { return window.Buffer.from(b); },
+          inflateSync: function (b) { return window.Buffer.from(b); },
+        },
+      };
+
+      function createSafeStubProxy(modName) {
+        if (typeof Proxy === 'undefined') return {};
+        var fn = function () { return proxy; };
+        var proxy = new Proxy(fn, {
+          get: function (_target, prop) {
+            if (prop === 'then' || prop === 'catch' || prop === 'finally') return undefined;
+            if (prop === '__esModule') return false;
+            if (prop === 'default') return proxy;
+            if (prop === Symbol.toPrimitive) return function () { return ''; };
+            if (prop === 'toString') return function () { return '[KoraStub:' + modName + ']'; };
+            return proxy;
+          },
+          apply: function () { return proxy; },
+          construct: function () { return proxy; },
+        });
+        return proxy;
+      }
+
+      var cjsCache = Object.create(null);
+
+      if (typeof window.require !== 'function') {
+        var koraRequire = function (id) {
+          var name = String(id || '').trim();
+          var stripped = name.replace(/^node:/i, '');
+          if (Object.prototype.hasOwnProperty.call(builtinModules, stripped)) {
+            return builtinModules[stripped];
+          }
+          // Relative or local CommonJS module / JSON file inside the game folder
+          if (name.indexOf('./') === 0 || name.indexOf('../') === 0 || name.indexOf('/') === 0 || /\.(?:js|json)$/i.test(name)) {
+            var rel = normVfsKey(name);
+            var candidates = [rel];
+            if (!/\.(?:js|json)$/i.test(rel)) {
+              candidates.push(rel + '.js', rel + '.json', rel + '/index.js');
+            }
+            for (var ci = 0; ci < candidates.length; ci++) {
+              var cand = candidates[ci];
+              if (Object.prototype.hasOwnProperty.call(cjsCache, cand)) {
+                return cjsCache[cand].exports;
+              }
+              var src = syncFetchAssetText(cand);
+              if (src !== null) {
+                var mod = { exports: {}, id: cand, filename: '/' + cand, loaded: false };
+                cjsCache[cand] = mod;
+                if (cand.toLowerCase().endsWith('.json')) {
+                  try { mod.exports = JSON.parse(src); } catch (_) { mod.exports = {}; }
+                } else {
+                  var fn = new Function('exports', 'require', 'module', '__filename', '__dirname', src);
+                  fn(mod.exports, koraRequire, mod, '/' + cand, pathShim.dirname('/' + cand));
+                }
+                mod.loaded = true;
+                return mod.exports;
+              }
+            }
+          }
+          // Unknown optional PC native addon (e.g. greenworks, discord-rpc, steamworks) -> non-crashing proxy stub
+          if (!cjsCache[name]) {
+            cjsCache[name] = { exports: createSafeStubProxy(name) };
+          }
+          return cjsCache[name].exports;
+        };
+        koraRequire.resolve = function (id) { return String(id || ''); };
+        koraRequire.cache = cjsCache;
+        window.require = koraRequire;
+      }
+    } catch (_) {
+      // Never block game boot
+    }
+  })();
+
   // 0B. Early Locale Emulator Spoofing (must run BEFORE RPG Maker core scripts read navigator/Intl/fonts)
   (function applyEarlyLocaleEmulator() {
     var prof = window.__KORA_LOCALE_PROFILE__;
