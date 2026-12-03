@@ -138,8 +138,10 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean sdSupportsLegacyFlashAttnFlag = false;
     private volatile boolean sdSupportsLegacyConvDirectFlag = false;
     private volatile boolean sdSupportsTokenizerFlag = false;
+    private volatile boolean sdSupportsCorsOriginsFlag = false;
     private volatile boolean sdHexagonDetected = false;
     private volatile int sdHexagonCount = 0;
+    private volatile String sdFirstErrorLine = "";
 
     // Native on-device Model / LoRA / Companion file downloader state
     private volatile boolean dlActive = false;
@@ -2226,6 +2228,7 @@ public class KoraOnDevicePlugin extends Plugin {
             sdSupportsLegacyFlashAttnFlag = helpOut.contains("--flash-attn");
             sdSupportsLegacyConvDirectFlag = helpOut.contains("--conv-direct");
             sdSupportsTokenizerFlag = helpOut.contains("--tokenizer");
+            sdSupportsCorsOriginsFlag = helpOut.contains("--cors-origins");
 
             boolean hasSdHtpSkel = false;
             File nativeDir = new File(getContext().getApplicationInfo().nativeLibraryDir);
@@ -2354,9 +2357,12 @@ public class KoraOnDevicePlugin extends Plugin {
                 sdSecPerStep = 0.0;
                 sdSamplingActive = false;
                 sdLastLogLine = "";
+                sdFirstErrorLine = "";
                 synchronized (sdLogRing) {
                     sdLogRing.clear();
                 }
+
+                probeSdCapabilities(sdBin);
 
                 String lowerFile = modelFile.getName().toLowerCase(Locale.ROOT);
                 boolean looksStandaloneDit =
@@ -2381,8 +2387,10 @@ public class KoraOnDevicePlugin extends Plugin {
                 cmd.add("127.0.0.1");
                 cmd.add("--listen-port");
                 cmd.add(String.valueOf(port));
-                cmd.add("--cors-origins");
-                cmd.add("http://localhost,https://localhost,capacitor://localhost,http://127.0.0.1:3000,http://localhost:3000");
+                if (sdSupportsCorsOriginsFlag) {
+                    cmd.add("--cors-origins");
+                    cmd.add("http://localhost,https://localhost,capacitor://localhost,http://127.0.0.1:3000,http://localhost:3000");
+                }
 
                 if (autoDiffusionFlag) {
                     cmd.add("--diffusion-model");
@@ -2433,8 +2441,6 @@ public class KoraOnDevicePlugin extends Plugin {
                         cmd.add(cg.getAbsolutePath());
                     }
                 }
-                probeSdCapabilities(sdBin);
-
                 if (tokenizerPath != null && !tokenizerPath.trim().isEmpty() && sdSupportsTokenizerFlag) {
                     File tkf = new File(tokenizerPath.trim());
                     if (tkf.isFile() && tkf.canRead()) {
@@ -2696,11 +2702,14 @@ public class KoraOnDevicePlugin extends Plugin {
                 long deadline = System.currentTimeMillis() + 300_000L;
                 while (System.currentTimeMillis() < deadline) {
                     if (!proc.isAlive()) {
-                        String tail = getSdLogTail();
+                        try { Thread.sleep(150); } catch (InterruptedException ignored) {}
+                        String errSummary = !sdFirstErrorLine.isEmpty()
+                            ? (sdFirstErrorLine + " | " + getSdLogTail())
+                            : getSdLogTail();
                         sdLoadedModel = "";
                         sdLoadedPath = "";
                         sdActiveBackend = "";
-                        call.reject("내장 stable-diffusion.cpp 서버가 종료되었습니다 (exit " + proc.exitValue() + "): " + tail);
+                        call.reject("내장 stable-diffusion.cpp 서버가 종료되었습니다 (exit " + proc.exitValue() + "): " + errSummary);
                         return;
                     }
                     if (checkLocalHttpOk("http://127.0.0.1:" + port + "/sdapi/v1/samplers") ||
@@ -2782,6 +2791,13 @@ public class KoraOnDevicePlugin extends Plugin {
         sdActiveBackend = detectHardwareBackendFromLog(trimmed, sdActiveBackend);
 
         String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (sdFirstErrorLine.isEmpty()
+                && !trimmed.startsWith("--")
+                && !trimmed.startsWith("-")
+                && (lower.contains("error:") || lower.contains("[error]") || lower.contains("unknown argument")
+                    || lower.contains("invalid argument") || lower.contains("failed to") || lower.contains("cannot "))) {
+            sdFirstErrorLine = trimmed.length() > 220 ? trimmed.substring(0, 220) : trimmed;
+        }
         if (lower.contains("loading tensors completed") || lower.contains("load tensors completed")) {
             sdSamplingActive = false;
             sdPhase = "가중치 로드 완료 · 프롬프트 인코딩 / GPU 준비 중...";
