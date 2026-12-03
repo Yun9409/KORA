@@ -837,27 +837,27 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                   하드웨어 · 메모리 최적화
                 </h3>
 
-                {/* Hardware Accelerator Selector (Vulkan GPU · Hexagon NPU · CPU) */}
-                <div className="space-y-1.5">
+                {/* Hardware Accelerator Selector (SD.cpp = Vulkan GPU / CPU; QNN NPU = Embedded Nightmare) */}
+                <div className="space-y-2">
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
-                    하드웨어 가속 백엔드 (Vulkan GPU · Hexagon NPU)
+                    SD.cpp 하드웨어 가속 백엔드 (Vulkan GPU · CPU)
                   </label>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  <div className="grid grid-cols-2 gap-2">
                     {(
                       [
-                        { id: 'auto', label: '자동 (NPU·GPU)' },
-                        { id: 'vulkan', label: 'Vulkan GPU' },
-                        { id: 'hexagon', label: 'Hexagon NPU' },
+                        { id: 'vulkan', label: 'Vulkan GPU (자동 · 권장)' },
                         { id: 'cpu', label: 'CPU 전용' },
                       ] as const
                     ).map((acc) => {
-                      const active = (settings.sdNativeAccelerator || 'auto') === acc.id;
+                      const currentAcc = settings.sdNativeAccelerator || 'auto';
+                      const active =
+                        acc.id === 'cpu' ? currentAcc === 'cpu' : currentAcc !== 'cpu';
                       return (
                         <button
                           key={acc.id}
                           type="button"
                           onClick={() => onUpdateSettings({ sdNativeAccelerator: acc.id })}
-                          className={`min-h-[40px] px-2 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors ${
+                          className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors ${
                             active
                               ? 'border-[#3B9EFF]/70 bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]'
                               : 'kora-btn-glass text-slate-600 dark:text-slate-300'
@@ -868,9 +868,22 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                       );
                     })}
                   </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Vulkan GPU(Adreno · Mali · Xclipse) 및 스냅드래곤 Hexagon NPU 가속이 자동 활성화되며, 생성 화면에 현재 사용 중인 가속기가 실시간 표시됩니다.
-                  </p>
+                  <div className="rounded-xl border border-violet-500/30 bg-violet-500/8 p-3 space-y-2 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                    <p>
+                      <strong className="text-slate-800 dark:text-slate-100">SD.cpp</strong>는 일반{' '}
+                      <code>.safetensors</code> / <code>.gguf</code> 모델을{' '}
+                      <strong>Vulkan GPU</strong>로 가속합니다(업스트림 SD.cpp는 QNN NPU 미지원).
+                      스냅드래곤 <strong>Hexagon NPU (QNN)</strong> 초고속 가속이 필요하면 Local Dream과 동일한 QNN NPU 엔진이 내장된{' '}
+                      <strong className="text-violet-600 dark:text-violet-300">나이트메어 (NPU)</strong>를 사용해 주세요.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings({ imageBackend: 'nightmare' })}
+                      className="w-full min-h-[36px] px-3 rounded-xl border border-violet-500/45 bg-violet-600/15 hover:bg-violet-600/25 text-violet-700 dark:text-violet-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      나이트메어 (QNN NPU) 엔진으로 전환
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
@@ -920,8 +933,8 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                         onChange: (v: boolean) => onUpdateSettings({ sdNativeOffloadCpu: v }),
                       },
                       {
-                        label: 'CLIP / 텍스트 인코더 CPU 분리',
-                        desc: '인코더를 CPU로 분리해 GPU VRAM 확보',
+                        label: 'CLIP / 텍스트 인코더 CPU 분리 (권장 해제)',
+                        desc: '켜면 텍스트 인코더가 CPU로 실행되어 첫 스텝이 매우 느려집니다. 오프로딩이 이미 GPU 처리 후 VRAM을 해제하므로 끄는 것을 권장합니다.',
                         checked: settings.sdNativeClipOnCpu,
                         onChange: (v: boolean) => onUpdateSettings({ sdNativeClipOnCpu: v }),
                       },

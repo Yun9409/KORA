@@ -186,9 +186,7 @@ ensureDir(APK_UNZIP);
 run('unzip', [
   '-qo',
   APK_FILE,
-  'lib/arm64-v8a/libstable_diffusion_core.so',
-  'lib/arm64-v8a/libnmjs.so',
-  'lib/arm64-v8a/libnmqnn.so',
+  'lib/arm64-v8a/*.so',
   'assets/ditlibs/*',
   'assets/npu/*',
   '-d',
@@ -203,15 +201,26 @@ copyRecursive(path.join(SRC_DIR, 'app', 'src', 'main', 'java'), path.join(TARGET
 copyRecursive(path.join(SRC_DIR, 'app', 'src', 'main', 'res'), path.join(TARGET_MAIN, 'res'));
 copyRecursive(path.join(SRC_DIR, 'app', 'src', 'main', 'assets'), path.join(TARGET_MAIN, 'assets'));
 
-// Copy prebuilt ARM64 native binaries + Hexagon HTP skels + NPU canary assets
+// Copy prebuilt ARM64 native binaries + Qualcomm QNN Hexagon HTP/NPU libs & canary assets
+const jniSrc = path.join(APK_UNZIP, 'lib', 'arm64-v8a');
 const jniDst = path.join(TARGET_MAIN, 'jniLibs', 'arm64-v8a');
 ensureDir(jniDst);
-for (const so of ['libstable_diffusion_core.so', 'libnmjs.so', 'libnmqnn.so']) {
-  const from = path.join(APK_UNZIP, 'lib', 'arm64-v8a', so);
+const requiredNightmareSos = ['libstable_diffusion_core.so', 'libnmjs.so', 'libnmqnn.so'];
+for (const so of requiredNightmareSos) {
+  const from = path.join(jniSrc, so);
   if (!fs.existsSync(from)) {
     throw new Error(`Missing required native binary in Nightmare release APK: ${so}`);
   }
   fs.copyFileSync(from, path.join(jniDst, so));
+}
+if (fs.existsSync(jniSrc)) {
+  for (const entry of fs.readdirSync(jniSrc)) {
+    if (!entry.endsWith('.so') || requiredNightmareSos.includes(entry)) continue;
+    // Copy any extra QNN / Hexagon NPU / Nightmare runtime libraries without colliding with Gradle/llama libs
+    if (/^lib(Qnn|qnn|nm|Hexagon|hexagon|htp|cdsp|snpe)/i.test(entry)) {
+      fs.copyFileSync(path.join(jniSrc, entry), path.join(jniDst, entry));
+    }
+  }
 }
 
 copyRecursive(path.join(APK_UNZIP, 'assets', 'ditlibs'), path.join(TARGET_MAIN, 'assets', 'ditlibs'));

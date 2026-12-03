@@ -640,14 +640,14 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={scanning}
               onClick={() => void handleScanDevice()}
-              className="kora-btn-primary min-h-[44px] px-4 rounded-xl text-xs font-semibold flex items-center gap-2 disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="kora-btn-primary w-full sm:w-auto min-h-[44px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
             >
-              <Search className={`w-4 h-4 ${scanning ? 'animate-spin' : ''}`} />
+              <Search className={`w-4 h-4 shrink-0 ${scanning ? 'animate-spin' : ''}`} />
               {scanning ? '스캔 중...' : '기기 모델 자동 스캔'}
             </button>
 
@@ -655,19 +655,19 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               type="button"
               disabled={picking}
               onClick={() => void handlePickFile()}
-              className="kora-btn-glass min-h-[44px] px-4 rounded-xl text-slate-800 dark:text-slate-100 text-xs font-semibold flex items-center gap-2 disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="kora-btn-glass w-full sm:w-auto min-h-[44px] px-3.5 rounded-xl text-slate-800 dark:text-slate-100 text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
             >
-              <FolderOpen className="w-4 h-4 text-[#3B9EFF]" />
-              {picking ? '선택 중...' : '파일 직접 선택 (.gguf / .safetensors)'}
+              <FolderOpen className="w-4 h-4 text-[#3B9EFF] shrink-0" />
+              {picking ? '선택 중...' : '파일 직접 선택'}
             </button>
 
             {isNative && engineStatus && !engineStatus.hasAllFilesAccess && (
               <button
                 type="button"
                 onClick={() => void handleRequestPermission()}
-                className="min-h-[44px] px-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="col-span-2 sm:col-span-1 w-full sm:w-auto min-h-[44px] px-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
-                <ShieldCheck className="w-4 h-4" />
+                <ShieldCheck className="w-4 h-4 shrink-0" />
                 모든 파일 접근 권한
               </button>
             )}

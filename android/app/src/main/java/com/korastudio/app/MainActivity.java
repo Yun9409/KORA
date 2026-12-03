@@ -86,7 +86,15 @@ public class MainActivity extends BridgeActivity {
                     sysBars.right,
                     imeVisible ? 0 : sysBars.bottom
                 );
-                return windowInsets;
+                // Consume systemBars & displayCutout so WebView does not apply a second
+                // env(safe-area-inset-top) gap on top of contentRoot's native padding,
+                // while preserving Type.ime() for adjustResize keyboard handling.
+                return new WindowInsetsCompat.Builder(windowInsets)
+                    .setInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout(),
+                        Insets.NONE
+                    )
+                    .build();
             });
             ViewCompat.requestApplyInsets(contentRoot);
         }

@@ -316,21 +316,21 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
             각 노드를 탭해 MOSS · Anima · FLUX.2 · Z-Image의 텍스트 인코더, VAE, LoRA, 가속 파라미터를 직관적으로 연결합니다.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto">
           <button
             type="button"
             onClick={() => void handleCopyJson()}
-            className="kora-btn-glass min-h-[38px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="kora-btn-glass w-full sm:w-auto min-h-[38px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
           >
-            {copiedJson ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5 text-[#3B9EFF]" />}
+            {copiedJson ? <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" /> : <Copy className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />}
             {copiedJson ? 'JSON 복사됨' : 'ComfyUI JSON 복사'}
           </button>
           <button
             type="button"
             onClick={() => onSendToComfyChair(buildComfyExportJson())}
-            className="min-h-[38px] px-3 rounded-xl border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-xs font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="w-full sm:w-auto min-h-[38px] px-3 rounded-xl border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-xs font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 flex items-center justify-center gap-1.5 whitespace-nowrap"
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
             PC ComfyUI로 전송
           </button>
         </div>

@@ -56,6 +56,9 @@ android {
             pickFirsts.add('**/libonnxruntime4j_jni.so')
             keepDebugSymbols.add('**/libggml-htp*.so')
             keepDebugSymbols.add('**/libstable_diffusion_core.so')
+            keepDebugSymbols.add('**/libnmqnn.so')
+            keepDebugSymbols.add('**/libnmjs.so')
+            keepDebugSymbols.add('**/libQnn*.so')
         }
         resources {
             excludes += '/META-INF/{AL2.0,LGPL2.1}'

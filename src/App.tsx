@@ -118,6 +118,28 @@ const GROUP_WORLDVIEWS_KEY = 'kora_group_worldviews_v1';
 const GROUP_SESSIONS_KEY = 'kora_group_sessions_v1';
 const LTM_MEMORIES_KEY = 'kora_ltm_memories_v1';
 const LTM_SETTINGS_KEY = 'kora_ltm_settings_v1';
+const SD_GPU_MIGRATION_KEY = 'kora_sd_gpu_defaults_v2';
+
+function applySdDefaultsMigration(saved: Partial<EngineSettings>): Partial<EngineSettings> {
+  try {
+    if (localStorage.getItem(SD_GPU_MIGRATION_KEY) === '1') return saved;
+  } catch {
+    return saved;
+  }
+  const patched: Partial<EngineSettings> = { ...saved };
+  // Old defaults forced --clip-on-cpu=true, --flash-attn=auto, -t 4 which stalled
+  // Text Encoding on 4 CPU threads and caused O(N^2) Vulkan stalls before Step 1.
+  if (patched.sdNativeClipOnCpu === true) {
+    patched.sdNativeClipOnCpu = false;
+  }
+  if (!patched.sdNativeFlashAttn || patched.sdNativeFlashAttn === 'auto') {
+    patched.sdNativeFlashAttn = 'on';
+  }
+  if (patched.sdNativeThreads === 4) {
+    patched.sdNativeThreads = 6;
+  }
+  return patched;
+}
 
 function loadStandaloneJson<T>(storageKey: string, fallback: T): T {
   try {
@@ -268,6 +290,9 @@ export default function App() {
 
   useEffect(() => {
     installGlobalPersistenceLifecycle();
+    if (isNativeAndroidApp()) {
+      document.documentElement.dataset.nativeAndroid = 'true';
+    }
   }, []);
 
   useEffect(() => {
@@ -567,12 +592,14 @@ export default function App() {
       }
     }
 
+    const migratedSaved = applySdDefaultsMigration(saved);
+
     return {
       ...DEFAULT_ENGINE_SETTINGS,
-      ...saved,
+      ...migratedSaved,
       chatTextColors: {
         ...DEFAULT_ENGINE_SETTINGS.chatTextColors,
-        ...(saved.chatTextColors || {}),
+        ...(migratedSaved.chatTextColors || {}),
       },
       llmBaseUrl,
       llmModelName,
@@ -675,7 +702,7 @@ export default function App() {
             setModels(sanitizeLoadedModels(core.models));
           }
           if (core.settings && typeof core.settings === 'object') {
-            const savedSettings = core.settings;
+            const savedSettings = applySdDefaultsMigration(core.settings);
             setSettings((prev) => ({
               ...DEFAULT_ENGINE_SETTINGS,
               ...savedSettings,
@@ -693,6 +720,11 @@ export default function App() {
               hfToken: prev.hfToken,
               civitaiToken: prev.civitaiToken,
             }));
+          }
+          try {
+            localStorage.setItem(SD_GPU_MIGRATION_KEY, '1');
+          } catch {
+            // Ignore storage quota errors
           }
         } else if (Object.keys(storedAvatarMap).length > 0) {
           setCharacters((prev) => mergeAvatars(prev));

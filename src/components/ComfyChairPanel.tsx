@@ -487,7 +487,7 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="space-y-2">
           <input
             type="text"
             inputMode="url"
@@ -497,25 +497,27 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
-            className="kora-input flex-1 min-w-[200px] h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none"
+            className="kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none"
           />
-          <button
-            type="button"
-            disabled={loadingCatalog}
-            onClick={() => void handleLoadPcCatalog()}
-            className="min-h-[40px] px-3.5 rounded-xl border border-[#3B9EFF]/55 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
-          >
-            <Server className={`w-4 h-4 ${loadingCatalog ? 'animate-pulse' : ''}`} />
-            {loadingCatalog ? 'PC 조회 중...' : 'PC 모델 불러오기'}
-          </button>
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="kora-btn-glass min-h-[40px] px-3.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <FileJson className="w-4 h-4 text-[#3B9EFF]" />
-            JSON 불러오기
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={loadingCatalog}
+              onClick={() => void handleLoadPcCatalog()}
+              className="w-full min-h-[40px] px-3 rounded-xl border border-[#3B9EFF]/55 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+            >
+              <Server className={`w-4 h-4 shrink-0 ${loadingCatalog ? 'animate-pulse' : ''}`} />
+              {loadingCatalog ? 'PC 조회 중...' : 'PC 모델 불러오기'}
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="kora-btn-glass w-full min-h-[40px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
+            >
+              <FileJson className="w-4 h-4 text-[#3B9EFF] shrink-0" />
+              JSON 불러오기
+            </button>
+          </div>
         </div>
 
         {/* Real Installed PC Models Selector (Zero hardcoded fake names) */}
@@ -654,21 +656,21 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
         )}
 
         {/* Real-Model Template Builders + 1-tap Default Chat Tool button */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => void handleBuildRealTemplate('sdxl')}
-              className="kora-btn-glass min-h-[34px] px-3 rounded-xl text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
+              className="kora-btn-glass w-full min-h-[40px] px-2.5 py-2 rounded-xl text-[11px] font-medium text-slate-700 dark:text-slate-200 text-center leading-tight flex items-center justify-center"
             >
-              PC 체크포인트로 기본 그래프 생성
+              PC 체크포인트 기본 그래프
             </button>
             <button
               type="button"
               onClick={() => void handleBuildRealTemplate('dit')}
-              className="kora-btn-glass min-h-[34px] px-3 rounded-xl text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
+              className="kora-btn-glass w-full min-h-[40px] px-2.5 py-2 rounded-xl text-[11px] font-medium text-slate-700 dark:text-slate-200 text-center leading-tight flex items-center justify-center"
             >
-              PC UNET·CLIP·VAE로 DiT 그래프 생성
+              PC UNET·CLIP·VAE DiT 그래프
             </button>
           </div>
           <button
@@ -679,13 +681,13 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
                 'ComfyUI (현재 워크플로우)를 기본 이미지 생성 툴로 지정했습니다. 이제 채팅창 [장면 생성]을 누르면 이 워크플로우로 자동 전송됩니다.'
               );
             }}
-            className={`min-h-[34px] px-3 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+            className={`w-full min-h-[38px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap ${
               settings.imageBackend === 'comfyui'
                 ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
                 : 'border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
             {settings.imageBackend === 'comfyui'
               ? '채팅 기본 생성 툴로 지정됨'
               : '채팅 기본 생성 툴로 지정'}
@@ -710,14 +712,14 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
             disabled={inspecting || !settings.comfyCustomWorkflowJson.trim()}
             onClick={() => void handleInspectOnPc()}
-            className="min-h-[44px] px-4 rounded-xl border border-[#3B9EFF]/55 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+            className="w-full min-h-[44px] px-3 rounded-xl border border-[#3B9EFF]/55 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
           >
-            <Wrench className={`w-4 h-4 ${inspecting ? 'animate-spin' : ''}`} />
+            <Wrench className={`w-4 h-4 shrink-0 ${inspecting ? 'animate-spin' : ''}`} />
             {inspecting ? 'PC 검사 중...' : 'PC 검사 · 누락 탐지'}
           </button>
 
@@ -725,10 +727,10 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
             <button
               type="button"
               onClick={() => abortRef.current?.abort()}
-              className="flex-1 min-h-[44px] px-4 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shadow-sm"
+              className="w-full min-h-[44px] px-3 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shadow-sm"
             >
-              <Square className="w-4 h-4 fill-current" />
-              PC 실행 중단 ({String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:
+              <Square className="w-4 h-4 fill-current shrink-0" />
+              실행 중단 ({String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:
               {String(elapsedSec % 60).padStart(2, '0')})
             </button>
           ) : (
@@ -736,10 +738,12 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
               type="button"
               disabled={!parsedLocal.apiGraph}
               onClick={() => void handleRunOnPc()}
-              className="kora-btn-primary flex-1 min-h-[44px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+              className="kora-btn-primary w-full min-h-[44px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
             >
-              <Play className="w-4 h-4" />
-              PC ComfyUI에서 실행 (타임아웃 없음)
+              <Play className="w-4 h-4 shrink-0" />
+              <span>
+                PC ComfyUI<span className="hidden sm:inline">에서</span> 실행
+              </span>
             </button>
           )}
         </div>
@@ -778,15 +782,15 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
                   : '아래 빠른 파라미터 편집에서 PC에 이미 설치된 모델로 바로 교체할 수 있습니다.'}
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full sm:w-auto">
               {autoInstallableCount > 0 && (
                 <button
                   type="button"
                   disabled={installingAll}
                   onClick={() => void handleInstallAllMissing()}
-                  className="kora-btn-primary min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                  className="kora-btn-primary w-full min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5 shrink-0" />
                   {installingAll ? '일괄 설치 중...' : `자동 설치 가능 ${autoInstallableCount}개 모두 설치`}
                 </button>
               )}
@@ -795,9 +799,9 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
                   type="button"
                   disabled={rebooting}
                   onClick={() => void handleRebootPc()}
-                  className="kora-btn-glass min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="kora-btn-glass w-full min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
-                  <RotateCw className={`w-3.5 h-3.5 ${rebooting ? 'animate-spin' : ''}`} />
+                  <RotateCw className={`w-3.5 h-3.5 shrink-0 ${rebooting ? 'animate-spin' : ''}`} />
                   PC ComfyUI 재시작
                 </button>
               )}

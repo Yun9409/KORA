@@ -101,10 +101,10 @@ interface ImageStudioViewProps {
 type StudioWorkspaceTab = 'simple' | 'browser' | 'comfychair' | 'graph' | 'hub';
 
 const BACKEND_MODES: Array<{ id: ImageBackendMode; shortLabel: string; label: string }> = [
-  { id: 'nightmare', shortLabel: '나이트메어', label: '나이트메어' },
+  { id: 'nightmare', shortLabel: '나이트메어 (NPU)', label: '나이트메어 (QNN NPU)' },
   { id: 'comfyui', shortLabel: 'ComfyUI', label: 'ComfyUI' },
   { id: 'forge', shortLabel: 'Forge Neo', label: 'WebUI Forge Neo' },
-  { id: 'sd_native', shortLabel: 'SD.cpp', label: 'SD.cpp' },
+  { id: 'sd_native', shortLabel: 'SD.cpp (GPU)', label: 'SD.cpp (Vulkan GPU)' },
   { id: 'openrouter', shortLabel: 'OpenRouter', label: 'OpenRouter' },
   { id: 'novelai', shortLabel: 'NovelAI', label: 'NovelAI V5' },
   { id: 'custom_api', shortLabel: '커스텀 API', label: '커스텀 API' },
@@ -973,29 +973,29 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-violet-600 dark:text-violet-300 truncate">
-                        나이트메어
+                        나이트메어 · 스냅드래곤 QNN NPU
                       </p>
                       <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
-                        로컬 이미지 생성, 노드 그래프 및 한국어 태그 자동완성을 바로 사용할 수 있습니다.
+                        Qualcomm QNN Hexagon NPU 초고속 로컬 생성, 노드 그래프 및 한국어 태그 자동완성을 바로 사용할 수 있습니다.
                       </p>
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       onClick={() => void handleOpenEmbeddedNightmare()}
-                      className="flex-1 min-h-[40px] px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shadow-sm transition-colors"
+                      className="min-h-[40px] px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shadow-sm transition-colors"
                     >
-                      <Sparkles className="w-3.5 h-3.5" />
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
                       나이트메어 열기
                     </button>
                     <button
                       type="button"
                       disabled={probing}
                       onClick={() => void handleProbeBackend()}
-                      className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-violet-600 dark:text-violet-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                      className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-violet-600 dark:text-violet-300 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${probing ? 'animate-spin' : ''}`} />
+                      <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${probing ? 'animate-spin' : ''}`} />
                       모델 동기화
                     </button>
                   </div>
@@ -2016,15 +2016,23 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                           </div>
                         </div>
 
-                        {liveProgress?.lastLog && (
-                          <div className="kora-glass-tile w-full px-3 py-2 rounded-xl text-[11px] font-mono text-slate-600 dark:text-slate-300 text-left break-all line-clamp-2">
-                            {liveProgress.lastLog}
+                        {(liveProgress?.logTail || liveProgress?.lastLog) && (
+                          <div className="kora-glass-tile w-full max-h-24 overflow-y-auto px-3 py-2 rounded-xl text-[11px] font-mono leading-relaxed text-slate-600 dark:text-slate-300 text-left break-words whitespace-pre-wrap">
+                            {liveProgress.logTail || liveProgress.lastLog}
                           </div>
                         )}
 
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          첫 디노이징 스텝이 시작되면 실시간 미리보기 이미지가 바로 표시됩니다
-                        </p>
+                        {settings.imageBackend === 'sd_native' &&
+                        elapsedSec >= 60 &&
+                        !liveProgress?.step ? (
+                          <p className="text-[11px] text-amber-600 dark:text-amber-300 leading-relaxed">
+                            첫 스텝 준비가 오래 걸리고 있습니다. 첫 실행 Vulkan 셰이더 컴파일 또는 고해상도({settings.imgWidth}×{settings.imgHeight}) / CPU 인코더 설정 때문일 수 있으니, 모델 설정에서 CLIP CPU 분리 해제와 해상도 조정을 확인해 주세요.
+                          </p>
+                        ) : (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            첫 디노이징 스텝이 시작되면 실시간 미리보기 이미지가 바로 표시됩니다
+                          </p>
+                        )}
                       </div>
                     )
                   ) : activeImage ? (
@@ -2063,13 +2071,17 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       <span>{activeImage.createdAt}</span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div
+                      className={`grid gap-2 ${
+                        characters.length > 0 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
+                      }`}
+                    >
                       <button
                         type="button"
                         onClick={() => handleDownloadImage(activeImage)}
-                        className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                        className="kora-btn-primary w-full min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
                       >
-                        <Download className="w-3.5 h-3.5" />
+                        <Download className="w-3.5 h-3.5 shrink-0" />
                         저장
                       </button>
                       <button
@@ -2079,9 +2091,9 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                           onUpdateSettings({ imgSeed: activeImage.seed });
                           showTempNotice(`프롬프트와 시드(${activeImage.seed})를 불러왔습니다.`);
                         }}
-                        className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                        className="kora-btn-glass w-full min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
                       >
-                        <Copy className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                        <Copy className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
                         재사용
                       </button>
                       <button
@@ -2090,66 +2102,70 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                           setInitImage(activeImage.dataUrl);
                           showTempNotice('참조 이미지로 연결했습니다.');
                         }}
-                        className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                        className="kora-btn-glass w-full min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
                       >
-                        <ImagePlus className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                        <ImagePlus className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
                         이미지 변환
                       </button>
                       {characters.length > 0 && (
                         <button
                           type="button"
                           onClick={() => setShowCharActions((v) => !v)}
-                          className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                          className="kora-btn-glass w-full min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
                         >
-                          <UserCheck className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                          <UserCheck className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
                           캐릭터 적용
                         </button>
                       )}
                     </div>
 
                     {showCharActions && characters.length > 0 && (
-                      <div className="pt-3 border-t border-white/40 dark:border-white/[0.08] flex flex-wrap items-center gap-2">
-                        <select
-                          value={targetCharId}
-                          onChange={(e) => setTargetCharId(e.target.value)}
-                          className="kora-input h-10 px-3 rounded-xl text-xs text-slate-800 dark:text-slate-200 focus:outline-none"
-                        >
-                          {characters.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (!targetCharId) return;
-                            onSetCharacterAvatar(targetCharId, activeImage.dataUrl);
-                            showTempNotice('캐릭터 대표 프로필로 적용했습니다.');
-                          }}
-                          className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap shrink-0"
-                        >
-                          프로필 설정
-                        </button>
-                        <input
-                          type="text"
-                          value={assetLabelInput}
-                          onChange={(e) => setAssetLabelInput(e.target.value)}
-                          placeholder="에셋 태그"
-                          className="kora-input w-24 h-10 px-2.5 rounded-xl text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (!targetCharId) return;
-                            const cleanName = assetLabelInput.trim() || `scene_${Date.now()}`;
-                            onAddCharacterAsset(targetCharId, cleanName, activeImage.dataUrl);
-                            showTempNotice(`에셋 '${cleanName}'으로 추가했습니다.`);
-                          }}
-                          className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap shrink-0"
-                        >
-                          에셋 추가
-                        </button>
+                      <div className="pt-3 border-t border-white/40 dark:border-white/[0.08] grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="grid grid-cols-[1fr_auto] gap-2">
+                          <select
+                            value={targetCharId}
+                            onChange={(e) => setTargetCharId(e.target.value)}
+                            className="kora-input min-w-0 h-10 px-3 rounded-xl text-xs text-slate-800 dark:text-slate-200 focus:outline-none"
+                          >
+                            {characters.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!targetCharId) return;
+                              onSetCharacterAvatar(targetCharId, activeImage.dataUrl);
+                              showTempNotice('캐릭터 대표 프로필로 적용했습니다.');
+                            }}
+                            className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap"
+                          >
+                            프로필 설정
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-[1fr_auto] gap-2">
+                          <input
+                            type="text"
+                            value={assetLabelInput}
+                            onChange={(e) => setAssetLabelInput(e.target.value)}
+                            placeholder="에셋 태그"
+                            className="kora-input min-w-0 h-10 px-2.5 rounded-xl text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!targetCharId) return;
+                              const cleanName = assetLabelInput.trim() || `scene_${Date.now()}`;
+                              onAddCharacterAsset(targetCharId, cleanName, activeImage.dataUrl);
+                              showTempNotice(`에셋 '${cleanName}'으로 추가했습니다.`);
+                            }}
+                            className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap"
+                          >
+                            에셋 추가
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>

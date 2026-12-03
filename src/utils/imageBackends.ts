@@ -31,6 +31,7 @@ export interface ImageGenerationProgress {
   accelerator?: string;
   previewDataUrl?: string;
   lastLog?: string;
+  logTail?: string;
 }
 
 export interface GenerateImageParams {
@@ -976,6 +977,15 @@ async function generateViaSdApi(
                   ? `디노이징 샘플링 중 (${step}/${totalSteps})`
                   : pData?.state?.job || '이미지 생성 중...');
 
+              const tailLines = nativeProg?.logTail
+                ? nativeProg.logTail
+                    .split(/\r?\n/)
+                    .map((l) => l.trim())
+                    .filter(Boolean)
+                    .slice(-4)
+                    .join('\n')
+                : undefined;
+
               params.onProgress?.({
                 step,
                 totalSteps,
@@ -986,6 +996,7 @@ async function generateViaSdApi(
                 accelerator: lastAccelerator,
                 previewDataUrl,
                 lastLog: nativeProg?.lastLog || undefined,
+                logTail: tailLines || undefined,
               });
             })
             .finally(() => {

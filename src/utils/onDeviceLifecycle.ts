@@ -472,10 +472,19 @@ export async function runWithOnDeviceSdLifecycle<T>(
     void KoraOnDevice.getSdProgress()
       .then((prog) => {
         if (!bootPollActive) return;
+        const tailLines = prog.logTail
+          ? prog.logTail
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter(Boolean)
+              .slice(-4)
+              .join('\n')
+          : undefined;
         options?.onProgress?.({
           accelerator: prog.backend || undefined,
           phase: prog.phase || '모델 가중치 로드 중...',
           lastLog: prog.lastLog || undefined,
+          logTail: tailLines || undefined,
         });
         if (prog.phase) {
           options?.onStatus?.(
@@ -538,8 +547,11 @@ export async function runWithOnDeviceSdLifecycle<T>(
       slgEnd: settings.sdNativeSlgEnd,
       extraModelArgs: settings.sdNativeExtraModelArgs?.trim() || undefined,
       loraApplyMode: settings.sdNativeLoraApplyMode,
-      useMmap: settings.useMmap,
-      accelerator: settings.sdNativeAccelerator || 'auto',
+      useMmap: settings.sdNativeAccelerator === 'cpu' ? settings.useMmap : false,
+      accelerator:
+        settings.sdNativeAccelerator === 'hexagon'
+          ? 'vulkan'
+          : settings.sdNativeAccelerator || 'auto',
     });
     startedBackend = startRes.backend || '';
   } finally {

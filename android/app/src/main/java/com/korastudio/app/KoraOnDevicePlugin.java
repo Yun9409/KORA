@@ -2317,8 +2317,22 @@ public class KoraOnDevicePlugin extends Plugin {
                     cmd.add(modelFile.getParentFile().getAbsolutePath());
                 }
 
+                String effectiveAcc = accelerator != null ? accelerator.trim().toLowerCase(Locale.ROOT) : "auto";
+                // Upstream stable-diffusion.cpp has no Hexagon NPU backend (NPU image generation
+                // is handled by embedded Nightmare QNN). Map "hexagon" safely to Vulkan GPU
+                // instead of disabling Vulkan and falling back to slow CPU.
+                if ("hexagon".equals(effectiveAcc)) {
+                    effectiveAcc = "vulkan";
+                }
+                boolean isCpuOnly = "cpu".equals(effectiveAcc);
+                int availCores = Runtime.getRuntime().availableProcessors();
+                int effectiveThreads = Math.max(1, threads);
+                if (effectiveThreads <= 4 && availCores >= 6) {
+                    effectiveThreads = Math.min(6, Math.max(4, availCores - 2));
+                }
+
                 cmd.add("-t");
-                cmd.add(String.valueOf(Math.max(1, threads)));
+                cmd.add(String.valueOf(effectiveThreads));
                 String convDirectVal = "auto";
                 if (diffusionConvDirect && vaeConvDirect) {
                     convDirectVal = "on";
@@ -2329,10 +2343,14 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 cmd.add("--conv-direct");
                 cmd.add(convDirectVal);
-                cmd.add("--auto-fit");
-                cmd.add("on");
+                // Never combine --auto-fit on with --offload-to-cpu on Android UMA Vulkan devices
+                // (causes tensor placement conflicts / pre-step stalls on Adreno & Xclipse).
+                if (!offloadToCpu) {
+                    cmd.add("--auto-fit");
+                    cmd.add("on");
+                }
 
-                String faMode = "auto";
+                String faMode = diffusionFlashAttn ? "on" : "auto";
                 if ("on".equalsIgnoreCase(flashAttn)) {
                     faMode = "on";
                 } else if ("off".equalsIgnoreCase(flashAttn)) {
@@ -2397,7 +2415,10 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (offloadToCpu) {
                     cmd.add("--offload-to-cpu");
                 }
-                if (useMmap) {
+                // Only pass --mmap in CPU-only mode. On Android FUSE storage (/storage/emulated/0),
+                // --mmap combined with Vulkan GPU + --offload-to-cpu causes severe page-fault stalls
+                // right after "loading tensors completed".
+                if (useMmap && isCpuOnly) {
                     cmd.add("--mmap");
                 }
                 if (stepCacheMode != null && !stepCacheMode.trim().isEmpty()
@@ -2423,7 +2444,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
 
                 ProcessBuilder pb = new ProcessBuilder(cmd);
-                configureNativeAcceleratorEnv(pb, accelerator);
+                configureNativeAcceleratorEnv(pb, effectiveAcc);
                 pb.redirectErrorStream(true);
                 pb.directory(getContext().getCacheDir());
                 Process proc = pb.start();
@@ -2542,15 +2563,19 @@ public class KoraOnDevicePlugin extends Plugin {
         sdActiveBackend = detectHardwareBackendFromLog(trimmed, sdActiveBackend);
 
         String lower = trimmed.toLowerCase(Locale.ROOT);
-        if (lower.contains("loading model") || lower.contains("load_from_file") || lower.contains("loading tensors")) {
+        if (lower.contains("loading tensors completed") || lower.contains("load tensors completed")) {
+            sdSamplingActive = false;
+            sdPhase = "가중치 로드 완료 · 프롬프트 인코딩 / GPU 준비 중...";
+        } else if (lower.contains("loading model") || lower.contains("load_from_file") || lower.contains("loading tensors")) {
             sdSamplingActive = false;
             sdPhase = "모델 가중치 로드 중...";
-        } else if (lower.contains("get_learned_condition") || lower.contains("encoding") || lower.contains("tokenize")) {
+        } else if (lower.contains("get_learned_condition") || lower.contains("encoding") || lower.contains("tokenize")
+                || lower.contains("cond_stage") || lower.contains("clip") && lower.contains("compute")) {
             sdSamplingActive = false;
             sdPhase = "텍스트 프롬프트 인코딩 중...";
             sdCurrentStep = 0;
             sdTotalSteps = 0;
-        } else if (lower.contains("sampling using") || lower.contains("start sampling")) {
+        } else if (lower.contains("sampling using") || lower.contains("start sampling") || lower.contains("generate_image")) {
             sdSamplingActive = true;
             sdPhase = "이미지 디노이징 샘플링 중...";
             sdCurrentStep = 0;
