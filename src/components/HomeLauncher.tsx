@@ -24,8 +24,10 @@ import {
   unloadAllLocalLlm,
 } from '../utils/onDeviceLifecycle';
 import { useI18n } from '../utils/i18n';
+import { formatRamGb, useHardwareMetrics } from '../utils/hardwareMonitor';
 import { CartridgeIcon } from './CartridgeIcon';
 import { CollapsibleBlock } from './CollapsibleBlock';
+import { DeviceHardwareBar } from './DeviceHardwareBar';
 
 export interface LaunchOrigin {
   x: number;
@@ -70,6 +72,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
 }) => {
   const { t } = useI18n();
   const isNative = isNativeAndroidApp();
+  const { metrics: hwMetrics, refresh: refreshHwMetrics } = useHardwareMetrics();
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [switchingModel, setSwitchingModel] = useState(false);
@@ -532,12 +535,32 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
           </button>
         </section>
 
+        {/* Live Real RAM, Chip Temperature Sensors & 1-Tap Memory Cleanup */}
+        <DeviceHardwareBar
+          variant="card"
+          onAfterClean={() => void refreshEngineStatus()}
+        />
+
         {/* Collapsible Device & Engine Status */}
         <CollapsibleBlock
           title={t('home.deviceStatus')}
           subtitle={
-            isNative && engineStatus
-              ? `여유 RAM ${engineStatus.freeRamGB} / ${engineStatus.totalRamGB} GB · 저장공간 ${engineStatus.freeStorageGB} GB`
+            isNative && (hwMetrics || engineStatus)
+              ? (() => {
+                  const totalRam = hwMetrics?.totalRamGB || engineStatus?.totalRamGB || 0;
+                  const usedRam =
+                    hwMetrics && totalRam > 0
+                      ? hwMetrics.usedRamGB
+                      : Math.max(0, totalRam - (engineStatus?.freeRamGB || 0));
+                  const pct =
+                    hwMetrics?.ramUsagePercent ??
+                    (totalRam > 0 ? Math.round((usedRam / totalRam) * 100) : 0);
+                  const tempPart =
+                    hwMetrics && hwMetrics.primaryTempC > 0
+                      ? ` · ${hwMetrics.primaryTempSource === 'chip' ? '칩' : '온도'} ${hwMetrics.primaryTempC.toFixed(1)}°C`
+                      : '';
+                  return `RAM 사용 ${formatRamGb(usedRam)} / ${formatRamGb(totalRam)} GB (${pct}%)${tempPart}`;
+                })()
               : isNative
                 ? '엔진 및 메모리 상태 확인'
                 : '웹 미리보기 모드'
@@ -547,7 +570,10 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             isNative ? (
               <button
                 type="button"
-                onClick={() => void refreshEngineStatus()}
+                onClick={() => {
+                  void refreshEngineStatus();
+                  void refreshHwMetrics();
+                }}
                 disabled={loadingStatus}
                 className="kora-btn-glass min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-300 hover:text-[#3B9EFF]"
                 aria-label="상태 새로고침"
@@ -586,10 +612,25 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                   <span>메모리 · CPU</span>
                 </div>
                 <p className="text-xs font-mono tabular-nums text-slate-800 dark:text-slate-100">
-                  RAM: {engineStatus.freeRamGB} / {engineStatus.totalRamGB} GB
+                  사용 RAM:{' '}
+                  {formatRamGb(
+                    hwMetrics?.usedRamGB ??
+                      Math.max(0, engineStatus.totalRamGB - engineStatus.freeRamGB)
+                  )}{' '}
+                  / {formatRamGb(hwMetrics?.totalRamGB || engineStatus.totalRamGB)} GB (
+                  {hwMetrics?.ramUsagePercent ??
+                    (engineStatus.totalRamGB > 0
+                      ? Math.round(
+                          ((engineStatus.totalRamGB - engineStatus.freeRamGB) /
+                            engineStatus.totalRamGB) *
+                            100
+                        )
+                      : 0)}
+                  %)
                 </p>
-                <p className="text-xs font-mono tabular-nums text-slate-800 dark:text-slate-100">
-                  CPU: {engineStatus.cpuCores}코어
+                <p className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                  여유 RAM: {formatRamGb(hwMetrics?.freeRamGB ?? engineStatus.freeRamGB)} GB · CPU:{' '}
+                  {engineStatus.cpuCores}코어
                 </p>
               </div>
 

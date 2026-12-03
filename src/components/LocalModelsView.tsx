@@ -27,7 +27,9 @@ import {
   KoraOnDevice,
   type OnDeviceEngineStatus,
 } from '../utils/nativeBridge';
+import { formatRamGb } from '../utils/hardwareMonitor';
 import { CollapsibleBlock } from './CollapsibleBlock';
+import { DeviceHardwareBar } from './DeviceHardwareBar';
 
 interface LocalModelsViewProps {
   models: LocalModel[];
@@ -694,12 +696,29 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           )}
         </section>
 
+        {/* Live Real RAM, Chip Temperature Sensors & 1-Tap Memory Cleanup */}
+        <DeviceHardwareBar
+          variant="card"
+          onAfterClean={() => void refreshStatus()}
+        />
+
         {/* Collapsible Device Resource & Embedded Engines Status */}
         <CollapsibleBlock
           title="기기 리소스 · 내장 엔진 상태"
           subtitle={
             engineStatus
-              ? `RAM ${engineStatus.freeRamGB}/${engineStatus.totalRamGB} GB · 저장공간 ${engineStatus.freeStorageGB} GB 여유`
+              ? (() => {
+                  const usedRam = Math.max(
+                    0,
+                    engineStatus.usedRamGB ?? engineStatus.totalRamGB - engineStatus.freeRamGB
+                  );
+                  const pct =
+                    engineStatus.ramUsagePercent ??
+                    (engineStatus.totalRamGB > 0
+                      ? Math.round((usedRam / engineStatus.totalRamGB) * 100)
+                      : 0);
+                  return `RAM 사용 ${formatRamGb(usedRam)}/${formatRamGb(engineStatus.totalRamGB)} GB (${pct}%) · 저장공간 ${engineStatus.freeStorageGB} GB 여유`;
+                })()
               : isNative
                 ? '상태 확인 중...'
                 : 'Android APK 전용 온디바이스 런타임'
@@ -756,7 +775,15 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                   메모리 · 저장공간
                 </p>
                 <p className="text-slate-600 dark:text-slate-300">
-                  여유 RAM: {engineStatus.freeRamGB} GB / 전체 {engineStatus.totalRamGB} GB ({engineStatus.cpuCores}코어)
+                  사용 RAM:{' '}
+                  {formatRamGb(
+                    Math.max(
+                      0,
+                      engineStatus.usedRamGB ?? engineStatus.totalRamGB - engineStatus.freeRamGB
+                    )
+                  )}{' '}
+                  GB / 전체 {formatRamGb(engineStatus.totalRamGB)} GB (여유{' '}
+                  {formatRamGb(engineStatus.freeRamGB)} GB · {engineStatus.cpuCores}코어)
                 </p>
                 <p className="text-slate-600 dark:text-slate-300">
                   여유 저장공간: {engineStatus.freeStorageGB} GB / {engineStatus.totalStorageGB} GB

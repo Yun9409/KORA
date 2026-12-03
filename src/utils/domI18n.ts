@@ -365,6 +365,48 @@ const PHRASES: PhraseMap = {
   '스텝': ['Steps', 'ステップ数', '步数', 'Étapes'],
   '시드': ['Seed', 'シード', '种子', 'Graine'],
 
+  // Hardware Monitor & Memory Cleanup
+  '실시간 RAM · 기기 온도 모니터': [
+    'Live RAM · Thermal Monitor',
+    'リアルタイムRAM・温度モニター',
+    '实时内存 · 温度监控',
+    'Moniteur RAM · Température',
+  ],
+  '메모리 정리': ['Clean RAM', 'メモリ解放', '清理内存', 'Nettoyer RAM'],
+  '정리 중...': ['Cleaning...', '解放中...', '清理中...', 'Nettoyage...'],
+  '메모리 정리 완료': ['Memory cleaned', 'メモリ解放完了', '内存清理完成', 'Mémoire nettoyée'],
+  '정리 완료': ['Cleaned', '解放完了', '已清理', 'Nettoyé'],
+  '실제 RAM 사용량': ['Actual RAM Usage', '実際のRAM使用量', '实际内存使用量', 'Utilisation RAM réelle'],
+  '칩(SoC) 온도': ['Chip (SoC) Temp', 'チップ(SoC)温度', '芯片(SoC)温度', 'Temp. puce (SoC)'],
+  '기기 온도 센서': ['Device Temp Sensors', '端末温度センサー', '设备温度传感器', 'Capteurs de temp.'],
+  '칩 / SoC / CPU / GPU 센서': [
+    'Chip / SoC / CPU / GPU Sensors',
+    'チップ / SoC / CPU / GPU センサー',
+    '芯片 / SoC / CPU / GPU 传感器',
+    'Capteurs Puce / SoC / CPU / GPU',
+  ],
+  '보드 · 스킨 · 배터리 센서': [
+    'Board · Skin · Battery Sensors',
+    '基板・外装・バッテリーセンサー',
+    '主板 · 机身 · 电池传感器',
+    'Capteurs Carte · Boîtier · Batterie',
+  ],
+  '기타 · 보드 · 배터리 센서': [
+    'Other · Board · Battery Sensors',
+    'その他・基板・バッテリーセンサー',
+    '其他 · 主板 · 电池传感器',
+    'Autres · Carte · Batterie',
+  ],
+  '감지된 온도 센서': ['Detected temp sensors', '検出された温度センサー', '检测到的温度传感器', 'Capteurs détectés'],
+  '약간 따뜻함': ['Warm', 'やや温かい', '微热', 'Tiède'],
+  '발열 주의': ['Moderate Heat', '発熱注意', '中度发热', 'Chaleur modérée'],
+  '발열 높음': ['High Heat', '高温', '高度发热', 'Chaleur élevée'],
+  '과열 경고': ['Overheating', '過熱警告', '过热警告', 'Surchauffe'],
+  '위험 과열': ['Critical Heat', '危険な過熱', '严重过热', 'Surchauffe critique'],
+  '정상': ['Normal', '正常', '正常', 'Normal'],
+  '배터리': ['Battery', 'バッテリー', '电池', 'Batterie'],
+  '확보': ['freed', '解放', '已释放', 'libérés'],
+
   // Generic UI Words (safe exact / phrase matches)
   '닫기': ['Close', '閉じる', '关闭', 'Fermer'],
   '취소': ['Cancel', 'キャンセル', '取消', 'Annuler'],

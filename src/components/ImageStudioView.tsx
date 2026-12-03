@@ -69,6 +69,7 @@ import { ImageNodeGraph } from './ImageNodeGraph';
 import { ModelHubPanel } from './ModelHubPanel';
 import { NumericInput } from './NumericInput';
 import { WebUiBrowserPanel } from './WebUiBrowserPanel';
+import { DeviceHardwareBar } from './DeviceHardwareBar';
 import {
   applySelectedTagToPrompt,
   decodeKoreanCsvBytes,
@@ -846,6 +847,9 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Live RAM · Chip Temp · Memory Cleanup Strip */}
+        <DeviceHardwareBar variant="compact" />
 
         {/* Clean 5-Tab Liquid Glass Segmented Switcher */}
         <div className="kora-surface flex items-center gap-1 p-1 rounded-2xl overflow-x-auto">

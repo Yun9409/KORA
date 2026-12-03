@@ -18,6 +18,7 @@ import {
   type RisuOtaStatus,
 } from '../utils/nativeBridge';
 import { registerGlobalFlushHook } from '../utils/studioPersistenceIdb';
+import { DeviceHardwareBar } from './DeviceHardwareBar';
 
 interface RisuFullMiniAppProps {
   isActive?: boolean;
@@ -461,6 +462,10 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
               모델 로드
             </button>
           </div>
+        </div>
+
+        <div className="mt-1.5">
+          <DeviceHardwareBar variant="compact" />
         </div>
 
         {barExpanded && (

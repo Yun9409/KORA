@@ -5,14 +5,19 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Build;
+import android.os.Debug;
 import android.os.Environment;
+import android.os.HardwarePropertiesManager;
+import android.os.PowerManager;
 import android.os.StatFs;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
@@ -36,13 +41,17 @@ import com.google.ai.edge.litertlm.EngineConfig;
 import com.google.ai.edge.litertlm.Message;
 import com.google.ai.edge.litertlm.SamplerConfig;
 import java.io.BufferedInputStream;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -56,10 +65,13 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -172,6 +184,551 @@ public class KoraOnDevicePlugin extends Plugin {
         return v != null ? v : fallback;
     }
 
+    private static final class MemoryStats {
+        long totalBytes;
+        long availBytes;
+        long usedBytes;
+        long appPssBytes;
+        boolean lowMemory;
+    }
+
+    private static final class ThermalSensorReading {
+        final String name;
+        final String label;
+        final String category; // "chip" | "skin" | "battery" | "other"
+        final double tempC;
+        final int priority; // lower = preferred chip sensor
+
+        ThermalSensorReading(String name, String label, String category, double tempC, int priority) {
+            this.name = name;
+            this.label = label;
+            this.category = category;
+            this.tempC = tempC;
+            this.priority = priority;
+        }
+    }
+
+    private long getChildProcessPid(Process proc) {
+        if (proc == null || !proc.isAlive()) return -1L;
+        try {
+            Method m = proc.getClass().getMethod("pid");
+            Object v = m.invoke(proc);
+            if (v instanceof Number) return ((Number) v).longValue();
+        } catch (Throwable ignored) {
+            // Try reflective field fallback for Android UNIXProcess
+        }
+        try {
+            Field f = proc.getClass().getDeclaredField("pid");
+            f.setAccessible(true);
+            Object v = f.get(proc);
+            if (v instanceof Number) return ((Number) v).longValue();
+        } catch (Throwable ignored) {
+            // Unavailable on this JVM/ART build
+        }
+        return -1L;
+    }
+
+    private long readProcessVmRssBytes(Process proc) {
+        long pid = getChildProcessPid(proc);
+        if (pid <= 0L) return 0L;
+        File statusFile = new File("/proc/" + pid + "/status");
+        if (!statusFile.canRead()) return 0L;
+        try (BufferedReader br = new BufferedReader(new FileReader(statusFile))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.startsWith("VmRSS:")) {
+                    String[] parts = line.trim().split("\\s+");
+                    if (parts.length >= 2) {
+                        return Long.parseLong(parts[1]) * 1024L;
+                    }
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Ignore unreadable /proc/<pid>/status
+        }
+        return 0L;
+    }
+
+    private MemoryStats readRealMemoryStats() {
+        MemoryStats stats = new MemoryStats();
+        try {
+            ActivityManager am = (ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                stats.totalBytes = Math.max(0L, mi.totalMem);
+                stats.availBytes = Math.max(0L, mi.availMem);
+                stats.lowMemory = mi.lowMemory;
+                try {
+                    Debug.MemoryInfo[] procInfos = am.getProcessMemoryInfo(new int[]{ android.os.Process.myPid() });
+                    if (procInfos != null && procInfos.length > 0 && procInfos[0] != null) {
+                        stats.appPssBytes = Math.max(0L, procInfos[0].getTotalPss() * 1024L);
+                    }
+                } catch (Throwable ignored) {
+                    // Fallback to Java heap estimate
+                    Runtime rt = Runtime.getRuntime();
+                    stats.appPssBytes = Math.max(0L, rt.totalMemory() - rt.freeMemory());
+                }
+            }
+        } catch (Throwable ignored) {
+            // Ignore ActivityManager fallback
+        }
+
+        // Cross-check /proc/meminfo for exact kernel MemTotal & MemAvailable (matches real device RAM usage)
+        long procTotalKb = -1L;
+        long procAvailKb = -1L;
+        long procFreeKb = -1L;
+        long procBuffersKb = 0L;
+        long procCachedKb = 0L;
+        long procReclaimKb = 0L;
+        File meminfo = new File("/proc/meminfo");
+        if (meminfo.canRead()) {
+            try (BufferedReader br = new BufferedReader(new FileReader(meminfo))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (line.startsWith("MemTotal:")) procTotalKb = parseMeminfoKb(line);
+                    else if (line.startsWith("MemAvailable:")) procAvailKb = parseMeminfoKb(line);
+                    else if (line.startsWith("MemFree:")) procFreeKb = parseMeminfoKb(line);
+                    else if (line.startsWith("Buffers:")) procBuffersKb = Math.max(0L, parseMeminfoKb(line));
+                    else if (line.startsWith("Cached:")) procCachedKb = Math.max(0L, parseMeminfoKb(line));
+                    else if (line.startsWith("SReclaimable:")) procReclaimKb = Math.max(0L, parseMeminfoKb(line));
+                }
+            } catch (Throwable ignored) {
+                // Keep ActivityManager numbers
+            }
+        }
+
+        if (procTotalKb > 0L) {
+            stats.totalBytes = procTotalKb * 1024L;
+            if (procAvailKb >= 0L) {
+                stats.availBytes = Math.min(stats.totalBytes, procAvailKb * 1024L);
+            } else if (procFreeKb >= 0L) {
+                stats.availBytes = Math.min(stats.totalBytes, (procFreeKb + procBuffersKb + procCachedKb + procReclaimKb) * 1024L);
+            }
+        }
+
+        stats.usedBytes = Math.max(0L, stats.totalBytes - stats.availBytes);
+        // Include native child inference server RSS (llama-server / sd-server / sd-cli)
+        stats.appPssBytes += readProcessVmRssBytes(llamaProcess)
+            + readProcessVmRssBytes(sdProcess)
+            + readProcessVmRssBytes(convertProcess);
+        return stats;
+    }
+
+    private long parseMeminfoKb(String line) {
+        try {
+            String[] parts = line.trim().split("\\s+");
+            if (parts.length >= 2) {
+                return Long.parseLong(parts[1]);
+            }
+        } catch (Throwable ignored) {
+            // Ignore malformed line
+        }
+        return -1L;
+    }
+
+    private String readSmallSysfsFile(File f) {
+        if (f == null || !f.exists() || !f.canRead()) return null;
+        try (BufferedReader br = new BufferedReader(new FileReader(f))) {
+            String line = br.readLine();
+            return line != null ? line.trim() : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private double normalizeRawTempC(double raw) {
+        if (Double.isNaN(raw) || Double.isInfinite(raw)) return Double.NaN;
+        double abs = Math.abs(raw);
+        double c;
+        if (abs >= 1000.0) {
+            c = raw / 1000.0;
+        } else if (abs >= 200.0) {
+            c = raw / 10.0;
+        } else {
+            c = raw;
+        }
+        if (c < 5.0 || c > 125.0) return Double.NaN;
+        return Math.round(c * 10.0) / 10.0;
+    }
+
+    private ThermalSensorReading classifyThermalSensor(String rawName, double tempC) {
+        String cleanName = (rawName == null || rawName.trim().isEmpty()) ? "sensor" : rawName.trim();
+        String lower = cleanName.toLowerCase(Locale.ROOT);
+
+        // Battery sensors (lowest priority when chip temperature is available)
+        if (lower.contains("batt") || lower.contains("bms") || lower.equals("fg") || lower.contains("bcold") || lower.contains("battery")) {
+            return new ThermalSensorReading(cleanName, "배터리 (" + cleanName + ")", "battery", tempC, 6);
+        }
+        // Primary Chip / CPU / SoC sensors
+        if (lower.contains("cpu") || lower.contains("cpuss") || lower.contains("soc")
+                || lower.startsWith("ap_") || lower.startsWith("ap-") || lower.contains("apss")
+                || lower.contains("mtktscpu") || lower.contains("mtktsap")
+                || lower.equals("big") || lower.equals("mid") || lower.equals("little")
+                || lower.contains("big-") || lower.contains("mid-") || lower.contains("little-")
+                || lower.contains("prime") || lower.contains("gold") || lower.contains("silver")
+                || lower.contains("cluster") || lower.contains("exynos") || lower.contains("aoss")
+                || lower.contains("ddr") || lower.contains("core")) {
+            return new ThermalSensorReading(cleanName, "칩/CPU (" + cleanName + ")", "chip", tempC, 1);
+        }
+        // GPU / NPU / TPU / DSP chip sensors
+        if (lower.contains("gpu") || lower.contains("g3d") || lower.contains("npu")
+                || lower.contains("tpu") || lower.contains("nsp") || lower.contains("mdss")
+                || lower.contains("video") || lower.contains("isp")) {
+            return new ThermalSensorReading(cleanName, "칩/GPU (" + cleanName + ")", "chip", tempC, 2);
+        }
+        // Generic SoC die / tsens sensors
+        if (lower.contains("tsens") || lower.contains("msm_therm") || lower.contains("qcom")
+                || lower.contains("chip") || lower.contains("die") || lower.contains("silicon")) {
+            return new ThermalSensorReading(cleanName, "SoC 칩 (" + cleanName + ")", "chip", tempC, 3);
+        }
+        // Board / Skin / PMIC / Charger / Modem sensors
+        if (lower.contains("skin") || lower.contains("quiet") || lower.contains("board")
+                || lower.contains("pmic") || lower.contains("pm8") || lower.contains("xo")
+                || lower.contains("modem") || lower.contains("pa_therm") || lower.contains("chg")
+                || lower.contains("charger") || lower.contains("usb") || lower.contains("flash")
+                || lower.contains("display") || lower.contains("wifi") || lower.contains("wlan")
+                || lower.contains("shell")) {
+            return new ThermalSensorReading(cleanName, "보드/스킨 (" + cleanName + ")", "skin", tempC, 4);
+        }
+        return new ThermalSensorReading(cleanName, cleanName, "other", tempC, 5);
+    }
+
+    private void scanThermalZonesDir(File dir, Map<String, ThermalSensorReading> out) {
+        if (dir == null || !dir.isDirectory()) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File zone : children) {
+            String zName = zone.getName();
+            if (!zName.startsWith("thermal_zone")) continue;
+            String tempStr = readSmallSysfsFile(new File(zone, "temp"));
+            if (tempStr == null || tempStr.isEmpty()) continue;
+            try {
+                double tempC = normalizeRawTempC(Double.parseDouble(tempStr));
+                if (Double.isNaN(tempC)) continue;
+                String typeStr = readSmallSysfsFile(new File(zone, "type"));
+                String sensorName = (typeStr != null && !typeStr.isEmpty()) ? typeStr : zName;
+                String key = sensorName.toLowerCase(Locale.ROOT);
+                ThermalSensorReading reading = classifyThermalSensor(sensorName, tempC);
+                ThermalSensorReading existing = out.get(key);
+                if (existing == null || reading.tempC > existing.tempC) {
+                    out.put(key, reading);
+                }
+            } catch (Throwable ignored) {
+                // Ignore non-numeric thermal zone
+            }
+        }
+    }
+
+    private void scanHwmonDir(File dir, Map<String, ThermalSensorReading> out) {
+        if (dir == null || !dir.isDirectory()) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File hw : children) {
+            if (!hw.isDirectory()) continue;
+            String baseName = readSmallSysfsFile(new File(hw, "name"));
+            if (baseName == null || baseName.isEmpty()) baseName = hw.getName();
+            File[] files = hw.listFiles();
+            if (files == null) continue;
+            for (File f : files) {
+                String fn = f.getName();
+                if (!fn.startsWith("temp") || !fn.endsWith("_input")) continue;
+                String tempStr = readSmallSysfsFile(f);
+                if (tempStr == null || tempStr.isEmpty()) continue;
+                try {
+                    double tempC = normalizeRawTempC(Double.parseDouble(tempStr));
+                    if (Double.isNaN(tempC)) continue;
+                    String labelFile = fn.replace("_input", "_label");
+                    String subLabel = readSmallSysfsFile(new File(hw, labelFile));
+                    String sensorName = (subLabel != null && !subLabel.isEmpty())
+                        ? (baseName + ":" + subLabel)
+                        : baseName;
+                    String key = sensorName.toLowerCase(Locale.ROOT);
+                    ThermalSensorReading reading = classifyThermalSensor(sensorName, tempC);
+                    if (!out.containsKey(key)) {
+                        out.put(key, reading);
+                    }
+                } catch (Throwable ignored) {
+                    // Ignore malformed hwmon entry
+                }
+            }
+        }
+    }
+
+    private void populateHardwareMetrics(JSObject ret, MemoryStats mem) {
+        double gbDiv = 1024.0 * 1024.0 * 1024.0;
+        double totalRamGB = Math.round((mem.totalBytes / gbDiv) * 100.0) / 100.0;
+        double usedRamGB = Math.round((mem.usedBytes / gbDiv) * 100.0) / 100.0;
+        double freeRamGB = Math.round((mem.availBytes / gbDiv) * 100.0) / 100.0;
+        int ramUsagePercent = mem.totalBytes > 0L
+            ? (int) Math.max(0L, Math.min(100L, Math.round((mem.usedBytes * 100.0) / mem.totalBytes)))
+            : 0;
+        int appRamMB = (int) Math.max(0L, Math.round(mem.appPssBytes / (1024.0 * 1024.0)));
+
+        ret.put("totalRamGB", totalRamGB);
+        ret.put("usedRamGB", usedRamGB);
+        ret.put("freeRamGB", freeRamGB);
+        ret.put("ramUsagePercent", ramUsagePercent);
+        ret.put("appRamMB", appRamMB);
+        ret.put("lowMemory", mem.lowMemory);
+        ret.put("cpuCores", Runtime.getRuntime().availableProcessors());
+
+        // Collect real hardware temperature sensors (Chip/SoC/CPU/GPU preferred over battery)
+        Map<String, ThermalSensorReading> sensorMap = new LinkedHashMap<>();
+
+        // 1) Android HardwarePropertiesManager (API 24+, works when system/OEM permits)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            try {
+                HardwarePropertiesManager hpm =
+                    (HardwarePropertiesManager) getContext().getSystemService(Context.HARDWARE_PROPERTIES_SERVICE);
+                if (hpm != null) {
+                    int[] types = new int[]{
+                        HardwarePropertiesManager.DEVICE_TEMPERATURE_CPU,
+                        HardwarePropertiesManager.DEVICE_TEMPERATURE_GPU,
+                        HardwarePropertiesManager.DEVICE_TEMPERATURE_SKIN,
+                        HardwarePropertiesManager.DEVICE_TEMPERATURE_BATTERY
+                    };
+                    String[] names = new String[]{ "CPU-HW", "GPU-HW", "Skin-HW", "Battery-HW" };
+                    String[] labels = new String[]{ "칩/CPU", "칩/GPU", "보드/스킨", "배터리" };
+                    String[] cats = new String[]{ "chip", "chip", "skin", "battery" };
+                    int[] prios = new int[]{ 1, 2, 4, 6 };
+                    for (int i = 0; i < types.length; i++) {
+                        try {
+                            float[] temps = hpm.getDeviceTemperatures(types[i], HardwarePropertiesManager.TEMPERATURE_CURRENT);
+                            if (temps != null) {
+                                double maxValid = Double.NaN;
+                                for (float t : temps) {
+                                    if (t != HardwarePropertiesManager.UNDEFINED_TEMPERATURE && t >= 5f && t <= 125f) {
+                                        if (Double.isNaN(maxValid) || t > maxValid) maxValid = t;
+                                    }
+                                }
+                                if (!Double.isNaN(maxValid)) {
+                                    double rounded = Math.round(maxValid * 10.0) / 10.0;
+                                    sensorMap.put(names[i].toLowerCase(Locale.ROOT),
+                                        new ThermalSensorReading(names[i], labels[i], cats[i], rounded, prios[i]));
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                            // Individual type blocked by SELinux
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+                // HardwarePropertiesManager unavailable
+            }
+        }
+
+        // 2) Linux sysfs thermal zones & hwmon
+        scanThermalZonesDir(new File("/sys/class/thermal"), sensorMap);
+        if (sensorMap.isEmpty()) {
+            scanThermalZonesDir(new File("/sys/devices/virtual/thermal"), sensorMap);
+        }
+        scanHwmonDir(new File("/sys/class/hwmon"), sensorMap);
+
+        // 3) Android BatteryManager temperature (always available fallback)
+        double batteryTempC = -1.0;
+        try {
+            Intent battIntent = getContext().registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (battIntent != null) {
+                int rawTenths = battIntent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+                if (rawTenths > 0) {
+                    double bt = Math.round((rawTenths / 10.0) * 10.0) / 10.0;
+                    if (bt >= 5.0 && bt <= 95.0) {
+                        batteryTempC = bt;
+                        boolean hasBatterySensor = false;
+                        for (ThermalSensorReading r : sensorMap.values()) {
+                            if ("battery".equals(r.category)) {
+                                hasBatterySensor = true;
+                                break;
+                            }
+                        }
+                        if (!hasBatterySensor) {
+                            sensorMap.put("battery", new ThermalSensorReading("battery", "배터리", "battery", bt, 6));
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Battery intent unavailable
+        }
+
+        // 4) Android PowerManager SoC thermal status & headroom (works even on strict SELinux Android 12-16)
+        int thermalStatus = 0;
+        double thermalHeadroom = -1.0;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    thermalStatus = pm.getCurrentThermalStatus();
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        float hr = pm.getThermalHeadroom(10);
+                        if (!Float.isNaN(hr) && !Float.isInfinite(hr) && hr >= 0f) {
+                            thermalHeadroom = Math.round(hr * 100.0) / 100.0;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Ignore thermal status errors
+            }
+        }
+
+        // Sort: chip (CPU -> GPU -> SoC) first, highest temp first within same priority, then skin, other, battery
+        List<ThermalSensorReading> sorted = new ArrayList<>(sensorMap.values());
+        Collections.sort(sorted, new Comparator<ThermalSensorReading>() {
+            @Override
+            public int compare(ThermalSensorReading a, ThermalSensorReading b) {
+                if (a.priority != b.priority) return Integer.compare(a.priority, b.priority);
+                return Double.compare(b.tempC, a.tempC);
+            }
+        });
+
+        ThermalSensorReading bestChip = null;
+        ThermalSensorReading bestPrimary = null;
+        for (ThermalSensorReading r : sorted) {
+            if (bestPrimary == null) bestPrimary = r;
+            if (bestChip == null && "chip".equals(r.category)) bestChip = r;
+            if (batteryTempC < 0 && "battery".equals(r.category)) batteryTempC = r.tempC;
+        }
+
+        JSArray sensorArr = new JSArray();
+        int limit = Math.min(sorted.size(), 24);
+        for (int i = 0; i < limit; i++) {
+            ThermalSensorReading r = sorted.get(i);
+            JSObject item = new JSObject();
+            item.put("name", r.name);
+            item.put("label", r.label);
+            item.put("category", r.category);
+            item.put("tempC", r.tempC);
+            sensorArr.put(item);
+        }
+
+        ret.put("primaryTempC", bestPrimary != null ? bestPrimary.tempC : -1.0);
+        ret.put("primaryTempLabel", bestPrimary != null ? bestPrimary.label : "");
+        ret.put("primaryTempSource", bestPrimary != null ? bestPrimary.category : "none");
+        ret.put("chipTempC", bestChip != null ? bestChip.tempC : -1.0);
+        ret.put("chipTempLabel", bestChip != null ? bestChip.label : "");
+        ret.put("batteryTempC", batteryTempC);
+        ret.put("thermalStatus", thermalStatus);
+        ret.put("thermalHeadroom", thermalHeadroom);
+        ret.put("thermalSensors", sensorArr);
+    }
+
+    @PluginMethod
+    public void getHardwareMetrics(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                MemoryStats mem = readRealMemoryStats();
+                boolean llamaAlive = llamaProcess != null && llamaProcess.isAlive();
+                boolean liteRtReady = liteRtEngine != null;
+                boolean sdAlive = sdProcess != null && sdProcess.isAlive();
+
+                JSObject ret = new JSObject();
+                populateHardwareMetrics(ret, mem);
+                ret.put("llamaRunning", llamaAlive);
+                ret.put("llamaLoadedModel", llamaAlive ? llamaLoadedModel : "");
+                ret.put("liteRtLoaded", liteRtReady);
+                ret.put("liteRtLoadedModel", liteRtReady ? liteRtLoadedModel : "");
+                ret.put("sdRunning", sdAlive);
+                ret.put("sdLoadedModel", sdAlive ? sdLoadedModel : "");
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("하드웨어 모니터링 조회 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void cleanupDeviceMemory(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                MemoryStats before = readRealMemoryStats();
+                JSArray stopped = new JSArray();
+
+                if (llamaProcess != null && llamaProcess.isAlive()) {
+                    stopped.put(llamaLoadedModel.isEmpty() ? "llama.cpp" : llamaLoadedModel);
+                    stopLlamaInternal();
+                }
+                if (liteRtEngine != null) {
+                    stopped.put(liteRtLoadedModel.isEmpty() ? "LiteRT-LM" : liteRtLoadedModel);
+                    unloadLiteRtInternal();
+                }
+                if (sdProcess != null && sdProcess.isAlive()) {
+                    stopped.put(sdLoadedModel.isEmpty() ? "SD.cpp" : sdLoadedModel);
+                    stopSdInternal();
+                }
+
+                // Remove only transient scratch files in app cache (never user models, saves, or IndexedDB)
+                try {
+                    File cacheDir = getContext().getCacheDir();
+                    if (cacheDir != null && cacheDir.isDirectory()) {
+                        File[] tmpFiles = cacheDir.listFiles();
+                        if (tmpFiles != null) {
+                            for (File f : tmpFiles) {
+                                String fn = f.getName().toLowerCase(Locale.ROOT);
+                                if (f.isFile() && (fn.endsWith(".tmp") || fn.equals("kora_custom_template.jinja"))) {
+                                    //noinspection ResultOfMethodCallIgnored
+                                    f.delete();
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    // Best-effort cache file sweep
+                }
+
+                // Trim WebView in-memory HTTP/image decode cache only (false = preserve disk/IDB/localStorage)
+                try {
+                    if (getActivity() != null && getBridge() != null && getBridge().getWebView() != null) {
+                        getActivity().runOnUiThread(() -> {
+                            try {
+                                getBridge().getWebView().clearCache(false);
+                            } catch (Throwable ignored) {
+                                // Ignore WebView cache clear issues
+                            }
+                        });
+                    }
+                } catch (Throwable ignored) {
+                    // Ignore UI thread bridge access errors
+                }
+
+                // Trigger JVM/ART finalization & GC and give Linux kernel a brief moment to reclaim child pages
+                System.runFinalization();
+                Runtime.getRuntime().gc();
+                System.gc();
+                try {
+                    Thread.sleep(320);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+
+                MemoryStats after = readRealMemoryStats();
+                long freedByUsed = Math.max(0L, before.usedBytes - after.usedBytes);
+                long freedByAvail = Math.max(0L, after.availBytes - before.availBytes);
+                long freedByApp = Math.max(0L, before.appPssBytes - after.appPssBytes);
+                long bestFreedBytes = Math.max(Math.max(freedByUsed, freedByAvail), freedByApp);
+                int freedMB = (int) Math.max(0L, Math.round(bestFreedBytes / (1024.0 * 1024.0)));
+
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("freedMB", freedMB);
+                ret.put("beforeUsedGB", Math.round((before.usedBytes / (1024.0 * 1024.0 * 1024.0)) * 100.0) / 100.0);
+                ret.put("afterUsedGB", Math.round((after.usedBytes / (1024.0 * 1024.0 * 1024.0)) * 100.0) / 100.0);
+                ret.put("stoppedEngines", stopped);
+                populateHardwareMetrics(ret, after);
+                ret.put("llamaRunning", false);
+                ret.put("llamaLoadedModel", "");
+                ret.put("liteRtLoaded", false);
+                ret.put("liteRtLoadedModel", "");
+                ret.put("sdRunning", false);
+                ret.put("sdLoadedModel", "");
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("메모리 정리 중 오류가 발생했습니다: " + e.getMessage());
+            }
+        });
+    }
+
     @PluginMethod
     public void getEngineStatus(PluginCall call) {
         File llamaBin = getNativeBinary("libllama_server.so");
@@ -180,8 +737,6 @@ public class KoraOnDevicePlugin extends Plugin {
 
         double freeGB = 0;
         double totalGB = 0;
-        double freeRamGB = 0;
-        double totalRamGB = 0;
         try {
             StatFs stat = new StatFs(Environment.getExternalStorageDirectory().getPath());
             long blockSize = stat.getBlockSizeLong();
@@ -190,17 +745,8 @@ public class KoraOnDevicePlugin extends Plugin {
         } catch (Exception ignored) {
             // Fallback to 0
         }
-        try {
-            ActivityManager am = (ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
-            if (am != null) {
-                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
-                am.getMemoryInfo(mi);
-                freeRamGB = Math.round((mi.availMem / (1024.0 * 1024.0 * 1024.0)) * 100.0) / 100.0;
-                totalRamGB = Math.round((mi.totalMem / (1024.0 * 1024.0 * 1024.0)) * 100.0) / 100.0;
-            }
-        } catch (Exception ignored) {
-            // Fallback to 0
-        }
+
+        MemoryStats mem = readRealMemoryStats();
 
         boolean llamaAlive = llamaProcess != null && llamaProcess.isAlive();
         boolean liteRtReady = liteRtEngine != null;
@@ -233,9 +779,7 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("sdBaseUrl", "http://127.0.0.1:" + sdPort);
         ret.put("freeStorageGB", freeGB);
         ret.put("totalStorageGB", totalGB);
-        ret.put("freeRamGB", freeRamGB);
-        ret.put("totalRamGB", totalRamGB);
-        ret.put("cpuCores", Runtime.getRuntime().availableProcessors());
+        populateHardwareMetrics(ret, mem);
         call.resolve(ret);
     }
 

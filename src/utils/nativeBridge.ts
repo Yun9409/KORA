@@ -1,6 +1,46 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import type { EngineSettings } from '../types/studio';
 
+export interface ThermalSensorReading {
+  name: string;
+  label: string;
+  category: 'chip' | 'skin' | 'battery' | 'other';
+  tempC: number;
+}
+
+export interface DeviceHardwareMetrics {
+  totalRamGB: number;
+  usedRamGB: number;
+  freeRamGB: number;
+  ramUsagePercent: number;
+  appRamMB?: number;
+  lowMemory?: boolean;
+  cpuCores: number;
+  primaryTempC: number;
+  primaryTempLabel: string;
+  primaryTempSource: 'chip' | 'skin' | 'battery' | 'other' | 'none';
+  chipTempC: number;
+  chipTempLabel?: string;
+  batteryTempC: number;
+  thermalStatus: number;
+  thermalHeadroom: number;
+  thermalSensors: ThermalSensorReading[];
+  llamaRunning?: boolean;
+  llamaLoadedModel?: string;
+  liteRtLoaded?: boolean;
+  liteRtLoadedModel?: string;
+  sdRunning?: boolean;
+  sdLoadedModel?: string;
+}
+
+export interface CleanupMemoryResult extends DeviceHardwareMetrics {
+  ok: boolean;
+  freedMB: number;
+  beforeUsedGB: number;
+  afterUsedGB: number;
+  stoppedEngines: string[];
+}
+
 export interface OnDeviceEngineStatus {
   hasLlamaBinary: boolean;
   hasLiteRtEngine: boolean;
@@ -29,8 +69,21 @@ export interface OnDeviceEngineStatus {
   freeStorageGB: number;
   totalStorageGB: number;
   freeRamGB: number;
+  usedRamGB?: number;
   totalRamGB: number;
+  ramUsagePercent?: number;
+  appRamMB?: number;
+  lowMemory?: boolean;
   cpuCores: number;
+  primaryTempC?: number;
+  primaryTempLabel?: string;
+  primaryTempSource?: 'chip' | 'skin' | 'battery' | 'other' | 'none';
+  chipTempC?: number;
+  chipTempLabel?: string;
+  batteryTempC?: number;
+  thermalStatus?: number;
+  thermalHeadroom?: number;
+  thermalSensors?: ThermalSensorReading[];
 }
 
 export interface OnDeviceSdProgress {
@@ -301,6 +354,8 @@ export interface RpgMakerNativeGame {
 
 export interface KoraOnDevicePlugin {
   getEngineStatus(): Promise<OnDeviceEngineStatus>;
+  getHardwareMetrics(): Promise<DeviceHardwareMetrics>;
+  cleanupDeviceMemory(): Promise<CleanupMemoryResult>;
   requestStoragePermission(): Promise<{ granted: boolean; openedSettings?: boolean }>;
   scanLocalModels(): Promise<{
     files: ScannedLocalFile[];
