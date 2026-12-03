@@ -1005,7 +1005,7 @@ export const ImageNodeGraph: React.FC<ImageNodeGraphProps> = ({
                 />
               </label>
               <label className="kora-glass-tile flex items-center justify-between p-2.5 rounded-xl cursor-pointer">
-                <span>가중치 CPU 오프로드</span>
+                <span>단계별 디스크 해제 (저메모리)</span>
                 <input
                   type="checkbox"
                   checked={settings.sdNativeOffloadCpu}

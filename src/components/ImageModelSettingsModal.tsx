@@ -929,8 +929,8 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                   {(
                     [
                       {
-                        label: 'CPU 오프로딩 (--offload-to-cpu)',
-                        desc: '대용량 모델 메모리 부족 방지 (권장)',
+                        label: '단계별 디스크 스트리밍 / 저메모리 (--params-backend disk)',
+                        desc: '인코더·디퓨전·VAE 단계 완료 시 메모리를 즉시 해제해 OOM을 방지합니다 (권장)',
                         checked: settings.sdNativeOffloadCpu,
                         onChange: (v: boolean) => onUpdateSettings({ sdNativeOffloadCpu: v }),
                       },
