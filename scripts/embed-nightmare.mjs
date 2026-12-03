@@ -15,10 +15,70 @@ const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 
 const NIGHTMARE_REPO = 'https://github.com/AbrahamPaulJ/nightmare-mobile.git';
-const NIGHTMARE_TAG = process.env.NIGHTMARE_TAG || 'v1.6.358';
-const NIGHTMARE_VERSION = NIGHTMARE_TAG.replace(/^v/, '');
-const NIGHTMARE_VERSION_CODE = 665;
-const NIGHTMARE_APK_URL = `https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/${NIGHTMARE_TAG}/nightmare-${NIGHTMARE_VERSION}.apk`;
+const NIGHTMARE_FALLBACK_TAG = 'v1.6.364';
+const NIGHTMARE_FALLBACK_VERSION_CODE = 671;
+
+async function resolveNightmareRelease() {
+  const envTag = (process.env.NIGHTMARE_TAG || '').trim();
+  const envApkUrl = (process.env.NIGHTMARE_APK_URL || '').trim();
+  if (envTag && envTag.toLowerCase() !== 'latest') {
+    const ver = envTag.replace(/^v/i, '');
+    return {
+      tag: envTag,
+      version: ver,
+      apkUrl:
+        envApkUrl ||
+        `https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/${envTag}/nightmare-${ver}.apk`,
+    };
+  }
+
+  try {
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'KoraStudio-Builder',
+    };
+    const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '';
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const res = await fetch(
+      'https://api.github.com/repos/AbrahamPaulJ/nightmare-mobile/releases/latest',
+      { headers },
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const tag = String(data.tag_name || '').trim();
+      if (tag) {
+        const ver = tag.replace(/^v/i, '');
+        const apkAsset = Array.isArray(data.assets)
+          ? data.assets.find(
+              (a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.apk'),
+            )
+          : null;
+        return {
+          tag,
+          version: ver,
+          apkUrl:
+            apkAsset?.browser_download_url ||
+            `https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/${tag}/nightmare-${ver}.apk`,
+        };
+      }
+    }
+  } catch (err) {
+    console.warn(`Warning: Could not query latest Nightmare release (${err?.message || err}); falling back to ${NIGHTMARE_FALLBACK_TAG}`);
+  }
+
+  const ver = NIGHTMARE_FALLBACK_TAG.replace(/^v/i, '');
+  return {
+    tag: NIGHTMARE_FALLBACK_TAG,
+    version: ver,
+    apkUrl: `https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/${NIGHTMARE_FALLBACK_TAG}/nightmare-${ver}.apk`,
+  };
+}
+
+const resolvedRelease = await resolveNightmareRelease();
+const NIGHTMARE_TAG = resolvedRelease.tag;
+const NIGHTMARE_VERSION = resolvedRelease.version;
+const NIGHTMARE_APK_URL = resolvedRelease.apkUrl;
 
 const TMP_DIR = process.env.NIGHTMARE_TMP || '/tmp/kora-nightmare-stage';
 const SRC_DIR = path.join(TMP_DIR, 'src');
@@ -60,15 +120,61 @@ function stripAppName(xml) {
   return xml.replace(/^\s*<string\s+name="app_name"[^>]*>.*?<\/string>\s*\r?\n?/gm, '');
 }
 
+/**
+ * Overlay Korean translations onto upstream values/strings.xml so any brand-new string keys
+ * introduced by future Nightmare Mobile releases are automatically preserved (zero R.string breakages).
+ */
+function mergeKoreanStringsXml(upstreamEnXml, koreanXml) {
+  if (!upstreamEnXml) return koreanXml;
+  const koMap = new Map();
+  const strRegex = /<string\s+([^>]*?\bname="([^"]+)"[^>]*)>([\s\S]*?)<\/string>/g;
+  let m;
+  while ((m = strRegex.exec(koreanXml)) !== null) {
+    koMap.set(m[2], m[0]);
+  }
+  const seenUpstream = new Set();
+  let merged = upstreamEnXml.replace(strRegex, (full, _attrs, name) => {
+    seenUpstream.add(name);
+    if (name === 'app_name') return '';
+    return koMap.get(name) || full;
+  });
+  const extraKoEntries = [];
+  for (const [name, tagXml] of koMap.entries()) {
+    if (name === 'app_name') continue;
+    if (!seenUpstream.has(name)) {
+      extraKoEntries.push(`    ${tagXml}`);
+    }
+  }
+  if (extraKoEntries.length > 0) {
+    merged = merged.replace(
+      /<\/resources>\s*$/,
+      `${extraKoEntries.join('\n')}\n</resources>\n`,
+    );
+  }
+  return merged;
+}
+
 console.log(`=== Embedding Nightmare Mobile ${NIGHTMARE_TAG} as :nightmare Android Library ===`);
 
 ensureDir(TMP_DIR);
 
-// 1. Clone pinned Nightmare Mobile tag (reuse if already cloned in local testing)
+// 1. Clone resolved Nightmare Mobile release tag (reuse if already cloned in local testing)
 if (!fs.existsSync(path.join(SRC_DIR, 'app', 'src', 'main', 'java'))) {
   rmDir(SRC_DIR);
   run('git', ['clone', '--depth', '1', '--branch', NIGHTMARE_TAG, NIGHTMARE_REPO, SRC_DIR]);
 }
+
+// Parse upstream versionCode dynamically so BuildConfig.VERSION_CODE stays in sync across releases
+let NIGHTMARE_VERSION_CODE = NIGHTMARE_FALLBACK_VERSION_CODE;
+const upstreamGradlePath = path.join(SRC_DIR, 'app', 'build.gradle.kts');
+if (fs.existsSync(upstreamGradlePath)) {
+  const gText = fs.readFileSync(upstreamGradlePath, 'utf8');
+  const vcMatch = gText.match(/\bversionCode\s*=\s*(\d+)/);
+  if (vcMatch) {
+    NIGHTMARE_VERSION_CODE = Number(vcMatch[1]) || NIGHTMARE_FALLBACK_VERSION_CODE;
+  }
+}
+console.log(`Resolved Nightmare versionCode=${NIGHTMARE_VERSION_CODE}, versionName=${NIGHTMARE_VERSION}`);
 
 // 2. Download matching official release APK to extract prebuilt ARM64 native binaries
 if (!fs.existsSync(APK_FILE) || fs.statSync(APK_FILE).size < 10_000_000) {
@@ -141,8 +247,9 @@ const koStringsDir = path.join(resDir, 'values-ko');
 ensureDir(enStringsDir);
 ensureDir(koStringsDir);
 
+let enXml = '';
 if (fs.existsSync(origStringsPath)) {
-  const enXml = stripAppName(fs.readFileSync(origStringsPath, 'utf8'));
+  enXml = stripAppName(fs.readFileSync(origStringsPath, 'utf8'));
   fs.writeFileSync(path.join(enStringsDir, 'strings.xml'), enXml, 'utf8');
 }
 
@@ -151,8 +258,9 @@ if (!fs.existsSync(koStringsSrc)) {
   throw new Error(`Missing Korean localization file: ${koStringsSrc}`);
 }
 const koXml = fs.readFileSync(koStringsSrc, 'utf8');
-fs.writeFileSync(path.join(resDir, 'values', 'strings.xml'), koXml, 'utf8');
-fs.writeFileSync(path.join(koStringsDir, 'strings.xml'), koXml, 'utf8');
+const mergedKoXml = mergeKoreanStringsXml(enXml, koXml);
+fs.writeFileSync(path.join(resDir, 'values', 'strings.xml'), mergedKoXml, 'utf8');
+fs.writeFileSync(path.join(koStringsDir, 'strings.xml'), mergedKoXml, 'utf8');
 
 // Strip app_name from all other values-*/strings.xml so Kora Studio's app_name is never overridden
 for (const entry of fs.readdirSync(resDir)) {

@@ -196,7 +196,7 @@ export async function inspectInstalledComponents(): Promise<{
     rpgBridgeVersion:
       rpgBridgeVersion || localManifest?.rpgMakerBridge?.version || '내장',
     nightmareVersion:
-      nightmareStatus?.version || localManifest?.nightmare?.version || '1.6.358',
+      nightmareStatus?.version || localManifest?.nightmare?.version || '1.6.364',
     tagCount: tagDict.meta.count,
   };
 }
@@ -541,9 +541,12 @@ export async function runOneClickComponentUpdate(options: {
   });
 
   // Row 5: Nightmare Mobile
-  const curNm = installed.nightmareVersion || '1.6.358';
+  const curNm = installed.nightmareVersion || '1.6.364';
   const latestNm = upNightmare?.version || remoteManifest?.nightmare?.version || curNm;
   const nmMatches = curNm.replace(/^v/i, '') === latestNm.replace(/^v/i, '');
+  const remoteNmMatchesLatest =
+    Boolean(remoteManifest?.nightmare?.version) &&
+    remoteManifest!.nightmare!.version.replace(/^v/i, '') === latestNm.replace(/^v/i, '');
   rows.push({
     id: 'nightmare',
     name: 'Nightmare Mobile (QNN · ONNX)',
@@ -552,12 +555,14 @@ export async function runOneClickComponentUpdate(options: {
     latestVersion: `v${latestNm.replace(/^v/i, '')}`,
     state: nmMatches
       ? 'up_to_date'
-      : apkUpdateAvailable
+      : apkUpdateAvailable && remoteNmMatchesLatest
         ? 'apk_ready'
         : 'upstream_newer',
     detail: nmMatches
       ? '최신 Nightmare 릴리스와 일치'
-      : `외부 업스트림 v${latestNm} 참고용 · 웹/쯔꾸르 OTA와 무관 (APK 빌드 시 반영)`,
+      : apkUpdateAvailable && remoteNmMatchesLatest
+        ? `신규 통합 APK에 Nightmare v${latestNm} 자동 포함 (통합 APK 설치 버튼으로 업데이트)`
+        : `업스트림 최신 v${latestNm} 감지 · 통합 APK 자동 빌드(매일 03:00 KST/푸시 시)에 자동 반영`,
   });
 
   // Row 6: LiteRT-LM

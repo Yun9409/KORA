@@ -472,6 +472,8 @@ jobs:
           rm -rf /tmp/risuai-build /tmp/risuai-dist
 
       - name: Package Kora Web Core OTA bundle & kora-components.json manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p /tmp/kora-ota
           source /tmp/kora-versions.env || true
@@ -479,12 +481,40 @@ jobs:
           VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
           WEB_SHA="${GITHUB_SHA}"
           WEB_SHORT=$(echo "${GITHUB_SHA}" | cut -c1-7)
-          NIGHTMARE_VER=$(grep -oE "v[0-9]+\.[0-9]+\.[0-9]+" scripts/embed-nightmare.mjs | head -n 1 | sed 's/^v//')
+          # Auto-resolve latest Nightmare Mobile upstream release (falls back to scripts/embed-nightmare.mjs default)
+          eval "$(node -e '
+            (async () => {
+              let tag = "v1.6.364";
+              let apkUrl = "";
+              try {
+                const headers = { Accept: "application/vnd.github+json", "User-Agent": "KoraStudio-CI" };
+                if (process.env.GH_TOKEN) headers.Authorization = `Bearer ${process.env.GH_TOKEN}`;
+                const res = await fetch("https://api.github.com/repos/AbrahamPaulJ/nightmare-mobile/releases/latest", { headers });
+                if (res.ok) {
+                  const data = await res.json();
+                  if (data.tag_name) tag = String(data.tag_name).trim();
+                  const asset = (data.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".apk"));
+                  if (asset && asset.browser_download_url) apkUrl = asset.browser_download_url;
+                }
+              } catch (_) {}
+              const ver = tag.replace(/^v/i, "");
+              if (!apkUrl) apkUrl = `https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/${tag}/nightmare-${ver}.apk`;
+              console.log(`NIGHTMARE_TAG=${JSON.stringify(tag)}`);
+              console.log(`NIGHTMARE_VER=${JSON.stringify(ver)}`);
+              console.log(`NIGHTMARE_APK_URL=${JSON.stringify(apkUrl)}`);
+            })();
+          ')"
+          {
+            echo "NIGHTMARE_TAG=${NIGHTMARE_TAG}"
+            echo "NIGHTMARE_VER=${NIGHTMARE_VER}"
+            echo "NIGHTMARE_APK_URL=${NIGHTMARE_APK_URL}"
+          } >> /tmp/kora-versions.env
+          echo "Resolved latest Nightmare Mobile release: ${NIGHTMARE_TAG} (${NIGHTMARE_APK_URL})"
           RPG_BRIDGE_VER=$(grep -oE "BRIDGE_BUILD_TAG = '[^']+'" public/kora-rpgmaker-bridge.js | head -n 1 | sed -E "s/.*'([^']+)'/\1/")
           LITERT_VER="0.19.1"
           VERSION_CODE="$VERSION_CODE" VERSION_NAME="$VERSION_NAME" WEB_SHA="$WEB_SHA" WEB_SHORT="$WEB_SHORT" \
           RPG_BRIDGE_VER="${RPG_BRIDGE_VER:-}" \
-          NIGHTMARE_VER="${NIGHTMARE_VER:-1.6.358}" LITERT_VER="$LITERT_VER" \
+          NIGHTMARE_VER="${NIGHTMARE_VER:-1.6.364}" LITERT_VER="$LITERT_VER" \
           LLAMA_SHA="${LLAMA_SHA:-}" LLAMA_SHORT="${LLAMA_SHORT:-}" LLAMA_DATE="${LLAMA_DATE:-}" \
           SD_SHA="${SD_SHA:-}" SD_SHORT="${SD_SHORT:-}" SD_DATE="${SD_DATE:-}" \
           RISU_SHA="${RISU_SHA:-}" RISU_SHORT="${RISU_SHORT:-}" RISU_DATE="${RISU_DATE:-}" \
@@ -553,8 +583,11 @@ jobs:
         run: npx cap sync android
 
       - name: Embed Nightmare Mobile native library (:nightmare, Korean UI & CSV)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          node scripts/embed-nightmare.mjs
+          source /tmp/kora-versions.env || true
+          NIGHTMARE_TAG="${NIGHTMARE_TAG:-latest}" NIGHTMARE_APK_URL="${NIGHTMARE_APK_URL:-}" node scripts/embed-nightmare.mjs
           rm -rf /tmp/kora-nightmare-stage || true
           df -h /
 

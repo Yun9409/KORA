@@ -1554,4 +1554,10 @@
     <string name="dup_none">중복 파일이 없습니다.</string>
     <string name="dup_confirm">중복 파일 %1$d MB를 삭제할까요?</string>
     <string name="dup_confirm_body">모든 모델은 남는 파일 1개를 공유해 정상 작동합니다.</string>
+    <string name="exit_busy_title">Nightmare를 종료할까요?</string>
+    <string name="exit_busy_body">다운로드 또는 이미지 생성이 아직 진행 중입니다. 백그라운드에서 계속 실행하거나 중지 후 종료할 수 있습니다.</string>
+    <string name="exit_keep_running">백그라운드 계속 실행</string>
+    <string name="exit_stop_and_exit">중지 후 종료</string>
+    <string name="notification_free_memory">메모리 해제</string>
+    <string name="notification_exit">종료</string>
 </resources>
