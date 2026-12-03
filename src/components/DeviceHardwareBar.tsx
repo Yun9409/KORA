@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronUp,
   Cpu,
+  ExternalLink,
   HardDrive,
   RefreshCw,
   Sparkles,
@@ -69,12 +70,12 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
   onAfterClean,
   className = '',
 }) => {
-  const { metrics, cleaning, lastClean, refresh, cleanMemory } = useHardwareMetrics();
+  const { metrics, cleaning, lastClean, refresh, cleanMemory, openSystemCleaner } = useHardwareMetrics();
   const [sensorsOpen, setSensorsOpen] = useState(false);
 
   const showCleanBadge = useMemo(() => {
     if (!lastClean) return false;
-    return Date.now() - lastClean.at < 8000;
+    return Date.now() - lastClean.at < 12000;
   }, [lastClean, metrics?.updatedAt]);
 
   const activeEngines = useMemo(() => {
@@ -102,6 +103,7 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
   const otherSensors = sensors.filter((s) => s.category !== 'chip');
   const isChipTemp = primarySource === 'chip';
   const tempBadgeLabel = shortTempSourceBadge(primarySource, metrics?.primaryTempLabel || '');
+  const isAndroid14Plus = (metrics?.androidSdkInt ?? 0) >= 34;
 
   const surfaceCls = darkSurface
     ? 'bg-white/[0.07] border border-white/12 text-slate-100'
@@ -159,15 +161,39 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
 
         {/* Clean Result Toast Banner */}
         {showCleanBadge && lastClean && (
-          <div className="px-3 py-1.5 rounded-xl bg-emerald-500/14 border border-emerald-500/30 text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5 tabular-nums">
-            <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span>
-              메모리 정리 완료
-              {lastClean.freedMB > 0 ? ` · ${formatFreedMemory(lastClean.freedMB)} 확보` : ''}
-              {lastClean.stoppedEngines.length > 0
-                ? ` · 해제됨: ${lastClean.stoppedEngines.join(', ')}`
-                : ''}
-            </span>
+          <div className="px-3 py-2 rounded-xl bg-emerald-500/14 border border-emerald-500/30 text-[11px] text-emerald-700 dark:text-emerald-300 space-y-1.5 tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  메모리 정리 완료
+                  {lastClean.freedMB > 0 ? ` · ${formatFreedMemory(lastClean.freedMB)} 확보` : ''}
+                  {lastClean.usedRootKill && lastClean.sweptAppsCount > 0
+                    ? ` · 기타 앱 ${lastClean.sweptAppsCount}개 강제 종료`
+                    : lastClean.sweptAppsCount > 0
+                      ? ` · 기타 앱 ${lastClean.sweptAppsCount}개 정리 요청`
+                      : ''}
+                  {lastClean.stoppedEngines.length > 0
+                    ? ` · 해제: ${lastClean.stoppedEngines.join(', ')}`
+                    : ''}
+                </span>
+              </div>
+              {lastClean.osRestrictedOtherApps && (
+                <button
+                  type="button"
+                  onClick={() => void openSystemCleaner()}
+                  className="kora-press px-2 py-1 rounded-lg bg-emerald-600/18 hover:bg-emerald-600/28 border border-emerald-500/35 text-[10px] font-bold text-emerald-800 dark:text-emerald-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                  <span>기기 메모리 관리 열기</span>
+                </button>
+              )}
+            </div>
+            {lastClean.osRestrictedOtherApps && (
+              <p className="text-[10px] opacity-85">
+                Android 14+ 보안 정책상 타 앱 강제 종료는 기기 기본 메모리 관리(디바이스 케어)에서 1탭으로 완료할 수 있습니다.
+              </p>
+            )}
           </div>
         )}
 
@@ -178,7 +204,7 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="font-semibold flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
                 <HardDrive className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                기기 전체 RAM 사용량
+                실제 RAM · 사용 가능 메모리
               </span>
               <span className={`font-mono font-bold tabular-nums ${getRamToneClass(ramPercent)}`}>
                 {totalRamGB > 0 ? `${ramPercent}%` : '확인 불가'}
@@ -195,15 +221,34 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
                   <span>
-                    전체 <strong className="text-slate-900 dark:text-white">{formatRamGb(usedRamGB)}</strong> /{' '}
+                    사용 <strong className="text-slate-900 dark:text-white">{formatRamGb(usedRamGB)}</strong> /{' '}
                     {formatRamGb(totalRamGB)} GB
                   </span>
-                  <span>여유 {formatRamGb(freeRamGB)} GB</span>
+                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                    사용 가능 {formatRamGb(freeRamGB)} GB
+                  </span>
                 </div>
-                {typeof metrics?.appRamMB === 'number' && metrics.appRamMB > 0 && (
-                  <p className="text-[10px] font-mono tabular-nums text-[#1A7FE8] dark:text-[#7AC4FF]">
-                    Kora 앱 실제 사용량: {formatFreedMemory(metrics.appRamMB)} (OS·타 앱 제외)
-                  </p>
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px] font-mono tabular-nums">
+                  {typeof metrics?.appRamMB === 'number' && metrics.appRamMB > 0 && (
+                    <span className="text-[#1A7FE8] dark:text-[#7AC4FF]">
+                      Kora 앱: {formatFreedMemory(metrics.appRamMB)}
+                    </span>
+                  )}
+                  {typeof metrics?.kernelAvailGB === 'number' && metrics.kernelAvailGB > 0 && (
+                    <span className="text-slate-500 dark:text-slate-400">
+                      커널 즉시 가용 {formatRamGb(metrics.kernelAvailGB)} GB
+                    </span>
+                  )}
+                </div>
+                {metrics?.isNative && isAndroid14Plus && (
+                  <button
+                    type="button"
+                    onClick={() => void openSystemCleaner()}
+                    className="w-full text-[10px] text-slate-500 dark:text-slate-400 hover:text-[#1A7FE8] dark:hover:text-[#7AC4FF] flex items-center justify-between pt-0.5 transition-colors"
+                  >
+                    <span>타 앱까지 완전히 비우기 (기기 기본 메모리 관리)</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </button>
                 )}
               </>
             ) : (
@@ -430,15 +475,32 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
 
       {/* Slim Cleanup Feedback Row (separate from single-row bar so alignment never breaks) */}
       {showCleanBadge && lastClean && (
-        <div className="px-2.5 py-1 rounded-lg bg-emerald-500/14 border border-emerald-500/28 text-[10px] font-medium text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5 tabular-nums">
-          <Sparkles className="w-3 h-3 shrink-0" />
-          <span className="truncate">
-            메모리 정리 완료
-            {lastClean.freedMB > 0 ? ` · ${formatFreedMemory(lastClean.freedMB)} 확보` : ''}
-            {lastClean.stoppedEngines.length > 0
-              ? ` · 해제: ${lastClean.stoppedEngines.join(', ')}`
-              : ''}
-          </span>
+        <div className="px-2.5 py-1.5 rounded-lg bg-emerald-500/14 border border-emerald-500/28 text-[10px] font-medium text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2 tabular-nums">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Sparkles className="w-3 h-3 shrink-0" />
+            <span className="truncate">
+              정리 완료
+              {lastClean.freedMB > 0 ? ` · ${formatFreedMemory(lastClean.freedMB)} 확보` : ''}
+              {lastClean.usedRootKill && lastClean.sweptAppsCount > 0
+                ? ` · 타 앱 ${lastClean.sweptAppsCount}개 종료`
+                : lastClean.sweptAppsCount > 0
+                  ? ` · 타 앱 ${lastClean.sweptAppsCount}개 정리`
+                  : ''}
+              {lastClean.stoppedEngines.length > 0
+                ? ` · 해제: ${lastClean.stoppedEngines.join(', ')}`
+                : ''}
+            </span>
+          </div>
+          {lastClean.osRestrictedOtherApps && (
+            <button
+              type="button"
+              onClick={() => void openSystemCleaner()}
+              className="kora-press px-2 py-0.5 rounded-md bg-emerald-600/18 hover:bg-emerald-600/28 border border-emerald-500/35 text-[10px] font-bold text-emerald-800 dark:text-emerald-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+              <span>기기 정리</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -448,15 +510,39 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono tabular-nums">
             <span className={darkSurface ? 'text-slate-200' : 'text-slate-700 dark:text-slate-200'}>
               {totalRamGB > 0
-                ? `기기 전체 ${formatRamGb(usedRamGB)} / ${formatRamGb(totalRamGB)} GB (여유 ${formatRamGb(freeRamGB)} GB)`
+                ? `사용 ${formatRamGb(usedRamGB)} / ${formatRamGb(totalRamGB)} GB · 사용 가능 ${formatRamGb(freeRamGB)} GB`
                 : '브라우저 미리보기 모드 (실제 RAM/센서는 Android 기기에서 표시)'}
             </span>
             {typeof metrics?.appRamMB === 'number' && metrics.appRamMB > 0 && (
               <span className="text-[10px] text-[#1A7FE8] dark:text-[#7AC4FF] font-semibold">
-                Kora 앱 사용: {formatFreedMemory(metrics.appRamMB)}
+                Kora 앱: {formatFreedMemory(metrics.appRamMB)}
               </span>
             )}
           </div>
+
+          {totalRamGB > 0 &&
+            (typeof metrics?.kernelAvailGB === 'number' || typeof metrics?.reclaimableCacheGB === 'number') && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                <span>
+                  {typeof metrics.kernelAvailGB === 'number' && metrics.kernelAvailGB > 0
+                    ? `커널 즉시 가용 ${formatRamGb(metrics.kernelAvailGB)} GB`
+                    : ''}
+                  {typeof metrics.reclaimableCacheGB === 'number' && metrics.reclaimableCacheGB > 0
+                    ? ` · 회수 가능 캐시 ${formatRamGb(metrics.reclaimableCacheGB)} GB`
+                    : ''}
+                </span>
+                {metrics.isNative && isAndroid14Plus && (
+                  <button
+                    type="button"
+                    onClick={() => void openSystemCleaner()}
+                    className="kora-press px-2 py-0.5 rounded-md border border-slate-400/35 hover:border-[#3B9EFF]/60 text-[10px] font-sans font-semibold text-[#1A7FE8] dark:text-[#7AC4FF] flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                    <span>기기 메모리 관리</span>
+                  </button>
+                )}
+              </div>
+            )}
 
           {activeEngines.length > 0 && (
             <p className="text-[10px] font-mono text-[#1A7FE8] dark:text-[#7AC4FF]">

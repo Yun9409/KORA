@@ -22,6 +22,9 @@ export interface HardwareMonitorSnapshot extends DeviceHardwareMetrics {
 export interface MemoryCleanupSummary {
   freedMB: number;
   stoppedEngines: string[];
+  sweptAppsCount: number;
+  osRestrictedOtherApps: boolean;
+  usedRootKill: boolean;
   at: number;
 }
 
@@ -143,9 +146,22 @@ export function normalizeMetricsFromRaw(
     totalRamGB: round2(totalRamGB),
     usedRamGB,
     freeRamGB: round2(freeRamGB),
+    kernelAvailGB:
+      typeof raw.kernelAvailGB === 'number' && Number.isFinite(raw.kernelAvailGB)
+        ? round2(Math.max(0, raw.kernelAvailGB))
+        : undefined,
+    amAvailGB:
+      typeof raw.amAvailGB === 'number' && Number.isFinite(raw.amAvailGB)
+        ? round2(Math.max(0, raw.amAvailGB))
+        : undefined,
+    reclaimableCacheGB:
+      typeof raw.reclaimableCacheGB === 'number' && Number.isFinite(raw.reclaimableCacheGB)
+        ? round2(Math.max(0, raw.reclaimableCacheGB))
+        : undefined,
     ramUsagePercent,
     appRamMB: typeof raw.appRamMB === 'number' ? Math.max(0, Math.round(raw.appRamMB)) : undefined,
     lowMemory: Boolean(raw.lowMemory),
+    androidSdkInt: typeof raw.androidSdkInt === 'number' ? raw.androidSdkInt : undefined,
     cpuCores: Number(raw.cpuCores || navigator.hardwareConcurrency || 0),
     primaryTempC,
     primaryTempLabel,
@@ -258,6 +274,9 @@ export async function cleanDeviceMemoryNow(): Promise<MemoryCleanupSummary> {
       lastCleanupSummary || {
         freedMB: 0,
         stoppedEngines: [],
+        sweptAppsCount: 0,
+        osRestrictedOtherApps: false,
+        usedRootKill: false,
         at: Date.now(),
       }
     );
@@ -280,6 +299,9 @@ export async function cleanDeviceMemoryNow(): Promise<MemoryCleanupSummary> {
       const summary: MemoryCleanupSummary = {
         freedMB: 0,
         stoppedEngines: [],
+        sweptAppsCount: 0,
+        osRestrictedOtherApps: false,
+        usedRootKill: false,
         at: Date.now(),
       };
       lastCleanupSummary = summary;
@@ -292,6 +314,9 @@ export async function cleanDeviceMemoryNow(): Promise<MemoryCleanupSummary> {
       const summary: MemoryCleanupSummary = {
         freedMB: Math.max(0, Math.round(res.freedMB || 0)),
         stoppedEngines: Array.isArray(res.stoppedEngines) ? res.stoppedEngines : [],
+        sweptAppsCount: Math.max(0, Math.round(res.sweptAppsCount || 0)),
+        osRestrictedOtherApps: Boolean(res.osRestrictedOtherApps),
+        usedRootKill: Boolean(res.usedRootKill),
         at: Date.now(),
       };
       lastCleanupSummary = summary;
@@ -320,6 +345,9 @@ export async function cleanDeviceMemoryNow(): Promise<MemoryCleanupSummary> {
       const summary: MemoryCleanupSummary = {
         freedMB,
         stoppedEngines,
+        sweptAppsCount: 0,
+        osRestrictedOtherApps: false,
+        usedRootKill: false,
         at: Date.now(),
       };
       lastCleanupSummary = summary;
@@ -328,6 +356,16 @@ export async function cleanDeviceMemoryNow(): Promise<MemoryCleanupSummary> {
   } finally {
     cleaningInProgress = false;
     notifyAll();
+  }
+}
+
+export async function openSystemMemoryCleanerNow(): Promise<boolean> {
+  if (!isNativeAndroidApp()) return false;
+  try {
+    const res = await KoraOnDevice.openSystemMemoryCleaner();
+    return Boolean(res?.ok);
+  } catch {
+    return false;
   }
 }
 
@@ -403,6 +441,7 @@ export function useHardwareMetrics() {
 
   const refresh = useCallback(() => refreshHardwareMetricsNow(), []);
   const cleanMemory = useCallback(() => cleanDeviceMemoryNow(), []);
+  const openSystemCleaner = useCallback(() => openSystemMemoryCleanerNow(), []);
 
   return {
     metrics: currentSnapshot,
@@ -410,5 +449,6 @@ export function useHardwareMetrics() {
     lastClean: lastCleanupSummary,
     refresh,
     cleanMemory,
+    openSystemCleaner,
   };
 }

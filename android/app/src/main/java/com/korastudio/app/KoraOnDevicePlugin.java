@@ -3,11 +3,15 @@ package com.korastudio.app;
 import android.Manifest;
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.WallpaperManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -22,6 +26,9 @@ import android.os.StatFs;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.view.inputmethod.InputMethodInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.webkit.WebView;
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
@@ -69,10 +76,12 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONArray;
@@ -188,8 +197,18 @@ public class KoraOnDevicePlugin extends Plugin {
         long totalBytes;
         long availBytes;
         long usedBytes;
+        long amAvailBytes;
+        long kernelAvailBytes;
+        long reclaimableBytes;
         long appPssBytes;
         boolean lowMemory;
+    }
+
+    private static final class SweepAppsResult {
+        int sweptCount;
+        int rootForceStoppedCount;
+        boolean osRestrictedOtherApps;
+        boolean usedRootKill;
     }
 
     private static final class ThermalSensorReading {
@@ -228,26 +247,36 @@ public class KoraOnDevicePlugin extends Plugin {
         return -1L;
     }
 
-    private long readProcessVmRssBytes(Process proc) {
+    private long[] readProcessRssStats(Process proc) {
+        long[] out = new long[]{ 0L, 0L }; // [0] = VmRSS bytes, [1] = RssFile bytes (mmap'd weights/libs inside /proc/meminfo Cached)
         long pid = getChildProcessPid(proc);
-        if (pid <= 0L) return 0L;
+        if (pid <= 0L) return out;
         File statusFile = new File("/proc/" + pid + "/status");
-        if (!statusFile.canRead()) return 0L;
+        if (!statusFile.canRead()) return out;
+        boolean foundFile = false;
         try (BufferedReader br = new BufferedReader(new FileReader(statusFile))) {
             String line;
             while ((line = br.readLine()) != null) {
                 if (line.startsWith("VmRSS:")) {
                     String[] parts = line.trim().split("\\s+");
                     if (parts.length >= 2) {
-                        return Long.parseLong(parts[1]) * 1024L;
+                        out[0] = Math.max(0L, Long.parseLong(parts[1]) * 1024L);
                     }
-                    break;
+                } else if (line.startsWith("RssFile:")) {
+                    String[] parts = line.trim().split("\\s+");
+                    if (parts.length >= 2) {
+                        out[1] = Math.max(0L, Long.parseLong(parts[1]) * 1024L);
+                        foundFile = true;
+                    }
                 }
             }
         } catch (Throwable ignored) {
             // Ignore unreadable /proc/<pid>/status
         }
-        return 0L;
+        if (!foundFile && out[0] > 0L) {
+            out[1] = out[0];
+        }
+        return out;
     }
 
     private MemoryStats readRealMemoryStats() {
@@ -258,7 +287,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
                 am.getMemoryInfo(mi);
                 stats.totalBytes = Math.max(0L, mi.totalMem);
-                stats.availBytes = Math.max(0L, mi.availMem);
+                stats.amAvailBytes = Math.max(0L, mi.availMem);
+                stats.availBytes = stats.amAvailBytes;
                 stats.lowMemory = mi.lowMemory;
                 try {
                     Debug.MemoryInfo[] procInfos = am.getProcessMemoryInfo(new int[]{ android.os.Process.myPid() });
@@ -266,7 +296,6 @@ public class KoraOnDevicePlugin extends Plugin {
                         stats.appPssBytes = Math.max(0L, procInfos[0].getTotalPss() * 1024L);
                     }
                 } catch (Throwable ignored) {
-                    // Fallback to Java heap estimate
                     Runtime rt = Runtime.getRuntime();
                     stats.appPssBytes = Math.max(0L, rt.totalMemory() - rt.freeMemory());
                 }
@@ -275,13 +304,29 @@ public class KoraOnDevicePlugin extends Plugin {
             // Ignore ActivityManager fallback
         }
 
-        // Cross-check /proc/meminfo for exact kernel MemTotal & MemAvailable (matches real device RAM usage)
+        // Measure active native child server processes (llama-server / sd-server / sd-cli)
+        long[] llamaRss = readProcessRssStats(llamaProcess);
+        long[] sdRss = readProcessRssStats(sdProcess);
+        long[] convertRss = readProcessRssStats(convertProcess);
+        long childVmRssBytes = llamaRss[0] + sdRss[0] + convertRss[0];
+        long childFileRssBytes = llamaRss[1] + sdRss[1] + convertRss[1];
+        stats.appPssBytes += childVmRssBytes;
+
+        // Read /proc/meminfo for accurate available & reclaimable memory breakdown
         long procTotalKb = -1L;
         long procAvailKb = -1L;
         long procFreeKb = -1L;
         long procBuffersKb = 0L;
         long procCachedKb = 0L;
-        long procReclaimKb = 0L;
+        long procSwapCachedKb = 0L;
+        long procSReclaimKb = 0L;
+        long procKReclaimKb = 0L;
+        long procSUnreclaimKb = 0L;
+        long procKernelStackKb = 0L;
+        long procPageTablesKb = 0L;
+        long procShmemKb = 0L;
+        long procUnevictableKb = 0L;
+        long procMlockedKb = 0L;
         File meminfo = new File("/proc/meminfo");
         if (meminfo.canRead()) {
             try (BufferedReader br = new BufferedReader(new FileReader(meminfo))) {
@@ -292,7 +337,15 @@ public class KoraOnDevicePlugin extends Plugin {
                     else if (line.startsWith("MemFree:")) procFreeKb = parseMeminfoKb(line);
                     else if (line.startsWith("Buffers:")) procBuffersKb = Math.max(0L, parseMeminfoKb(line));
                     else if (line.startsWith("Cached:")) procCachedKb = Math.max(0L, parseMeminfoKb(line));
-                    else if (line.startsWith("SReclaimable:")) procReclaimKb = Math.max(0L, parseMeminfoKb(line));
+                    else if (line.startsWith("SwapCached:")) procSwapCachedKb = Math.max(0L, parseMeminfoKb(line));
+                    else if (line.startsWith("SReclaimable:")) procSReclaimKb = Math.max(0L, parseMeminfoKb(line));
+                    else if (line.startsWith("KReclaimable:")) procKReclaimKb = Math.max(0L, parseMeminfoKb(line));
+                    else if (line.startsWith("SUnreclaim:")) procSUnreclaimKb = Math.max(0L, parseMeminfoKb(line));
+                    else if (line.startsWith("KernelStack:")) procKernelStackKb = Math.max(0L, parseMeminfoKb(line));
+                    else if (line.startsWith("PageTables:")) procPageTablesKb = Math.max(0L, parseMeminfoKb(line));
+                    else if (line.startsWith("Shmem:")) procShmemKb = Math.max(0L, parseMeminfoKb(line));
+                    else if (line.startsWith("Unevictable:")) procUnevictableKb = Math.max(0L, parseMeminfoKb(line));
+                    else if (line.startsWith("Mlocked:")) procMlockedKb = Math.max(0L, parseMeminfoKb(line));
                 }
             } catch (Throwable ignored) {
                 // Keep ActivityManager numbers
@@ -301,19 +354,326 @@ public class KoraOnDevicePlugin extends Plugin {
 
         if (procTotalKb > 0L) {
             stats.totalBytes = procTotalKb * 1024L;
-            if (procAvailKb >= 0L) {
-                stats.availBytes = Math.min(stats.totalBytes, procAvailKb * 1024L);
-            } else if (procFreeKb >= 0L) {
-                stats.availBytes = Math.min(stats.totalBytes, (procFreeKb + procBuffersKb + procCachedKb + procReclaimKb) * 1024L);
+        }
+        if (procAvailKb >= 0L) {
+            stats.kernelAvailBytes = Math.min(stats.totalBytes, procAvailKb * 1024L);
+        }
+
+        // Compute true reclaimable available RAM (matching Android/Samsung Device Care accounting):
+        // MemFree + Buffers + (Cached - Shmem - Unevictable/Mlocked - active mmap'd local AI server RssFile)
+        // + max(KReclaimable, SReclaimable) + SwapCached.
+        // Subtracting active childFileRssBytes guarantees an mmap'd GGUF model is NEVER falsely shown as free RAM.
+        long kernelReclaimKb = Math.max(procKReclaimKb, procSReclaimKb);
+        long lockedOrSharedKb = procShmemKb + Math.max(procUnevictableKb, procMlockedKb);
+        long childFileRssKb = childFileRssBytes / 1024L;
+        long reclaimableFileCacheKb = Math.max(0L, procCachedKb - lockedOrSharedKb - childFileRssKb);
+        long reclaimableTotalKb = procBuffersKb + reclaimableFileCacheKb + kernelReclaimKb + procSwapCachedKb;
+        stats.reclaimableBytes = Math.min(stats.totalBytes, Math.max(0L, reclaimableTotalKb * 1024L));
+
+        long freePlusReclaimBytes = procFreeKb >= 0L
+            ? Math.min(stats.totalBytes, (procFreeKb * 1024L) + stats.reclaimableBytes)
+            : 0L;
+
+        // Hard safety ceiling: unreclaimable kernel slabs + stacks + page tables + shmem + active AI server RSS
+        long unreclaimableFloorBytes =
+            ((procSUnreclaimKb + procKernelStackKb + procPageTablesKb + lockedOrSharedKb) * 1024L) + childVmRssBytes;
+        long maxPlausibleAvail = Math.max(0L, stats.totalBytes - unreclaimableFloorBytes);
+
+        // Preserve Android OS ActivityManager.availMem instead of downgrading it to conservative MemAvailable,
+        // while also factoring in true reclaimable page/slab cache (matches Samsung Device Care available RAM).
+        long bestAvail = stats.amAvailBytes;
+        if (stats.kernelAvailBytes > bestAvail) {
+            bestAvail = stats.kernelAvailBytes;
+        }
+        if (freePlusReclaimBytes > bestAvail) {
+            bestAvail = freePlusReclaimBytes;
+        }
+        if (stats.totalBytes > 0L && unreclaimableFloorBytes > 0L && bestAvail > maxPlausibleAvail) {
+            bestAvail = Math.max(stats.amAvailBytes, Math.max(stats.kernelAvailBytes, maxPlausibleAvail));
+        }
+
+        stats.availBytes = Math.max(0L, Math.min(stats.totalBytes, bestAvail));
+        stats.usedBytes = Math.max(0L, stats.totalBytes - stats.availBytes);
+        return stats;
+    }
+
+    private Set<String> buildEssentialSystemPackageSet(Context ctx, PackageManager pm) {
+        Set<String> essential = new HashSet<>();
+        if (ctx != null && ctx.getPackageName() != null) {
+            essential.add(ctx.getPackageName());
+        }
+        // Core Android / Telephony / SystemUI / Security / Connectivity / Biometrics packages
+        essential.addAll(Arrays.asList(
+            "android",
+            "system",
+            "com.android.systemui",
+            "com.android.phone",
+            "com.android.server.telecom",
+            "com.android.incallui",
+            "com.samsung.android.incallui",
+            "com.android.providers.telephony",
+            "com.android.providers.settings",
+            "com.android.providers.media",
+            "com.android.providers.media.module",
+            "com.google.android.providers.media.module",
+            "com.android.bluetooth",
+            "com.google.android.bluetooth",
+            "com.android.nfc",
+            "com.android.se",
+            "com.android.networkstack",
+            "com.google.android.networkstack",
+            "com.android.networkstack.tethering",
+            "com.google.android.networkstack.tethering",
+            "com.android.keychain",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.android.externalstorage",
+            "com.android.documentsui",
+            "com.google.android.documentsui",
+            "com.android.shell",
+            "com.android.ims",
+            "com.sec.imsservice",
+            "com.sec.epdg",
+            "com.sec.phone",
+            "com.samsung.android.biometrics.app.setting",
+            "com.samsung.android.bio.face.service",
+            "com.samsung.android.authfw",
+            "com.samsung.android.kgclient",
+            "com.samsung.android.knox.containercore",
+            "com.samsung.android.honeyboard",
+            "com.sec.android.app.launcher",
+            "com.android.settings",
+            "com.android.captiveportallogin",
+            "com.google.android.captiveportallogin",
+            "com.qualcomm.qti.telephonyservice",
+            "com.qti.dpmserviceapp",
+            "com.android.localtransport",
+            "com.android.inputdevices",
+            "com.android.location.fused",
+            "com.android.pacprocessor",
+            "com.android.proxyhandler",
+            "com.android.companiondevicemanager",
+            "com.android.cellbroadcastreceiver",
+            "com.google.android.cellbroadcastreceiver",
+            "com.google.android.cellbroadcastservice",
+            "com.google.android.webview",
+            "com.android.webview"
+        ));
+
+        // Active Default Home Launcher
+        try {
+            Intent homeIntent = new Intent(Intent.ACTION_MAIN);
+            homeIntent.addCategory(Intent.CATEGORY_HOME);
+            ResolveInfo homeInfo = pm.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY);
+            if (homeInfo != null && homeInfo.activityInfo != null && homeInfo.activityInfo.packageName != null) {
+                essential.add(homeInfo.activityInfo.packageName);
+            }
+        } catch (Throwable ignored) {
+            // Ignore launcher query error
+        }
+
+        // Active Default & Enabled Keyboards (IME) so typing never breaks
+        try {
+            String defIme = Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+            if (defIme != null && defIme.contains("/")) {
+                essential.add(defIme.substring(0, defIme.indexOf('/')));
+            }
+            InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                List<InputMethodInfo> imes = imm.getEnabledInputMethodList();
+                if (imes != null) {
+                    for (InputMethodInfo imi : imes) {
+                        if (imi != null && imi.getPackageName() != null) {
+                            essential.add(imi.getPackageName());
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Ignore IME query error
+        }
+
+        // Active System WebView provider (CRITICAL so Kora's own Capacitor WebView never dies)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                PackageInfo wvPkg = WebView.getCurrentWebViewPackage();
+                if (wvPkg != null && wvPkg.packageName != null) {
+                    essential.add(wvPkg.packageName);
+                }
+            } catch (Throwable ignored) {
+                // Ignore WebView provider query error
             }
         }
 
-        stats.usedBytes = Math.max(0L, stats.totalBytes - stats.availBytes);
-        // Include native child inference server RSS (llama-server / sd-server / sd-cli)
-        stats.appPssBytes += readProcessVmRssBytes(llamaProcess)
-            + readProcessVmRssBytes(sdProcess)
-            + readProcessVmRssBytes(convertProcess);
-        return stats;
+        // Active Live Wallpaper if present
+        try {
+            WallpaperManager wm = WallpaperManager.getInstance(ctx);
+            if (wm != null && wm.getWallpaperInfo() != null && wm.getWallpaperInfo().getPackageName() != null) {
+                essential.add(wm.getWallpaperInfo().getPackageName());
+            }
+        } catch (Throwable ignored) {
+            // Ignore wallpaper query error
+        }
+
+        return essential;
+    }
+
+    private boolean isOverlayOrCoreFrameworkPkg(String pkg) {
+        return pkg.startsWith("com.android.internal.")
+            || pkg.startsWith("com.android.overlay.")
+            || pkg.startsWith("com.samsung.android.overlay.")
+            || pkg.startsWith("android.auto_generated_rro")
+            || pkg.startsWith("com.google.android.overlay.");
+    }
+
+    private boolean hasSuBinary() {
+        String[] paths = new String[]{
+            "/system/bin/su",
+            "/system/xbin/su",
+            "/sbin/su",
+            "/su/bin/su",
+            "/vendor/bin/su"
+        };
+        for (String p : paths) {
+            try {
+                File f = new File(p);
+                if (f.exists() && f.canExecute()) return true;
+            } catch (Throwable ignored) {
+                // Ignore permission check failure
+            }
+        }
+        return false;
+    }
+
+    private SweepAppsResult sweepNonEssentialBackgroundApps() {
+        SweepAppsResult res = new SweepAppsResult();
+        Context ctx = getContext();
+        if (ctx == null) return res;
+        ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+        PackageManager pm = ctx.getPackageManager();
+        if (am == null || pm == null) return res;
+
+        Set<String> essential = buildEssentialSystemPackageSet(ctx, pm);
+        Set<String> launcherPkgs = new HashSet<>();
+        try {
+            Intent launchIntent = new Intent(Intent.ACTION_MAIN);
+            launchIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> resolved = pm.queryIntentActivities(launchIntent, 0);
+            if (resolved != null) {
+                for (ResolveInfo ri : resolved) {
+                    if (ri != null && ri.activityInfo != null && ri.activityInfo.packageName != null) {
+                        launcherPkgs.add(ri.activityInfo.packageName);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Ignore launcher enumeration error
+        }
+
+        Set<String> targets = new LinkedHashSet<>();
+
+        // 1) Collect all non-essential, non-stopped installed apps (user apps, updated OEM/Google apps, launchable apps)
+        try {
+            List<ApplicationInfo> installed = pm.getInstalledApplications(0);
+            if (installed != null) {
+                for (ApplicationInfo app : installed) {
+                    if (app == null || app.packageName == null || app.packageName.isEmpty()) continue;
+                    String pkg = app.packageName;
+                    if (essential.contains(pkg) || isOverlayOrCoreFrameworkPkg(pkg)) continue;
+                    if ((app.flags & ApplicationInfo.FLAG_PERSISTENT) != 0) continue;
+                    if (app.uid < android.os.Process.FIRST_APPLICATION_UID) continue;
+                    if ((app.flags & ApplicationInfo.FLAG_STOPPED) != 0) continue;
+
+                    boolean isUserApp = (app.flags & ApplicationInfo.FLAG_SYSTEM) == 0;
+                    boolean isUpdatedSystem = (app.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0;
+                    boolean isLaunchable = launcherPkgs.contains(pkg);
+                    boolean isHeavyOemOrGoogle =
+                        pkg.startsWith("com.google.android.apps.")
+                            || pkg.startsWith("com.samsung.android.app.")
+                            || pkg.startsWith("com.sec.android.app.")
+                            || pkg.startsWith("com.samsung.android.game.")
+                            || pkg.startsWith("com.samsung.android.bixby.")
+                            || pkg.equals("com.google.android.youtube")
+                            || pkg.equals("com.android.chrome")
+                            || pkg.equals("com.android.vending");
+                    if (isUserApp || isUpdatedSystem || isLaunchable || isHeavyOemOrGoogle) {
+                        targets.add(pkg);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Ignore package enumeration error
+        }
+
+        // 2) Also include any currently visible running app processes / services not in essential whitelist
+        try {
+            List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
+            if (procs != null) {
+                for (ActivityManager.RunningAppProcessInfo p : procs) {
+                    if (p == null) continue;
+                    if (p.pkgList != null) {
+                        for (String pkg : p.pkgList) {
+                            if (pkg != null && !pkg.isEmpty() && !essential.contains(pkg) && !isOverlayOrCoreFrameworkPkg(pkg)) {
+                                targets.add(pkg);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Ignore running process query error
+        }
+
+        // 3) Terminate background processes via ActivityManager (works natively on Android 12-13 & OEM-permissive builds)
+        for (String pkg : targets) {
+            try {
+                am.killBackgroundProcesses(pkg);
+                res.sweptCount++;
+            } catch (Throwable ignored) {
+                // Ignore individual package rejection
+            }
+        }
+
+        // 4) On Android 14+ (API 34+), OS blocks unprivileged killBackgroundProcesses() for other apps.
+        // If the device is rooted (su binary present), execute real am kill-all + force-stop for non-essential targets.
+        if (Build.VERSION.SDK_INT >= 34) {
+            if (hasSuBinary() && !targets.isEmpty()) {
+                Process suProc = null;
+                try {
+                    StringBuilder cmd = new StringBuilder();
+                    cmd.append("am kill-all >/dev/null 2>&1;");
+                    int count = 0;
+                    for (String pkg : targets) {
+                        if (pkg.matches("^[a-zA-Z0-9._]+$")) {
+                            cmd.append("am force-stop ").append(pkg).append(" >/dev/null 2>&1;");
+                            count++;
+                            if (count >= 120) break;
+                        }
+                    }
+                    suProc = new ProcessBuilder("su", "-c", cmd.toString()).start();
+                    boolean finished = suProc.waitFor(2500, TimeUnit.MILLISECONDS);
+                    if (finished && suProc.exitValue() == 0) {
+                        res.usedRootKill = true;
+                        res.rootForceStoppedCount = count;
+                    }
+                } catch (Throwable ignored) {
+                    // Root unavailable or denied
+                } finally {
+                    if (suProc != null) {
+                        try {
+                            suProc.destroyForcibly();
+                        } catch (Throwable ignored) {
+                            // Ignore cleanup
+                        }
+                    }
+                }
+            }
+            res.osRestrictedOtherApps = !res.usedRootKill;
+        } else {
+            res.osRestrictedOtherApps = false;
+        }
+
+        return res;
     }
 
     private long parseMeminfoKb(String line) {
@@ -487,6 +847,9 @@ public class KoraOnDevicePlugin extends Plugin {
         double totalRamGB = Math.round((mem.totalBytes / gbDiv) * 100.0) / 100.0;
         double usedRamGB = Math.round((mem.usedBytes / gbDiv) * 100.0) / 100.0;
         double freeRamGB = Math.round((mem.availBytes / gbDiv) * 100.0) / 100.0;
+        double kernelAvailGB = Math.round((mem.kernelAvailBytes / gbDiv) * 100.0) / 100.0;
+        double amAvailGB = Math.round((mem.amAvailBytes / gbDiv) * 100.0) / 100.0;
+        double reclaimableCacheGB = Math.round((mem.reclaimableBytes / gbDiv) * 100.0) / 100.0;
         int ramUsagePercent = mem.totalBytes > 0L
             ? (int) Math.max(0L, Math.min(100L, Math.round((mem.usedBytes * 100.0) / mem.totalBytes)))
             : 0;
@@ -495,9 +858,13 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("totalRamGB", totalRamGB);
         ret.put("usedRamGB", usedRamGB);
         ret.put("freeRamGB", freeRamGB);
+        ret.put("kernelAvailGB", kernelAvailGB);
+        ret.put("amAvailGB", amAvailGB);
+        ret.put("reclaimableCacheGB", reclaimableCacheGB);
         ret.put("ramUsagePercent", ramUsagePercent);
         ret.put("appRamMB", appRamMB);
         ret.put("lowMemory", mem.lowMemory);
+        ret.put("androidSdkInt", Build.VERSION.SDK_INT);
         ret.put("cpuCores", Runtime.getRuntime().availableProcessors());
 
         // Collect real hardware temperature sensors (Chip/SoC/CPU/GPU preferred over battery)
@@ -742,12 +1109,15 @@ public class KoraOnDevicePlugin extends Plugin {
                     // Ignore UI thread bridge access errors
                 }
 
-                // Trigger JVM/ART finalization & GC and give Linux kernel a brief moment to reclaim child pages
+                // Evict all non-essential background apps (keeps only core OS, launcher, keyboard, WebView & Kora Studio)
+                SweepAppsResult sweep = sweepNonEssentialBackgroundApps();
+
+                // Trigger JVM/ART finalization & GC and give Linux kernel a brief moment to reclaim child & killed pages
                 System.runFinalization();
                 Runtime.getRuntime().gc();
                 System.gc();
                 try {
-                    Thread.sleep(320);
+                    Thread.sleep(450);
                 } catch (InterruptedException ignored) {
                     Thread.currentThread().interrupt();
                 }
@@ -755,8 +1125,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 MemoryStats after = readRealMemoryStats();
                 long freedByUsed = Math.max(0L, before.usedBytes - after.usedBytes);
                 long freedByAvail = Math.max(0L, after.availBytes - before.availBytes);
+                long freedByKernel = Math.max(0L, after.kernelAvailBytes - before.kernelAvailBytes);
                 long freedByApp = Math.max(0L, before.appPssBytes - after.appPssBytes);
-                long bestFreedBytes = Math.max(Math.max(freedByUsed, freedByAvail), freedByApp);
+                long bestFreedBytes = Math.max(Math.max(freedByUsed, freedByAvail), Math.max(freedByKernel, freedByApp));
                 int freedMB = (int) Math.max(0L, Math.round(bestFreedBytes / (1024.0 * 1024.0)));
 
                 JSObject ret = new JSObject();
@@ -764,6 +1135,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("freedMB", freedMB);
                 ret.put("beforeUsedGB", Math.round((before.usedBytes / (1024.0 * 1024.0 * 1024.0)) * 100.0) / 100.0);
                 ret.put("afterUsedGB", Math.round((after.usedBytes / (1024.0 * 1024.0 * 1024.0)) * 100.0) / 100.0);
+                ret.put("sweptAppsCount", sweep.usedRootKill ? sweep.rootForceStoppedCount : sweep.sweptCount);
+                ret.put("osRestrictedOtherApps", sweep.osRestrictedOtherApps);
+                ret.put("usedRootKill", sweep.usedRootKill);
                 ret.put("stoppedEngines", stopped);
                 populateHardwareMetrics(ret, after);
                 ret.put("llamaRunning", false);
@@ -777,6 +1151,69 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.reject("메모리 정리 중 오류가 발생했습니다: " + e.getMessage());
             }
         });
+    }
+
+    @PluginMethod
+    public void openSystemMemoryCleaner(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("컨텍스트를 가져올 수 없습니다.");
+            return;
+        }
+        List<Intent> candidates = new ArrayList<>();
+
+        // 1) Samsung Galaxy Device Care -> Memory screen direct entry points
+        Intent samMem1 = new Intent();
+        samMem1.setComponent(new ComponentName("com.samsung.android.lool", "com.samsung.android.sm.ui.memory.MemoryActivity"));
+        candidates.add(samMem1);
+
+        Intent samMem2 = new Intent("com.samsung.android.sm.ACTION_RAM");
+        samMem2.setPackage("com.samsung.android.lool");
+        candidates.add(samMem2);
+
+        Intent samMem3 = new Intent();
+        samMem3.setComponent(new ComponentName("com.samsung.android.sm_cn", "com.samsung.android.sm.ui.memory.MemoryActivity"));
+        candidates.add(samMem3);
+
+        Intent samDash = new Intent("com.samsung.android.sm.ACTION_DASHBOARD");
+        samDash.setPackage("com.samsung.android.lool");
+        candidates.add(samDash);
+
+        try {
+            Intent samLaunch = ctx.getPackageManager().getLaunchIntentForPackage("com.samsung.android.lool");
+            if (samLaunch != null) candidates.add(samLaunch);
+        } catch (Throwable ignored) {
+            // Not a Samsung device
+        }
+
+        // 2) Standard Android Settings -> Memory / Running Services / Apps fallbacks
+        Intent aospMem = new Intent();
+        aospMem.setComponent(new ComponentName("com.android.settings", "com.android.settings.Settings$MemorySettingsActivity"));
+        candidates.add(aospMem);
+
+        Intent runningServices = new Intent();
+        runningServices.setComponent(new ComponentName("com.android.settings", "com.android.settings.Settings$RunningServicesActivity"));
+        candidates.add(runningServices);
+
+        candidates.add(new Intent(Settings.ACTION_MANAGE_ALL_APPLICATIONS_SETTINGS));
+        candidates.add(new Intent(Settings.ACTION_SETTINGS));
+
+        for (Intent intent : candidates) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(intent);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("target", intent.getComponent() != null
+                    ? intent.getComponent().flattenToShortString()
+                    : (intent.getAction() != null ? intent.getAction() : "settings"));
+                call.resolve(ret);
+                return;
+            } catch (Throwable ignored) {
+                // Try next intent candidate
+            }
+        }
+        call.reject("기기 기본 메모리 관리 화면을 열 수 없습니다.");
     }
 
     @PluginMethod
@@ -1321,21 +1758,14 @@ public class KoraOnDevicePlugin extends Plugin {
                 stopLlamaInternal();
 
                 long totalWeightBytes = modelFile.length() + (resolvedMmproj != null ? resolvedMmproj.length() : 0L);
-                if (totalWeightBytes > 3L * 1024L * 1024L * 1024L) {
+                if (maxMemoryMode && totalWeightBytes > 2L * 1024L * 1024L * 1024L) {
+                    sweepNonEssentialBackgroundApps();
+                    System.gc();
+                } else if (totalWeightBytes > 3L * 1024L * 1024L * 1024L) {
                     System.gc();
                 }
 
-                long availRamBytes = 0L;
-                try {
-                    ActivityManager am = (ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
-                    if (am != null) {
-                        ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
-                        am.getMemoryInfo(mi);
-                        availRamBytes = mi.availMem;
-                    }
-                } catch (Exception ignored) {
-                    // Fallback to 0
-                }
+                long availRamBytes = readRealMemoryStats().availBytes;
 
                 int effCtx = Math.max(512, contextSize);
                 int effBatch = Math.max(64, batchSize);

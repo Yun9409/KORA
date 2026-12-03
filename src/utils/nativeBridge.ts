@@ -12,9 +12,13 @@ export interface DeviceHardwareMetrics {
   totalRamGB: number;
   usedRamGB: number;
   freeRamGB: number;
+  kernelAvailGB?: number;
+  amAvailGB?: number;
+  reclaimableCacheGB?: number;
   ramUsagePercent: number;
   appRamMB?: number;
   lowMemory?: boolean;
+  androidSdkInt?: number;
   cpuCores: number;
   primaryTempC: number;
   primaryTempLabel: string;
@@ -38,6 +42,9 @@ export interface CleanupMemoryResult extends DeviceHardwareMetrics {
   freedMB: number;
   beforeUsedGB: number;
   afterUsedGB: number;
+  sweptAppsCount?: number;
+  osRestrictedOtherApps?: boolean;
+  usedRootKill?: boolean;
   stoppedEngines: string[];
 }
 
@@ -71,9 +78,13 @@ export interface OnDeviceEngineStatus {
   freeRamGB: number;
   usedRamGB?: number;
   totalRamGB: number;
+  kernelAvailGB?: number;
+  amAvailGB?: number;
+  reclaimableCacheGB?: number;
   ramUsagePercent?: number;
   appRamMB?: number;
   lowMemory?: boolean;
+  androidSdkInt?: number;
   cpuCores: number;
   primaryTempC?: number;
   primaryTempLabel?: string;
@@ -356,6 +367,7 @@ export interface KoraOnDevicePlugin {
   getEngineStatus(): Promise<OnDeviceEngineStatus>;
   getHardwareMetrics(): Promise<DeviceHardwareMetrics>;
   cleanupDeviceMemory(): Promise<CleanupMemoryResult>;
+  openSystemMemoryCleaner(): Promise<{ ok: boolean; target?: string }>;
   requestStoragePermission(): Promise<{ granted: boolean; openedSettings?: boolean }>;
   scanLocalModels(): Promise<{
     files: ScannedLocalFile[];
