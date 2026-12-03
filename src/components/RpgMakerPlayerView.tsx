@@ -1517,7 +1517,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             }}
             onClick={() => setToolbarCollapsed(false)}
             style={{ touchAction: 'none' }}
-            className="absolute top-0 inset-x-0 z-30 h-8 flex items-start justify-center pt-1.5 cursor-pointer"
+            className="absolute top-0 left-1/2 -translate-x-1/2 z-30 w-28 h-7 flex items-start justify-center pt-1.5 cursor-pointer"
             role="button"
             aria-label="상단 툴바 아래로 내려서 열기"
           >

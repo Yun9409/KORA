@@ -1305,6 +1305,195 @@
     );
   })();
 
+  // 1B. Direct Touchscreen-to-Mouse Emulation Bridge (for mouse-driven RPG Maker plugins & HTML5 PC games)
+  var lastNativeTouchEventMs = 0;
+  var touchInputHandledStart = false;
+  var canvasCoordHooked = false;
+  var touchInputHooked = false;
+
+  function getRenderedCanvasRect(canvas) {
+    if (!canvas || typeof canvas.getBoundingClientRect !== 'function') return null;
+    var rect = canvas.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    var cw = canvas.width || rect.width;
+    var ch = canvas.height || rect.height;
+    if (state.fitMode === 'fill' || cw <= 0 || ch <= 0) {
+      return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    }
+    var scale = Math.min(rect.width / cw, rect.height / ch);
+    var renderW = cw * scale;
+    var renderH = ch * scale;
+    return {
+      left: rect.left + (rect.width - renderW) / 2,
+      top: rect.top + (rect.height - renderH) / 2,
+      width: renderW,
+      height: renderH,
+    };
+  }
+
+  (function installDirectTouchToMouseBridge() {
+    var activeTouchId = null;
+    var startClientX = 0;
+    var startClientY = 0;
+    var lastClientX = 0;
+    var lastClientY = 0;
+    var lastScreenX = 0;
+    var lastScreenY = 0;
+    var startTimeMs = 0;
+    var startTarget = null;
+    var movedFar = false;
+    var wasTwoFinger = false;
+    var touchStartPrevented = false;
+
+    function isNativeHtmlInteractive(el) {
+      if (!el || !el.tagName) return false;
+      var tag = String(el.tagName).toUpperCase();
+      return tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'LABEL';
+    }
+
+    function dispatchSyntheticMouse(type, target, clientX, clientY, screenX, screenY, button, buttons, detail) {
+      try {
+        var el = target && target.isConnected ? target : (document.elementFromPoint(clientX, clientY) || document.getElementById('GameCanvas') || document.getElementById('gameCanvas') || document.body);
+        if (!el) return;
+        var ev = new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          view: window,
+          detail: detail || 0,
+          screenX: screenX || clientX,
+          screenY: screenY || clientY,
+          clientX: clientX,
+          clientY: clientY,
+          button: button || 0,
+          buttons: buttons || 0,
+        });
+        ev.__koraSyntheticMouse = true;
+        el.dispatchEvent(ev);
+      } catch (_) {}
+    }
+
+    document.addEventListener(
+      'touchstart',
+      function (ev) {
+        if (!ev.touches || ev.touches.length === 0) return;
+        lastNativeTouchEventMs = Date.now();
+        touchStartPrevented = Boolean(ev.defaultPrevented);
+
+        if (ev.touches.length >= 2) {
+          wasTwoFinger = true;
+          activeTouchId = null;
+          startTimeMs = Date.now();
+          var t0 = ev.touches[0];
+          var t1 = ev.touches[1];
+          lastClientX = (t0.clientX + t1.clientX) / 2;
+          lastClientY = (t0.clientY + t1.clientY) / 2;
+          lastScreenX = (t0.screenX + t1.screenX) / 2;
+          lastScreenY = (t0.screenY + t1.screenY) / 2;
+          startTarget = document.elementFromPoint(lastClientX, lastClientY) || ev.target;
+          return;
+        }
+
+        var t = ev.touches[0];
+        activeTouchId = t.identifier;
+        wasTwoFinger = false;
+        movedFar = false;
+        startTimeMs = Date.now();
+        startClientX = t.clientX;
+        startClientY = t.clientY;
+        lastClientX = t.clientX;
+        lastClientY = t.clientY;
+        lastScreenX = t.screenX;
+        lastScreenY = t.screenY;
+        startTarget = document.elementFromPoint(t.clientX, t.clientY) || ev.target;
+
+        // First move pointer to tapped location (triggers hover/cursor tracking in PC mouse plugins),
+        // then press left mouse button.
+        dispatchSyntheticMouse('mousemove', startTarget, t.clientX, t.clientY, t.screenX, t.screenY, 0, 0, 0);
+        dispatchSyntheticMouse('mousedown', startTarget, t.clientX, t.clientY, t.screenX, t.screenY, 0, 1, 1);
+      },
+      false
+    );
+
+    document.addEventListener(
+      'touchmove',
+      function (ev) {
+        if (wasTwoFinger || activeTouchId === null || !ev.touches) return;
+        var t = null;
+        for (var i = 0; i < ev.touches.length; i++) {
+          if (ev.touches[i].identifier === activeTouchId) {
+            t = ev.touches[i];
+            break;
+          }
+        }
+        if (!t) return;
+        lastNativeTouchEventMs = Date.now();
+        lastClientX = t.clientX;
+        lastClientY = t.clientY;
+        lastScreenX = t.screenX;
+        lastScreenY = t.screenY;
+        if (Math.abs(t.clientX - startClientX) > 20 || Math.abs(t.clientY - startClientY) > 20) {
+          movedFar = true;
+        }
+        var moveTarget = document.elementFromPoint(t.clientX, t.clientY) || startTarget;
+        dispatchSyntheticMouse('mousemove', moveTarget, t.clientX, t.clientY, t.screenX, t.screenY, 0, 1, 0);
+      },
+      false
+    );
+
+    document.addEventListener(
+      'touchend',
+      function (ev) {
+        lastNativeTouchEventMs = Date.now();
+        if (wasTwoFinger) {
+          if (!ev.touches || ev.touches.length === 0) {
+            wasTwoFinger = false;
+            // Quick 2-finger tap -> right-click (menu/cancel in mouse-driven PC games)
+            if (Date.now() - startTimeMs < 480) {
+              dispatchSyntheticMouse('mousedown', startTarget, lastClientX, lastClientY, lastScreenX, lastScreenY, 2, 2, 1);
+              dispatchSyntheticMouse('mouseup', startTarget, lastClientX, lastClientY, lastScreenX, lastScreenY, 2, 0, 1);
+              dispatchSyntheticMouse('contextmenu', startTarget, lastClientX, lastClientY, lastScreenX, lastScreenY, 2, 0, 1);
+            }
+          }
+          return;
+        }
+        if (activeTouchId === null) return;
+        var ended = null;
+        if (ev.changedTouches) {
+          for (var i = 0; i < ev.changedTouches.length; i++) {
+            if (ev.changedTouches[i].identifier === activeTouchId) {
+              ended = ev.changedTouches[i];
+              break;
+            }
+          }
+        }
+        if (!ended) return;
+        activeTouchId = null;
+        var cx = ended.clientX;
+        var cy = ended.clientY;
+        var sx = ended.screenX;
+        var sy = ended.screenY;
+        var endTarget = document.elementFromPoint(cx, cy) || startTarget;
+        dispatchSyntheticMouse('mouseup', endTarget, cx, cy, sx, sy, 0, 0, 1);
+        if (!movedFar && (touchStartPrevented || ev.defaultPrevented || !isNativeHtmlInteractive(endTarget))) {
+          dispatchSyntheticMouse('click', endTarget, cx, cy, sx, sy, 0, 0, 1);
+        }
+      },
+      false
+    );
+
+    document.addEventListener(
+      'touchcancel',
+      function () {
+        if (activeTouchId !== null) {
+          activeTouchId = null;
+          dispatchSyntheticMouse('mouseup', startTarget, lastClientX, lastClientY, lastScreenX, lastScreenY, 0, 0, 0);
+        }
+        wasTwoFinger = false;
+      },
+      false
+    );
+  })();
+
   // 2. WebAudio auto-unlock on first user gesture (Android WebView / Chrome autoplay policy)
   function unlockWebAudio() {
     try {
@@ -1470,7 +1659,7 @@
     } catch (_) {}
   })();
 
-  var BRIDGE_BUILD_TAG = 'b5';
+  var BRIDGE_BUILD_TAG = 'b6';
   var cachedPluginDirMap = null;
   var fontForceUnlocked = false;
   var fontAssetFailed = false;
@@ -2189,6 +2378,125 @@
           return origDecryptImg(url, bitmap);
         }
       };
+    }
+
+    // 5A-6. Pixel-Accurate Graphics.pageToCanvasX/Y (fixes touch/mouse offset under contain/fill scaling)
+    if (!canvasCoordHooked && window.Graphics && typeof window.Graphics.pageToCanvasX === 'function' && typeof window.Graphics.pageToCanvasY === 'function') {
+      canvasCoordHooked = true;
+      var origPageToCanvasX = window.Graphics.pageToCanvasX.bind(window.Graphics);
+      var origPageToCanvasY = window.Graphics.pageToCanvasY.bind(window.Graphics);
+      window.Graphics.pageToCanvasX = function (x) {
+        try {
+          var canvas = this._canvas || document.getElementById('GameCanvas') || document.getElementById('gameCanvas');
+          var box = getRenderedCanvasRect(canvas);
+          if (box && canvas && canvas.width > 0) {
+            var clientX = x - (window.scrollX || window.pageXOffset || 0);
+            return Math.round(((clientX - box.left) * canvas.width) / box.width);
+          }
+        } catch (_) {}
+        return origPageToCanvasX(x);
+      };
+      window.Graphics.pageToCanvasY = function (y) {
+        try {
+          var canvas = this._canvas || document.getElementById('GameCanvas') || document.getElementById('gameCanvas');
+          var box = getRenderedCanvasRect(canvas);
+          if (box && canvas && canvas.height > 0) {
+            var clientY = y - (window.scrollY || window.pageYOffset || 0);
+            return Math.round(((clientY - box.top) * canvas.height) / box.height);
+          }
+        } catch (_) {}
+        return origPageToCanvasY(y);
+      };
+    }
+
+    // 5A-7. TouchInput Hover/Mouse Sync + Double-Trigger Guard (makes MV/MZ mouse plugins respond to touch cleanly!)
+    if (!touchInputHooked && window.TouchInput) {
+      touchInputHooked = true;
+      var ti = window.TouchInput;
+      if (typeof ti._onTouchStart === 'function') {
+        var origTiTouchStart = ti._onTouchStart.bind(ti);
+        ti._onTouchStart = function (event) {
+          lastNativeTouchEventMs = Date.now();
+          try {
+            if (event && event.changedTouches && event.changedTouches.length > 0 && window.Graphics) {
+              var t0 = event.changedTouches[0];
+              var cx = window.Graphics.pageToCanvasX(t0.pageX);
+              var cy = window.Graphics.pageToCanvasY(t0.pageY);
+              if (window.Graphics.isInsideCanvas(cx, cy) && typeof ti._onMove === 'function') {
+                ti._onMove(cx, cy);
+              }
+            }
+          } catch (_) {}
+          origTiTouchStart(event);
+          if (ti._screenPressed) {
+            ti._mousePressed = true;
+          }
+          touchInputHandledStart = Boolean(ti._screenPressed || ti._mousePressed);
+        };
+      }
+      if (typeof ti._onTouchMove === 'function') {
+        var origTiTouchMove = ti._onTouchMove.bind(ti);
+        ti._onTouchMove = function (event) {
+          lastNativeTouchEventMs = Date.now();
+          origTiTouchMove(event);
+          try {
+            if (event && event.changedTouches && event.changedTouches.length > 0 && window.Graphics) {
+              var t0 = event.changedTouches[0];
+              var cx = window.Graphics.pageToCanvasX(t0.pageX);
+              var cy = window.Graphics.pageToCanvasY(t0.pageY);
+              if (window.Graphics.isInsideCanvas(cx, cy) && typeof ti._onMove === 'function') {
+                ti._onMove(cx, cy);
+              }
+            }
+          } catch (_) {}
+        };
+      }
+      if (typeof ti._onTouchEnd === 'function') {
+        var origTiTouchEnd = ti._onTouchEnd.bind(ti);
+        ti._onTouchEnd = function (event) {
+          lastNativeTouchEventMs = Date.now();
+          ti._mousePressed = false;
+          origTiTouchEnd(event);
+        };
+      }
+      if (typeof ti._onTouchCancel === 'function') {
+        var origTiTouchCancel = ti._onTouchCancel.bind(ti);
+        ti._onTouchCancel = function (event) {
+          lastNativeTouchEventMs = Date.now();
+          ti._mousePressed = false;
+          origTiTouchCancel(event);
+        };
+      }
+      if (typeof ti._onMouseDown === 'function') {
+        var origTiMouseDown = ti._onMouseDown.bind(ti);
+        ti._onMouseDown = function (event) {
+          if (
+            event &&
+            event.__koraSyntheticMouse &&
+            event.button === 0 &&
+            touchInputHandledStart &&
+            Date.now() - lastNativeTouchEventMs < 600
+          ) {
+            return;
+          }
+          return origTiMouseDown(event);
+        };
+      }
+      if (typeof ti._onMouseUp === 'function') {
+        var origTiMouseUp = ti._onMouseUp.bind(ti);
+        ti._onMouseUp = function (event) {
+          if (
+            event &&
+            event.__koraSyntheticMouse &&
+            event.button === 0 &&
+            touchInputHandledStart &&
+            Date.now() - lastNativeTouchEventMs < 600
+          ) {
+            return;
+          }
+          return origTiMouseUp(event);
+        };
+      }
     }
 
     // 5B. Speed Multiplier Hook (1x / 1.5x / 2x)
