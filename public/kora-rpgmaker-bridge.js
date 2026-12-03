@@ -1470,7 +1470,7 @@
     } catch (_) {}
   })();
 
-  var BRIDGE_BUILD_TAG = 'b4';
+  var BRIDGE_BUILD_TAG = 'b5';
   var cachedPluginDirMap = null;
   var fontForceUnlocked = false;
   var fontAssetFailed = false;
@@ -1981,7 +1981,17 @@
     }
 
     // 5A. Per-game Save Isolation Hook (MV localStorage & MZ localforage)
-    if (!storageHooked && window.StorageManager) {
+    // IMPORTANT: Chromium has a built-in W3C `window.StorageManager` interface BEFORE rpg_managers.js loads!
+    // Always verify RPG Maker's actual static methods exist and tag the object itself so we never hook the browser class by mistake.
+    var isRpgStorageManager = Boolean(
+      window.StorageManager &&
+      (typeof window.StorageManager.isLocalMode === 'function' ||
+        typeof window.StorageManager.webStorageKey === 'function' ||
+        typeof window.StorageManager.forageKey === 'function' ||
+        typeof window.StorageManager.save === 'function')
+    );
+    if (isRpgStorageManager && !window.StorageManager.__koraStorageHooked) {
+      window.StorageManager.__koraStorageHooked = true;
       storageHooked = true;
       if (typeof window.StorageManager.webStorageKey === 'function') {
         var origWebStorageKey = window.StorageManager.webStorageKey.bind(window.StorageManager);
