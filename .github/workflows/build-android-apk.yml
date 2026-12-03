@@ -480,8 +480,10 @@ jobs:
           WEB_SHA="${GITHUB_SHA}"
           WEB_SHORT=$(echo "${GITHUB_SHA}" | cut -c1-7)
           NIGHTMARE_VER=$(grep -oE "v[0-9]+\.[0-9]+\.[0-9]+" scripts/embed-nightmare.mjs | head -n 1 | sed 's/^v//')
+          RPG_BRIDGE_VER=$(grep -oE "BRIDGE_BUILD_TAG = '[^']+'" public/kora-rpgmaker-bridge.js | head -n 1 | sed -E "s/.*'([^']+)'/\1/")
           LITERT_VER="0.19.1"
           VERSION_CODE="$VERSION_CODE" VERSION_NAME="$VERSION_NAME" WEB_SHA="$WEB_SHA" WEB_SHORT="$WEB_SHORT" \
+          RPG_BRIDGE_VER="${RPG_BRIDGE_VER:-}" \
           NIGHTMARE_VER="${NIGHTMARE_VER:-1.6.358}" LITERT_VER="$LITERT_VER" \
           LLAMA_SHA="${LLAMA_SHA:-}" LLAMA_SHORT="${LLAMA_SHORT:-}" LLAMA_DATE="${LLAMA_DATE:-}" \
           SD_SHA="${SD_SHA:-}" SD_SHORT="${SD_SHORT:-}" SD_DATE="${SD_DATE:-}" \
@@ -500,6 +502,9 @@ jobs:
                   shortSha: process.env.WEB_SHORT,
                   builtAt: process.env.BUILT_AT,
                   bundleUrl: `https://github.com/${repo}/releases/download/kora-latest/kora-web-bundle.zip`
+                },
+                rpgMakerBridge: {
+                  version: process.env.RPG_BRIDGE_VER || ""
                 },
                 risu: {
                   sha: process.env.RISU_SHA,

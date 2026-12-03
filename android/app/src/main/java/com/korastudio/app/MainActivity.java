@@ -1021,8 +1021,12 @@ public class MainActivity extends BridgeActivity {
                 String localeJson = localeProfile != null
                     ? localeProfile.toString().replace("</", "<\\/")
                     : "null";
-                String bridgeSrc = currentApkUpdateTime > 0L
-                    ? "/kora-rpgmaker-bridge.js?v=" + currentApkUpdateTime
+                File otaBridgeFile = new File(new File(getFilesDir(), "kora_web_ota"), "kora-rpgmaker-bridge.js");
+                long bridgeVersionStamp = otaBridgeFile.isFile()
+                    ? otaBridgeFile.lastModified()
+                    : currentApkUpdateTime;
+                String bridgeSrc = bridgeVersionStamp > 0L
+                    ? "/kora-rpgmaker-bridge.js?v=" + bridgeVersionStamp
                     : "/kora-rpgmaker-bridge.js";
                 String bridgeTag =
                     "<script>window.__KORA_RPG_GAME_ID__=" + safeGameIdJson + ";" +

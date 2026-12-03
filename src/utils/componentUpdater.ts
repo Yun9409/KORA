@@ -24,6 +24,9 @@ export interface RemoteComponentManifest {
     builtAt: string;
     bundleUrl: string;
   };
+  rpgMakerBridge?: {
+    version?: string;
+  };
   risu?: {
     sha: string;
     shortSha: string;
@@ -65,7 +68,7 @@ export type ComponentUpdateState =
   | 'unknown';
 
 export interface ComponentStatusRow {
-  id: 'app' | 'risu' | 'llama' | 'sd' | 'nightmare' | 'litert' | 'tags';
+  id: 'app' | 'rpgmaker' | 'risu' | 'llama' | 'sd' | 'nightmare' | 'litert' | 'tags';
   name: string;
   category: 'ota' | 'native' | 'data';
   currentVersion: string;
@@ -144,15 +147,36 @@ async function fetchUpstreamLatestRelease(
   };
 }
 
+async function inspectInstalledRpgBridgeVersion(): Promise<string> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await fetch(`/kora-rpgmaker-bridge.js?t=${Date.now()}`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) return '';
+    const text = await res.text();
+    const match = text.match(/BRIDGE_BUILD_TAG\s*=\s*['"]([^'"]+)['"]/);
+    return match?.[1] || '';
+  } catch {
+    return '';
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function inspectInstalledComponents(): Promise<{
   localManifest: RemoteComponentManifest | null;
   installedInfo: InstalledAppVersionInfo | null;
   risuMeta: { sha?: string; shortSha?: string; commitDate?: string } | null;
+  rpgBridgeVersion: string;
   nightmareVersion: string;
   tagCount: number;
 }> {
   const isNative = isNativeAndroidApp();
-  const [localManifest, risuMeta, installedInfo, nightmareStatus, tagDict] =
+  const [localManifest, risuMeta, installedInfo, nightmareStatus, tagDict, rpgBridgeVersion] =
     await Promise.all([
       fetchJsonSafe<RemoteComponentManifest>(`/kora-components.json?t=${Date.now()}`, 5000),
       fetchJsonSafe<{ sha?: string; shortSha?: string; commitDate?: string }>(
@@ -162,12 +186,15 @@ export async function inspectInstalledComponents(): Promise<{
       isNative ? KoraOnDevice.getInstalledAppVersion().catch(() => null) : Promise.resolve(null),
       isNative ? KoraOnDevice.getNightmareStatus().catch(() => null) : Promise.resolve(null),
       loadActiveKoreanTagDictionaryAsync(),
+      inspectInstalledRpgBridgeVersion(),
     ]);
 
   return {
     localManifest,
     installedInfo,
     risuMeta,
+    rpgBridgeVersion:
+      rpgBridgeVersion || localManifest?.rpgMakerBridge?.version || '내장',
     nightmareVersion:
       nightmareStatus?.version || localManifest?.nightmare?.version || '1.6.358',
     tagCount: tagDict.meta.count,
@@ -178,10 +205,10 @@ export async function inspectInstalledComponents(): Promise<{
  * Single-button component auto-updater:
  * 1) Inspects installed versions & fetches latest release manifest + upstream GitHub versions.
  * 2) Auto-applies RisuAI same-origin OTA (Android) without touching RisuAI DB.
- * 3) Auto-applies Kora Studio Web UI OTA (Android) without touching App Data.
+ * 3) Auto-applies Kora Studio Web UI & RPG Maker Bridge OTA (Android) without touching App Data.
  * 4) Auto-updates Korean Danbooru tag CSV if a newer version is published in the manifest.
- * 5) If a newer native APK (llama.cpp / stable-diffusion.cpp / LiteRT-LM / Nightmare) exists,
- *    optionally downloads & launches Android's in-place installer (100% App Data preserved).
+ * 5) Checks if a newer native APK (llama.cpp / stable-diffusion.cpp / LiteRT-LM / Nightmare) exists
+ *    so the user can optionally install it when native engines change.
  */
 export async function runOneClickComponentUpdate(options: {
   manifestUrl?: string;
@@ -198,7 +225,7 @@ export async function runOneClickComponentUpdate(options: {
     options.risuManifestUrl || DEFAULT_RISU_OTA_MANIFEST_URL
   ).trim();
   const autoApplyOta = options.autoApplyOta ?? true;
-  const autoInstallApk = options.autoInstallApk ?? true;
+  const autoInstallApk = options.autoInstallApk ?? false;
   const report = options.onStep || (() => undefined);
 
   report('현재 설치된 구성요소 버전 확인 중...');
@@ -356,29 +383,75 @@ export async function runOneClickComponentUpdate(options: {
   const rows: ComponentStatusRow[] = [];
 
   // Row 1: Kora Studio App / Web Core
+  const remoteWebSha = remoteManifest?.webBundle?.sha || '';
+  const remoteWebShort =
+    remoteManifest?.webBundle?.shortSha || (remoteWebSha ? remoteWebSha.slice(0, 7) : '');
+  const effectiveWebShort = appliedWebShort || currentWebShort;
+  const webShaMatches =
+    Boolean(remoteWebSha && currentWebSha) &&
+    remoteWebSha.toLowerCase() === currentWebSha.toLowerCase();
   const appLatestLabel = remoteVersionName
-    ? `v${remoteVersionName}${remoteManifest?.webBundle?.shortSha ? ` (${remoteManifest.webBundle.shortSha})` : ''}`
-    : currentWebShort;
+    ? `v${remoteVersionName}${remoteWebShort ? ` (${remoteWebShort})` : ''}`
+    : effectiveWebShort;
   rows.push({
     id: 'app',
     name: 'Kora Studio 코어 · 웹 UI',
     category: 'ota',
-    currentVersion: `v${installedVersionName} (${appliedWebShort || currentWebShort})`,
+    currentVersion: `v${installedVersionName} (${effectiveWebShort})`,
     latestVersion: appLatestLabel,
     state: hasWebOtaApplied
       ? 'updated_ota'
-      : apkUpdateAvailable
-        ? 'apk_ready'
-        : remoteManifest
-          ? 'up_to_date'
+      : webShaMatches
+        ? 'up_to_date'
+        : apkUpdateAvailable
+          ? 'apk_ready'
+          : remoteManifest
+            ? 'up_to_date'
+            : 'unknown',
+    detail: hasWebOtaApplied
+      ? '동일 오리진 웹 OTA 적용 완료 (재시작 시 반영 · 데이터 100% 유지)'
+      : webShaMatches
+        ? installed.installedInfo?.hasWebOtaOverride
+          ? '웹 OTA 최신 버전 적용 중 (APK 재설치 불필요)'
+          : '최신 내장 버전 사용 중'
+        : apkUpdateAvailable
+          ? `신규 통합 빌드 v${remoteVersionName} 준비됨 (웹 변경사항은 OTA로 자동 반영)`
+          : installed.installedInfo?.hasWebOtaOverride
+            ? 'OTA 최신 버전 적용 중'
+            : '최신 내장 버전 사용 중',
+  });
+
+  // Row 2: RPG Maker (쯔꾸르) Player & Runtime Bridge (bundled inside Kora Web Core OTA!)
+  const curBridgeTag = installed.rpgBridgeVersion || '내장';
+  const latestBridgeTag =
+    remoteManifest?.rpgMakerBridge?.version || (hasWebOtaApplied || webShaMatches ? curBridgeTag : '');
+  const rpgCurrentLabel =
+    curBridgeTag && curBridgeTag !== '내장'
+      ? `${curBridgeTag} (${effectiveWebShort})`
+      : effectiveWebShort;
+  const rpgLatestLabel = latestBridgeTag
+    ? `${latestBridgeTag}${remoteWebShort ? ` (${remoteWebShort})` : ''}`
+    : remoteWebShort || rpgCurrentLabel;
+  rows.push({
+    id: 'rpgmaker',
+    name: 'RPG 메이커(쯔꾸르) 플레이어 · 브릿지',
+    category: 'ota',
+    currentVersion: rpgCurrentLabel,
+    latestVersion: rpgLatestLabel,
+    state: hasWebOtaApplied
+      ? 'updated_ota'
+      : webShaMatches || (!remoteWebSha && curBridgeTag !== '내장')
+        ? 'up_to_date'
+        : remoteWebSha
+          ? 'apk_ready'
           : 'unknown',
     detail: hasWebOtaApplied
-      ? '동일 오리진 OTA 적용 완료 (재시작 시 반영 · 데이터 100% 유지)'
-      : apkUpdateAvailable
-        ? `신규 통합 빌드 v${remoteVersionName} 준비됨`
-        : installed.installedInfo?.hasWebOtaOverride
-          ? 'OTA 최신 버전 적용 중'
-          : '최신 내장 버전 사용 중',
+      ? '웹 OTA로 쯔꾸르 플레이어·브릿지 자동 업데이트 완료 (APK 재설치 불필요)'
+      : webShaMatches
+        ? '웹 OTA에 자동 포함 · 현재 최신 쯔꾸르 브릿지 적용 중 (APK 재설치 불필요)'
+        : remoteWebSha
+          ? '웹 OTA 실행 시 쯔꾸르 브릿지가 자동 반영됩니다 (APK 재설치 불필요)'
+          : '웹 코어 OTA에 포함되어 자동 갱신됩니다',
   });
 
   // Row 2: RisuAI
@@ -484,7 +557,7 @@ export async function runOneClickComponentUpdate(options: {
         : 'upstream_newer',
     detail: nmMatches
       ? '최신 Nightmare 릴리스와 일치'
-      : `업스트림 최신 v${latestNm} 감지`,
+      : `외부 업스트림 v${latestNm} 참고용 · 웹/쯔꾸르 OTA와 무관 (APK 빌드 시 반영)`,
   });
 
   // Row 6: LiteRT-LM
@@ -517,13 +590,15 @@ export async function runOneClickComponentUpdate(options: {
   let notice = '';
   if (actionsDone.length > 0) {
     notice = `${actionsDone.join(' · ')} 완료`;
+  } else if (apkUpdateAvailable && isNative) {
+    notice = `웹·쯔꾸르 OTA는 최신입니다. 네이티브 변경사항이 포함된 통합 APK (v${remoteVersionName})도 필요 시 설치할 수 있습니다.`;
   } else if (apkUpdateAvailable && !isNative) {
     notice = `최신 Android APK (v${remoteVersionName})가 준비되어 있습니다. Android 앱에서 바로 설치할 수 있습니다.`;
   } else if (!remoteManifest && isNative) {
     notice =
       '업스트림 최신 버전을 확인했습니다. 저장소가 비공개(Private)인 경우 공개(Public) 전환 또는 커스텀 매니페스트 URL 설정 시 자동 다운로드됩니다.';
   } else {
-    notice = '모든 구성요소가 최신 상태입니다.';
+    notice = '웹 UI · 쯔꾸르 브릿지 · RisuAI가 모두 최신 상태입니다.';
   }
 
   return {

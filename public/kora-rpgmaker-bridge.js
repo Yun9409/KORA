@@ -1344,6 +1344,15 @@
     var movedFar = false;
     var wasTwoFinger = false;
     var touchStartPrevented = false;
+    var mouseDownFired = false;
+    var mouseDownTimeMs = 0;
+    var downTimer = null;
+    var upTimer = null;
+    var rightUpTimer = null;
+    var pendingRelease = null;
+
+    var HOVER_TO_DOWN_MS = 34;
+    var MIN_DOWN_HOLD_MS = 52;
 
     function isNativeHtmlInteractive(el) {
       if (!el || !el.tagName) return false;
@@ -1351,9 +1360,19 @@
       return tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'LABEL';
     }
 
+    function isRpgTouchEngine() {
+      return Boolean(window.TouchInput && window.Graphics);
+    }
+
     function dispatchSyntheticMouse(type, target, clientX, clientY, screenX, screenY, button, buttons, detail) {
       try {
-        var el = target && target.isConnected ? target : (document.elementFromPoint(clientX, clientY) || document.getElementById('GameCanvas') || document.getElementById('gameCanvas') || document.body);
+        var el =
+          target && target.isConnected
+            ? target
+            : document.elementFromPoint(clientX, clientY) ||
+              document.getElementById('GameCanvas') ||
+              document.getElementById('gameCanvas') ||
+              document.body;
         if (!el) return;
         var ev = new MouseEvent(type, {
           bubbles: true,
@@ -1367,19 +1386,97 @@
           button: button || 0,
           buttons: buttons || 0,
         });
+        var expectedPageX = clientX + (window.scrollX || window.pageXOffset || 0);
+        var expectedPageY = clientY + (window.scrollY || window.pageYOffset || 0);
+        try {
+          if (Math.abs((ev.pageX || 0) - expectedPageX) > 2) {
+            Object.defineProperty(ev, 'pageX', { get: function () { return expectedPageX; } });
+          }
+          if (Math.abs((ev.pageY || 0) - expectedPageY) > 2) {
+            Object.defineProperty(ev, 'pageY', { get: function () { return expectedPageY; } });
+          }
+        } catch (_) {}
         ev.__koraSyntheticMouse = true;
         el.dispatchEvent(ev);
       } catch (_) {}
     }
 
-    document.addEventListener(
+    function clearPendingTimers() {
+      if (downTimer) {
+        window.clearTimeout(downTimer);
+        downTimer = null;
+      }
+      if (upTimer) {
+        window.clearTimeout(upTimer);
+        upTimer = null;
+      }
+    }
+
+    function finishPendingTapRelease(rel) {
+      if (!rel) return;
+      mouseDownFired = false;
+      pendingRelease = null;
+      dispatchSyntheticMouse('mouseup', rel.target, rel.cx, rel.cy, rel.sx, rel.sy, 0, 0, 1);
+      if (!rel.movedFar && (rel.prevented || !isNativeHtmlInteractive(rel.target))) {
+        dispatchSyntheticMouse('click', rel.target, rel.cx, rel.cy, rel.sx, rel.sy, 0, 0, 1);
+      }
+    }
+
+    function flushPreviousGesture() {
+      clearPendingTimers();
+      if (pendingRelease) {
+        var rel = pendingRelease;
+        pendingRelease = null;
+        if (!mouseDownFired) {
+          mouseDownFired = true;
+          mouseDownTimeMs = Date.now();
+          dispatchSyntheticMouse('mousedown', rel.target, rel.cx, rel.cy, rel.sx, rel.sy, 0, 1, 1);
+        }
+        finishPendingTapRelease(rel);
+      } else if (mouseDownFired) {
+        mouseDownFired = false;
+        dispatchSyntheticMouse('mouseup', startTarget, lastClientX, lastClientY, lastScreenX, lastScreenY, 0, 0, 0);
+      }
+    }
+
+    function fireLeftMouseDown(target, cx, cy, sx, sy) {
+      if (mouseDownFired) return;
+      mouseDownFired = true;
+      mouseDownTimeMs = Date.now();
+      dispatchSyntheticMouse('mousedown', target, cx, cy, sx, sy, 0, 1, 1);
+      if (pendingRelease) {
+        var rel = pendingRelease;
+        upTimer = window.setTimeout(function () {
+          upTimer = null;
+          finishPendingTapRelease(rel);
+        }, MIN_DOWN_HOLD_MS);
+      }
+    }
+
+    // Use capture phase on window so RPG Maker TouchInput receives ONE unified PC Mouse path
+    // (mousemove hover -> frame-safe mousedown -> frame-safe mouseup + click) with zero double-triggering.
+    window.addEventListener(
       'touchstart',
       function (ev) {
         if (!ev.touches || ev.touches.length === 0) return;
+        unlockWebAudio();
         lastNativeTouchEventMs = Date.now();
-        touchStartPrevented = Boolean(ev.defaultPrevented);
+
+        var firstTouch = ev.touches[0];
+        var hitEl = document.elementFromPoint(firstTouch.clientX, firstTouch.clientY) || ev.target;
+        var nativeInteractive = isNativeHtmlInteractive(hitEl);
+        var interceptRpgTouch = isRpgTouchEngine() && !nativeInteractive;
+
+        if (interceptRpgTouch) {
+          if (ev.cancelable) ev.preventDefault();
+          ev.stopPropagation();
+          touchStartPrevented = true;
+        } else {
+          touchStartPrevented = Boolean(ev.defaultPrevented);
+        }
 
         if (ev.touches.length >= 2) {
+          flushPreviousGesture();
           wasTwoFinger = true;
           activeTouchId = null;
           startTimeMs = Date.now();
@@ -1389,14 +1486,19 @@
           lastClientY = (t0.clientY + t1.clientY) / 2;
           lastScreenX = (t0.screenX + t1.screenX) / 2;
           lastScreenY = (t0.screenY + t1.screenY) / 2;
-          startTarget = document.elementFromPoint(lastClientX, lastClientY) || ev.target;
+          startTarget = document.elementFromPoint(lastClientX, lastClientY) || hitEl;
           return;
         }
+
+        // Flush any previous tap's pending timers cleanly before starting a new gesture
+        flushPreviousGesture();
 
         var t = ev.touches[0];
         activeTouchId = t.identifier;
         wasTwoFinger = false;
         movedFar = false;
+        mouseDownFired = false;
+        pendingRelease = null;
         startTimeMs = Date.now();
         startClientX = t.clientX;
         startClientY = t.clientY;
@@ -1404,19 +1506,33 @@
         lastClientY = t.clientY;
         lastScreenX = t.screenX;
         lastScreenY = t.screenY;
-        startTarget = document.elementFromPoint(t.clientX, t.clientY) || ev.target;
+        startTarget = hitEl;
 
-        // First move pointer to tapped location (triggers hover/cursor tracking in PC mouse plugins),
-        // then press left mouse button.
+        if (!interceptRpgTouch && nativeInteractive) {
+          return;
+        }
+
+        // Step 1 (Frame N): Move pointer to tapped location so hover/highlight/PictureCallCommon Enter runs first
         dispatchSyntheticMouse('mousemove', startTarget, t.clientX, t.clientY, t.screenX, t.screenY, 0, 0, 0);
-        dispatchSyntheticMouse('mousedown', startTarget, t.clientX, t.clientY, t.screenX, t.screenY, 0, 1, 1);
+
+        // Step 2 (Frame N+2): Press left mouse button so Scene_Map/PictureCallCommon/Window_Selectable sees
+        // the button already hovered AND triggers click cleanly!
+        downTimer = window.setTimeout(function () {
+          downTimer = null;
+          fireLeftMouseDown(startTarget, lastClientX, lastClientY, lastScreenX, lastScreenY);
+        }, HOVER_TO_DOWN_MS);
       },
-      false
+      { capture: true, passive: false }
     );
 
-    document.addEventListener(
+    window.addEventListener(
       'touchmove',
       function (ev) {
+        var interceptRpgTouch = isRpgTouchEngine() && !isNativeHtmlInteractive(startTarget);
+        if (interceptRpgTouch) {
+          if (ev.cancelable) ev.preventDefault();
+          ev.stopPropagation();
+        }
         if (wasTwoFinger || activeTouchId === null || !ev.touches) return;
         var t = null;
         for (var i = 0; i < ev.touches.length; i++) {
@@ -1435,23 +1551,45 @@
           movedFar = true;
         }
         var moveTarget = document.elementFromPoint(t.clientX, t.clientY) || startTarget;
-        dispatchSyntheticMouse('mousemove', moveTarget, t.clientX, t.clientY, t.screenX, t.screenY, 0, 1, 0);
+        if (!mouseDownFired && movedFar && downTimer) {
+          window.clearTimeout(downTimer);
+          downTimer = null;
+          fireLeftMouseDown(moveTarget, t.clientX, t.clientY, t.screenX, t.screenY);
+        }
+        dispatchSyntheticMouse('mousemove', moveTarget, t.clientX, t.clientY, t.screenX, t.screenY, 0, mouseDownFired ? 1 : 0, 0);
       },
-      false
+      { capture: true, passive: false }
     );
 
-    document.addEventListener(
+    window.addEventListener(
       'touchend',
       function (ev) {
         lastNativeTouchEventMs = Date.now();
+        var interceptRpgTouch = isRpgTouchEngine() && !isNativeHtmlInteractive(startTarget);
+        if (interceptRpgTouch) {
+          if (ev.cancelable) ev.preventDefault();
+          ev.stopPropagation();
+        }
         if (wasTwoFinger) {
           if (!ev.touches || ev.touches.length === 0) {
             wasTwoFinger = false;
             // Quick 2-finger tap -> right-click (menu/cancel in mouse-driven PC games)
             if (Date.now() - startTimeMs < 480) {
-              dispatchSyntheticMouse('mousedown', startTarget, lastClientX, lastClientY, lastScreenX, lastScreenY, 2, 2, 1);
-              dispatchSyntheticMouse('mouseup', startTarget, lastClientX, lastClientY, lastScreenX, lastScreenY, 2, 0, 1);
-              dispatchSyntheticMouse('contextmenu', startTarget, lastClientX, lastClientY, lastScreenX, lastScreenY, 2, 0, 1);
+              var rx = lastClientX;
+              var ry = lastClientY;
+              var rsx = lastScreenX;
+              var rsy = lastScreenY;
+              var rTarget = startTarget;
+              if (rightUpTimer) {
+                window.clearTimeout(rightUpTimer);
+                rightUpTimer = null;
+              }
+              dispatchSyntheticMouse('mousedown', rTarget, rx, ry, rsx, rsy, 2, 2, 1);
+              rightUpTimer = window.setTimeout(function () {
+                rightUpTimer = null;
+                dispatchSyntheticMouse('mouseup', rTarget, rx, ry, rsx, rsy, 2, 0, 1);
+                dispatchSyntheticMouse('contextmenu', rTarget, rx, ry, rsx, rsy, 2, 0, 1);
+              }, MIN_DOWN_HOLD_MS);
             }
           }
           return;
@@ -1473,24 +1611,62 @@
         var sx = ended.screenX;
         var sy = ended.screenY;
         var endTarget = document.elementFromPoint(cx, cy) || startTarget;
-        dispatchSyntheticMouse('mouseup', endTarget, cx, cy, sx, sy, 0, 0, 1);
-        if (!movedFar && (touchStartPrevented || ev.defaultPrevented || !isNativeHtmlInteractive(endTarget))) {
-          dispatchSyntheticMouse('click', endTarget, cx, cy, sx, sy, 0, 0, 1);
+
+        if (!interceptRpgTouch && isNativeHtmlInteractive(endTarget)) {
+          return;
+        }
+
+        var rel = {
+          target: endTarget,
+          cx: cx,
+          cy: cy,
+          sx: sx,
+          sy: sy,
+          movedFar: movedFar,
+          prevented: touchStartPrevented || ev.defaultPrevented,
+        };
+
+        if (!mouseDownFired) {
+          // User tapped faster than HOVER_TO_DOWN_MS: let downTimer fire mousedown on Frame N+2,
+          // then automatically release MIN_DOWN_HOLD_MS later!
+          pendingRelease = rel;
+          if (!downTimer) {
+            fireLeftMouseDown(endTarget, cx, cy, sx, sy);
+          }
+          return;
+        }
+
+        var heldMs = Date.now() - mouseDownTimeMs;
+        if (heldMs < MIN_DOWN_HOLD_MS) {
+          pendingRelease = rel;
+          upTimer = window.setTimeout(function () {
+            upTimer = null;
+            finishPendingTapRelease(rel);
+          }, MIN_DOWN_HOLD_MS - heldMs);
+        } else {
+          finishPendingTapRelease(rel);
         }
       },
-      false
+      { capture: true, passive: false }
     );
 
-    document.addEventListener(
+    window.addEventListener(
       'touchcancel',
-      function () {
-        if (activeTouchId !== null) {
-          activeTouchId = null;
+      function (ev) {
+        var interceptRpgTouch = isRpgTouchEngine() && !isNativeHtmlInteractive(startTarget);
+        if (interceptRpgTouch) {
+          ev.stopPropagation();
+        }
+        activeTouchId = null;
+        wasTwoFinger = false;
+        clearPendingTimers();
+        pendingRelease = null;
+        if (mouseDownFired) {
+          mouseDownFired = false;
           dispatchSyntheticMouse('mouseup', startTarget, lastClientX, lastClientY, lastScreenX, lastScreenY, 0, 0, 0);
         }
-        wasTwoFinger = false;
       },
-      false
+      { capture: true, passive: false }
     );
   })();
 
@@ -1659,7 +1835,7 @@
     } catch (_) {}
   })();
 
-  var BRIDGE_BUILD_TAG = 'b6';
+  var BRIDGE_BUILD_TAG = 'b7';
   var cachedPluginDirMap = null;
   var fontForceUnlocked = false;
   var fontAssetFailed = false;
@@ -2409,92 +2585,45 @@
       };
     }
 
-    // 5A-7. TouchInput Hover/Mouse Sync + Double-Trigger Guard (makes MV/MZ mouse plugins respond to touch cleanly!)
+    // 5A-7. TouchInput Unified PC Mouse Path (keeps hover coords synced and avoids raw touch vs mouse double-trigger)
     if (!touchInputHooked && window.TouchInput) {
       touchInputHooked = true;
       var ti = window.TouchInput;
-      if (typeof ti._onTouchStart === 'function') {
-        var origTiTouchStart = ti._onTouchStart.bind(ti);
-        ti._onTouchStart = function (event) {
-          lastNativeTouchEventMs = Date.now();
+      if (typeof ti._onMouseMove === 'function') {
+        var origTiMouseMove = ti._onMouseMove.bind(ti);
+        ti._onMouseMove = function (event) {
           try {
-            if (event && event.changedTouches && event.changedTouches.length > 0 && window.Graphics) {
-              var t0 = event.changedTouches[0];
-              var cx = window.Graphics.pageToCanvasX(t0.pageX);
-              var cy = window.Graphics.pageToCanvasY(t0.pageY);
-              if (window.Graphics.isInsideCanvas(cx, cy) && typeof ti._onMove === 'function') {
-                ti._onMove(cx, cy);
+            if (event && window.Graphics && !ti._mousePressed && !ti._screenPressed) {
+              var cx = window.Graphics.pageToCanvasX(event.pageX);
+              var cy = window.Graphics.pageToCanvasY(event.pageY);
+              if (window.Graphics.isInsideCanvas(cx, cy)) {
+                ti._x = cx;
+                ti._y = cy;
               }
             }
           } catch (_) {}
-          origTiTouchStart(event);
-          if (ti._screenPressed) {
-            ti._mousePressed = true;
-          }
-          touchInputHandledStart = Boolean(ti._screenPressed || ti._mousePressed);
+          return origTiMouseMove(event);
+        };
+      }
+      if (typeof ti._onTouchStart === 'function') {
+        ti._onTouchStart = function (event) {
+          unlockWebAudio();
+          if (event && event.cancelable) event.preventDefault();
         };
       }
       if (typeof ti._onTouchMove === 'function') {
-        var origTiTouchMove = ti._onTouchMove.bind(ti);
         ti._onTouchMove = function (event) {
-          lastNativeTouchEventMs = Date.now();
-          origTiTouchMove(event);
-          try {
-            if (event && event.changedTouches && event.changedTouches.length > 0 && window.Graphics) {
-              var t0 = event.changedTouches[0];
-              var cx = window.Graphics.pageToCanvasX(t0.pageX);
-              var cy = window.Graphics.pageToCanvasY(t0.pageY);
-              if (window.Graphics.isInsideCanvas(cx, cy) && typeof ti._onMove === 'function') {
-                ti._onMove(cx, cy);
-              }
-            }
-          } catch (_) {}
+          if (event && event.cancelable) event.preventDefault();
         };
       }
       if (typeof ti._onTouchEnd === 'function') {
-        var origTiTouchEnd = ti._onTouchEnd.bind(ti);
         ti._onTouchEnd = function (event) {
-          lastNativeTouchEventMs = Date.now();
-          ti._mousePressed = false;
-          origTiTouchEnd(event);
+          if (event && event.cancelable) event.preventDefault();
         };
       }
       if (typeof ti._onTouchCancel === 'function') {
-        var origTiTouchCancel = ti._onTouchCancel.bind(ti);
         ti._onTouchCancel = function (event) {
-          lastNativeTouchEventMs = Date.now();
-          ti._mousePressed = false;
-          origTiTouchCancel(event);
-        };
-      }
-      if (typeof ti._onMouseDown === 'function') {
-        var origTiMouseDown = ti._onMouseDown.bind(ti);
-        ti._onMouseDown = function (event) {
-          if (
-            event &&
-            event.__koraSyntheticMouse &&
-            event.button === 0 &&
-            touchInputHandledStart &&
-            Date.now() - lastNativeTouchEventMs < 600
-          ) {
-            return;
-          }
-          return origTiMouseDown(event);
-        };
-      }
-      if (typeof ti._onMouseUp === 'function') {
-        var origTiMouseUp = ti._onMouseUp.bind(ti);
-        ti._onMouseUp = function (event) {
-          if (
-            event &&
-            event.__koraSyntheticMouse &&
-            event.button === 0 &&
-            touchInputHandledStart &&
-            Date.now() - lastNativeTouchEventMs < 600
-          ) {
-            return;
-          }
-          return origTiMouseUp(event);
+          if (event && event.cancelable) event.preventDefault();
         };
       }
     }
@@ -2796,12 +2925,11 @@
       }
       var sm = window.SceneManager;
       var sb = window.Scene_Boot;
-      var isLoadingOverlay = Boolean(window.Graphics && typeof window.Graphics._loadingCount === 'number' && window.Graphics._loadingCount > 0);
       var bootedPastBoot = Boolean(
-        sm && sb && sm._scene && !(sm._scene instanceof sb) && sm._sceneStarted !== false && !isLoadingOverlay
+        sm && sb && sm._scene && !(sm._scene instanceof sb) && sm._sceneStarted === true
       );
 
-      // Only stop watching once Scene_Boot has finished AND the next scene (Title/Map) has actually started!
+      // Stop watching as soon as Scene_Boot finished and the next scene (Title/Map) has started
       if (bootedPastBoot) {
         window.clearInterval(watchdog);
         return;

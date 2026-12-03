@@ -208,6 +208,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [installedOverview, setInstalledOverview] = useState<string>('버전 정보 확인 대기');
   const [showManifestEditor, setShowManifestEditor] = useState(false);
   const [resettingOta, setResettingOta] = useState(false);
+  const [installingApk, setInstallingApk] = useState(false);
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
   const risupInputRef = useRef<HTMLInputElement>(null);
@@ -266,13 +267,14 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       .then((info) => {
         const appVer =
           info.installedInfo?.versionName || info.localManifest?.appVersion || '1.0';
+        const rpgVer = info.rpgBridgeVersion || '내장';
         const risuVer =
           info.installedInfo?.risuOtaShortSha ||
           info.risuMeta?.shortSha ||
           info.localManifest?.risu?.shortSha ||
           '내장';
         setInstalledOverview(
-          `앱 v${appVer} · RisuAI ${risuVer} · Nightmare v${info.nightmareVersion}`
+          `앱 v${appVer} · 쯔꾸르 ${rpgVer} · RisuAI ${risuVer}`
         );
       })
       .catch(() => {});
@@ -491,16 +493,16 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         manifestUrl: settings.componentManifestUrl || DEFAULT_COMPONENT_MANIFEST_URL,
         risuManifestUrl: settings.risuOtaManifestUrl,
         autoApplyOta: true,
-        autoInstallApk: true,
+        autoInstallApk: false,
         onStep: (msg) => setUpdateStepText(msg),
       });
       setUpdateSummary(summary);
       const appRow = summary.rows.find((r) => r.id === 'app');
+      const rpgRow = summary.rows.find((r) => r.id === 'rpgmaker');
       const risuRow = summary.rows.find((r) => r.id === 'risu');
-      const nmRow = summary.rows.find((r) => r.id === 'nightmare');
-      if (appRow && risuRow && nmRow) {
+      if (appRow && rpgRow && risuRow) {
         setInstalledOverview(
-          `${appRow.currentVersion} · RisuAI ${risuRow.currentVersion} · Nightmare ${nmRow.currentVersion}`
+          `${appRow.currentVersion} · 쯔꾸르 ${rpgRow.currentVersion} · RisuAI ${risuRow.currentVersion}`
         );
       }
     } catch (err) {
@@ -514,6 +516,27 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       setUpdatingComponents(false);
       setUpdateStepText(null);
       setUpdateProgressPct(null);
+    }
+  };
+
+  const handleInstallApkUpdate = async () => {
+    if (!isNative || installingApk || !updateSummary?.apkUrl) return;
+    setInstallingApk(true);
+    setUpdateError(null);
+    try {
+      const res = await KoraOnDevice.downloadAndInstallApkUpdate({
+        apkUrl: updateSummary.apkUrl,
+        fileName: `KoraStudio-${updateSummary.apkVersion || 'latest'}.apk`,
+      });
+      if (res.needsInstallPermission) {
+        setUpdateError('알 수 없는 앱 설치 권한을 허용한 뒤 다시 눌러 주세요.');
+      }
+    } catch (err) {
+      setUpdateError(
+        err instanceof Error ? err.message : '통합 APK 다운로드/설치 실행에 실패했습니다.'
+      );
+    } finally {
+      setInstallingApk(false);
     }
   };
 
@@ -710,7 +733,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           >
             <div className="space-y-3.5 pt-2">
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                버튼 한 번으로 RisuAI, 코라 스튜디오 웹 코어, 한국어 태그 사전 및 네이티브 엔진(llama.cpp · SD.cpp · LiteRT-LM · Nightmare)의 최신 버전을 확인하고 자동 적용합니다. 모든 앱 데이터와 대화 기록은 그대로 보존됩니다.
+                버튼 한 번으로 코라 웹 UI, RPG 메이커(쯔꾸르) 플레이어·브릿지, RisuAI 및 한국어 태그 사전을 APK 재설치 없이 OTA로 즉시 업데이트합니다. 네이티브 엔진(llama.cpp · SD.cpp · Nightmare) 변경이 포함된 경우에만 통합 APK 설치 버튼이 추가로 표시됩니다.
               </p>
 
               <div className="flex flex-col sm:flex-row gap-2">
@@ -740,6 +763,24 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     지금 새로고침하여 반영
+                  </button>
+                )}
+
+                {isNative && updateSummary?.apkUpdateAvailable && updateSummary.apkUrl && (
+                  <button
+                    type="button"
+                    disabled={installingApk}
+                    onClick={() => void handleInstallApkUpdate()}
+                    className="min-h-[46px] px-4 rounded-xl border border-[#3B9EFF]/50 bg-[#3B9EFF]/10 text-[#2563EB] dark:text-[#60A5FA] text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60"
+                  >
+                    {installingApk ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CloudDownload className="w-3.5 h-3.5" />
+                    )}
+                    {installingApk
+                      ? 'APK 다운로드 중...'
+                      : `통합 APK 설치 (v${updateSummary.apkVersion || '최신'})`}
                   </button>
                 )}
               </div>
@@ -791,7 +832,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                           : row.state === 'apk_ready'
                             ? '신규 APK 준비됨'
                             : row.state === 'upstream_newer'
-                              ? '신규 업스트림 감지'
+                              ? '외부 업스트림 참고'
                               : '확인 대기';
                     const stateColor =
                       row.state === 'updated_ota' || row.state === 'up_to_date'
