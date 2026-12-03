@@ -99,6 +99,8 @@ export interface OnDeviceEngineStatus {
 
 export interface OnDeviceSdProgress {
   running: boolean;
+  exitCode?: number;
+  firstError?: string;
   backend: string;
   phase: string;
   step: number;

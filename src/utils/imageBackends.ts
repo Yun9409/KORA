@@ -774,6 +774,391 @@ async function fetchRemoteImageAsDataUrl(
   return imageUrl;
 }
 
+async function resolveStructuredSdCppLoras(
+  rootUrl: string,
+  activeLoras: EngineSettings['activeLoras'],
+  extraHeaders?: Record<string, string>
+): Promise<Array<{ path: string; multiplier: number }>> {
+  const enabled = (activeLoras || []).filter(
+    (l) => l && (l.name || l.filePath) && typeof l.weight === 'number' && l.weight !== 0
+  );
+  if (enabled.length === 0) return [];
+
+  let serverLoras: Array<{ name?: string; path?: string }> = [];
+  try {
+    const res = await resolveRemoteOrJsonCall({
+      targetUrl: `${rootUrl}/sdapi/v1/loras`,
+      method: 'GET',
+      extraHeaders: { ...(extraHeaders || {}), Connection: 'close' },
+      timeoutMs: 5000,
+    });
+    if (Array.isArray(res.data)) {
+      serverLoras = res.data as Array<{ name?: string; path?: string }>;
+    }
+  } catch {
+    // Fallback to basename matching
+  }
+
+  const out: Array<{ path: string; multiplier: number }> = [];
+  for (const lora of enabled) {
+    const rawFile = lora.filePath ? lora.filePath.split(/[\\/]/).pop() || '' : '';
+    const cleanName = (lora.name || rawFile).trim();
+    const cleanStem = cleanName.replace(/\.(safetensors|pt|ckpt|gguf)$/i, '').toLowerCase();
+    const rawLower = rawFile.toLowerCase();
+
+    const matched = serverLoras.find((entry) => {
+      const p = (entry.path || '').trim();
+      const n = (entry.name || '').trim();
+      const pBase = p.split(/[\\/]/).pop()?.toLowerCase() || '';
+      const pStem = pBase.replace(/\.(safetensors|pt|ckpt|gguf)$/i, '');
+      return (
+        (rawLower && pBase === rawLower) ||
+        (cleanStem && (pStem === cleanStem || n.toLowerCase() === cleanStem))
+      );
+    });
+
+    const resolvedPath =
+      matched?.path ||
+      rawFile ||
+      (/\.(safetensors|pt|ckpt|gguf)$/i.test(cleanName) ? cleanName : `${cleanName}.safetensors`);
+
+    if (resolvedPath) {
+      out.push({ path: resolvedPath, multiplier: lora.weight });
+    }
+  }
+  return out;
+}
+
+function formatSdNativeCrashMessage(
+  prog: Awaited<ReturnType<typeof KoraOnDevice.getSdProgress>> | null,
+  fallbackMsg: string
+): string {
+  if (!prog) return fallbackMsg;
+  const code = typeof prog.exitCode === 'number' ? prog.exitCode : -1;
+  const tail = (prog.logTail || prog.lastLog || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(-4)
+    .join(' | ');
+  const detail = prog.firstError ? `${prog.firstError}${tail ? ` | ${tail}` : ''}` : tail;
+
+  if (code === 137 || code === 9) {
+    return `내장 SD.cpp 서버가 안드로이드 메모리 부족(OOM, SIGKILL 137)으로 종료되었습니다. 해상도를 낮추거나 단계별 디스크 해제 옵션을 확인해 주세요.${detail ? ` (${detail.slice(0, 220)})` : ''}`;
+  }
+  if (code > 0) {
+    return `내장 SD.cpp 서버가 생성 중 종료되었습니다 (exit ${code})${detail ? `: ${detail.slice(0, 260)}` : ''}`;
+  }
+  if (detail) {
+    return `내장 SD.cpp 서버 연결이 끊어졌습니다: ${detail.slice(0, 260)}`;
+  }
+  return fallbackMsg;
+}
+
+/**
+ * 1-A. Native On-Device stable-diffusion.cpp Async Job API (`/sdcpp/v1/img_gen` + `/sdcpp/v1/jobs/{id}`)
+ * Uses short-lived HTTP requests so Android OkHttp never drops long-running generation sockets.
+ * Automatically falls back to `/sdapi/v1/txt2img` if the server does not expose `/sdcpp/v1/img_gen`.
+ */
+async function generateViaSdCppAsync(
+  baseOrFullUrl: string,
+  settings: EngineSettings,
+  params: GenerateImageParams,
+  token?: string,
+  extraHeaders?: Record<string, string>
+): Promise<GenerateImageResult> {
+  const clean = normalizeUrl(baseOrFullUrl) || 'http://127.0.0.1:8081';
+  const rootUrl = clean.replace(/\/(sdapi|sdcpp)\/v1.*$/i, '');
+  const isNativeAndroidSd = isNativeAndroidApp();
+  const closeHeaders: Record<string, string> = {
+    ...(extraHeaders || {}),
+    ...(isNativeAndroidSd ? { Connection: 'close' } : {}),
+  };
+
+  const usedSeed = resolveSeed(settings.imgSeed);
+  const samplerName = mapSamplerForBackend(settings.imgSampler, 'sd_native');
+  const schedulerName = mapSchedulerForBackend(settings.imgScheduler, 'sd_native');
+  const structuredLoras = await resolveStructuredSdCppLoras(rootUrl, settings.activeLoras, closeHeaders);
+
+  const guidance: Record<string, unknown> = {
+    txt_cfg: settings.imgCfgScale,
+    img_cfg: settings.imgCfgScale,
+    distilled_guidance: settings.imgDistilledCfg,
+  };
+  if (settings.sdNativeSlgScale > 0) {
+    const parsedLayers = (settings.sdNativeSlgLayers || '')
+      .split(/[,\s]+/)
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n >= 0);
+    guidance.slg = {
+      layers: parsedLayers.length > 0 ? parsedLayers : [7, 8, 9],
+      layer_start: settings.sdNativeSlgStart,
+      layer_end: settings.sdNativeSlgEnd,
+      scale: settings.sdNativeSlgScale,
+    };
+  }
+
+  const sampleParams: Record<string, unknown> = {
+    sample_steps: Math.max(1, settings.imgSteps),
+    guidance,
+    ...(samplerName && samplerName !== 'default' ? { sample_method: samplerName } : {}),
+    ...(schedulerName && schedulerName !== 'default' ? { scheduler: schedulerName } : {}),
+    ...(settings.sdNativeFlowShift > 0 ? { flow_shift: settings.sdNativeFlowShift } : {}),
+    ...(typeof settings.sdNativeEta === 'number' && settings.sdNativeEta >= 0
+      ? { eta: settings.sdNativeEta }
+      : {}),
+  };
+
+  const jobPayload: Record<string, unknown> = {
+    prompt: params.prompt.trim(),
+    negative_prompt: (params.negativePrompt ?? settings.imgNegativePrompt).trim(),
+    width: Math.max(256, Math.round(settings.imgWidth / 16) * 16),
+    height: Math.max(256, Math.round(settings.imgHeight / 16) * 16),
+    seed: usedSeed,
+    batch_count: 1,
+    sample_params: sampleParams,
+    vae_tiling_params: {
+      enabled: Boolean(settings.sdNativeVaeTiling),
+      target_overlap: Math.max(0.05, Math.min(0.5, settings.sdNativeVaeTileOverlap || 0.5)),
+    },
+    preview: settings.sdNativeTaesdPath?.trim() ? 'tae' : 'proj',
+    preview_interval: 1,
+    output_format: 'png',
+    ...(typeof settings.sdNativeClipSkip === 'number' && settings.sdNativeClipSkip >= 0
+      ? { clip_skip: settings.sdNativeClipSkip }
+      : {}),
+    ...(structuredLoras.length > 0 ? { lora: structuredLoras } : {}),
+  };
+
+  if (params.initImageDataUrl) {
+    jobPayload.init_image = params.initImageDataUrl;
+    jobPayload.strength = settings.imgDenoisingStrength;
+  }
+
+  let submitRes: { isBinary: boolean; contentType: string; data?: unknown };
+  try {
+    submitRes = await resolveRemoteOrJsonCall({
+      targetUrl: `${rootUrl}/sdcpp/v1/img_gen`,
+      method: 'POST',
+      token,
+      extraHeaders: closeHeaders,
+      payload: jobPayload,
+      timeoutMs: 30000,
+      signal: params.signal,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    // Older sd-server build without /sdcpp/v1/img_gen -> fall back cleanly to /sdapi/v1/txt2img
+    if (/HTTP (404|405|501)/i.test(msg)) {
+      return generateViaSdApi(baseOrFullUrl, settings, params, 'sd_native', token, extraHeaders);
+    }
+    if (isNativeAndroidSd) {
+      await new Promise((r) => window.setTimeout(r, 250));
+      const prog = await KoraOnDevice.getSdProgress().catch(() => null);
+      if (prog && !prog.running) {
+        throw new Error(formatSdNativeCrashMessage(prog, msg));
+      }
+    }
+    throw err;
+  }
+
+  const submitted = submitRes.data as { id?: string; poll_url?: string } | undefined;
+  const jobId = submitted?.id;
+  if (!jobId) {
+    return generateViaSdApi(baseOrFullUrl, settings, params, 'sd_native', token, extraHeaders);
+  }
+  const pollUrl = submitted?.poll_url
+    ? (submitted.poll_url.startsWith('http') ? submitted.poll_url : `${rootUrl}${submitted.poll_url}`)
+    : `${rootUrl}/sdcpp/v1/jobs/${encodeURIComponent(jobId)}`;
+
+  const onAbortJob = () => {
+    void resolveRemoteOrJsonCall({
+      targetUrl: `${rootUrl}/sdcpp/v1/jobs/${encodeURIComponent(jobId)}/cancel`,
+      method: 'POST',
+      token,
+      extraHeaders: closeHeaders,
+      payload: {},
+      timeoutMs: 5000,
+    }).catch(() => {});
+  };
+  if (params.signal) {
+    params.signal.addEventListener('abort', onAbortJob, { once: true });
+  }
+
+  let consecutiveErrors = 0;
+  let lastPreviewDataUrl: string | undefined;
+  let lastAccelerator: string | undefined;
+
+  try {
+    while (true) {
+      if (params.signal?.aborted) {
+        const abortErr = new Error('이미지 생성이 취소되었습니다.');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+
+      const [jobPoll, nativeProg] = await Promise.all([
+        resolveRemoteOrJsonCall({
+          targetUrl: pollUrl,
+          method: 'GET',
+          token,
+          extraHeaders: closeHeaders,
+          timeoutMs: 15000,
+          signal: params.signal,
+        }).catch((e) => ({ __error: e })),
+        isNativeAndroidSd ? KoraOnDevice.getSdProgress().catch(() => null) : Promise.resolve(null),
+      ]);
+
+      if (nativeProg?.backend) {
+        lastAccelerator = nativeProg.backend;
+      }
+
+      if ('__error' in jobPoll) {
+        consecutiveErrors += 1;
+        const rawMsg =
+          jobPoll.__error instanceof Error ? jobPoll.__error.message : String(jobPoll.__error);
+        if (isNativeAndroidSd) {
+          // Wait briefly for the process exit code & last stderr lines to flush
+          await new Promise((r) => window.setTimeout(r, 250));
+          const latestProg = await KoraOnDevice.getSdProgress().catch(() => nativeProg);
+          if (latestProg && !latestProg.running) {
+            throw new Error(formatSdNativeCrashMessage(latestProg, rawMsg));
+          }
+        }
+        if (consecutiveErrors >= 5) {
+          throw new Error(`내장 SD.cpp 작업 상태 조회 실패: ${rawMsg}`);
+        }
+        await new Promise((r) => window.setTimeout(r, 900));
+        continue;
+      }
+
+      consecutiveErrors = 0;
+      const job = jobPoll.data as {
+        status?: string;
+        progress?: {
+          stage?: string;
+          detail?: string;
+          completed?: number | null;
+          total?: number | null;
+          unit?: string | null;
+        };
+        preview?: {
+          step?: number;
+          total_steps?: number;
+          b64_json?: string;
+        };
+        result?: {
+          images?: Array<{ b64_json?: string; generation_info?: string }>;
+        } | null;
+        error?: { code?: string; message?: string } | null;
+      };
+
+      if (job?.preview?.b64_json && job.preview.b64_json.length > 64) {
+        const rawPrev = job.preview.b64_json.trim();
+        lastPreviewDataUrl = rawPrev.startsWith('data:image/')
+          ? rawPrev
+          : `data:${rawPrev.startsWith('iVBOR') ? 'image/png' : 'image/jpeg'};base64,${rawPrev}`;
+      }
+
+      const jStep =
+        typeof job?.progress?.completed === 'number' && job.progress.unit === 'steps'
+          ? job.progress.completed
+          : typeof job?.preview?.step === 'number'
+            ? job.preview.step
+            : nativeProg && nativeProg.totalSteps > 0
+              ? nativeProg.step
+              : undefined;
+      const jTotal =
+        typeof job?.progress?.total === 'number' && job.progress.total > 0 && job.progress.unit === 'steps'
+          ? job.progress.total
+          : typeof job?.preview?.total_steps === 'number' && job.preview.total_steps > 0
+            ? job.preview.total_steps
+            : nativeProg && nativeProg.totalSteps > 0
+              ? nativeProg.totalSteps
+              : Math.max(1, settings.imgSteps);
+
+      const percent =
+        jStep !== undefined && jTotal > 0
+          ? Math.min(100, Math.max(0, Math.round((jStep / jTotal) * 100)))
+          : undefined;
+      const secPerStep =
+        nativeProg && nativeProg.secPerStep > 0 ? nativeProg.secPerStep : undefined;
+      const etaSeconds =
+        secPerStep && jStep !== undefined && jTotal > jStep
+          ? Math.round((jTotal - jStep) * secPerStep)
+          : undefined;
+
+      const stageMap: Record<string, string> = {
+        loading: '모델 가중치 로드 중...',
+        encoding: '텍스트 프롬프트 인코딩 중...',
+        sampling: jStep !== undefined ? `디노이징 샘플링 중 (${jStep}/${jTotal})` : '이미지 디노이징 샘플링 중...',
+        decoding: 'VAE 최종 이미지 디코딩 중...',
+      };
+      const stageKey = (job?.progress?.stage || '').toLowerCase();
+      const phase =
+        stageMap[stageKey] ||
+        nativeProg?.phase ||
+        job?.progress?.detail ||
+        '이미지 생성 중...';
+
+      const tailLines = nativeProg?.logTail
+        ? nativeProg.logTail
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .slice(-4)
+            .join('\n')
+        : undefined;
+
+      params.onProgress?.({
+        step: jStep,
+        totalSteps: jTotal,
+        percent,
+        etaSeconds,
+        secPerStep,
+        phase,
+        accelerator: lastAccelerator,
+        previewDataUrl: lastPreviewDataUrl,
+        lastLog: nativeProg?.lastLog || undefined,
+        logTail: tailLines || undefined,
+      });
+
+      const status = (job?.status || '').toLowerCase();
+      if (status === 'completed') {
+        const firstImg = job?.result?.images?.[0]?.b64_json;
+        if (!firstImg) {
+          throw new Error('SD.cpp 서버 응답에 생성된 이미지가 없습니다.');
+        }
+        const bytes = base64ToUint8(firstImg);
+        const mime = detectImageMime(bytes);
+        return {
+          dataUrl: ensureDataUrl(firstImg, mime),
+          seed: usedSeed,
+          model: 'sd.cpp (온디바이스)',
+          backend: 'sd_native',
+        };
+      }
+
+      if (status === 'cancelled') {
+        const abortErr = new Error('이미지 생성이 취소되었습니다.');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+
+      if (status === 'failed') {
+        const errDetail = job?.error?.message || job?.error?.code || '생성 작업 실패';
+        throw new Error(`SD.cpp 이미지 생성 실패: ${errDetail}`);
+      }
+
+      await new Promise((r) => window.setTimeout(r, 900));
+    }
+  } finally {
+    if (params.signal) {
+      params.signal.removeEventListener('abort', onAbortJob);
+    }
+  }
+}
+
 /**
  * 1. SD WebUI / Forge / On-Device sd.cpp (`/sdapi/v1/txt2img` & `/sdapi/v1/img2img`)
  */
@@ -796,12 +1181,26 @@ async function generateViaSdApi(
   }
 
   const usedSeed = resolveSeed(settings.imgSeed);
-  const promptWithLoras = appendActiveLorasToPrompt(params.prompt, settings.activeLoras);
+  const rootUrl = clean.replace(/\/sdapi\/v1.*$/i, '');
+  const isNativeAndroidSd = backendTag === 'sd_native' && isNativeAndroidApp();
+  const effectiveExtraHeaders: Record<string, string> = {
+    ...(extraHeaders || {}),
+    ...(isNativeAndroidSd ? { Connection: 'close' } : {}),
+  };
+
+  // Upstream leejet/stable-diffusion.cpp ignores <lora:...> tags in prompt and requires structured `lora` array
+  const structuredLoras =
+    backendTag === 'sd_native'
+      ? await resolveStructuredSdCppLoras(rootUrl, settings.activeLoras, effectiveExtraHeaders)
+      : [];
+  const promptWithLoras =
+    backendTag === 'sd_native'
+      ? params.prompt.trim()
+      : appendActiveLorasToPrompt(params.prompt, settings.activeLoras);
   const samplerName = mapSamplerForBackend(settings.imgSampler, backendTag);
   const schedulerName = mapSchedulerForBackend(settings.imgScheduler, backendTag);
 
   const idTask = `kora-${Date.now()}`;
-  const rootUrl = clean.replace(/\/sdapi\/v1.*$/i, '');
   const stepMultiple = backendTag === 'sd_native' ? 16 : 8;
   const payload: Record<string, unknown> = {
     prompt: promptWithLoras,
@@ -821,6 +1220,7 @@ async function generateViaSdApi(
           id_task: idTask,
           preview_method: settings.sdNativeTaesdPath?.trim() ? 'tae' : 'proj',
           preview_interval: 1,
+          ...(structuredLoras.length > 0 ? { lora: structuredLoras } : {}),
         }
       : {}),
   };
@@ -848,8 +1248,6 @@ async function generateViaSdApi(
       payload.resize_mode = 0;
     }
   }
-
-  const isNativeAndroidSd = backendTag === 'sd_native' && isNativeAndroidApp();
 
   // On cancel, best-effort interrupt Forge Neo / A1111 / remote sd-server so GPU stops immediately
   // (happyyzy native Android sd-server does not expose /sdapi/v1/interrupt)
@@ -1016,7 +1414,7 @@ async function generateViaSdApi(
       targetUrl,
       method: 'POST',
       token,
-      extraHeaders,
+      extraHeaders: effectiveExtraHeaders,
       payload,
       // No artificial timeout for local/self-hosted SD.cpp or Forge Neo (wait until done or user cancels)
       timeoutMs: 0,
@@ -1027,6 +1425,13 @@ async function generateViaSdApi(
       params.signal.removeEventListener('abort', onAbortSdApi);
     }
     const msg = err instanceof Error ? err.message : String(err);
+    if (isNativeAndroidSd) {
+      await new Promise((r) => window.setTimeout(r, 250));
+      const prog = await KoraOnDevice.getSdProgress().catch(() => null);
+      if (prog && !prog.running) {
+        throw new Error(formatSdNativeCrashMessage(prog, msg));
+      }
+    }
     if (
       backendTag === 'sd_native' &&
       /cannot load component|load_text_encoder|failed to load/i.test(msg)
@@ -2420,11 +2825,10 @@ export async function generateStudioImage(
       return generateViaNightmare(settings, params);
 
     case 'sd_native':
-      return generateViaSdApi(
+      return generateViaSdCppAsync(
         'http://127.0.0.1:8081',
         settings,
-        params,
-        'sd_native'
+        params
       );
 
     case 'openrouter': {

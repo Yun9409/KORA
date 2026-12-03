@@ -150,6 +150,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean sdHexagonDetected = false;
     private volatile int sdHexagonCount = 0;
     private volatile String sdFirstErrorLine = "";
+    private volatile int sdExitCode = -1;
 
     // Native on-device Model / LoRA / Companion file downloader state
     private volatile boolean dlActive = false;
@@ -2233,6 +2234,7 @@ public class KoraOnDevicePlugin extends Plugin {
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
             conn.setConnectTimeout(1000);
             conn.setReadTimeout(1000);
+            conn.setRequestProperty("Connection", "close");
             return conn.getResponseCode() == 200;
         } catch (Exception e) {
             return false;
@@ -2631,6 +2633,7 @@ public class KoraOnDevicePlugin extends Plugin {
         sdSamplingActive = false;
         sdLastLogLine = "";
         sdFirstErrorLine = "";
+        sdExitCode = -1;
         synchronized (sdLogRing) {
             sdLogRing.clear();
         }
@@ -2791,11 +2794,11 @@ public class KoraOnDevicePlugin extends Plugin {
             cmd.add("--offload-to-cpu");
         }
 
-        // Bound managed compute/weight memory below Android's live free RAM so sd.cpp automatically reclaims
-        // or segments graphs instead of letting Android lmkd OOM-kill sd-server.
+        // Bound managed compute/weight memory well below Android's live free RAM so sd.cpp automatically reclaims
+        // or segments graphs BEFORE Android lmkd SIGKILLs sd-server (note: --max-vram excludes OS + ~1.5 GiB Vulkan driver overhead).
         if (sdSupportsMaxVramFlag && !isCpuOnly && availGiB > 1.5 && totalGiB > 2.0) {
-            double budgetGiB = Math.min(availGiB - 2.0, totalGiB * 0.56);
-            budgetGiB = Math.max(2.0, Math.min(budgetGiB, 14.0));
+            double budgetGiB = Math.min(availGiB - 3.0, totalGiB * 0.45);
+            budgetGiB = Math.max(2.0, Math.min(budgetGiB, 12.0));
             cmd.add("--max-vram");
             cmd.add(String.format(Locale.US, "%.1f", budgetGiB));
         }
@@ -2978,6 +2981,15 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             } catch (Exception ignored) {
                 // stream closed on shutdown
+            } finally {
+                try {
+                    int code = proc.waitFor();
+                    if (proc == sdProcess) {
+                        sdExitCode = code;
+                    }
+                } catch (InterruptedException ignored) {
+                    // ignore
+                }
             }
         });
 
@@ -2985,13 +2997,15 @@ public class KoraOnDevicePlugin extends Plugin {
         while (System.currentTimeMillis() < deadline) {
             if (!proc.isAlive()) {
                 try { Thread.sleep(150); } catch (InterruptedException ignored) {}
+                int exitCode = proc.exitValue();
+                sdExitCode = exitCode;
                 String errSummary = !sdFirstErrorLine.isEmpty()
                     ? (sdFirstErrorLine + " | " + getSdLogTail())
                     : getSdLogTail();
                 sdLoadedModel = "";
                 sdLoadedPath = "";
                 sdActiveBackend = "";
-                return "내장 stable-diffusion.cpp 서버가 종료되었습니다 (exit " + proc.exitValue()
+                return "내장 stable-diffusion.cpp 서버가 종료되었습니다 (exit " + exitCode
                     + ", 모델: " + modelFile.getName() + "): " + errSummary;
             }
             if (checkLocalHttpOk("http://127.0.0.1:" + port + "/sdapi/v1/samplers") ||
@@ -3008,8 +3022,19 @@ public class KoraOnDevicePlugin extends Plugin {
     @PluginMethod
     public void getSdProgress(PluginCall call) {
         boolean alive = sdProcess != null && sdProcess.isAlive();
+        int exitCode = sdExitCode;
+        if (!alive && exitCode < 0 && sdProcess != null) {
+            try {
+                exitCode = sdProcess.exitValue();
+                sdExitCode = exitCode;
+            } catch (IllegalThreadStateException ignored) {
+                // still running
+            }
+        }
         JSObject ret = new JSObject();
         ret.put("running", alive);
+        ret.put("exitCode", exitCode);
+        ret.put("firstError", sdFirstErrorLine);
         ret.put("backend", sdActiveBackend.isEmpty() ? (alive ? "초기화 중" : "") : sdActiveBackend);
         ret.put("phase", sdPhase);
         ret.put("step", sdCurrentStep);
