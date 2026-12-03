@@ -5,6 +5,7 @@ import {
   Download,
   Globe2,
   Image as ImageIcon,
+  Images,
   Languages,
   MessageSquare,
   Plus,
@@ -22,11 +23,14 @@ import {
 import { motion } from 'motion/react';
 import type {
   CharacterCard,
+  CharxAsset,
   EngineSettings,
+  GeneratedImageItem,
   GroupWorldview,
   LorebookEntry,
   RisuPreset,
 } from '../types/studio';
+import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { parseCharacterFile, parseRisuPresetFile } from '../utils/fileParsers';
 import { sendLocalLlmChat } from '../utils/localBackends';
 import {
@@ -198,10 +202,15 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const [aiBusyKey, setAiBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [galleryPickerMode, setGalleryPickerMode] = useState<
+    'avatar' | 'asset' | 'ai_draft' | null
+  >(null);
+  const [aiDraftAvatar, setAiDraftAvatar] = useState<string>('');
 
   const abortRef = useRef<AbortController | null>(null);
   const cardImportRef = useRef<HTMLInputElement>(null);
   const avatarInputRef = useRef<HTMLInputElement>(null);
+  const assetInputRef = useRef<HTMLInputElement>(null);
   const loreImportRef = useRef<HTMLInputElement>(null);
   const worldLoreImportRef = useRef<HTMLInputElement>(null);
   const presetImportRef = useRef<HTMLInputElement>(null);
@@ -478,6 +487,75 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     reader.readAsDataURL(file);
   };
 
+  const inferImageMetaFromDataUrl = (dataUrl: string): { type: string; ext: string } => {
+    const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,/i.exec(dataUrl);
+    const mime = match ? match[1].toLowerCase() : 'image/png';
+    if (mime.includes('jpeg') || mime.includes('jpg')) return { type: 'image/jpeg', ext: 'jpg' };
+    if (mime.includes('webp')) return { type: 'image/webp', ext: 'webp' };
+    if (mime.includes('gif')) return { type: 'image/gif', ext: 'gif' };
+    return { type: mime, ext: 'png' };
+  };
+
+  const handleAssetUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0 || !activeChar) return;
+
+    Promise.all(
+      files.map(
+        (file) =>
+          new Promise<CharxAsset | null>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              if (typeof reader.result !== 'string') {
+                resolve(null);
+                return;
+              }
+              const meta = inferImageMetaFromDataUrl(reader.result);
+              const baseName = file.name.replace(/\.[^.]+$/, '').trim() || 'asset';
+              resolve({
+                name: baseName,
+                type: file.type || meta.type,
+                ext: meta.ext,
+                dataUrl: reader.result,
+              });
+            };
+            reader.onerror = () => resolve(null);
+            reader.readAsDataURL(file);
+          })
+      )
+    ).then((loaded) => {
+      const valid = loaded.filter((item): item is CharxAsset => Boolean(item));
+      if (valid.length === 0) return;
+      updateCharField({ assets: [...activeChar.assets, ...valid] });
+      setNotice(`캐릭터 에셋 이미지 ${valid.length}장을 추가했습니다.`);
+    });
+  };
+
+  const handleSelectFromUnifiedGallery = (item: GeneratedImageItem) => {
+    if (galleryPickerMode === 'ai_draft') {
+      setAiDraftAvatar(item.dataUrl);
+      setNotice('코라 통합 갤러리 이미지를 생성 초안 아바타로 선택했습니다.');
+      return;
+    }
+    if (!activeChar) return;
+    if (galleryPickerMode === 'asset') {
+      const meta = inferImageMetaFromDataUrl(item.dataUrl);
+      const nextIndex = activeChar.assets.length + 1;
+      const newAsset: CharxAsset = {
+        name: `gallery_${nextIndex}`,
+        type: meta.type,
+        ext: meta.ext,
+        dataUrl: item.dataUrl,
+      };
+      updateCharField({ assets: [...activeChar.assets, newAsset] });
+      setNotice('코라 통합 갤러리 이미지를 캐릭터 에셋에 추가했습니다.');
+      return;
+    }
+    updateCharField({ avatar: item.dataUrl });
+    setNotice('코라 통합 갤러리 이미지를 캐릭터 아바타로 적용했습니다.');
+  };
+
   const handleExportPng = async () => {
     if (!activeChar) return;
     setErrorMsg(null);
@@ -629,6 +707,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
     const built: CharacterCard = {
       ...base,
+      avatar: aiDraftAvatar || base.avatar,
       name: (aiDraft.name || base.name || '새 캐릭터').trim(),
       subtitle: (aiDraft.subtitle ?? base.subtitle).trim(),
       personality: (aiDraft.personality ?? base.personality).trim(),
@@ -653,6 +732,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       onUpdateCharacter(built);
       setNotice(`"${built.name}"에 AI 초안을 반영했습니다.`);
     }
+    setAiDraftAvatar('');
     setTab('character');
   };
 
@@ -841,6 +921,14 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         type="file"
         accept="image/*"
         onChange={handleAvatarUpload}
+        className="hidden"
+      />
+      <input
+        ref={assetInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        onChange={handleAssetUpload}
         className="hidden"
       />
       <input
@@ -1063,12 +1151,12 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             <section className="kora-surface rounded-2xl p-4 space-y-4">
               <div className="flex flex-col sm:flex-row gap-4">
                 {/* Avatar Picker */}
-                <div className="flex sm:flex-col items-center gap-3 shrink-0">
+                <div className="flex sm:flex-col items-center gap-3 shrink-0 sm:w-32">
                   <button
                     type="button"
-                    onClick={() => avatarInputRef.current?.click()}
-                    className="kora-glass-tile w-24 h-24 sm:w-28 sm:h-28 rounded-2xl overflow-hidden flex items-center justify-center hover:border-[#3B9EFF]/60 transition-colors"
-                    title="아바타 이미지 선택"
+                    onClick={() => setGalleryPickerMode('avatar')}
+                    className="kora-glass-tile w-24 h-24 sm:w-28 sm:h-28 rounded-2xl overflow-hidden flex items-center justify-center hover:border-[#3B9EFF]/60 transition-colors shrink-0"
+                    title="코라 통합 갤러리에서 아바타 선택"
                   >
                     {activeChar.avatar ? (
                       <img
@@ -1083,23 +1171,34 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                       </div>
                     )}
                   </button>
-                  <div className="flex sm:w-full items-center gap-1.5">
+                  <div className="flex flex-col gap-1.5 flex-1 sm:flex-none sm:w-full min-w-0">
                     <button
                       type="button"
-                      onClick={() => avatarInputRef.current?.click()}
-                      className="kora-btn-glass flex-1 h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                      onClick={() => setGalleryPickerMode('avatar')}
+                      className="h-8 px-2.5 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
                     >
-                      변경
+                      <Images className="w-3.5 h-3.5 shrink-0" />
+                      통합 갤러리
                     </button>
-                    {activeChar.avatar && (
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => updateCharField({ avatar: '' })}
-                        className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-500 hover:text-rose-500 whitespace-nowrap"
+                        onClick={() => avatarInputRef.current?.click()}
+                        className="kora-btn-glass flex-1 h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap"
                       >
-                        제거
+                        <Upload className="w-3 h-3 shrink-0" />
+                        기기 파일
                       </button>
-                    )}
+                      {activeChar.avatar && (
+                        <button
+                          type="button"
+                          onClick={() => updateCharField({ avatar: '' })}
+                          className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-500 hover:text-rose-500 whitespace-nowrap"
+                        >
+                          제거
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -1300,6 +1399,104 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                         }}
                         className="kora-input w-full rounded-xl p-3 text-sm text-slate-900 dark:text-slate-100"
                       />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Character Image Assets (Unified Gallery + Local Files) */}
+            <section className="kora-surface rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="min-w-0">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    캐릭터 이미지 에셋 ({activeChar.assets.length})
+                  </span>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    표정·장면 일러스트를 코라 통합 갤러리나 기기 파일에서 추가해 카드에 포함합니다.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setGalleryPickerMode('asset')}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                  >
+                    <Images className="w-3.5 h-3.5" />
+                    통합 갤러리 추가
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => assetInputRef.current?.click()}
+                    className="kora-btn-glass min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    파일 추가
+                  </button>
+                </div>
+              </div>
+
+              {activeChar.assets.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  등록된 에셋이 없습니다. 코라 통합 갤러리에서 생성한 이미지를 바로 추가할 수 있습니다.
+                </p>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {activeChar.assets.map((asset, idx) => (
+                    <div
+                      key={`${asset.name}-${idx}`}
+                      className="kora-glass-tile rounded-xl overflow-hidden flex flex-col"
+                    >
+                      <div className="aspect-square bg-black/25 overflow-hidden">
+                        {asset.type.startsWith('image/') || asset.dataUrl.startsWith('data:image/') ? (
+                          <img
+                            src={asset.dataUrl}
+                            alt={asset.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-[11px] font-mono text-slate-400">
+                            {asset.ext || asset.type}
+                          </div>
+                        )}
+                      </div>
+                      <div className="p-2 space-y-1.5">
+                        <input
+                          type="text"
+                          value={asset.name}
+                          onChange={(e) => {
+                            const next = [...activeChar.assets];
+                            next[idx] = { ...asset, name: e.target.value };
+                            updateCharField({ assets: next });
+                          }}
+                          className="kora-input w-full h-7 px-2 rounded-md text-[11px] font-mono text-slate-900 dark:text-slate-100"
+                          aria-label="에셋 이름"
+                        />
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateCharField({ avatar: asset.dataUrl });
+                              setNotice(`"${asset.name}" 에셋을 대표 아바타로 적용했습니다.`);
+                            }}
+                            className="kora-btn-glass flex-1 h-7 px-1.5 rounded-md text-[10px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                          >
+                            아바타로
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateCharField({
+                                assets: activeChar.assets.filter((_, i) => i !== idx),
+                              })
+                            }
+                            className="kora-btn-glass h-7 w-7 rounded-md flex items-center justify-center text-slate-400 hover:text-rose-500 shrink-0"
+                            aria-label="에셋 삭제"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1640,18 +1837,44 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             {/* Generated Draft Preview & Apply */}
             {aiDraft && (
               <section className="kora-surface rounded-2xl ring-1 ring-[#3B9EFF]/40 p-4 space-y-3.5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200/70 dark:border-white/[0.08]">
-                  <div className="min-w-0">
-                    <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
-                      {aiDraft.name || '생성된 캐릭터'}
-                    </h3>
-                    {aiDraft.subtitle && (
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        {aiDraft.subtitle}
-                      </p>
-                    )}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/[0.08]">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setGalleryPickerMode('ai_draft')}
+                      className="kora-glass-tile w-14 h-14 rounded-xl overflow-hidden flex items-center justify-center shrink-0 hover:border-[#3B9EFF]/60 transition-colors"
+                      title="코라 통합 갤러리에서 이미지 선택"
+                    >
+                      {aiDraftAvatar ? (
+                        <img
+                          src={aiDraftAvatar}
+                          alt="초안 아바타"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Images className="w-5 h-5 text-[#3B9EFF]" />
+                      )}
+                    </button>
+                    <div className="min-w-0">
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                        {aiDraft.name || '생성된 캐릭터'}
+                      </h3>
+                      {aiDraft.subtitle && (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          {aiDraft.subtitle}
+                        </p>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setGalleryPickerMode('ai_draft')}
+                        className="mt-1 text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline flex items-center gap-1"
+                      >
+                        <Images className="w-3 h-3" />
+                        {aiDraftAvatar ? '통합 갤러리 이미지 변경' : '통합 갤러리에서 아바타 선택'}
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
                     <button
                       type="button"
                       onClick={() => applyAiDraftToCard('new')}
@@ -2047,6 +2270,24 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           </div>
         )}
       </div>
+
+      <UnifiedGalleryPickerModal
+        isOpen={galleryPickerMode !== null}
+        onClose={() => setGalleryPickerMode(null)}
+        onSelect={handleSelectFromUnifiedGallery}
+        title={
+          galleryPickerMode === 'asset'
+            ? '코라 통합 갤러리에서 캐릭터 에셋 추가'
+            : '코라 통합 갤러리에서 캐릭터 아바타 선택'
+        }
+        currentImageUrl={
+          galleryPickerMode === 'ai_draft'
+            ? aiDraftAvatar
+            : galleryPickerMode === 'avatar'
+              ? activeChar.avatar
+              : undefined
+        }
+      />
     </div>
   );
 };

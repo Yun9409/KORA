@@ -1,13 +1,16 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronsDownUp,
   ChevronsUpDown,
+  Image as ImageIcon,
+  Images,
   Plus,
   RefreshCw,
   RotateCcw,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -21,6 +24,7 @@ import type {
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { CollapsibleBlock } from './CollapsibleBlock';
 import { NumericInput } from './NumericInput';
+import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 
 interface CharacterConfigModalProps {
   isOpen: boolean;
@@ -67,8 +71,23 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
   const [expandedRegexIds, setExpandedRegexIds] = useState<Record<string, boolean>>({});
   const [newVarKey, setNewVarKey] = useState('');
   const [newVarVal, setNewVarVal] = useState('');
+  const [galleryPickerOpen, setGalleryPickerOpen] = useState(false);
+  const avatarFileInputRef = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
+
+  const handleAvatarFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onUpdateCharacter({ ...card, avatar: reader.result });
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   const allOpen = Object.values(blocks).every(Boolean);
   const toggleAll = () => {
@@ -369,6 +388,64 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
             onOpenChange={(v) => setBlocks((p) => ({ ...p, profile: v }))}
           >
             <div className="space-y-3 pt-2">
+              <input
+                ref={avatarFileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleAvatarFileChange}
+                className="hidden"
+              />
+              <div className="kora-glass-tile p-3 rounded-xl flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setGalleryPickerOpen(true)}
+                  className="w-16 h-16 rounded-xl overflow-hidden bg-black/25 border border-slate-200/70 dark:border-white/10 flex items-center justify-center shrink-0 hover:border-[#3B9EFF]/60 transition-colors"
+                  title="코라 통합 갤러리에서 아바타 선택"
+                >
+                  {card.avatar ? (
+                    <img
+                      src={card.avatar}
+                      alt={card.name}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <ImageIcon className="w-5 h-5 text-slate-400" />
+                  )}
+                </button>
+                <div className="flex-1 min-w-0 space-y-2">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    캐릭터 아바타 이미지
+                  </p>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setGalleryPickerOpen(true)}
+                      className="h-8 px-2.5 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap transition-colors"
+                    >
+                      <Images className="w-3.5 h-3.5" />
+                      통합 갤러리
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => avatarFileInputRef.current?.click()}
+                      className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <Upload className="w-3 h-3" />
+                      기기 파일
+                    </button>
+                    {card.avatar && (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateCharacter({ ...card, avatar: '' })}
+                        className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-500 hover:text-rose-500 whitespace-nowrap"
+                      >
+                        제거
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
@@ -1456,6 +1533,14 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
           </CollapsibleBlock>
         </div>
       </div>
+
+      <UnifiedGalleryPickerModal
+        isOpen={galleryPickerOpen}
+        onClose={() => setGalleryPickerOpen(false)}
+        onSelect={(item) => onUpdateCharacter({ ...card, avatar: item.dataUrl })}
+        title="코라 통합 갤러리에서 캐릭터 아바타 선택"
+        currentImageUrl={card.avatar}
+      />
     </div>
   );
 };

@@ -107,6 +107,9 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String llamaActiveBackend = "";
     private volatile int llamaPort = 8080;
     private final Deque<String> llamaLogRing = new ArrayDeque<>();
+    // Cached runtime capability probe for bundled libllama_server.so (--load-mode vs legacy --no-mmap/--mlock)
+    private volatile boolean llamaCapsProbed = false;
+    private volatile boolean llamaSupportsLoadModeFlag = false;
 
     // Embedded Google AI Edge LiteRT-LM state (.litertlm / .task)
     private final Object liteRtLock = new Object();
@@ -1871,6 +1874,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
 
+                probeLlamaCapabilities(llamaBin);
+
                 long bootTimeoutMs = totalWeightBytes > 5L * 1024L * 1024L * 1024L ? 180_000L : 90_000L;
                 // Default full-load 4/4 HTP sessions (HTP0~HTP3) on Snapdragon Hexagon NPU
                 int initialHtpDevices = ("hexagon".equalsIgnoreCase(effAcc) || "auto".equalsIgnoreCase(effAcc)) ? 4 : 1;
@@ -1940,6 +1945,21 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.reject("내장 llama.cpp 실행 실패: " + e.getMessage());
             }
         });
+    }
+
+    private synchronized void probeLlamaCapabilities(File llamaBin) {
+        if (llamaCapsProbed) return;
+        try {
+            List<String> helpCmd = new ArrayList<>();
+            helpCmd.add(llamaBin.getAbsolutePath());
+            helpCmd.add("--help");
+            String helpOut = runQuickProbeCommand(helpCmd, "cpu", 4L);
+            llamaSupportsLoadModeFlag = helpOut.contains("--load-mode");
+        } catch (Exception ignored) {
+            llamaSupportsLoadModeFlag = false;
+        } finally {
+            llamaCapsProbed = true;
+        }
     }
 
     private boolean looksLikeLlamaOomError(String errText) {
@@ -2037,11 +2057,24 @@ public class KoraOnDevicePlugin extends Plugin {
         cmd.add("--flash-attn");
         cmd.add(faMode);
 
-        if (!useMmap) {
-            cmd.add("--no-mmap");
-        }
-        if (useMlock) {
-            cmd.add("--mlock");
+        if (llamaSupportsLoadModeFlag) {
+            if (!useMmap && !useMlock) {
+                cmd.add("--load-mode");
+                cmd.add("none");
+            } else if (!useMmap && useMlock) {
+                cmd.add("--load-mode");
+                cmd.add("mlock");
+            } else if (useMmap && useMlock) {
+                cmd.add("--load-mode");
+                cmd.add("mmap+mlock");
+            }
+        } else {
+            if (!useMmap) {
+                cmd.add("--no-mmap");
+            }
+            if (useMlock) {
+                cmd.add("--mlock");
+            }
         }
 
         cmd.add(contextShift ? "--context-shift" : "--no-context-shift");
@@ -2381,98 +2414,6 @@ public class KoraOnDevicePlugin extends Plugin {
                     (t5xxlPath != null && !t5xxlPath.trim().isEmpty())
                 );
 
-                List<String> cmd = new ArrayList<>();
-                cmd.add(sdBin.getAbsolutePath());
-                cmd.add("--listen-ip");
-                cmd.add("127.0.0.1");
-                cmd.add("--listen-port");
-                cmd.add(String.valueOf(port));
-                if (sdSupportsCorsOriginsFlag) {
-                    cmd.add("--cors-origins");
-                    cmd.add("http://localhost,https://localhost,capacitor://localhost,http://127.0.0.1:3000,http://localhost:3000");
-                }
-
-                if (autoDiffusionFlag) {
-                    cmd.add("--diffusion-model");
-                } else {
-                    cmd.add("-m");
-                }
-                cmd.add(modelFile.getAbsolutePath());
-
-                if (vaePath != null && !vaePath.trim().isEmpty()) {
-                    File vf = new File(vaePath.trim());
-                    if (vf.isFile() && vf.canRead()) {
-                        cmd.add("--vae");
-                        cmd.add(vf.getAbsolutePath());
-                    }
-                }
-                if (taesdPath != null && !taesdPath.trim().isEmpty()) {
-                    File taf = new File(taesdPath.trim());
-                    if (taf.isFile() && taf.canRead()) {
-                        cmd.add("--taesd");
-                        cmd.add(taf.getAbsolutePath());
-                    }
-                }
-                if (llmPath != null && !llmPath.trim().isEmpty()) {
-                    File lf = new File(llmPath.trim());
-                    if (lf.isFile() && lf.canRead()) {
-                        cmd.add("--llm");
-                        cmd.add(lf.getAbsolutePath());
-                    }
-                }
-                if (t5xxlPath != null && !t5xxlPath.trim().isEmpty()) {
-                    File tf = new File(t5xxlPath.trim());
-                    if (tf.isFile() && tf.canRead()) {
-                        cmd.add("--t5xxl");
-                        cmd.add(tf.getAbsolutePath());
-                    }
-                }
-                if (clipLPath != null && !clipLPath.trim().isEmpty()) {
-                    File cf = new File(clipLPath.trim());
-                    if (cf.isFile() && cf.canRead()) {
-                        cmd.add("--clip_l");
-                        cmd.add(cf.getAbsolutePath());
-                    }
-                }
-                if (clipGPath != null && !clipGPath.trim().isEmpty()) {
-                    File cg = new File(clipGPath.trim());
-                    if (cg.isFile() && cg.canRead()) {
-                        cmd.add("--clip_g");
-                        cmd.add(cg.getAbsolutePath());
-                    }
-                }
-                if (tokenizerPath != null && !tokenizerPath.trim().isEmpty() && sdSupportsTokenizerFlag) {
-                    File tkf = new File(tokenizerPath.trim());
-                    if (tkf.isFile() && tkf.canRead()) {
-                        cmd.add("--tokenizer");
-                        cmd.add(tkf.getAbsolutePath());
-                    }
-                }
-                if (controlNetPath != null && !controlNetPath.trim().isEmpty()) {
-                    File cnf = new File(controlNetPath.trim());
-                    if (cnf.isFile() && cnf.canRead()) {
-                        cmd.add("--control-net");
-                        cmd.add(cnf.getAbsolutePath());
-                    }
-                }
-                if (embdDir != null && !embdDir.trim().isEmpty()) {
-                    File ed = new File(embdDir.trim());
-                    if (ed.isDirectory() && ed.canRead()) {
-                        cmd.add("--embd-dir");
-                        cmd.add(ed.getAbsolutePath());
-                    }
-                }
-                if (loraDir != null && !loraDir.trim().isEmpty()) {
-                    File ld = new File(loraDir.trim());
-                    if (ld.isDirectory() && ld.canRead()) {
-                        cmd.add("--lora-model-dir");
-                        cmd.add(ld.getAbsolutePath());
-                    }
-                } else if (modelFile.getParentFile() != null && modelFile.getParentFile().canRead()) {
-                    cmd.add("--lora-model-dir");
-                    cmd.add(modelFile.getParentFile().getAbsolutePath());
-                }
-
                 String requestedAcc = accelerator != null ? accelerator.trim().toLowerCase(Locale.ROOT) : "auto";
                 String effectiveAcc = requestedAcc;
                 boolean useHexagonNpu = false;
@@ -2489,7 +2430,6 @@ public class KoraOnDevicePlugin extends Plugin {
                     if (sdHexagonDetected && sdSupportsBackendFlag && !isHexagonIncompatibleKQuant(lowerFile)) {
                         useHexagonNpu = true;
                         effectiveAcc = "hexagon";
-                        pushSdLog("Snapdragon Hexagon NPU (HTP0) 자동 감지 — 초고속 NPU 가속 모드로 실행합니다.");
                     } else {
                         effectiveAcc = "vulkan";
                     }
@@ -2497,244 +2437,491 @@ public class KoraOnDevicePlugin extends Plugin {
                     effectiveAcc = "vulkan";
                 }
 
-                boolean isCpuOnly = "cpu".equals(effectiveAcc);
                 int availCores = Runtime.getRuntime().availableProcessors();
                 int effectiveThreads = Math.max(1, threads);
                 if (effectiveThreads <= 4 && availCores >= 6) {
                     effectiveThreads = Math.min(6, Math.max(4, availCores - 2));
                 }
 
-                cmd.add("-t");
-                cmd.add(String.valueOf(effectiveThreads));
-
-                int sdHexDevices = 1;
+                String launchErr = null;
                 if (useHexagonNpu) {
-                    String teTarget = clipOnCpu ? "cpu" : "HTP0";
-                    String vaeTarget = vaeOnCpu ? "cpu" : "HTP0";
-                    String diffTarget = "HTP0";
-                    // For large diffusion checkpoints (>3.2GB) that exceed a single HTP session's ~3.5GB VA space,
-                    // split across all available HTP sessions (HTP0&HTP1&HTP2&HTP3) for full-load NPU residency.
+                    // Stage 1: Multi-HTP full-load for large checkpoints (>3.2GB) when chipset exposes >= 2 HTP sessions
                     if (modelFile.length() > 3_200_000_000L && sdHexagonCount >= 2) {
-                        sdHexDevices = sdHexagonCount;
-                        StringBuilder sb = new StringBuilder();
-                        for (int idx = 0; idx < sdHexagonCount; idx++) {
-                            if (idx > 0) sb.append('&');
-                            sb.append("HTP").append(idx);
+                        launchErr = launchSdAttempt(
+                            sdBin, modelFile, port, autoDiffusionFlag,
+                            vaePath, taesdPath, llmPath, t5xxlPath, clipLPath, clipGPath,
+                            tokenizerPath, controlNetPath, embdDir, loraDir,
+                            effectiveThreads, flashAttn, flowShift, clipSkip, eta, customSigmas,
+                            vaeTiling, vaeTileOverlap, offloadToCpu, useMmap,
+                            weightType, tensorTypeRules, prediction, rng, samplerRng,
+                            stepCacheMode, stepCacheThreshold, stepCacheStart, stepCacheEnd,
+                            slgLayers, slgScale, slgStart, slgEnd, extraModelArgs, loraApplyMode,
+                            clipOnCpu, vaeOnCpu, diffusionFlashAttn, diffusionConvDirect, vaeConvDirect,
+                            "hexagon", sdHexagonCount
+                        );
+                        if (launchErr != null) {
+                            stopSdInternal();
+                            // Stage 2: Retry with single HTP0 (uses segmented graph execution + prefetch)
+                            launchErr = launchSdAttempt(
+                                sdBin, modelFile, port, autoDiffusionFlag,
+                                vaePath, taesdPath, llmPath, t5xxlPath, clipLPath, clipGPath,
+                                tokenizerPath, controlNetPath, embdDir, loraDir,
+                                effectiveThreads, flashAttn, flowShift, clipSkip, eta, customSigmas,
+                                vaeTiling, vaeTileOverlap, offloadToCpu, useMmap,
+                                weightType, tensorTypeRules, prediction, rng, samplerRng,
+                                stepCacheMode, stepCacheThreshold, stepCacheStart, stepCacheEnd,
+                                slgLayers, slgScale, slgStart, slgEnd, extraModelArgs, loraApplyMode,
+                                clipOnCpu, vaeOnCpu, diffusionFlashAttn, diffusionConvDirect, vaeConvDirect,
+                                "hexagon", 1
+                            );
                         }
-                        diffTarget = sb.toString();
+                    } else {
+                        // Stage 2 directly: Single HTP0 full-load (100% HVX/HMX/MAX burst clock)
+                        launchErr = launchSdAttempt(
+                            sdBin, modelFile, port, autoDiffusionFlag,
+                            vaePath, taesdPath, llmPath, t5xxlPath, clipLPath, clipGPath,
+                            tokenizerPath, controlNetPath, embdDir, loraDir,
+                            effectiveThreads, flashAttn, flowShift, clipSkip, eta, customSigmas,
+                            vaeTiling, vaeTileOverlap, offloadToCpu, useMmap,
+                            weightType, tensorTypeRules, prediction, rng, samplerRng,
+                            stepCacheMode, stepCacheThreshold, stepCacheStart, stepCacheEnd,
+                            slgLayers, slgScale, slgStart, slgEnd, extraModelArgs, loraApplyMode,
+                            clipOnCpu, vaeOnCpu, diffusionFlashAttn, diffusionConvDirect, vaeConvDirect,
+                            "hexagon", 1
+                        );
                     }
-                    cmd.add("--backend");
-                    cmd.add("diffusion=" + diffTarget + ",te=" + teTarget + ",vae=" + vaeTarget);
-                    if (offloadToCpu && sdSupportsParamsBackendFlag) {
-                        // Release text encoder weights from RAM after prompt conditioning (happyyzy recommendation)
-                        cmd.add("--params-backend");
-                        cmd.add("te=disk");
-                    }
-                    sdActiveBackend = sdHexDevices > 1
-                        ? ("Hexagon NPU (HTP0~" + (sdHexDevices - 1) + " 풀로드)")
-                        : "Hexagon NPU (HTP0 풀로드)";
-                } else if (isCpuOnly && sdSupportsBackendFlag) {
-                    cmd.add("--backend");
-                    cmd.add("cpu");
-                }
 
-                if (sdSupportsLegacyConvDirectFlag) {
-                    String convDirectVal = "auto";
-                    if (diffusionConvDirect && vaeConvDirect) {
-                        convDirectVal = "on";
-                    } else if (diffusionConvDirect) {
-                        convDirectVal = "auto,diffusion=on,controlnet=on";
-                    } else if (vaeConvDirect) {
-                        convDirectVal = "auto,vae=on";
+                    // Stage 3: Automatic Vulkan GPU fallback if Hexagon FastRPC session fails on this device/model
+                    if (launchErr != null) {
+                        stopSdInternal();
+                        launchErr = launchSdAttempt(
+                            sdBin, modelFile, port, autoDiffusionFlag,
+                            vaePath, taesdPath, llmPath, t5xxlPath, clipLPath, clipGPath,
+                            tokenizerPath, controlNetPath, embdDir, loraDir,
+                            effectiveThreads, flashAttn, flowShift, clipSkip, eta, customSigmas,
+                            vaeTiling, vaeTileOverlap, offloadToCpu, useMmap,
+                            weightType, tensorTypeRules, prediction, rng, samplerRng,
+                            stepCacheMode, stepCacheThreshold, stepCacheStart, stepCacheEnd,
+                            slgLayers, slgScale, slgStart, slgEnd, extraModelArgs, loraApplyMode,
+                            clipOnCpu, vaeOnCpu, diffusionFlashAttn, diffusionConvDirect, vaeConvDirect,
+                            "vulkan", 1
+                        );
                     }
-                    cmd.add("--conv-direct");
-                    cmd.add(convDirectVal);
                 } else {
-                    if (diffusionConvDirect) {
-                        cmd.add("--diffusion-conv-direct");
-                    }
-                    // happyyzy/stable-diffusion.cpp recommends --vae-conv-direct on Hexagon NPU
-                    if (vaeConvDirect || useHexagonNpu) {
-                        cmd.add("--vae-conv-direct");
-                    }
-                }
-
-                // Never pass --auto-fit on when explicit --backend (Hexagon/CPU) or --offload-to-cpu is used
-                if (!useHexagonNpu && !isCpuOnly && !offloadToCpu) {
-                    cmd.add("--auto-fit");
-                    cmd.add("on");
-                }
-
-                if (sdSupportsLegacyFlashAttnFlag) {
-                    String faMode = diffusionFlashAttn ? "on" : "auto";
-                    if ("on".equalsIgnoreCase(flashAttn)) {
-                        faMode = "on";
-                    } else if ("off".equalsIgnoreCase(flashAttn)) {
-                        faMode = diffusionFlashAttn ? "off,diffusion=on" : "off";
-                    }
-                    cmd.add("--flash-attn");
-                    cmd.add(faMode);
-                } else {
-                    if ("on".equalsIgnoreCase(flashAttn) || (useHexagonNpu && !"off".equalsIgnoreCase(flashAttn))) {
-                        cmd.add("--fa");
-                    } else if (diffusionFlashAttn && !"off".equalsIgnoreCase(flashAttn)) {
-                        cmd.add("--diffusion-fa");
-                    }
-                }
-
-                if (flowShift > 0.0) {
-                    cmd.add("--flow-shift");
-                    cmd.add(String.valueOf(flowShift));
-                }
-                if (clipSkip >= 0) {
-                    cmd.add("--clip-skip");
-                    cmd.add(String.valueOf(clipSkip));
-                }
-                if (eta >= 0.0) {
-                    cmd.add("--eta");
-                    cmd.add(String.valueOf(eta));
-                }
-                if (customSigmas != null && !customSigmas.trim().isEmpty()) {
-                    cmd.add("--sigmas");
-                    cmd.add(customSigmas.trim());
-                }
-                if (weightType != null && !weightType.trim().isEmpty() && !"auto".equalsIgnoreCase(weightType.trim())) {
-                    cmd.add("--type");
-                    cmd.add(weightType.trim().toLowerCase(Locale.ROOT));
-                }
-                if (tensorTypeRules != null && !tensorTypeRules.trim().isEmpty()) {
-                    cmd.add("--tensor-type-rules");
-                    cmd.add(tensorTypeRules.trim());
-                }
-                if (prediction != null && !prediction.trim().isEmpty() && !"auto".equalsIgnoreCase(prediction.trim())) {
-                    cmd.add("--prediction");
-                    cmd.add(prediction.trim().toLowerCase(Locale.ROOT));
-                }
-                if (rng != null && !rng.trim().isEmpty() && !"auto".equalsIgnoreCase(rng.trim())) {
-                    cmd.add("--rng");
-                    cmd.add(rng.trim().toLowerCase(Locale.ROOT));
-                }
-                if (samplerRng != null && !samplerRng.trim().isEmpty() && !"auto".equalsIgnoreCase(samplerRng.trim())) {
-                    cmd.add("--sampler-rng");
-                    cmd.add(samplerRng.trim().toLowerCase(Locale.ROOT));
-                }
-                if (loraApplyMode != null && ("immediately".equalsIgnoreCase(loraApplyMode) || "at_runtime".equalsIgnoreCase(loraApplyMode))) {
-                    cmd.add("--lora-apply-mode");
-                    cmd.add(loraApplyMode.trim().toLowerCase(Locale.ROOT));
-                }
-                if (!useHexagonNpu && clipOnCpu) {
-                    cmd.add("--clip-on-cpu");
-                }
-                if (!useHexagonNpu && vaeOnCpu) {
-                    cmd.add("--vae-on-cpu");
-                }
-                // On Hexagon NPU, happyyzy/sd.cpp direct HTP0 VAE decode is ~2s at 1024px and automatically
-                // retries with spatial tiling only if an extreme resolution runs out of memory.
-                if (vaeTiling && !useHexagonNpu) {
-                    cmd.add("--vae-tiling");
-                    if (vaeTileOverlap > 0.0 && vaeTileOverlap < 1.0 && Math.abs(vaeTileOverlap - 0.5) > 0.001) {
-                        cmd.add("--vae-tile-overlap");
-                        cmd.add(String.valueOf(vaeTileOverlap));
-                    }
-                }
-                if (offloadToCpu && !useHexagonNpu) {
-                    cmd.add("--offload-to-cpu");
-                }
-                // Only pass --mmap in CPU-only mode. On Android FUSE storage (/storage/emulated/0),
-                // --mmap combined with Vulkan GPU + --offload-to-cpu causes severe page-fault stalls
-                // right after "loading tensors completed".
-                if (useMmap && isCpuOnly) {
-                    cmd.add("--mmap");
-                }
-                if (stepCacheMode != null && !stepCacheMode.trim().isEmpty()
-                        && !"default".equalsIgnoreCase(stepCacheMode.trim())
-                        && !"disabled".equalsIgnoreCase(stepCacheMode.trim())) {
-                    cmd.add("--cache-mode");
-                    cmd.add(stepCacheMode.trim().toLowerCase(Locale.ROOT));
-                    String cacheOpt = String.format(
-                        Locale.US,
-                        "threshold=%.3f,start=%.2f,end=%.2f",
-                        Math.max(0.01, stepCacheThreshold),
-                        Math.max(0.0, Math.min(1.0, stepCacheStart)),
-                        Math.max(0.0, Math.min(1.0, stepCacheEnd))
+                    launchErr = launchSdAttempt(
+                        sdBin, modelFile, port, autoDiffusionFlag,
+                        vaePath, taesdPath, llmPath, t5xxlPath, clipLPath, clipGPath,
+                        tokenizerPath, controlNetPath, embdDir, loraDir,
+                        effectiveThreads, flashAttn, flowShift, clipSkip, eta, customSigmas,
+                        vaeTiling, vaeTileOverlap, offloadToCpu, useMmap,
+                        weightType, tensorTypeRules, prediction, rng, samplerRng,
+                        stepCacheMode, stepCacheThreshold, stepCacheStart, stepCacheEnd,
+                        slgLayers, slgScale, slgStart, slgEnd, extraModelArgs, loraApplyMode,
+                        clipOnCpu, vaeOnCpu, diffusionFlashAttn, diffusionConvDirect, vaeConvDirect,
+                        effectiveAcc, 1
                     );
-                    cmd.add("--cache-option");
-                    cmd.add(cacheOpt);
-                }
-                if (extraModelArgs != null && !extraModelArgs.trim().isEmpty()) {
-                    String[] tokens = extraModelArgs.trim().split("\\s+");
-                    for (String tk : tokens) {
-                        if (!tk.isEmpty()) cmd.add(tk);
-                    }
                 }
 
-                ProcessBuilder pb = new ProcessBuilder(cmd);
-                configureNativeAcceleratorEnv(pb, effectiveAcc, sdHexDevices);
-                pb.redirectErrorStream(true);
-                pb.directory(getContext().getCacheDir());
-                Process proc = pb.start();
-                sdProcess = proc;
-
-                IO_EXECUTOR.execute(() -> {
-                    try (InputStream is = proc.getInputStream()) {
-                        byte[] buf = new byte[4096];
-                        StringBuilder lineBuf = new StringBuilder();
-                        int n;
-                        while ((n = is.read(buf)) != -1) {
-                            String chunk = new String(buf, 0, n);
-                            for (int i = 0; i < chunk.length(); i++) {
-                                char c = chunk.charAt(i);
-                                if (c == '\n' || c == '\r') {
-                                    if (lineBuf.length() > 0) {
-                                        pushSdLog(lineBuf.toString());
-                                        lineBuf.setLength(0);
-                                    }
-                                } else {
-                                    lineBuf.append(c);
-                                }
-                            }
-                        }
-                    } catch (Exception ignored) {
-                        // stream closed on shutdown
-                    }
-                });
-
-                long deadline = System.currentTimeMillis() + 300_000L;
-                while (System.currentTimeMillis() < deadline) {
-                    if (!proc.isAlive()) {
-                        try { Thread.sleep(150); } catch (InterruptedException ignored) {}
-                        String errSummary = !sdFirstErrorLine.isEmpty()
-                            ? (sdFirstErrorLine + " | " + getSdLogTail())
-                            : getSdLogTail();
-                        sdLoadedModel = "";
-                        sdLoadedPath = "";
-                        sdActiveBackend = "";
-                        call.reject("내장 stable-diffusion.cpp 서버가 종료되었습니다 (exit " + proc.exitValue() + "): " + errSummary);
-                        return;
-                    }
-                    if (checkLocalHttpOk("http://127.0.0.1:" + port + "/sdapi/v1/samplers") ||
-                        checkLocalHttpOk("http://127.0.0.1:" + port + "/")) {
-                        String detected = sdActiveBackend.isEmpty() ? "CPU" : sdActiveBackend;
-                        sdActiveBackend = detected;
-                        sdPhase = "준비 완료 (" + detected + ")";
-                        JSObject ret = new JSObject();
-                        ret.put("ok", true);
-                        ret.put("baseUrl", "http://127.0.0.1:" + port);
-                        ret.put("modelName", modelFile.getName());
-                        ret.put("modelPath", modelFile.getAbsolutePath());
-                        ret.put("port", port);
-                        ret.put("backend", detected);
-                        call.resolve(ret);
-                        return;
-                    }
-                    Thread.sleep(500);
+                if (launchErr != null) {
+                    call.reject(launchErr);
+                    return;
                 }
 
-                call.reject("내장 stable-diffusion.cpp 모델 로딩 시간 초과 (300초). 로그: " + getSdLogTail());
+                String detected = sdActiveBackend.isEmpty() ? "CPU" : sdActiveBackend;
+                sdActiveBackend = detected;
+                sdPhase = "준비 완료 (" + detected + ")";
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("baseUrl", "http://127.0.0.1:" + port);
+                ret.put("modelName", modelFile.getName());
+                ret.put("modelPath", modelFile.getAbsolutePath());
+                ret.put("port", port);
+                ret.put("backend", detected);
+                call.resolve(ret);
             } catch (Exception e) {
                 call.reject("내장 stable-diffusion.cpp 실행 실패: " + e.getMessage());
             }
         });
+    }
+
+    private String launchSdAttempt(
+        File sdBin,
+        File modelFile,
+        int port,
+        boolean autoDiffusionFlag,
+        String vaePath,
+        String taesdPath,
+        String llmPath,
+        String t5xxlPath,
+        String clipLPath,
+        String clipGPath,
+        String tokenizerPath,
+        String controlNetPath,
+        String embdDir,
+        String loraDir,
+        int effectiveThreads,
+        String flashAttn,
+        double flowShift,
+        int clipSkip,
+        double eta,
+        String customSigmas,
+        boolean vaeTiling,
+        double vaeTileOverlap,
+        boolean offloadToCpu,
+        boolean useMmap,
+        String weightType,
+        String tensorTypeRules,
+        String prediction,
+        String rng,
+        String samplerRng,
+        String stepCacheMode,
+        double stepCacheThreshold,
+        double stepCacheStart,
+        double stepCacheEnd,
+        String slgLayers,
+        double slgScale,
+        double slgStart,
+        double slgEnd,
+        String extraModelArgs,
+        String loraApplyMode,
+        boolean clipOnCpu,
+        boolean vaeOnCpu,
+        boolean diffusionFlashAttn,
+        boolean diffusionConvDirect,
+        boolean vaeConvDirect,
+        String attemptAcc,
+        int attemptHexDevices
+    ) throws Exception {
+        boolean useHexagonNpu = "hexagon".equalsIgnoreCase(attemptAcc);
+        boolean isCpuOnly = "cpu".equalsIgnoreCase(attemptAcc);
+
+        sdPort = port;
+        sdLoadedModel = modelFile.getName();
+        sdLoadedPath = modelFile.getAbsolutePath();
+        sdActiveBackend = "";
+        sdPhase = useHexagonNpu
+            ? "Hexagon NPU 초기화 및 모델 로드 중..."
+            : (isCpuOnly ? "CPU 모델 로드 중..." : "Vulkan GPU 초기화 및 모델 로드 중...");
+        sdCurrentStep = 0;
+        sdTotalSteps = 0;
+        sdSecPerStep = 0.0;
+        sdSamplingActive = false;
+        sdLastLogLine = "";
+        sdFirstErrorLine = "";
+        synchronized (sdLogRing) {
+            sdLogRing.clear();
+        }
+
+        List<String> cmd = new ArrayList<>();
+        cmd.add(sdBin.getAbsolutePath());
+        cmd.add("--listen-ip");
+        cmd.add("127.0.0.1");
+        cmd.add("--listen-port");
+        cmd.add(String.valueOf(port));
+        if (sdSupportsCorsOriginsFlag) {
+            cmd.add("--cors-origins");
+            cmd.add("http://localhost,https://localhost,capacitor://localhost,http://127.0.0.1:3000,http://localhost:3000");
+        }
+
+        if (autoDiffusionFlag) {
+            cmd.add("--diffusion-model");
+        } else {
+            cmd.add("-m");
+        }
+        cmd.add(modelFile.getAbsolutePath());
+
+        if (vaePath != null && !vaePath.trim().isEmpty()) {
+            File vf = new File(vaePath.trim());
+            if (vf.isFile() && vf.canRead()) {
+                cmd.add("--vae");
+                cmd.add(vf.getAbsolutePath());
+            }
+        }
+        if (taesdPath != null && !taesdPath.trim().isEmpty()) {
+            File taf = new File(taesdPath.trim());
+            if (taf.isFile() && taf.canRead()) {
+                cmd.add("--taesd");
+                cmd.add(taf.getAbsolutePath());
+            }
+        }
+        if (llmPath != null && !llmPath.trim().isEmpty()) {
+            File lf = new File(llmPath.trim());
+            if (lf.isFile() && lf.canRead()) {
+                cmd.add("--llm");
+                cmd.add(lf.getAbsolutePath());
+            }
+        }
+        if (t5xxlPath != null && !t5xxlPath.trim().isEmpty()) {
+            File tf = new File(t5xxlPath.trim());
+            if (tf.isFile() && tf.canRead()) {
+                cmd.add("--t5xxl");
+                cmd.add(tf.getAbsolutePath());
+            }
+        }
+        if (clipLPath != null && !clipLPath.trim().isEmpty()) {
+            File cf = new File(clipLPath.trim());
+            if (cf.isFile() && cf.canRead()) {
+                cmd.add("--clip_l");
+                cmd.add(cf.getAbsolutePath());
+            }
+        }
+        if (clipGPath != null && !clipGPath.trim().isEmpty()) {
+            File cg = new File(clipGPath.trim());
+            if (cg.isFile() && cg.canRead()) {
+                cmd.add("--clip_g");
+                cmd.add(cg.getAbsolutePath());
+            }
+        }
+        if (tokenizerPath != null && !tokenizerPath.trim().isEmpty() && sdSupportsTokenizerFlag) {
+            File tkf = new File(tokenizerPath.trim());
+            if (tkf.isFile() && tkf.canRead()) {
+                cmd.add("--tokenizer");
+                cmd.add(tkf.getAbsolutePath());
+            }
+        }
+        if (controlNetPath != null && !controlNetPath.trim().isEmpty()) {
+            File cnf = new File(controlNetPath.trim());
+            if (cnf.isFile() && cnf.canRead()) {
+                cmd.add("--control-net");
+                cmd.add(cnf.getAbsolutePath());
+            }
+        }
+        if (embdDir != null && !embdDir.trim().isEmpty()) {
+            File ed = new File(embdDir.trim());
+            if (ed.isDirectory() && ed.canRead()) {
+                cmd.add("--embd-dir");
+                cmd.add(ed.getAbsolutePath());
+            }
+        }
+        if (loraDir != null && !loraDir.trim().isEmpty()) {
+            File ld = new File(loraDir.trim());
+            if (ld.isDirectory() && ld.canRead()) {
+                cmd.add("--lora-model-dir");
+                cmd.add(ld.getAbsolutePath());
+            }
+        } else if (modelFile.getParentFile() != null && modelFile.getParentFile().canRead()) {
+            cmd.add("--lora-model-dir");
+            cmd.add(modelFile.getParentFile().getAbsolutePath());
+        }
+
+        cmd.add("-t");
+        cmd.add(String.valueOf(effectiveThreads));
+
+        int sdHexDevices = Math.max(1, attemptHexDevices);
+        if (useHexagonNpu) {
+            String teTarget = clipOnCpu ? "cpu" : "HTP0";
+            String vaeTarget = vaeOnCpu ? "cpu" : "HTP0";
+            String diffTarget = "HTP0";
+            if (sdHexDevices >= 2) {
+                StringBuilder sb = new StringBuilder();
+                for (int idx = 0; idx < sdHexDevices; idx++) {
+                    if (idx > 0) sb.append('&');
+                    sb.append("HTP").append(idx);
+                }
+                diffTarget = sb.toString();
+            }
+            cmd.add("--backend");
+            cmd.add("diffusion=" + diffTarget + ",te=" + teTarget + ",vae=" + vaeTarget);
+            if (offloadToCpu && sdSupportsParamsBackendFlag) {
+                cmd.add("--params-backend");
+                cmd.add("te=disk");
+            }
+            sdActiveBackend = sdHexDevices > 1
+                ? ("Hexagon NPU (HTP0~" + (sdHexDevices - 1) + " 풀로드)")
+                : "Hexagon NPU (HTP0 풀로드)";
+        } else if (isCpuOnly && sdSupportsBackendFlag) {
+            cmd.add("--backend");
+            cmd.add("cpu");
+        }
+
+        if (sdSupportsLegacyConvDirectFlag) {
+            String convDirectVal = "auto";
+            if (diffusionConvDirect && vaeConvDirect) {
+                convDirectVal = "on";
+            } else if (diffusionConvDirect) {
+                convDirectVal = "auto,diffusion=on,controlnet=on";
+            } else if (vaeConvDirect) {
+                convDirectVal = "auto,vae=on";
+            }
+            cmd.add("--conv-direct");
+            cmd.add(convDirectVal);
+        } else {
+            if (diffusionConvDirect) {
+                cmd.add("--diffusion-conv-direct");
+            }
+            if (vaeConvDirect || useHexagonNpu) {
+                cmd.add("--vae-conv-direct");
+            }
+        }
+
+        // Never pass --auto-fit on when explicit --backend (Hexagon/CPU) or --offload-to-cpu is used
+        if (!useHexagonNpu && !isCpuOnly && !offloadToCpu) {
+            cmd.add("--auto-fit");
+            cmd.add("on");
+        }
+
+        if (sdSupportsLegacyFlashAttnFlag) {
+            String faMode = diffusionFlashAttn ? "on" : "auto";
+            if ("on".equalsIgnoreCase(flashAttn)) {
+                faMode = "on";
+            } else if ("off".equalsIgnoreCase(flashAttn)) {
+                faMode = diffusionFlashAttn ? "off,diffusion=on" : "off";
+            }
+            cmd.add("--flash-attn");
+            cmd.add(faMode);
+        } else {
+            if ("on".equalsIgnoreCase(flashAttn) || (useHexagonNpu && !"off".equalsIgnoreCase(flashAttn))) {
+                cmd.add("--fa");
+            } else if (diffusionFlashAttn && !"off".equalsIgnoreCase(flashAttn)) {
+                cmd.add("--diffusion-fa");
+            }
+        }
+
+        if (flowShift > 0.0) {
+            cmd.add("--flow-shift");
+            cmd.add(String.valueOf(flowShift));
+        }
+        if (clipSkip >= 0) {
+            cmd.add("--clip-skip");
+            cmd.add(String.valueOf(clipSkip));
+        }
+        if (eta >= 0.0) {
+            cmd.add("--eta");
+            cmd.add(String.valueOf(eta));
+        }
+        if (customSigmas != null && !customSigmas.trim().isEmpty()) {
+            cmd.add("--sigmas");
+            cmd.add(customSigmas.trim());
+        }
+        if (weightType != null && !weightType.trim().isEmpty() && !"auto".equalsIgnoreCase(weightType.trim())) {
+            cmd.add("--type");
+            cmd.add(weightType.trim().toLowerCase(Locale.ROOT));
+        }
+        if (tensorTypeRules != null && !tensorTypeRules.trim().isEmpty()) {
+            cmd.add("--tensor-type-rules");
+            cmd.add(tensorTypeRules.trim());
+        }
+        if (prediction != null && !prediction.trim().isEmpty() && !"auto".equalsIgnoreCase(prediction.trim())) {
+            cmd.add("--prediction");
+            cmd.add(prediction.trim().toLowerCase(Locale.ROOT));
+        }
+        if (rng != null && !rng.trim().isEmpty() && !"auto".equalsIgnoreCase(rng.trim())) {
+            cmd.add("--rng");
+            cmd.add(rng.trim().toLowerCase(Locale.ROOT));
+        }
+        if (samplerRng != null && !samplerRng.trim().isEmpty() && !"auto".equalsIgnoreCase(samplerRng.trim())) {
+            cmd.add("--sampler-rng");
+            cmd.add(samplerRng.trim().toLowerCase(Locale.ROOT));
+        }
+        if (loraApplyMode != null && ("immediately".equalsIgnoreCase(loraApplyMode) || "at_runtime".equalsIgnoreCase(loraApplyMode))) {
+            cmd.add("--lora-apply-mode");
+            cmd.add(loraApplyMode.trim().toLowerCase(Locale.ROOT));
+        }
+        if (!useHexagonNpu && clipOnCpu) {
+            cmd.add("--clip-on-cpu");
+        }
+        if (!useHexagonNpu && vaeOnCpu) {
+            cmd.add("--vae-on-cpu");
+        }
+        if (vaeTiling && !useHexagonNpu) {
+            cmd.add("--vae-tiling");
+            if (vaeTileOverlap > 0.0 && vaeTileOverlap < 1.0 && Math.abs(vaeTileOverlap - 0.5) > 0.001) {
+                cmd.add("--vae-tile-overlap");
+                cmd.add(String.valueOf(vaeTileOverlap));
+            }
+        }
+        if (offloadToCpu && !useHexagonNpu) {
+            cmd.add("--offload-to-cpu");
+        }
+        if (useMmap && isCpuOnly) {
+            cmd.add("--mmap");
+        }
+        if (stepCacheMode != null && !stepCacheMode.trim().isEmpty()
+                && !"default".equalsIgnoreCase(stepCacheMode.trim())
+                && !"disabled".equalsIgnoreCase(stepCacheMode.trim())) {
+            cmd.add("--cache-mode");
+            cmd.add(stepCacheMode.trim().toLowerCase(Locale.ROOT));
+            String cacheOpt = String.format(
+                Locale.US,
+                "threshold=%.3f,start=%.2f,end=%.2f",
+                Math.max(0.01, stepCacheThreshold),
+                Math.max(0.0, Math.min(1.0, stepCacheStart)),
+                Math.max(0.0, Math.min(1.0, stepCacheEnd))
+            );
+            cmd.add("--cache-option");
+            cmd.add(cacheOpt);
+        }
+        if (slgScale > 0.0) {
+            cmd.add("--slg-scale");
+            cmd.add(String.valueOf(slgScale));
+            if (slgLayers != null && !slgLayers.trim().isEmpty()) {
+                cmd.add("--skip-layers");
+                cmd.add(slgLayers.trim());
+            }
+            cmd.add("--skip-layer-start");
+            cmd.add(String.valueOf(Math.max(0.0, Math.min(1.0, slgStart))));
+            cmd.add("--skip-layer-end");
+            cmd.add(String.valueOf(Math.max(0.0, Math.min(1.0, slgEnd))));
+        }
+        if (extraModelArgs != null && !extraModelArgs.trim().isEmpty()) {
+            String[] tokens = extraModelArgs.trim().split("\\s+");
+            for (String tk : tokens) {
+                if (!tk.isEmpty()) cmd.add(tk);
+            }
+        }
+
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        configureNativeAcceleratorEnv(pb, attemptAcc, sdHexDevices);
+        pb.redirectErrorStream(true);
+        pb.directory(getContext().getCacheDir());
+        Process proc = pb.start();
+        sdProcess = proc;
+
+        IO_EXECUTOR.execute(() -> {
+            try (InputStream is = proc.getInputStream()) {
+                byte[] buf = new byte[4096];
+                StringBuilder lineBuf = new StringBuilder();
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    String chunk = new String(buf, 0, n);
+                    for (int i = 0; i < chunk.length(); i++) {
+                        char c = chunk.charAt(i);
+                        if (c == '\n' || c == '\r') {
+                            if (lineBuf.length() > 0) {
+                                pushSdLog(lineBuf.toString());
+                                lineBuf.setLength(0);
+                            }
+                        } else {
+                            lineBuf.append(c);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // stream closed on shutdown
+            }
+        });
+
+        long deadline = System.currentTimeMillis() + 300_000L;
+        while (System.currentTimeMillis() < deadline) {
+            if (!proc.isAlive()) {
+                try { Thread.sleep(150); } catch (InterruptedException ignored) {}
+                String errSummary = !sdFirstErrorLine.isEmpty()
+                    ? (sdFirstErrorLine + " | " + getSdLogTail())
+                    : getSdLogTail();
+                sdLoadedModel = "";
+                sdLoadedPath = "";
+                sdActiveBackend = "";
+                return "내장 stable-diffusion.cpp 서버가 종료되었습니다 (exit " + proc.exitValue() + "): " + errSummary;
+            }
+            if (checkLocalHttpOk("http://127.0.0.1:" + port + "/sdapi/v1/samplers") ||
+                checkLocalHttpOk("http://127.0.0.1:" + port + "/")) {
+                return null;
+            }
+            Thread.sleep(500);
+        }
+
+        stopSdInternal();
+        return "내장 stable-diffusion.cpp 모델 로딩 시간 초과 (300초). 로그: " + getSdLogTail();
     }
 
     @PluginMethod

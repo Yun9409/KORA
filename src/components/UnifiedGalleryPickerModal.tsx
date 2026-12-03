@@ -1,0 +1,212 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Check, Images, RefreshCw, Search, X } from 'lucide-react';
+import type { GeneratedImageItem, ImageBackendMode } from '../types/studio';
+import { loadGalleryImagesFromIdb } from '../utils/imageGalleryIdb';
+import { useOverlayBackHandler } from '../utils/backNavigation';
+
+interface UnifiedGalleryPickerModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onSelect: (item: GeneratedImageItem) => void;
+  title?: string;
+  subtitle?: string;
+  currentImageUrl?: string;
+}
+
+const BACKEND_LABELS: Record<ImageBackendMode, string> = {
+  sd_native: '내장 SD.cpp',
+  nightmare: 'Nightmare',
+  forge: 'Forge',
+  comfyui: 'ComfyUI',
+  openrouter: 'OpenRouter',
+  novelai: 'NovelAI',
+  custom_api: '커스텀 API',
+};
+
+export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps> = ({
+  isOpen,
+  onClose,
+  onSelect,
+  title = '코라 통합 갤러리에서 이미지 선택',
+  subtitle = '이미지 스튜디오와 AI 웹UI 브라우저에서 저장된 이미지를 바로 선택할 수 있습니다.',
+  currentImageUrl,
+}) => {
+  useOverlayBackHandler(isOpen, onClose);
+
+  const [images, setImages] = useState<GeneratedImageItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [query, setQuery] = useState('');
+
+  const fetchGallery = useCallback(async () => {
+    setLoading(true);
+    try {
+      const list = await loadGalleryImagesFromIdb();
+      setImages(list);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isOpen) {
+      void fetchGallery();
+    }
+  }, [isOpen, fetchGallery]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return images;
+    return images.filter((item) => {
+      const backendLabel = BACKEND_LABELS[item.backend] || item.backend;
+      return (
+        item.prompt.toLowerCase().includes(q) ||
+        item.model.toLowerCase().includes(q) ||
+        backendLabel.toLowerCase().includes(q)
+      );
+    });
+  }, [images, query]);
+
+  if (!isOpen) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="kora-glass-modal w-full sm:max-w-3xl max-h-[88dvh] flex flex-col rounded-t-3xl sm:rounded-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="kora-glass-bar flex items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-slate-200/60 dark:border-white/[0.08]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#3B9EFF]/15 border border-[#3B9EFF]/35 flex items-center justify-center shrink-0">
+              <Images className="w-4 h-4 text-[#3B9EFF]" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-white truncate">
+                {title}
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                {subtitle}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void fetchGallery()}
+              disabled={loading}
+              className="kora-btn-glass h-9 w-9 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 disabled:opacity-50"
+              aria-label="갤러리 새로고침"
+              title="새로고침"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="kora-btn-glass h-9 w-9 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300"
+              aria-label="닫기"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Search & Counter Bar */}
+        <div className="px-4 sm:px-5 py-3 border-b border-slate-200/50 dark:border-white/[0.06] flex items-center gap-2.5">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="프롬프트, 모델명, 엔진으로 검색..."
+              className="kora-input w-full h-10 pl-9 pr-3 rounded-xl text-xs text-slate-900 dark:text-white"
+            />
+          </div>
+          <span className="text-xs font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+            {filtered.length} / {images.length}장
+          </span>
+        </div>
+
+        {/* Gallery Grid */}
+        <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 pb-[max(1.5rem,var(--safe-bottom))]">
+          {loading && images.length === 0 ? (
+            <div className="py-16 flex flex-col items-center justify-center gap-2 text-slate-400">
+              <RefreshCw className="w-6 h-6 animate-spin text-[#3B9EFF]" />
+              <p className="text-xs">코라 통합 갤러리를 불러오는 중...</p>
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="py-14 px-4 text-center rounded-2xl border border-dashed border-slate-300/70 dark:border-white/10 space-y-2">
+              <Images className="w-8 h-8 text-slate-400 mx-auto" />
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                {images.length === 0
+                  ? '코라 통합 갤러리에 저장된 이미지가 아직 없습니다.'
+                  : '검색 조건에 맞는 이미지가 없습니다.'}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {images.length === 0
+                  ? '이미지 스튜디오나 웹UI 브라우저에서 이미지를 생성하면 이곳에 자동으로 표시됩니다.'
+                  : '다른 검색어를 입력하거나 검색어를 지워보세요.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+              {filtered.map((item) => {
+                const isSelected = Boolean(currentImageUrl && currentImageUrl === item.dataUrl);
+                const backendLabel = BACKEND_LABELS[item.backend] || item.backend;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      onSelect(item);
+                      onClose();
+                    }}
+                    className={`group relative rounded-2xl overflow-hidden text-left transition-all border ${
+                      isSelected
+                        ? 'border-[#3B9EFF] ring-2 ring-[#3B9EFF]/50'
+                        : 'border-slate-200/70 dark:border-white/[0.08] hover:border-[#3B9EFF]/60'
+                    } bg-slate-900/40`}
+                  >
+                    <div className="aspect-[4/5] w-full overflow-hidden bg-black/30">
+                      <img
+                        src={item.dataUrl}
+                        alt={item.prompt || '갤러리 이미지'}
+                        loading="lazy"
+                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                      />
+                    </div>
+
+                    {isSelected && (
+                      <div className="absolute top-2 right-2 w-6 h-6 rounded-full bg-[#3B9EFF] text-white flex items-center justify-center shadow-md">
+                        <Check className="w-3.5 h-3.5" />
+                      </div>
+                    )}
+
+                    <div className="p-2 bg-slate-950/75 backdrop-blur-sm space-y-0.5">
+                      <p className="text-[11px] font-medium text-white truncate">
+                        {item.prompt?.trim() || item.model || '생성 이미지'}
+                      </p>
+                      <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400 font-mono">
+                        <span className="truncate">{backendLabel}</span>
+                        {item.width > 0 && item.height > 0 && (
+                          <span className="shrink-0">
+                            {item.width}×{item.height}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

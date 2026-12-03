@@ -849,9 +849,12 @@ async function generateViaSdApi(
     }
   }
 
-  // On cancel, best-effort interrupt sd-server / Forge Neo / A1111 so GPU stops immediately
+  const isNativeAndroidSd = backendTag === 'sd_native' && isNativeAndroidApp();
+
+  // On cancel, best-effort interrupt Forge Neo / A1111 / remote sd-server so GPU stops immediately
+  // (happyyzy native Android sd-server does not expose /sdapi/v1/interrupt)
   const onAbortSdApi = () => {
-    if (backendTag === 'forge' || backendTag === 'sd_native') {
+    if (backendTag === 'forge' || (backendTag === 'sd_native' && !isNativeAndroidSd)) {
       void resolveRemoteOrJsonCall({
         targetUrl: `${rootUrl}/sdapi/v1/interrupt`,
         method: 'POST',
@@ -862,7 +865,7 @@ async function generateViaSdApi(
       }).catch(() => {});
     }
   };
-  if (params.signal && (backendTag === 'forge' || backendTag === 'sd_native')) {
+  if (params.signal && (backendTag === 'forge' || (backendTag === 'sd_native' && !isNativeAndroidSd))) {
     params.signal.addEventListener('abort', onAbortSdApi, { once: true });
   }
 
@@ -883,14 +886,16 @@ async function generateViaSdApi(
               : `${rootUrl}/sdapi/v1/progress?skip_current_image=false`;
 
           void Promise.all([
-            resolveRemoteOrJsonCall({
-              targetUrl: progressUrl,
-              method: 'GET',
-              token,
-              extraHeaders,
-              timeoutMs: 4000,
-            }).catch(() => null),
-            backendTag === 'sd_native' && isNativeAndroidApp()
+            isNativeAndroidSd
+              ? Promise.resolve(null)
+              : resolveRemoteOrJsonCall({
+                  targetUrl: progressUrl,
+                  method: 'GET',
+                  token,
+                  extraHeaders,
+                  timeoutMs: 4000,
+                }).catch(() => null),
+            isNativeAndroidSd
               ? KoraOnDevice.getSdProgress().catch(() => null)
               : Promise.resolve(null),
           ])
