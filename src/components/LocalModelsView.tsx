@@ -91,7 +91,10 @@ function isDedicatedEncoderName(lower: string): boolean {
     lower.includes('clip_g') ||
     lower.includes('clip-g') ||
     lower.includes('mmproj') ||
-    lower.includes('qwen2vl') ||
+    lower.includes('vision-proj') ||
+    lower.includes('vision_proj') ||
+    lower.includes('visual-proj') ||
+    lower.includes('visual_proj') ||
     lower.includes('text_encoder')
   );
 }
@@ -445,6 +448,21 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     }
     if (model.category === 'encoder') {
       const lower = model.fileName.toLowerCase();
+      if (
+        lower.endsWith('.gguf') &&
+        (lower.includes('mmproj') ||
+          lower.includes('vision-proj') ||
+          lower.includes('vision_proj') ||
+          lower.includes('visual-proj') ||
+          lower.includes('visual_proj') ||
+          lower.includes('projector'))
+      ) {
+        onUpdateSettings({ llamaMmprojModelId: model.id });
+        setNotice(
+          `로컬 비전 프로젝터(mmproj)로 지정됨: ${model.fileName} (로컬 이미지 번역 및 비전 추론에 자동 연결)`
+        );
+        return;
+      }
       if (lower.includes('clip')) {
         onUpdateSettings({ sdNativeClipLId: model.id });
       } else if (lower.includes('qwen') || lower.includes('moss') || lower.includes('llm')) {
@@ -507,7 +525,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       llmModelName: model.fileName,
     });
     setNotice(
-      `채팅 모델 선택됨: ${model.fileName} — 채팅에서 메시지를 보내면 자동 로드되며 채팅을 나가면 자동 해제됩니다.`
+      `채팅 모델 선택됨: ${model.fileName} — 입력 시 자동 로드되며 유휴 상태가 지속되면 자동으로 언로드됩니다.`
     );
   };
 
@@ -835,7 +853,8 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                     settings.activeLocalImageModelId === model.id) ||
                   (model.category === 'vae' && settings.sdNativeVaeModelId === model.id) ||
                   (model.category === 'encoder' &&
-                    (settings.sdNativeLlmEncoderId === model.id ||
+                    (settings.llamaMmprojModelId === model.id ||
+                      settings.sdNativeLlmEncoderId === model.id ||
                       settings.sdNativeT5xxlId === model.id ||
                       settings.sdNativeClipLId === model.id ||
                       settings.sdNativeClipGId === model.id));

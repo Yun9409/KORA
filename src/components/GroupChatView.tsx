@@ -31,7 +31,7 @@ import type {
 } from '../types/studio';
 import { retrieveLocalContext } from '../utils/localRag';
 import { sendLocalLlmChat } from '../utils/localBackends';
-import { ensureLocalLlmLoaded } from '../utils/onDeviceLifecycle';
+import { runWithLocalLlmLifecycle } from '../utils/onDeviceLifecycle';
 import { applyPresetSampling, buildPresetGuidanceText } from '../utils/presetUtils';
 import {
   formatLtmPromptBlock,
@@ -537,34 +537,40 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
     let currentGroup = baseGroup;
     try {
-      await ensureLocalLlmLoaded(settings, models, (m) => setStatusMsg(m));
-      if (controller.signal.aborted) return;
-      setStatusMsg(null);
+      await runWithLocalLlmLifecycle(
+        settings,
+        models,
+        async () => {
+          if (controller.signal.aborted) return;
+          setStatusMsg(null);
 
-      let lastSpeakerId: string | undefined =
-        currentGroup.messages[currentGroup.messages.length - 1]?.speakerCharId;
+          let lastSpeakerId: string | undefined =
+            currentGroup.messages[currentGroup.messages.length - 1]?.speakerCharId;
 
-      const totalSteps = forcedSpeakerId ? 1 : Math.min(replyCount, members.length);
+          const totalSteps = forcedSpeakerId ? 1 : Math.min(replyCount, members.length);
 
-      for (let step = 0; step < totalSteps; step++) {
-        if (controller.signal.aborted) break;
-        const speaker = forcedSpeakerId
-          ? charById.get(forcedSpeakerId) || null
-          : pickNextSpeaker(members, currentGroup.messages, currentGroup.turnMode, lastSpeakerId);
-        if (!speaker) break;
+          for (let step = 0; step < totalSteps; step++) {
+            if (controller.signal.aborted) break;
+            const speaker = forcedSpeakerId
+              ? charById.get(forcedSpeakerId) || null
+              : pickNextSpeaker(members, currentGroup.messages, currentGroup.turnMode, lastSpeakerId);
+            if (!speaker) break;
 
-        setSpeakingCharName(speaker.name);
-        const replyMsg = await generateCharacterReply(currentGroup, speaker, controller);
-        if (controller.signal.aborted) break;
+            setSpeakingCharName(speaker.name);
+            const replyMsg = await generateCharacterReply(currentGroup, speaker, controller);
+            if (controller.signal.aborted) break;
 
-        currentGroup = {
-          ...currentGroup,
-          messages: [...currentGroup.messages, replyMsg],
-          updatedAt: nowStamp(),
-        };
-        onUpdateGroup(currentGroup);
-        lastSpeakerId = speaker.id;
-      }
+            currentGroup = {
+              ...currentGroup,
+              messages: [...currentGroup.messages, replyMsg],
+              updatedAt: nowStamp(),
+            };
+            onUpdateGroup(currentGroup);
+            lastSpeakerId = speaker.id;
+          }
+        },
+        { onStatus: (m) => setStatusMsg(m) }
+      );
 
       // Check automatic 3~5 turn LTM crystallization (non-blocking after reply finishes)
       if (ltmSettings.enabled && ltmSettings.autoSummarize && !controller.signal.aborted) {
@@ -1198,7 +1204,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                           </div>
                         </div>
                       ) : (
-                        <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-100 leading-relaxed whitespace-pre-wrap break-words">
+                        <p data-no-i18n="true" className="text-xs sm:text-sm text-slate-800 dark:text-slate-100 leading-relaxed whitespace-pre-wrap break-words">
                           <ChatFormattedText
                             text={msg.content}
                             colors={settings.chatTextColors}

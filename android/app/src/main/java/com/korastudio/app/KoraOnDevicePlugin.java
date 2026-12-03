@@ -82,6 +82,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile Process llamaProcess = null;
     private volatile String llamaLoadedModel = "";
     private volatile String llamaLoadedPath = "";
+    private volatile String llamaLoadedMmprojPath = "";
     private volatile String llamaActiveBackend = "";
     private volatile int llamaPort = 8080;
     private final Deque<String> llamaLogRing = new ArrayDeque<>();
@@ -217,6 +218,8 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("llamaRunning", llamaAlive);
         ret.put("llamaLoadedModel", llamaAlive ? llamaLoadedModel : "");
         ret.put("llamaLoadedPath", llamaAlive ? llamaLoadedPath : "");
+        ret.put("llamaLoadedMmprojPath", llamaAlive ? llamaLoadedMmprojPath : "");
+        ret.put("llamaHasVision", llamaAlive && !llamaLoadedMmprojPath.isEmpty());
         ret.put("llamaActiveBackend", llamaAlive ? llamaActiveBackend : "");
         ret.put("llamaBaseUrl", "http://127.0.0.1:" + llamaPort + "/v1");
         ret.put("liteRtLoaded", liteRtReady);
@@ -433,8 +436,8 @@ public class KoraOnDevicePlugin extends Plugin {
         }
         if (lowerName.contains("t5xxl") || lowerName.contains("umt5") || lowerName.contains("clip_l") ||
             lowerName.contains("clip_g") || lowerName.contains("clip-l") || lowerName.contains("clip-g") ||
-            lowerName.contains("mmproj") || lowerName.contains("qwen2vl") ||
-            lowerName.contains("text_encoder")) {
+            lowerName.contains("mmproj") || lowerName.contains("text_encoder") ||
+            ((lowerName.endsWith(".safetensors") || lowerName.endsWith(".ckpt")) && lowerName.contains("qwen2vl"))) {
             return "encoder";
         }
         // Safetensors Qwen text encoders cannot run in llama.cpp, so keep them as SD.cpp encoders;
@@ -666,6 +669,7 @@ public class KoraOnDevicePlugin extends Plugin {
     @PluginMethod
     public void startLlamaServer(PluginCall call) {
         String modelPath = call.getString("modelPath", "");
+        String mmprojPath = call.getString("mmprojPath", "");
         int port = safeInt(call, "port", 8080);
         int contextSize = safeInt(call, "contextSize", 8192);
         int defaultThreads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() / 2));
@@ -687,6 +691,7 @@ public class KoraOnDevicePlugin extends Plugin {
         double ropeFreqBase = safeDouble(call, "ropeFreqBase", 0.0);
         double ropeFreqScale = safeDouble(call, "ropeFreqScale", 0.0);
         String accelerator = call.getString("accelerator", "auto");
+        boolean maxMemoryMode = safeBool(call, "maxMemoryMode", true);
 
         if (modelPath == null || modelPath.trim().isEmpty()) {
             call.reject("실행할 GGUF 모델 파일 경로를 먼저 선택해 주세요.");
@@ -697,178 +702,344 @@ public class KoraOnDevicePlugin extends Plugin {
             call.reject("모델 파일에 접근할 수 없습니다: " + modelPath + " (모든 파일 접근 권한을 확인해 주세요)");
             return;
         }
+        File mmprojFile = null;
+        if (mmprojPath != null && !mmprojPath.trim().isEmpty()) {
+            File candidateMmproj = new File(mmprojPath.trim());
+            if (!candidateMmproj.exists() || !candidateMmproj.canRead()) {
+                call.reject("비전 프로젝터(mmproj) 파일에 접근할 수 없습니다: " + mmprojPath);
+                return;
+            }
+            mmprojFile = candidateMmproj;
+        }
         File llamaBin = getNativeBinary("libllama_server.so");
         if (!llamaBin.exists() || !llamaBin.canExecute()) {
             call.reject("내장 llama.cpp 바이너리(libllama_server.so)가 APK에 포함되어 있지 않습니다.");
             return;
         }
 
+        final File resolvedMmproj = mmprojFile;
+
         IO_EXECUTOR.execute(() -> {
             try {
-                // Free LiteRT-LM RAM before loading a GGUF model
+                // Free competing native runtimes (LiteRT-LM & SD.cpp) before loading a GGUF model
                 unloadLiteRtInternal();
+                stopSdInternal();
                 stopLlamaInternal();
 
-                llamaPort = port;
-                llamaLoadedModel = modelFile.getName();
-                llamaLoadedPath = modelFile.getAbsolutePath();
-                llamaActiveBackend = "";
-                synchronized (llamaLogRing) {
-                    llamaLogRing.clear();
+                long totalWeightBytes = modelFile.length() + (resolvedMmproj != null ? resolvedMmproj.length() : 0L);
+                if (totalWeightBytes > 3L * 1024L * 1024L * 1024L) {
+                    System.gc();
                 }
 
-                List<String> cmd = new ArrayList<>();
-                cmd.add(llamaBin.getAbsolutePath());
-                cmd.add("-m");
-                cmd.add(modelFile.getAbsolutePath());
-                cmd.add("--host");
-                cmd.add("127.0.0.1");
-                cmd.add("--port");
-                cmd.add(String.valueOf(port));
-                cmd.add("-c");
-                cmd.add(String.valueOf(Math.max(512, contextSize)));
-                cmd.add("-t");
-                cmd.add(String.valueOf(Math.max(1, threads)));
-                cmd.add("-tb");
-                cmd.add(String.valueOf(Math.max(1, threadsBatch)));
-                cmd.add("-b");
-                cmd.add(String.valueOf(Math.max(64, batchSize)));
-                cmd.add("-ub");
-                cmd.add(String.valueOf(Math.max(32, Math.min(batchSize, ubatchSize))));
-                cmd.add("--parallel");
-                cmd.add("1");
-
-                // GPU / NPU Offload Layers (-ngl)
-                cmd.add("-ngl");
-                if ("cpu".equalsIgnoreCase(accelerator)) {
-                    cmd.add("0");
-                } else if (nGpuLayers < 0) {
-                    cmd.add("auto");
-                } else {
-                    cmd.add(String.valueOf(nGpuLayers));
+                long availRamBytes = 0L;
+                try {
+                    ActivityManager am = (ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
+                    if (am != null) {
+                        ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                        am.getMemoryInfo(mi);
+                        availRamBytes = mi.availMem;
+                    }
+                } catch (Exception ignored) {
+                    // Fallback to 0
                 }
 
-                // KV Cache Quantization (--cache-type-k / --cache-type-v)
+                int effCtx = Math.max(512, contextSize);
+                int effBatch = Math.max(64, batchSize);
+                int effUbatch = Math.max(32, Math.min(effBatch, ubatchSize));
+                boolean effMmap = useMmap;
+                boolean effMlock = useMlock;
                 String safeK = (kvCacheTypeK != null && VALID_KV_TYPES.contains(kvCacheTypeK.toLowerCase(Locale.ROOT)))
                     ? kvCacheTypeK.toLowerCase(Locale.ROOT)
                     : "f16";
                 String safeV = (kvCacheTypeV != null && VALID_KV_TYPES.contains(kvCacheTypeV.toLowerCase(Locale.ROOT)))
                     ? kvCacheTypeV.toLowerCase(Locale.ROOT)
                     : "f16";
-                cmd.add("-ctk");
-                cmd.add(safeK);
-                cmd.add("-ctv");
-                cmd.add(safeV);
-
-                // Flash Attention (--flash-attn auto|on|off)
                 String faMode = "auto";
                 if ("on".equalsIgnoreCase(flashAttn)) faMode = "on";
                 else if ("off".equalsIgnoreCase(flashAttn)) faMode = "off";
-                cmd.add("--flash-attn");
-                cmd.add(faMode);
 
-                // Memory mapping & locking
-                if (!useMmap) {
-                    cmd.add("--no-mmap");
-                }
-                if (useMlock) {
-                    cmd.add("--mlock");
-                }
-
-                // Context shifting
-                cmd.add(contextShift ? "--context-shift" : "--no-context-shift");
-
-                // Jinja chat template engine & custom/preset templates
-                if ("custom".equalsIgnoreCase(chatTemplateMode) && customChatTemplate != null && !customChatTemplate.trim().isEmpty()) {
-                    cmd.add("--jinja");
-                    File tplFile = new File(getContext().getCacheDir(), "kora_custom_template.jinja");
-                    try (FileOutputStream fos = new FileOutputStream(tplFile, false)) {
-                        fos.write(customChatTemplate.getBytes(StandardCharsets.UTF_8));
-                        fos.flush();
-                    }
-                    cmd.add("--chat-template-file");
-                    cmd.add(tplFile.getAbsolutePath());
+                String effAcc = accelerator != null ? accelerator : "auto";
+                String nglArg;
+                if ("cpu".equalsIgnoreCase(effAcc)) {
+                    nglArg = "0";
+                } else if (nGpuLayers < 0) {
+                    nglArg = "auto";
                 } else {
-                    cmd.add(useJinja ? "--jinja" : "--no-jinja");
-                    if (chatTemplateMode != null && VALID_BUILTIN_TEMPLATES.contains(chatTemplateMode.toLowerCase(Locale.ROOT))) {
-                        cmd.add("--chat-template");
-                        cmd.add(chatTemplateMode.toLowerCase(Locale.ROOT));
+                    nglArg = String.valueOf(nGpuLayers);
+                }
+
+                boolean noMmprojOffload = false;
+                boolean appliedAutoTightFit = false;
+
+                // RAM-aware large-model optimization: prevents Vulkan anonymous allocation OOM / Android LMK SIGKILL
+                if (maxMemoryMode && availRamBytes > 0L) {
+                    double pressure = (double) totalWeightBytes / (double) availRamBytes;
+                    if (pressure > 0.50) {
+                        effMlock = false;
+                        effMmap = true;
                     }
-                }
-
-                // Optional RoPE NTK / Linear scaling
-                if (ropeFreqBase > 0.0) {
-                    cmd.add("--rope-freq-base");
-                    cmd.add(String.valueOf(ropeFreqBase));
-                }
-                if (ropeFreqScale > 0.0) {
-                    cmd.add("--rope-freq-scale");
-                    cmd.add(String.valueOf(ropeFreqScale));
-                }
-
-                ProcessBuilder pb = new ProcessBuilder(cmd);
-                configureNativeAcceleratorEnv(pb, accelerator);
-                pb.redirectErrorStream(true);
-                pb.directory(getContext().getCacheDir());
-                Process proc = pb.start();
-                llamaProcess = proc;
-
-                IO_EXECUTOR.execute(() -> {
-                    try (InputStream is = proc.getInputStream()) {
-                        byte[] buf = new byte[4096];
-                        StringBuilder lineBuf = new StringBuilder();
-                        int n;
-                        while ((n = is.read(buf)) != -1) {
-                            String chunk = new String(buf, 0, n);
-                            for (int i = 0; i < chunk.length(); i++) {
-                                char c = chunk.charAt(i);
-                                if (c == '\n' || c == '\r') {
-                                    if (lineBuf.length() > 0) {
-                                        pushLlamaLog(lineBuf.toString());
-                                        lineBuf.setLength(0);
-                                    }
-                                } else {
-                                    lineBuf.append(c);
-                                }
-                            }
+                    if (pressure > 0.60) {
+                        appliedAutoTightFit = true;
+                        effBatch = Math.min(effBatch, 512);
+                        effUbatch = Math.min(effUbatch, 256);
+                        if ("f16".equals(safeK) || "bf16".equals(safeK) || "f32".equals(safeK) || "q8_0".equals(safeK)) {
+                            safeK = "q4_0";
                         }
-                    } catch (Exception ignored) {
-                        // stream closed on shutdown
+                        if ("f16".equals(safeV) || "bf16".equals(safeV) || "f32".equals(safeV) || "q8_0".equals(safeV)) {
+                            safeV = "q4_0";
+                        }
+                        faMode = "on";
+                        if (resolvedMmproj != null) {
+                            noMmprojOffload = true;
+                        }
                     }
-                });
-
-                // Poll /health until ready (up to 90s for large GGUF)
-                long deadline = System.currentTimeMillis() + 90_000L;
-                while (System.currentTimeMillis() < deadline) {
-                    if (!proc.isAlive()) {
-                        String tail = getLlamaLogTail();
-                        llamaLoadedModel = "";
-                        llamaLoadedPath = "";
-                        llamaActiveBackend = "";
-                        call.reject("내장 llama.cpp 서버가 종료되었습니다 (exit " + proc.exitValue() + "): " + tail);
-                        return;
+                    if (pressure > 0.88 && "auto".equalsIgnoreCase(effAcc) && nGpuLayers < 0) {
+                        // Model exceeds ~88% of free anonymous RAM: use demand-paged CPU mmap so UFS storage backs weights safely
+                        nglArg = "0";
+                        effAcc = "cpu";
+                        effCtx = Math.min(effCtx, 4096);
+                    } else if (pressure > 0.78 && "auto".equalsIgnoreCase(effAcc) && nGpuLayers < 0) {
+                        // Partial GPU offload leaves headroom for KV cache and Android compositor
+                        nglArg = "12";
                     }
-                    if (checkLocalHttpOk("http://127.0.0.1:" + port + "/health")) {
-                        String detected = llamaActiveBackend.isEmpty() ? "CPU" : llamaActiveBackend;
-                        llamaActiveBackend = detected;
-                        JSObject ret = new JSObject();
-                        ret.put("ok", true);
-                        ret.put("baseUrl", "http://127.0.0.1:" + port + "/v1");
-                        ret.put("modelName", modelFile.getName());
-                        ret.put("modelPath", modelFile.getAbsolutePath());
-                        ret.put("port", port);
-                        ret.put("backend", detected);
-                        call.resolve(ret);
-                        return;
-                    }
-                    Thread.sleep(500);
                 }
 
-                call.reject("내장 llama.cpp 모델 로딩 시간 초과 (90초). 로그: " + getLlamaLogTail());
+                long bootTimeoutMs = totalWeightBytes > 5L * 1024L * 1024L * 1024L ? 180_000L : 90_000L;
+
+                String firstErr = launchLlamaAttempt(
+                    llamaBin, modelFile, resolvedMmproj, port, effCtx, threads, threadsBatch,
+                    effBatch, effUbatch, nglArg, safeK, safeV, faMode, effMmap, effMlock,
+                    contextShift, useJinja, chatTemplateMode, customChatTemplate,
+                    ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload, bootTimeoutMs
+                );
+
+                boolean memoryRescueUsed = appliedAutoTightFit && "0".equals(nglArg);
+
+                // Automatic Ultra-Low-RAM CPU mmap rescue retry if GPU offload hit Vulkan OOM / LMK SIGKILL (exit 137)
+                if (firstErr != null && maxMemoryMode && !"0".equals(nglArg) && looksLikeLlamaOomError(firstErr)) {
+                    stopLlamaInternal();
+                    System.gc();
+                    int rescueCtx = Math.min(effCtx, 4096);
+                    String rescueErr = launchLlamaAttempt(
+                        llamaBin, modelFile, resolvedMmproj, port, rescueCtx, threads, threadsBatch,
+                        512, 256, "0", "q4_0", "q4_0", "on", true, false,
+                        contextShift, useJinja, chatTemplateMode, customChatTemplate,
+                        ropeFreqBase, ropeFreqScale, "cpu", true, resolvedMmproj != null,
+                        Math.max(bootTimeoutMs, 150_000L)
+                    );
+                    if (rescueErr == null) {
+                        firstErr = null;
+                        memoryRescueUsed = true;
+                    } else {
+                        firstErr = rescueErr;
+                    }
+                }
+
+                if (firstErr != null) {
+                    call.reject(firstErr);
+                    return;
+                }
+
+                String detected = llamaActiveBackend.isEmpty() ? "CPU" : llamaActiveBackend;
+                if (memoryRescueUsed && !detected.contains("메모리 최적화")) {
+                    detected = detected + " (대용량 메모리 최적화)";
+                }
+                llamaActiveBackend = detected;
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("baseUrl", "http://127.0.0.1:" + port + "/v1");
+                ret.put("modelName", modelFile.getName());
+                ret.put("modelPath", modelFile.getAbsolutePath());
+                ret.put("mmprojPath", resolvedMmproj != null ? resolvedMmproj.getAbsolutePath() : "");
+                ret.put("hasVision", resolvedMmproj != null);
+                ret.put("port", port);
+                ret.put("backend", detected);
+                ret.put("memoryRescueMode", memoryRescueUsed);
+                call.resolve(ret);
             } catch (Exception e) {
                 call.reject("내장 llama.cpp 실행 실패: " + e.getMessage());
             }
         });
+    }
+
+    private boolean looksLikeLlamaOomError(String errText) {
+        if (errText == null) return false;
+        String lower = errText.toLowerCase(Locale.ROOT);
+        return lower.contains("exit 137") ||
+            lower.contains("exit 9") ||
+            lower.contains("out of memory") ||
+            lower.contains("out_of_device_memory") ||
+            lower.contains("out_of_host_memory") ||
+            lower.contains("failed to allocate") ||
+            lower.contains("bad_alloc") ||
+            lower.contains("not enough memory") ||
+            lower.contains("vulkan");
+    }
+
+    private String launchLlamaAttempt(
+        File llamaBin,
+        File modelFile,
+        File mmprojFile,
+        int port,
+        int contextSize,
+        int threads,
+        int threadsBatch,
+        int batchSize,
+        int ubatchSize,
+        String nglArg,
+        String safeK,
+        String safeV,
+        String faMode,
+        boolean useMmap,
+        boolean useMlock,
+        boolean contextShift,
+        boolean useJinja,
+        String chatTemplateMode,
+        String customChatTemplate,
+        double ropeFreqBase,
+        double ropeFreqScale,
+        String accelerator,
+        boolean maxMemoryMode,
+        boolean noMmprojOffload,
+        long timeoutMs
+    ) throws Exception {
+        llamaPort = port;
+        llamaLoadedModel = modelFile.getName();
+        llamaLoadedPath = modelFile.getAbsolutePath();
+        llamaLoadedMmprojPath = mmprojFile != null ? mmprojFile.getAbsolutePath() : "";
+        llamaActiveBackend = "";
+        synchronized (llamaLogRing) {
+            llamaLogRing.clear();
+        }
+
+        List<String> cmd = new ArrayList<>();
+        cmd.add(llamaBin.getAbsolutePath());
+        cmd.add("-m");
+        cmd.add(modelFile.getAbsolutePath());
+        if (mmprojFile != null) {
+            cmd.add("--mmproj");
+            cmd.add(mmprojFile.getAbsolutePath());
+            if (noMmprojOffload) {
+                cmd.add("--no-mmproj-offload");
+            }
+        }
+        cmd.add("--host");
+        cmd.add("127.0.0.1");
+        cmd.add("--port");
+        cmd.add(String.valueOf(port));
+        cmd.add("-c");
+        cmd.add(String.valueOf(Math.max(512, contextSize)));
+        cmd.add("-t");
+        cmd.add(String.valueOf(Math.max(1, threads)));
+        cmd.add("-tb");
+        cmd.add(String.valueOf(Math.max(1, threadsBatch)));
+        cmd.add("-b");
+        cmd.add(String.valueOf(Math.max(64, batchSize)));
+        cmd.add("-ub");
+        cmd.add(String.valueOf(Math.max(32, Math.min(batchSize, ubatchSize))));
+        cmd.add("--parallel");
+        cmd.add("1");
+
+        if (maxMemoryMode) {
+            cmd.add("--no-warmup");
+            cmd.add("--no-webui");
+        }
+
+        cmd.add("-ngl");
+        cmd.add(nglArg);
+
+        cmd.add("-ctk");
+        cmd.add(safeK);
+        cmd.add("-ctv");
+        cmd.add(safeV);
+
+        cmd.add("--flash-attn");
+        cmd.add(faMode);
+
+        if (!useMmap) {
+            cmd.add("--no-mmap");
+        }
+        if (useMlock) {
+            cmd.add("--mlock");
+        }
+
+        cmd.add(contextShift ? "--context-shift" : "--no-context-shift");
+
+        if ("custom".equalsIgnoreCase(chatTemplateMode) && customChatTemplate != null && !customChatTemplate.trim().isEmpty()) {
+            cmd.add("--jinja");
+            File tplFile = new File(getContext().getCacheDir(), "kora_custom_template.jinja");
+            try (FileOutputStream fos = new FileOutputStream(tplFile, false)) {
+                fos.write(customChatTemplate.getBytes(StandardCharsets.UTF_8));
+                fos.flush();
+            }
+            cmd.add("--chat-template-file");
+            cmd.add(tplFile.getAbsolutePath());
+        } else {
+            cmd.add(useJinja ? "--jinja" : "--no-jinja");
+            if (chatTemplateMode != null && VALID_BUILTIN_TEMPLATES.contains(chatTemplateMode.toLowerCase(Locale.ROOT))) {
+                cmd.add("--chat-template");
+                cmd.add(chatTemplateMode.toLowerCase(Locale.ROOT));
+            }
+        }
+
+        if (ropeFreqBase > 0.0) {
+            cmd.add("--rope-freq-base");
+            cmd.add(String.valueOf(ropeFreqBase));
+        }
+        if (ropeFreqScale > 0.0) {
+            cmd.add("--rope-freq-scale");
+            cmd.add(String.valueOf(ropeFreqScale));
+        }
+
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        configureNativeAcceleratorEnv(pb, accelerator);
+        pb.redirectErrorStream(true);
+        pb.directory(getContext().getCacheDir());
+        Process proc = pb.start();
+        llamaProcess = proc;
+
+        IO_EXECUTOR.execute(() -> {
+            try (InputStream is = proc.getInputStream()) {
+                byte[] buf = new byte[4096];
+                StringBuilder lineBuf = new StringBuilder();
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    String chunk = new String(buf, 0, n);
+                    for (int i = 0; i < chunk.length(); i++) {
+                        char c = chunk.charAt(i);
+                        if (c == '\n' || c == '\r') {
+                            if (lineBuf.length() > 0) {
+                                pushLlamaLog(lineBuf.toString());
+                                lineBuf.setLength(0);
+                            }
+                        } else {
+                            lineBuf.append(c);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // stream closed on shutdown
+            }
+        });
+
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (!proc.isAlive()) {
+                String tail = getLlamaLogTail();
+                llamaLoadedModel = "";
+                llamaLoadedPath = "";
+                llamaLoadedMmprojPath = "";
+                llamaActiveBackend = "";
+                return "내장 llama.cpp 서버가 종료되었습니다 (exit " + proc.exitValue() + "): " + tail;
+            }
+            if (checkLocalHttpOk("http://127.0.0.1:" + port + "/health")) {
+                return null;
+            }
+            Thread.sleep(450);
+        }
+
+        stopLlamaInternal();
+        return "내장 llama.cpp 모델 로딩 시간 초과 (" + (timeoutMs / 1000L) + "초). 로그: " + getLlamaLogTail();
     }
 
     @PluginMethod
@@ -884,6 +1055,7 @@ public class KoraOnDevicePlugin extends Plugin {
         llamaProcess = null;
         llamaLoadedModel = "";
         llamaLoadedPath = "";
+        llamaLoadedMmprojPath = "";
         llamaActiveBackend = "";
         if (p != null) {
             try {

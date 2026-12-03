@@ -374,9 +374,13 @@ export interface ChatTextColorSettings {
 }
 
 export type ActiveLlmRuntime = 'api' | 'llama_native' | 'litert_native';
+export type AppThemeMode = 'system' | 'dark' | 'light';
+export type AppLanguage = 'ko' | 'en' | 'ja' | 'zh' | 'fr';
 
 export interface EngineSettings {
-  theme: 'dark' | 'light';
+  theme: AppThemeMode;
+  /** App-wide UI language (default: 'ko') */
+  language: AppLanguage;
   /** Which LLM runtime is currently selected for chat */
   activeLlmRuntime: ActiveLlmRuntime;
   /** Currently active local model id (when using llama_native or litert_native) */
@@ -546,6 +550,12 @@ export interface EngineSettings {
   cachePrompt: boolean;
   ropeFreqBase: number;
   ropeFreqScale: number;
+  /** Seconds of inactivity before auto-unloading local LLM (0 = immediately after reply, -1 = keep loaded) */
+  llmIdleUnloadSec: number;
+  /** Local mmproj GGUF model id for llama.cpp Vision / Image translation ('' = auto-detect on vision requests, 'off' = disabled) */
+  llamaMmprojModelId: string;
+  /** Automatically optimize llama-server flags & OOM mmap rescue so the largest possible GGUF fits in Android RAM */
+  llamaMaxMemoryMode: boolean;
 
   // Chat Template & Reasoning / Thinking Controls (Unsloth / LM Studio)
   useJinja: boolean;
@@ -714,6 +724,8 @@ export interface RpgMakerPlayerPrefs {
   translationEngine: 'auto' | 'local' | 'api';
   /** Optional dedicated local GGUF/LiteRT model id for RPG Maker translation */
   translationLocalModelId?: string;
+  /** Optional dedicated local mmproj GGUF id for RPG Maker screen image OCR translation */
+  translationMmprojModelId?: string;
   /** Automatically retry with local model if API refuses or fails */
   fallbackToLocalOnRefusal: boolean;
 }

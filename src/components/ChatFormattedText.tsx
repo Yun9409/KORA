@@ -194,7 +194,7 @@ function tokenizeChatText(input: string): FormattedToken[] {
 interface ChatFormattedTextProps {
   text: string;
   colors?: ChatTextColorSettings;
-  theme?: 'dark' | 'light';
+  theme?: 'dark' | 'light' | 'system';
   isUser?: boolean;
   className?: string;
 }
@@ -219,7 +219,14 @@ export const ChatFormattedText: React.FC<ChatFormattedTextProps> = ({
   }
 
   // Provide clean light-mode optical fallback if the user hasn't customized colors away from dark defaults
-  const isLight = theme === 'light';
+  const resolvedDark =
+    theme === 'dark'
+      ? true
+      : theme === 'light'
+        ? false
+        : typeof window !== 'undefined' &&
+            window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  const isLight = !resolvedDark;
   const resolvedPlain = cfg.plainColor.trim() || undefined;
   const resolvedAsterisk =
     cfg.asteriskColor.trim() || (isLight ? '#64748B' : '#8B95A7');

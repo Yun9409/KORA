@@ -9,6 +9,7 @@ import {
   loadActiveKoreanTagDictionary,
 } from '../data/koreanTagCsv';
 import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
+import { resolveEffectiveTheme } from '../utils/i18n';
 
 interface CustomPackRunnerProps {
   pack: KoraCartridge;
@@ -89,7 +90,9 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
           {
             type: 'kora:info:result',
             requestId: data.requestId,
-            theme: settings.theme,
+            theme: resolveEffectiveTheme(settings.theme),
+            themeMode: settings.theme,
+            language: settings.language,
             runtime: settings.activeLlmRuntime,
             model: settings.llmModelName,
           },

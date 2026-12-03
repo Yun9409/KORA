@@ -13,6 +13,8 @@ export interface OnDeviceEngineStatus {
   llamaRunning: boolean;
   llamaLoadedModel: string;
   llamaLoadedPath: string;
+  llamaLoadedMmprojPath?: string;
+  llamaHasVision?: boolean;
   llamaActiveBackend?: string;
   llamaBaseUrl: string;
   liteRtLoaded: boolean;
@@ -78,6 +80,8 @@ export interface StartLlamaParams {
   ropeFreqBase?: number;
   ropeFreqScale?: number;
   accelerator?: 'auto' | 'vulkan' | 'hexagon' | 'cpu';
+  mmprojPath?: string;
+  maxMemoryMode?: boolean;
 }
 
 export interface StartLlamaResult {
@@ -87,6 +91,9 @@ export interface StartLlamaResult {
   modelPath: string;
   port: number;
   backend?: string;
+  mmprojPath?: string;
+  hasVision?: boolean;
+  memoryRescueMode?: boolean;
 }
 
 export interface StartSdParams {
@@ -427,7 +434,8 @@ export function isNativeAndroidApp(): boolean {
  */
 export function buildStartLlamaParams(
   modelPath: string,
-  settings: EngineSettings
+  settings: EngineSettings,
+  options?: { mmprojPath?: string }
 ): StartLlamaParams {
   return {
     modelPath,
@@ -450,5 +458,7 @@ export function buildStartLlamaParams(
     ropeFreqBase: settings.ropeFreqBase,
     ropeFreqScale: settings.ropeFreqScale,
     accelerator: settings.llamaAccelerator || 'auto',
+    mmprojPath: options?.mmprojPath || undefined,
+    maxMemoryMode: settings.llamaMaxMemoryMode !== false,
   };
 }

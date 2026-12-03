@@ -1,5 +1,5 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Moon, Sun } from 'lucide-react';
+import { ArrowLeft, Monitor, Moon, Sun } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { KoraCartridge } from './types/cartridge';
 import type {
@@ -79,6 +79,13 @@ import {
 import { normalizeUrl } from './utils/localBackends';
 import { isNativeAndroidApp, KoraOnDevice } from './utils/nativeBridge';
 import { consumeTopOverlayBackHandler } from './utils/backNavigation';
+import {
+  normalizeAppLanguage,
+  resolveEffectiveTheme,
+  setAppLanguage,
+  useI18n,
+} from './utils/i18n';
+import { applyDomI18nLanguage } from './utils/domI18n';
 
 declare global {
   interface Window {
@@ -137,7 +144,10 @@ function sanitizeLoadedModels(raw: unknown): LocalModel[] {
         lower.includes('clip_g') ||
         lower.includes('clip-g') ||
         lower.includes('mmproj') ||
-        lower.includes('qwen2vl') ||
+        lower.includes('vision-proj') ||
+        lower.includes('vision_proj') ||
+        lower.includes('visual-proj') ||
+        lower.includes('visual_proj') ||
         lower.includes('text_encoder');
       const isGeneralQwenGguf =
         lower.endsWith('.gguf') &&
@@ -213,6 +223,7 @@ const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
 };
 
 export default function App() {
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [activePackId, setActivePackId] = useState<string | null>(null);
   const [imageInitialTab, setImageInitialTab] = useState<'simple' | 'browser'>('simple');
@@ -773,15 +784,32 @@ export default function App() {
     settings.civitaiToken,
   ]);
 
-  // Sync theme class on <html>
+  // Sync theme class on <html> (supports 'system' following OS prefers-color-scheme, 'dark', and 'light')
   useEffect(() => {
-    const root = document.documentElement;
-    if (settings.theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
+    const applyTheme = () => {
+      const effective = resolveEffectiveTheme(settings.theme);
+      document.documentElement.classList.toggle('dark', effective === 'dark');
+    };
+    applyTheme();
+    if (settings.theme !== 'system' || typeof window === 'undefined' || !window.matchMedia) {
+      return;
     }
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => applyTheme();
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
   }, [settings.theme]);
+
+  // Sync app-wide UI language (KO default, plus EN / JA / ZH / FR)
+  useEffect(() => {
+    const lang = normalizeAppLanguage(settings.language);
+    setAppLanguage(lang);
+    applyDomI18nLanguage(lang);
+  }, [settings.language]);
 
   // Auto-save FULL unstripped App Data to unlimited IndexedDB + compact fast-boot localStorage mirror
   useEffect(() => {
@@ -1159,12 +1187,26 @@ export default function App() {
   const effectiveUserName =
     activePersona?.name?.trim() || settings.userPersonaName || '사용자';
 
+  const localizedAppTitles: Record<Exclude<AppTab, 'pack'>, string> = {
+    home: t('app.home'),
+    risu: t('app.risu'),
+    chat: t('app.chat'),
+    group: t('app.group'),
+    ltm: t('app.ltm'),
+    image: t('app.image'),
+    workshop: t('app.workshop'),
+    rpgmaker: t('app.rpgmaker'),
+    locale: t('app.locale'),
+    models: t('app.settings'),
+    settings: t('app.settings'),
+  };
+
   const currentHeaderTitle =
     activeTab === 'pack'
-      ? activeCustomPack?.name || '팩'
+      ? activeCustomPack?.name || t('app.pack')
       : activeTab === 'image' && imageInitialTab === 'browser'
-        ? '웹UI 브라우저'
-        : APP_TITLES[activeTab];
+        ? t('app.webui')
+        : localizedAppTitles[activeTab] || APP_TITLES[activeTab];
 
   const mainViewKey =
     activeTab === 'pack'
@@ -1189,7 +1231,7 @@ export default function App() {
                 type="button"
                 onClick={() => stepBackNavigation()}
                 className="kora-press min-h-[40px] sm:min-h-[44px] px-2.5 -ml-1.5 rounded-xl flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap shrink-0"
-                aria-label="이전 화면으로 돌아가기"
+                aria-label={t('nav.back')}
               >
                 <ArrowLeft className="w-4 h-4 text-[#3B9EFF]" />
                 <span className="truncate max-w-[160px] sm:max-w-[260px]">
@@ -1202,7 +1244,7 @@ export default function App() {
                 onClick={() => navigateToTab('home')}
                 className="min-h-[40px] sm:min-h-[44px] text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 flex items-center gap-2"
               >
-                코라 스튜디오
+                {t('brand')}
               </button>
             )}
           </div>
@@ -1225,7 +1267,7 @@ export default function App() {
                   className="kora-glass-pill absolute inset-0 rounded-xl -z-10"
                 />
               )}
-              홈
+              {t('nav.home')}
             </button>
             {mountedNavPacks.map((pack) => {
               const isActive =
@@ -1286,22 +1328,40 @@ export default function App() {
                   className="kora-glass-pill absolute inset-0 rounded-xl -z-10"
                 />
               )}
-              설정
+              {t('nav.settings')}
             </button>
           </nav>
 
-          {/* Zone 3: Single Primary Action (Liquid Glass Theme Switch) */}
+          {/* Zone 3: Single Primary Action (Liquid Glass Theme Switch: System / Light / Dark) */}
           <div className="flex items-center shrink-0">
             <button
               type="button"
-              onClick={() =>
-                updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
-              }
+              onClick={() => {
+                const nextTheme =
+                  settings.theme === 'system'
+                    ? 'light'
+                    : settings.theme === 'light'
+                      ? 'dark'
+                      : 'system';
+                updateSettings({ theme: nextTheme });
+              }}
               className="kora-btn-glass min-h-[40px] min-w-[40px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-              aria-label="테마 전환"
+              aria-label={t('theme.switchAria')}
             >
               <AnimatePresence mode="wait" initial={false}>
-                {settings.theme === 'dark' ? (
+                {settings.theme === 'system' ? (
+                  <motion.span
+                    key="system"
+                    initial={{ scale: 0.75, opacity: 0 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    exit={{ scale: 0.75, opacity: 0 }}
+                    transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                    className="flex items-center gap-1.5"
+                  >
+                    <Monitor className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                    <span className="hidden sm:inline">{t('theme.system')}</span>
+                  </motion.span>
+                ) : settings.theme === 'light' ? (
                   <motion.span
                     key="sun"
                     initial={{ rotate: -45, scale: 0.7, opacity: 0 }}
@@ -1311,7 +1371,7 @@ export default function App() {
                     className="flex items-center gap-1.5"
                   >
                     <Sun className="w-3.5 h-3.5 text-amber-400" />
-                    <span className="hidden sm:inline">라이트</span>
+                    <span className="hidden sm:inline">{t('theme.light')}</span>
                   </motion.span>
                 ) : (
                   <motion.span
@@ -1322,8 +1382,8 @@ export default function App() {
                     transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
                     className="flex items-center gap-1.5"
                   >
-                    <Moon className="w-3.5 h-3.5 text-slate-600" />
-                    <span className="hidden sm:inline">다크</span>
+                    <Moon className="w-3.5 h-3.5 text-slate-300" />
+                    <span className="hidden sm:inline">{t('theme.dark')}</span>
                   </motion.span>
                 )}
               </AnimatePresence>
@@ -1715,6 +1775,34 @@ export default function App() {
                   setPresets((prev) => {
                     const next = prev.filter((x) => x.id !== id);
                     if (activePresetId === id && next[0]) setActivePresetId(next[0].id);
+                    return next;
+                  });
+                }}
+                personas={personas}
+                activePersonaId={activePersonaId}
+                onSelectPersona={setActivePersonaId}
+                onAddPersona={(p) => {
+                  setPersonas((prev) => [p, ...prev]);
+                  setActivePersonaId(p.id);
+                }}
+                onUpdatePersona={(p) =>
+                  setPersonas((prev) => prev.map((x) => (x.id === p.id ? p : x)))
+                }
+                onDeletePersona={(id) => {
+                  setPersonas((prev) => {
+                    const next = prev.filter((x) => x.id !== id);
+                    if (next.length === 0) {
+                      const fallback: UserPersona = {
+                        id: 'persona-default',
+                        name: '사용자',
+                        memo: '기본 프로필',
+                        description: '',
+                        updatedAt: '기본값',
+                      };
+                      setActivePersonaId(fallback.id);
+                      return [fallback];
+                    }
+                    if (activePersonaId === id) setActivePersonaId(next[0].id);
                     return next;
                   });
                 }}

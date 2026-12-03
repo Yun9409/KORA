@@ -9,7 +9,11 @@ import type {
   RpgMakerScreenTranslationBox,
 } from '../types/studio';
 import { sendLocalLlmChat, sendVisionLlmPrompt } from './localBackends';
-import { ensureLocalLlmLoaded } from './onDeviceLifecycle';
+import {
+  isMmprojModelFile,
+  resolveMmprojPathForModel,
+  runWithLocalLlmLifecycle,
+} from './onDeviceLifecycle';
 import {
   idbGetValue,
   PERSIST_KEYS,
@@ -39,6 +43,7 @@ export const DEFAULT_RPGMAKER_PREFS: RpgMakerPlayerPrefs = {
   translateTargetLang: '한국어',
   translationEngine: 'auto',
   translationLocalModelId: '',
+  translationMmprojModelId: '',
   fallbackToLocalOnRefusal: true,
 };
 
@@ -795,6 +800,7 @@ function resolveLocalTranslationSettings(
     (m) =>
       m.category === 'llm' &&
       Boolean(m.filePath) &&
+      !isMmprojModelFile(m.fileName) &&
       (m.format === 'GGUF' ||
         m.format === 'LITERT' ||
         /\.(gguf|litertlm|task)$/i.test(m.fileName))
@@ -811,6 +817,37 @@ function resolveLocalTranslationSettings(
     activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
     activeLocalModelId: chosen.id,
     llmModelName: chosen.fileName,
+  };
+}
+
+function resolveLocalVisionSettings(
+  baseSettings: EngineSettings,
+  models: LocalModel[],
+  preferredLocalModelId?: string
+): { settings: EngineSettings; model: LocalModel } | null {
+  const ggufLlms = models.filter(
+    (m) =>
+      m.category === 'llm' &&
+      Boolean(m.filePath) &&
+      !isMmprojModelFile(m.fileName) &&
+      (m.format === 'GGUF' || /\.gguf$/i.test(m.fileName))
+  );
+  if (ggufLlms.length === 0) return null;
+  const visionNameRe = /(?:vl|vision|llava|gemma-?3|minicpm|internvl|pixtral|smolvlm|qwen2\.5-vl|qwen3-vl|qwen2-vl)/i;
+  const chosen =
+    ggufLlms.find((m) => m.id === preferredLocalModelId) ||
+    ggufLlms.find((m) => m.id === baseSettings.activeLocalModelId) ||
+    ggufLlms.find((m) => visionNameRe.test(m.fileName)) ||
+    ggufLlms[0];
+  if (!chosen) return null;
+  return {
+    model: chosen,
+    settings: {
+      ...baseSettings,
+      activeLlmRuntime: 'llama_native',
+      activeLocalModelId: chosen.id,
+      llmModelName: chosen.fileName,
+    },
   };
 }
 
@@ -867,7 +904,6 @@ export async function translateRpgMakerDialogue(params: {
     : `당신은 픽션 RPG 게임 로컬라이제이션 번역기입니다. 입력된 게임 대사를 자연스럽고 간결한 ${params.targetLang}로 충실하게 번역하세요. 번역문만 출력하고 설명이나 따옴표는 붙이지 마세요.`;
 
   const runTranslateWith = async (targetSettings: EngineSettings) => {
-    await ensureLocalLlmLoaded(targetSettings, params.models);
     const fastSettings: EngineSettings = {
       ...targetSettings,
       temperature: Math.min(targetSettings.temperature, 0.35),
@@ -876,11 +912,16 @@ export async function translateRpgMakerDialogue(params: {
       enableThinking: false,
       keepThinking: false,
     };
-    return await sendLocalLlmChat(
+    return await runWithLocalLlmLifecycle(
       fastSettings,
-      systemInstruction,
-      [{ role: 'user', content: userPrompt }],
-      params.signal
+      params.models,
+      () =>
+        sendLocalLlmChat(
+          fastSettings,
+          systemInstruction,
+          [{ role: 'user', content: userPrompt }],
+          params.signal
+        )
     );
   };
 
@@ -970,8 +1011,16 @@ export async function translateRpgMakerScreenImage(params: {
   imageDataUrl: string;
   targetLang: string;
   settings: EngineSettings;
+  models?: LocalModel[];
+  translationEngine?: 'auto' | 'local' | 'api';
+  translationLocalModelId?: string;
+  translationMmprojModelId?: string;
+  fallbackToLocalOnRefusal?: boolean;
+  onStatus?: (msg: string) => void;
   signal?: AbortSignal;
 }): Promise<RpgMakerScreenTranslationBox[]> {
+  const models = params.models || [];
+  const engineMode = params.translationEngine || 'auto';
   const systemInstruction = `You are a precision game-screen OCR & translation engine.
 Inspect the provided RPG game screenshot, locate every visible non-${params.targetLang} text region (dialogues, UI buttons, CG captions, status labels, signs, menus), and translate each region naturally into ${params.targetLang}.
 Return ONLY a valid JSON object with NO markdown fences and NO extra commentary:
@@ -981,20 +1030,134 @@ Rules:
 - Merge adjacent lines inside the same text box/balloon into a single box rather than splitting line by line.
 - Keep translations concise so they fit cleanly over the original box.
 - If there is no foreign text to translate, return {"boxes":[]}.`;
+  const userPrompt = `이 RPG 게임 화면 속 텍스트를 찾아 위치(0~100%)와 함께 자연스러운 ${params.targetLang}로 번역해 JSON으로 반환해 주세요.`;
 
-  const res = await sendVisionLlmPrompt(
-    params.settings,
-    systemInstruction,
-    `이 RPG 게임 화면 속 텍스트를 찾아 위치(0~100%)와 함께 자연스러운 ${params.targetLang}로 번역해 JSON으로 반환해 주세요.`,
-    params.imageDataUrl,
-    params.signal
-  );
+  let effectiveSettings: EngineSettings = { ...params.settings };
+  if (engineMode === 'local') {
+    const resolved = resolveLocalVisionSettings(
+      params.settings,
+      models,
+      params.translationLocalModelId
+    );
+    if (!resolved) {
+      throw new Error(
+        '로컬 이미지 번역에 사용할 GGUF 비전 모델이 없습니다. [모델] 화면에서 비전 GGUF 모델(예: Qwen2.5-VL / Gemma-3)과 mmproj(.gguf) 파일을 추가해 주세요.'
+      );
+    }
+    effectiveSettings = resolved.settings;
+  } else if (engineMode === 'api') {
+    effectiveSettings = { ...params.settings, activeLlmRuntime: 'api' };
+  } else if (params.settings.activeLlmRuntime === 'litert_native') {
+    // Auto mode when LiteRT is active: prefer local Vision GGUF + mmproj if installed, else API
+    const localVis = resolveLocalVisionSettings(
+      params.settings,
+      models,
+      params.translationLocalModelId
+    );
+    const localMmproj = localVis
+      ? resolveMmprojPathForModel(localVis.settings, models, localVis.model, {
+          requireVision: true,
+          explicitMmprojModelId: params.translationMmprojModelId,
+        })
+      : undefined;
+    if (localVis && localMmproj) {
+      effectiveSettings = localVis.settings;
+    } else if (params.settings.llmBaseUrl?.trim()) {
+      effectiveSettings = { ...params.settings, activeLlmRuntime: 'api' };
+    }
+  } else if (
+    params.settings.activeLlmRuntime === 'llama_native' &&
+    params.translationLocalModelId
+  ) {
+    const localVis = resolveLocalVisionSettings(
+      params.settings,
+      models,
+      params.translationLocalModelId
+    );
+    if (localVis) {
+      effectiveSettings = localVis.settings;
+    }
+  }
 
-  const raw = (res.text || '').trim();
+  const runVisionWith = async (targetSettings: EngineSettings) => {
+    const isLocalVision = targetSettings.activeLlmRuntime === 'llama_native';
+    return await runWithLocalLlmLifecycle(
+      targetSettings,
+      models,
+      () =>
+        sendVisionLlmPrompt(
+          targetSettings,
+          systemInstruction,
+          userPrompt,
+          params.imageDataUrl,
+          params.signal
+        ),
+      {
+        requireVision: isLocalVision,
+        explicitMmprojModelId: params.translationMmprojModelId,
+        onStatus: params.onStatus,
+      }
+    );
+  };
+
+  let raw = '';
+  try {
+    const res = await runVisionWith(effectiveSettings);
+    raw = (res.text || '').trim();
+  } catch (err) {
+    if (
+      effectiveSettings.activeLlmRuntime === 'api' &&
+      params.fallbackToLocalOnRefusal !== false
+    ) {
+      const localVis = resolveLocalVisionSettings(
+        params.settings,
+        models,
+        params.translationLocalModelId
+      );
+      const localMmproj = localVis
+        ? resolveMmprojPathForModel(localVis.settings, models, localVis.model, {
+            requireVision: true,
+            explicitMmprojModelId: params.translationMmprojModelId,
+          })
+        : undefined;
+      if (localVis && localMmproj) {
+        const res = await runVisionWith(localVis.settings);
+        raw = (res.text || '').trim();
+      } else {
+        throw err;
+      }
+    } else {
+      throw err;
+    }
+  }
+
+  if (
+    effectiveSettings.activeLlmRuntime === 'api' &&
+    params.fallbackToLocalOnRefusal !== false &&
+    looksLikeApiRefusal(raw)
+  ) {
+    const localVis = resolveLocalVisionSettings(
+      params.settings,
+      models,
+      params.translationLocalModelId
+    );
+    const localMmproj = localVis
+      ? resolveMmprojPathForModel(localVis.settings, models, localVis.model, {
+          requireVision: true,
+          explicitMmprojModelId: params.translationMmprojModelId,
+        })
+      : undefined;
+    if (localVis && localMmproj) {
+      const res = await runVisionWith(localVis.settings);
+      const localRaw = (res.text || '').trim();
+      if (localRaw) raw = localRaw;
+    }
+  }
+
   const match = raw.match(/\{[\s\S]*\}/);
   if (!match) {
     throw new Error(
-      '모델이 좌표 JSON을 반환하지 않았습니다. 비전(Vision)을 지원하는 모델(Gemini / GPT-4o / Claude 등)인지 확인해 주세요.'
+      '모델이 좌표 JSON을 반환하지 않았습니다. 비전(Vision)을 지원하는 모델(로컬 비전 GGUF + mmproj 또는 Gemini / GPT-4o / Claude)인지 확인해 주세요.'
     );
   }
   const parsed = JSON.parse(match[0]) as {
@@ -1207,7 +1370,6 @@ export async function translateRpgMakerBatchLabels(params: {
   }
 
   const runChunkWith = async (targetSettings: EngineSettings, chunk: string[]) => {
-    await ensureLocalLlmLoaded(targetSettings, params.models);
     const fastSettings: EngineSettings = {
       ...targetSettings,
       temperature: Math.min(targetSettings.temperature, 0.25),
@@ -1220,11 +1382,16 @@ export async function translateRpgMakerBatchLabels(params: {
 입력된 번호 목록의 각 항목을 자연스럽고 간결한 ${params.targetLang}로 충실하게 번역하세요.
 기호(■, ★, ◇ 등)는 유지해도 되며, 반드시 입력 순서와 동일한 길이(${chunk.length}개)의 JSON 문자열 배열(["번역1","번역2",...])만 출력하고 다른 설명은 절대 쓰지 마세요.`;
     const userPrompt = chunk.map((t, i) => `${i + 1}. ${t}`).join('\n');
-    return await sendLocalLlmChat(
+    return await runWithLocalLlmLifecycle(
       fastSettings,
-      systemInstruction,
-      [{ role: 'user', content: userPrompt }],
-      params.signal
+      params.models,
+      () =>
+        sendLocalLlmChat(
+          fastSettings,
+          systemInstruction,
+          [{ role: 'user', content: userPrompt }],
+          params.signal
+        )
     );
   };
 

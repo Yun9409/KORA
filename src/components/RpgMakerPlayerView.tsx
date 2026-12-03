@@ -68,6 +68,11 @@ import {
   type WebVirtualRunnerSession,
 } from '../utils/rpgMakerStore';
 import {
+  getInstalledMmprojModels,
+  isMmprojModelFile,
+  unloadAllLocalLlm,
+} from '../utils/onDeviceLifecycle';
+import {
   RpgMakerCheatModal,
   type RpgCheatSnapshot,
 } from './RpgMakerCheatModal';
@@ -261,12 +266,24 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
         (m) =>
           m.category === 'llm' &&
           Boolean(m.filePath) &&
+          !isMmprojModelFile(m.fileName) &&
           (m.format === 'GGUF' ||
             m.format === 'LITERT' ||
             /\.(gguf|litertlm|task)$/i.test(m.fileName))
       ),
     [models]
   );
+
+  const localMmprojModels = useMemo(
+    () => getInstalledMmprojModels(models),
+    [models]
+  );
+
+  useEffect(() => {
+    return () => {
+      void unloadAllLocalLlm();
+    };
+  }, []);
 
   const updatePrefs = useCallback((patch: Partial<RpgMakerPlayerPrefs>) => {
     setPrefs((prev) => {
@@ -585,6 +602,16 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           imageDataUrl: String(data.dataUrl),
           targetLang: prefsRef.current.translateTargetLang || '한국어',
           settings: settingsRef.current,
+          models: modelsRef.current,
+          translationEngine: prefsRef.current.translationEngine || 'auto',
+          translationLocalModelId: prefsRef.current.translationLocalModelId || '',
+          translationMmprojModelId: prefsRef.current.translationMmprojModelId || '',
+          fallbackToLocalOnRefusal: prefsRef.current.fallbackToLocalOnRefusal !== false,
+          onStatus: (msg) => {
+            if (!controller.signal.aborted) {
+              setScreenNotice(msg);
+            }
+          },
           signal: controller.signal,
         })
           .then((boxes) => {
@@ -603,7 +630,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             setScreenNotice(
               err instanceof Error
                 ? err.message
-                : '화면 이미지 번역에 실패했습니다. 비전(Vision) 지원 API/로컬 서버 연결을 확인해 주세요.'
+                : '화면 이미지 번역에 실패했습니다. 로컬 비전 GGUF + mmproj 또는 비전 지원 API 연결을 확인해 주세요.'
             );
           });
         return;
@@ -1590,6 +1617,36 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 {localTranslationModels.length === 0 && (
                   <p className="text-[10px] text-amber-300/90 leading-relaxed">
                     설정 → 추론 설정에서 HuggingFace 번역 GGUF(예: TranslateGemma, Sakura, Qwen)를 추가하면 완전 오프라인 무검열 번역이 가능합니다.
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-300 block">
+                  로컬 화면 이미지 번역용 mmproj (.gguf)
+                </label>
+                <select
+                  value={prefs.translationMmprojModelId || ''}
+                  onChange={(e) =>
+                    updatePrefs({ translationMmprojModelId: e.target.value })
+                  }
+                  className="w-full h-10 rounded-xl bg-white/8 border border-white/12 px-2.5 text-xs text-white"
+                >
+                  <option value="" className="bg-slate-900">
+                    자동 감지 ({localMmprojModels.length}개 mmproj 설치됨)
+                  </option>
+                  {localMmprojModels.map((m) => (
+                    <option key={m.id} value={m.id} className="bg-slate-900">
+                      {m.fileName}
+                    </option>
+                  ))}
+                  <option value="off" className="bg-slate-900">
+                    사용 안 함 (API 비전만 사용)
+                  </option>
+                </select>
+                {localMmprojModels.length === 0 && (
+                  <p className="text-[10px] text-slate-400 leading-relaxed">
+                    로컬 이미지 번역을 쓰려면 비전 GGUF 모델(Qwen2.5-VL · Gemma-3 등)과 짝이 맞는 mmproj-*.gguf 파일을 모델 목록에 추가하세요.
                   </p>
                 )}
               </div>

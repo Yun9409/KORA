@@ -106,6 +106,7 @@ export const INITIAL_PRESETS: RisuPreset[] = [
 
 export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   theme: 'dark',
+  language: 'ko',
   activeLlmRuntime: 'api',
   activeLocalModelId: '',
   liteRtBackend: 'gpu',
@@ -244,6 +245,9 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   cachePrompt: true,
   ropeFreqBase: 0,
   ropeFreqScale: 0,
+  llmIdleUnloadSec: 60,
+  llamaMmprojModelId: '',
+  llamaMaxMemoryMode: true,
 
   // Chat Template & Reasoning
   useJinja: true,

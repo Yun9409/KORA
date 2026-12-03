@@ -66,7 +66,7 @@ import {
 } from '../utils/imageBackends';
 import { saveGalleryImageToIdb } from '../utils/imageGalleryIdb';
 import {
-  ensureLocalLlmLoaded,
+  runWithLocalLlmLifecycle,
   runWithOnDeviceSdLifecycle,
   unloadAllLocalLlm,
 } from '../utils/onDeviceLifecycle';
@@ -860,9 +860,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setIsSummarizing(true);
     setChatError(null);
     try {
-      await ensureLocalLlmLoaded(settings, models, (msg) => setLlmStatusMsg(msg));
-      setLlmStatusMsg(null);
-
       const transcript = messages
         .filter((m) => !m.disabled)
         .slice(-24)
@@ -872,19 +869,27 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         )
         .join('\n\n');
 
-      const res = await sendLocalLlmChat(
+      const res = await runWithLocalLlmLifecycle(
         settings,
-        '당신은 롤플레잉 장기기억 요약 보조기입니다. 주어진 대화에서 핵심 사건, 장소, 감정/관계 변화, 중요 약속만 간결한 한국어 개조식(5~8줄)으로 요약하세요.',
-        [
-          {
-            role: 'user',
-            content: `${
-              activeSession.memorySummary
-                ? `[기존 요약]\n${activeSession.memorySummary}\n\n`
-                : ''
-            }[최근 대화 기록]\n${transcript}\n\n위 내용을 통합해 최신 장기기억 요약을 작성하세요.`,
-          },
-        ]
+        models,
+        () => {
+          setLlmStatusMsg(null);
+          return sendLocalLlmChat(
+            settings,
+            '당신은 롤플레잉 장기기억 요약 보조기입니다. 주어진 대화에서 핵심 사건, 장소, 감정/관계 변화, 중요 약속만 간결한 한국어 개조식(5~8줄)으로 요약하세요.',
+            [
+              {
+                role: 'user',
+                content: `${
+                  activeSession.memorySummary
+                    ? `[기존 요약]\n${activeSession.memorySummary}\n\n`
+                    : ''
+                }[최근 대화 기록]\n${transcript}\n\n위 내용을 통합해 최신 장기기억 요약을 작성하세요.`,
+              },
+            ]
+          );
+        },
+        { onStatus: (msg) => setLlmStatusMsg(msg) }
       );
       if (res.text.trim()) {
         updateActiveSession({ memorySummary: res.text.trim() });
@@ -924,12 +929,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setIsSending(true);
 
     try {
-      await ensureLocalLlmLoaded(settings, models, (msg) => setLlmStatusMsg(msg));
-      if (runId !== generationRunIdRef.current || controller.signal.aborted) {
-        return;
-      }
-      setLlmStatusMsg(null);
-
       const apiMessages = buildApiMessagesForCompletion(historyToSend);
 
       if (options?.appendToLastAssistant) {
@@ -941,11 +940,24 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       }
 
       const effectiveChatSettings = applyPresetSampling(settings, activePreset);
-      const localRes = await sendLocalLlmChat(
+      const localRes = await runWithLocalLlmLifecycle(
         effectiveChatSettings,
-        compiledSystemPrompt,
-        apiMessages,
-        controller.signal
+        models,
+        () => {
+          if (runId !== generationRunIdRef.current || controller.signal.aborted) {
+            const abortErr = new Error('생성이 중단되었습니다.');
+            abortErr.name = 'AbortError';
+            throw abortErr;
+          }
+          setLlmStatusMsg(null);
+          return sendLocalLlmChat(
+            effectiveChatSettings,
+            compiledSystemPrompt,
+            apiMessages,
+            controller.signal
+          );
+        },
+        { onStatus: (msg) => setLlmStatusMsg(msg) }
       );
 
       if (runId !== generationRunIdRef.current || controller.signal.aborted) {
@@ -1316,23 +1328,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         })
         .join('\n');
 
-      // Ensure local LLM is loaded if prompt extraction will use local LLM
-      if (
-        settings.activeLlmRuntime === 'llama_native' ||
-        settings.activeLlmRuntime === 'litert_native'
-      ) {
-        await ensureLocalLlmLoaded(settings, models, (msg) =>
-          setSceneGenStatus(msg)
-        ).catch(() => {});
-      }
-
-      const scenePrompt = await buildScenePromptFromChat(settings, {
-        charName: effectiveCharName,
-        charAppearance: [activeChar.description, activeChar.personality]
-          .filter(Boolean)
-          .join('\n'),
-        recentDialogue: recentSlice || targetMsg.content.slice(0, 400),
-      });
+      // Ensure local LLM is loaded if prompt extraction will use local LLM, then schedule idle unload
+      const scenePrompt = await runWithLocalLlmLifecycle(
+        settings,
+        models,
+        () =>
+          buildScenePromptFromChat(settings, {
+            charName: effectiveCharName,
+            charAppearance: [activeChar.description, activeChar.personality]
+              .filter(Boolean)
+              .join('\n'),
+            recentDialogue: recentSlice || targetMsg.content.slice(0, 400),
+          }),
+        { onStatus: (msg) => setSceneGenStatus(msg) }
+      );
 
       if (controller.signal.aborted) return;
 
@@ -2425,7 +2434,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             onCardButtonClick={handleCardButtonClick}
                           />
                         ) : (
-                          <div className="whitespace-pre-wrap break-words">
+                          <div data-no-i18n="true" className="whitespace-pre-wrap break-words">
                             <ChatFormattedText
                               text={isUser ? msg.content : processed.plainText}
                               colors={settings.chatTextColors}

@@ -15,11 +15,15 @@ import { AnimatePresence, motion } from 'motion/react';
 import type { KoraCartridge } from '../types/cartridge';
 import type { AppTab, EngineSettings, LocalModel } from '../types/studio';
 import {
-  buildStartLlamaParams,
   isNativeAndroidApp,
   KoraOnDevice,
   type OnDeviceEngineStatus,
 } from '../utils/nativeBridge';
+import {
+  isMmprojModelFile,
+  unloadAllLocalLlm,
+} from '../utils/onDeviceLifecycle';
+import { useI18n } from '../utils/i18n';
 import { CartridgeIcon } from './CartridgeIcon';
 import { CollapsibleBlock } from './CollapsibleBlock';
 
@@ -64,6 +68,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
   onMoveCartridge,
   onOpenVault,
 }) => {
+  const { t } = useI18n();
   const isNative = isNativeAndroidApp();
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
@@ -89,6 +94,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
         (m) =>
           m.category === 'llm' &&
           Boolean(m.filePath) &&
+          !isMmprojModelFile(m.fileName) &&
           (m.format === 'GGUF' ||
             m.format === 'LITERT' ||
             /\.(gguf|litertlm|task)$/i.test(m.fileName))
@@ -191,6 +197,10 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
         activeLlmRuntime: 'api',
         llmModelName: modelName,
       });
+      if (isNative) {
+        await unloadAllLocalLlm();
+        await refreshEngineStatus();
+      }
       setStatusNotice(`모델 전환: ${modelName}`);
       return;
     }
@@ -209,33 +219,20 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
       try {
         const isLiteRt =
           found.format === 'LITERT' || /\.(litertlm|task)$/i.test(found.fileName);
-        if (isLiteRt) {
-          const res = await KoraOnDevice.loadLiteRtModel({
-            modelPath: found.filePath,
-            backend: settings.liteRtBackend,
-            maxTokens: settings.contextSize,
-            threads: settings.nThreads,
-          });
-          onUpdateSettings({
-            activeLlmRuntime: 'litert_native',
-            activeLocalModelId: found.id,
-            llmModelName: res.modelName,
-          });
-          setStatusNotice(`로드 완료: ${res.modelName}`);
-        } else {
-          const res = await KoraOnDevice.startLlamaServer(
-            buildStartLlamaParams(found.filePath, settings)
-          );
-          onUpdateSettings({
-            activeLlmRuntime: 'llama_native',
-            activeLocalModelId: found.id,
-            llmModelName: res.modelName,
-          });
-          setStatusNotice(`로드 완료: ${res.modelName}`);
-        }
+        // Never hold weights in RAM just from selecting in Home; unload any previously loaded model
+        // and transparently load on-demand when the user sends a message or translation request.
+        await unloadAllLocalLlm();
+        onUpdateSettings({
+          activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
+          activeLocalModelId: found.id,
+          llmModelName: found.fileName,
+        });
+        setStatusNotice(
+          `선택됨: ${found.fileName} (입력 시 자동 로드 · 유휴 시 자동 언로드)`
+        );
         await refreshEngineStatus();
       } catch (err) {
-        setStatusError(err instanceof Error ? err.message : '로컬 모델 로드 실패');
+        setStatusError(err instanceof Error ? err.message : '로컬 모델 전환 실패');
       } finally {
         setSwitchingModel(false);
       }
@@ -284,7 +281,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                 className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Settings className="w-3.5 h-3.5" />
-                설정
+                {t('nav.settings')}
               </button>
             </div>
           </div>
@@ -357,7 +354,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
           <div className="flex items-center justify-between gap-2 px-0.5">
             <div className="flex items-baseline gap-2">
               <h2 className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">
-                장착된 팩
+                {t('home.mountedPacks')}
               </h2>
               <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
                 {String(mountedCartridges.length).padStart(2, '0')}
@@ -376,7 +373,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                   }`}
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />
-                  {editMode ? '완료' : '편집'}
+                  {editMode ? t('home.done') : t('home.edit')}
                 </button>
               )}
               <button
@@ -385,7 +382,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                 className="kora-btn-primary min-h-[36px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
               >
                 <PackagePlus className="w-3.5 h-3.5" />
-                팩 보관함
+                {t('home.packVault')}
               </button>
             </div>
           </div>
@@ -509,7 +506,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
         {/* Core System Utility — Unified Settings Entry */}
         <section className="space-y-2.5">
           <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-0.5">
-            시스템
+            {t('home.system')}
           </h2>
           <button
             type="button"
@@ -523,7 +520,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               </div>
               <div className="min-w-0">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  설정
+                  {t('nav.settings')}
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-300/85 truncate tabular-nums">
                   추론 설정 (로컬 모델 {realLocalLlms.length + realLocalImageModels.length} · {apiHostLabel}) · 시스템 · 고급 (온도 {settings.temperature})
@@ -537,7 +534,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
 
         {/* Collapsible Device & Engine Status */}
         <CollapsibleBlock
-          title="기기 상태"
+          title={t('home.deviceStatus')}
           subtitle={
             isNative && engineStatus
               ? `여유 RAM ${engineStatus.freeRamGB} / ${engineStatus.totalRamGB} GB · 저장공간 ${engineStatus.freeStorageGB} GB`

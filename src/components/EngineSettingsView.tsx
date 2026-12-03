@@ -8,9 +8,12 @@ import {
   CloudDownload,
   Cpu,
   Download,
+  Edit3,
   Eye,
   EyeOff,
+  Globe,
   HardDrive,
+  Monitor,
   Moon,
   Palette,
   Plus,
@@ -22,16 +25,20 @@ import {
   Sun,
   Trash2,
   Upload,
+  UserCheck,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import type {
+  AppLanguage,
   ChatTemplatePreset,
   ChatTextColorSettings,
   EngineSettings,
   KvCacheQuantType,
   LocalModel,
   RisuPreset,
+  UserPersona,
 } from '../types/studio';
 import { DEFAULT_ENGINE_SETTINGS } from '../data/defaults';
 import { estimateKvCacheMB, parseRisuPresetFile } from '../utils/fileParsers';
@@ -58,6 +65,16 @@ import {
   type ComponentUpdateSummary,
 } from '../utils/componentUpdater';
 import {
+  getInstalledMmprojModels,
+  resolveMmprojPathForModel,
+} from '../utils/onDeviceLifecycle';
+import {
+  APP_LANGUAGE_OPTIONS,
+  normalizeAppLanguage,
+  resolveEffectiveTheme,
+  useI18n,
+} from '../utils/i18n';
+import {
   CHAT_COLOR_PRESETS,
   ChatFormattedText,
   DEFAULT_CHAT_TEXT_COLORS,
@@ -80,6 +97,12 @@ interface EngineSettingsViewProps {
   onAddPreset: (preset: RisuPreset) => void;
   onUpdatePreset: (preset: RisuPreset) => void;
   onDeletePreset: (id: string) => void;
+  personas: UserPersona[];
+  activePersonaId: string;
+  onSelectPersona: (id: string) => void;
+  onAddPersona: (persona: UserPersona) => void;
+  onUpdatePersona: (persona: UserPersona) => void;
+  onDeletePersona: (id: string) => void;
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onExportBackup: () => void;
   onImportBackup: (jsonText: string) => void;
@@ -144,6 +167,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   onAddPreset,
   onUpdatePreset,
   onDeletePreset,
+  personas,
+  activePersonaId,
+  onSelectPersona,
+  onAddPersona,
+  onUpdatePersona,
+  onDeletePersona,
   onUpdateSettings,
   onExportBackup,
   onImportBackup,
@@ -155,6 +184,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   messageCount,
   modelCount,
 }) => {
+  const { t } = useI18n();
   const isNative = isNativeAndroidApp();
   const [activeSection, setActiveSection] = useState<SettingsSectionTab>(
     initialSection || 'inference'
@@ -169,6 +199,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     imageApi: true,
     updates: true,
     systemPrefs: true,
+    personas: true,
     chatColors: true,
     risuPreset: true,
     backup: true,
@@ -210,6 +241,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [resettingOta, setResettingOta] = useState(false);
   const [installingApk, setInstallingApk] = useState(false);
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
+  const [personaFormOpen, setPersonaFormOpen] = useState(false);
+  const [editingPersonaId, setEditingPersonaId] = useState<string | null>(null);
+  const [personaName, setPersonaName] = useState('');
+  const [personaMemo, setPersonaMemo] = useState('');
+  const [personaDesc, setPersonaDesc] = useState('');
+  const [personaNotice, setPersonaNotice] = useState<string | null>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
   const risupInputRef = useRef<HTMLInputElement>(null);
   const baseUrlInputRef = useRef<HTMLInputElement>(null);
@@ -219,6 +256,71 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     () => presets.find((p) => p.id === activePresetId) || presets[0] || null,
     [presets, activePresetId]
   );
+
+  const activePersona = useMemo(
+    () => personas.find((p) => p.id === activePersonaId) || personas[0] || null,
+    [personas, activePersonaId]
+  );
+
+  const installedMmprojModels = useMemo(
+    () => getInstalledMmprojModels(models),
+    [models]
+  );
+
+  const effectiveIsDark = resolveEffectiveTheme(settings.theme) === 'dark';
+
+  const openNewPersonaForm = () => {
+    setEditingPersonaId(null);
+    setPersonaName('');
+    setPersonaMemo('');
+    setPersonaDesc('');
+    setPersonaFormOpen(true);
+    setPersonaNotice(null);
+  };
+
+  const openEditPersonaForm = (p: UserPersona) => {
+    setEditingPersonaId(p.id);
+    setPersonaName(p.name);
+    setPersonaMemo(p.memo || '');
+    setPersonaDesc(p.description || '');
+    setPersonaFormOpen(true);
+    setPersonaNotice(null);
+  };
+
+  const handleSavePersonaForm = () => {
+    const trimmedName = personaName.trim();
+    if (!trimmedName) return;
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    if (editingPersonaId) {
+      const existing = personas.find((p) => p.id === editingPersonaId);
+      if (existing) {
+        onUpdatePersona({
+          ...existing,
+          name: trimmedName,
+          memo: personaMemo.trim(),
+          description: personaDesc.trim(),
+          updatedAt: stamp,
+        });
+        if (existing.id === activePersonaId) {
+          onUpdateSettings({ userPersonaName: trimmedName });
+        }
+        setPersonaNotice(`"${trimmedName}" 페르소나를 수정했습니다.`);
+      }
+    } else {
+      const created: UserPersona = {
+        id: `persona-${Date.now()}`,
+        name: trimmedName,
+        memo: personaMemo.trim(),
+        description: personaDesc.trim(),
+        updatedAt: stamp,
+      };
+      onAddPersona(created);
+      onUpdateSettings({ userPersonaName: trimmedName });
+      setPersonaNotice(`새 페르소나 "${trimmedName}"을 추가하고 적용했습니다.`);
+    }
+    setPersonaFormOpen(false);
+    setEditingPersonaId(null);
+  };
 
   const handleImportGlobalRisuPreset = async (
     e: React.ChangeEvent<HTMLInputElement>
@@ -286,7 +388,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
 
   const sectionBlockKeys: Record<SettingsSectionTab, Array<keyof typeof openBlocks>> = {
     inference: ['localModels', 'api', 'imageApi'],
-    system: ['updates', 'systemPrefs', 'chatColors', 'risuPreset', 'backup'],
+    system: ['updates', 'systemPrefs', 'personas', 'chatColors', 'risuPreset', 'backup'],
     advanced: ['samplingBasic', 'loader', 'template', 'samplingAdv'],
   };
 
@@ -402,12 +504,22 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           `LiteRT-LM 설정 적용 완료: ${res.modelName} (${res.backend} · 컨텍스트 ${settings.contextSize})`
         );
       } else {
+        const resolvedMmproj = resolveMmprojPathForModel(
+          settings,
+          models,
+          activeLocalModel,
+          { requireVision: false }
+        );
         const res = await KoraOnDevice.startLlamaServer(
-          buildStartLlamaParams(activeLocalModel.filePath, settings)
+          buildStartLlamaParams(activeLocalModel.filePath, settings, {
+            mmprojPath: resolvedMmproj,
+          })
         );
         const backendNote = res.backend ? ` · 가속: ${res.backend}` : '';
+        const visionNote = res.hasVision ? ' · Vision(mmproj) 활성' : '';
+        const rescueNote = res.memoryRescueMode ? ' · 대용량 RAM 복구(CPU mmap)' : '';
         setLoaderNotice(
-          `llama.cpp 재시작 완료: ${res.modelName}${backendNote} (K:${settings.kvCacheTypeK} / V:${settings.kvCacheTypeV} · FA:${settings.flashAttn} · ctx:${settings.contextSize})`
+          `llama.cpp 재시작 완료: ${res.modelName}${backendNote}${visionNote}${rescueNote} (K:${settings.kvCacheTypeK} / V:${settings.kvCacheTypeV} · FA:${settings.flashAttn} · ctx:${settings.contextSize})`
         );
         void KoraOnDevice.getEngineStatus()
           .then((s) => setEngineStatus(s))
@@ -638,10 +750,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         <div className="flex items-center justify-between gap-3 px-1">
           <div>
             <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-              설정
+              {t('settings.title')}
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              추론 설정(로컬 모델 · API), 시스템 설정, 고급 채팅 파라미터를 한곳에서 관리합니다.
+              {t('settings.subtitle')}
             </p>
           </div>
           <button
@@ -652,12 +764,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             {allOpen ? (
               <>
                 <ChevronsDownUp className="w-3.5 h-3.5" />
-                모두 접기
+                {t('settings.collapseAll')}
               </>
             ) : (
               <>
                 <ChevronsUpDown className="w-3.5 h-3.5" />
-                모두 펼치기
+                {t('settings.expandAll')}
               </>
             )}
           </button>
@@ -667,9 +779,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         <div className="kora-surface inline-flex items-center gap-1 p-1 rounded-2xl overflow-x-auto max-w-full">
           {(
             [
-              { id: 'inference', label: '추론 설정', icon: Cpu },
-              { id: 'system', label: '시스템 설정', icon: Settings },
-              { id: 'advanced', label: '고급 설정', icon: Sliders },
+              { id: 'inference', label: t('settings.tab.inference'), icon: Cpu },
+              { id: 'system', label: t('settings.tab.system'), icon: Settings },
+              { id: 'advanced', label: t('settings.tab.advanced'), icon: Sliders },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -922,11 +1034,21 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           </CollapsibleBlock>
         )}
 
-        {/* SYSTEM TAB — Core App & Theme Preferences */}
+        {/* SYSTEM TAB — Core App, Theme (System/Light/Dark) & Language Preferences */}
         {activeSection === 'system' && (
           <CollapsibleBlock
-            title="시스템 환경 · 기본 설정"
-            subtitle={`테마: ${settings.theme === 'dark' ? '다크' : '라이트'} · 기본 사용자: ${settings.userPersonaName || '사용자'}`}
+            title={t('settings.systemPrefs.title')}
+            subtitle={`${t('settings.themeLabel')}: ${
+              settings.theme === 'system'
+                ? t('theme.system')
+                : settings.theme === 'dark'
+                  ? t('theme.dark')
+                  : t('theme.light')
+            } · ${
+              APP_LANGUAGE_OPTIONS.find(
+                (o) => o.code === normalizeAppLanguage(settings.language)
+              )?.nativeLabel || '한국어'
+            }`}
             open={openBlocks.systemPrefs}
             onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, systemPrefs: v }))}
           >
@@ -934,59 +1056,96 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    화면 테마
+                    {t('settings.themeLabel')}
                   </label>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings({ theme: 'system' })}
+                      className={`min-h-[42px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                        settings.theme === 'system'
+                          ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                          : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <Monitor className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                      {t('theme.system')}
+                    </button>
                     <button
                       type="button"
                       onClick={() => onUpdateSettings({ theme: 'light' })}
-                      className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                      className={`min-h-[42px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                         settings.theme === 'light'
                           ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
                           : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                       }`}
                     >
-                      <Sun className="w-3.5 h-3.5 text-amber-400" />
-                      라이트
+                      <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      {t('theme.light')}
                     </button>
                     <button
                       type="button"
                       onClick={() => onUpdateSettings({ theme: 'dark' })}
-                      className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                      className={`min-h-[42px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                         settings.theme === 'dark'
                           ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
                           : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                       }`}
                     >
-                      <Moon className="w-3.5 h-3.5 text-slate-400" />
-                      다크
+                      <Moon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      {t('theme.dark')}
                     </button>
                   </div>
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    기본 사용자 이름
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                    <Globe className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                    <span>{t('lang.label')}</span>
                   </label>
-                  <input
-                    type="text"
-                    value={settings.userPersonaName}
+                  <select
+                    value={normalizeAppLanguage(settings.language)}
                     onChange={(e) =>
-                      onUpdateSettings({ userPersonaName: e.target.value })
+                      onUpdateSettings({
+                        language: e.target.value as AppLanguage,
+                      })
                     }
-                    placeholder="사용자"
                     className="kora-input w-full h-[42px] px-3 rounded-xl text-sm text-slate-900 dark:text-slate-100"
-                  />
+                  >
+                    {APP_LANGUAGE_OPTIONS.map((opt) => (
+                      <option key={opt.code} value={opt.code}>
+                        {opt.nativeLabel} — {opt.koreanLabel}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {t('lang.hint')}
+                  </p>
                 </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t('settings.defaultUserLabel')}
+                </label>
+                <input
+                  type="text"
+                  value={settings.userPersonaName}
+                  onChange={(e) =>
+                    onUpdateSettings({ userPersonaName: e.target.value })
+                  }
+                  placeholder="사용자"
+                  className="kora-input w-full h-[42px] px-3 rounded-xl text-sm text-slate-900 dark:text-slate-100"
+                />
               </div>
 
               <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                    API 토큰 기기에 안전하게 보관
+                    {t('settings.rememberTokensTitle')}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    해제하면 앱 종료 시 저장된 API 키가 기기에서 자동으로 지워집니다.
+                    {t('settings.rememberTokensDesc')}
                   </p>
                 </div>
                 <input
@@ -998,6 +1157,214 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   className="accent-[#3B9EFF] w-4 h-4 shrink-0"
                 />
               </label>
+            </div>
+          </CollapsibleBlock>
+        )}
+
+        {/* SYSTEM TAB — User Persona Management (Synced with Chat, Group Chat & LTM) */}
+        {activeSection === 'system' && (
+          <CollapsibleBlock
+            title={t('persona.sectionTitle')}
+            subtitle={`${t('persona.activeLabel')}: ${activePersona?.name || settings.userPersonaName || '사용자'} · ${personas.length}`}
+            open={openBlocks.personas}
+            onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, personas: v }))}
+          >
+            <div className="space-y-3.5 pt-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {t('persona.syncedNote')}
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    personaFormOpen ? setPersonaFormOpen(false) : openNewPersonaForm()
+                  }
+                  className="kora-btn-primary min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  {personaFormOpen ? (
+                    <>
+                      <X className="w-3.5 h-3.5" />
+                      {t('persona.cancelEdit')}
+                    </>
+                  ) : (
+                    <>
+                      <UserPlus className="w-3.5 h-3.5" />
+                      {t('persona.newBtn')}
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {personaFormOpen && (
+                <div className="kora-glass-tile rounded-xl p-3.5 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                        {t('persona.nameLabel')}
+                      </label>
+                      <input
+                        type="text"
+                        value={personaName}
+                        onChange={(e) => setPersonaName(e.target.value)}
+                        placeholder={t('persona.namePlaceholder')}
+                        className="kora-input w-full h-10 px-3 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                        {t('persona.memoLabel')}
+                      </label>
+                      <input
+                        type="text"
+                        value={personaMemo}
+                        onChange={(e) => setPersonaMemo(e.target.value)}
+                        placeholder={t('persona.memoPlaceholder')}
+                        className="kora-input w-full h-10 px-3 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                      {t('persona.descLabel')}
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={personaDesc}
+                      onChange={(e) => setPersonaDesc(e.target.value)}
+                      placeholder={t('persona.descPlaceholder')}
+                      className="kora-input w-full p-3 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-slate-100 resize-y"
+                    />
+                  </div>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPersonaFormOpen(false);
+                        setEditingPersonaId(null);
+                      }}
+                      className="kora-btn-glass min-h-[38px] px-3.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      {t('persona.cancelEdit')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!personaName.trim()}
+                      onClick={handleSavePersonaForm}
+                      className="kora-btn-primary min-h-[38px] px-4 rounded-xl text-xs font-semibold disabled:opacity-50"
+                    >
+                      {editingPersonaId ? t('persona.saveEdit') : t('persona.saveNew')}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {personaNotice && (
+                <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span>{personaNotice}</span>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  {t('persona.savedList')} ({personas.length})
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {personas.map((p) => {
+                    const isActive = p.id === activePersona?.id;
+                    return (
+                      <div
+                        key={p.id}
+                        className={`kora-glass-tile rounded-xl p-3 space-y-2 border transition-colors ${
+                          isActive
+                            ? '!border-[#3B9EFF]/65 bg-[#3B9EFF]/8'
+                            : ''
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                data-no-i18n="true"
+                                className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate"
+                              >
+                                {p.name}
+                              </span>
+                              {isActive && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#3B9EFF]/18 text-[#1A7FE8] dark:text-[#7CC4FF] text-[10px] font-semibold shrink-0">
+                                  <UserCheck className="w-3 h-3" />
+                                  {t('persona.inUse')}
+                                </span>
+                              )}
+                            </div>
+                            {p.memo && (
+                              <p
+                                data-no-i18n="true"
+                                className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5"
+                              >
+                                {p.memo}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        {p.description && (
+                          <p
+                            data-no-i18n="true"
+                            className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2 leading-relaxed"
+                          >
+                            {p.description}
+                          </p>
+                        )}
+
+                        <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-200/50 dark:border-white/[0.06]">
+                          <button
+                            type="button"
+                            disabled={isActive}
+                            onClick={() => {
+                              onSelectPersona(p.id);
+                              onUpdateSettings({ userPersonaName: p.name });
+                              setPersonaNotice(`"${p.name}" 페르소나를 적용했습니다.`);
+                            }}
+                            className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold transition-colors ${
+                              isActive
+                                ? 'text-[#3B9EFF] opacity-70 cursor-default'
+                                : 'kora-btn-primary'
+                            }`}
+                          >
+                            {isActive ? t('persona.inUse') : t('persona.selectBtn')}
+                          </button>
+
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditPersonaForm(p)}
+                              className="kora-btn-glass min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold text-slate-600 dark:text-slate-200 flex items-center gap-1"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              {t('persona.editBtn')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeletePersona(p.id);
+                                if (editingPersonaId === p.id) {
+                                  setPersonaFormOpen(false);
+                                  setEditingPersonaId(null);
+                                }
+                              }}
+                              className="kora-btn-glass min-h-[32px] px-2 rounded-lg text-[11px] font-semibold text-rose-500 hover:bg-rose-500/10 flex items-center gap-1"
+                              aria-label={t('persona.deleteBtn')}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           </CollapsibleBlock>
         )}
@@ -1118,7 +1485,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       key: 'plainColor',
                       label: '일반 서술 텍스트',
                       hint: '비우면 테마 기본색',
-                      fallbackHex: settings.theme === 'dark' ? '#ECEFF4' : '#1E293B',
+                      fallbackHex: effectiveIsDark ? '#ECEFF4' : '#1E293B',
                     },
                     {
                       key: 'asteriskColor',
@@ -1142,7 +1509,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       key: 'boldColor',
                       label: '**굵은 별표** (강조)',
                       hint: '비우면 테마 기본색',
-                      fallbackHex: settings.theme === 'dark' ? '#F8FAFC' : '#0F172A',
+                      fallbackHex: effectiveIsDark ? '#F8FAFC' : '#0F172A',
                     },
                   ] as const
                 ).map((item) => {
@@ -2579,9 +2946,68 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               />
             </div>
 
+            {/* On-Demand Idle Auto-Unload & Local Vision mmproj */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t('loader.idleUnloadLabel')}
+                </label>
+                <select
+                  value={
+                    typeof settings.llmIdleUnloadSec === 'number'
+                      ? settings.llmIdleUnloadSec
+                      : 60
+                  }
+                  onChange={(e) =>
+                    onUpdateSettings({ llmIdleUnloadSec: Number(e.target.value) })
+                  }
+                  className="kora-input w-full h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100"
+                >
+                  <option value={0}>{t('loader.idle.0')}</option>
+                  <option value={30}>{t('loader.idle.30')}</option>
+                  <option value={60}>{t('loader.idle.60')}</option>
+                  <option value={180}>{t('loader.idle.180')}</option>
+                  <option value={300}>{t('loader.idle.300')}</option>
+                  <option value={-1}>{t('loader.idle.-1')}</option>
+                </select>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {t('loader.idleUnloadDesc')}
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t('loader.mmprojLabel')} ({installedMmprojModels.length})
+                </label>
+                <select
+                  value={settings.llamaMmprojModelId || ''}
+                  onChange={(e) =>
+                    onUpdateSettings({ llamaMmprojModelId: e.target.value })
+                  }
+                  className="kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100"
+                >
+                  <option value="">{t('loader.mmprojAuto')}</option>
+                  {installedMmprojModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.fileName}
+                    </option>
+                  ))}
+                  <option value="off">{t('loader.mmprojOff')}</option>
+                </select>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {t('loader.mmprojHint')}
+                </p>
+              </div>
+            </div>
+
             {/* Loader Switches */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
               {[
+                {
+                  key: 'llamaMaxMemoryMode' as const,
+                  label: t('loader.maxMemLabel'),
+                  desc: t('loader.maxMemDesc'),
+                },
                 {
                   key: 'useMmap' as const,
                   label: 'mmap 메모리 매핑 사용',
@@ -2617,7 +3043,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   </div>
                   <input
                     type="checkbox"
-                    checked={Boolean(settings[sw.key])}
+                    checked={
+                      sw.key === 'llamaMaxMemoryMode'
+                        ? settings.llamaMaxMemoryMode !== false
+                        : Boolean(settings[sw.key])
+                    }
                     onChange={(e) =>
                       onUpdateSettings({ [sw.key]: e.target.checked })
                     }

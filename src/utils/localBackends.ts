@@ -804,7 +804,7 @@ export async function sendVisionLlmPrompt(
   }
   if (settings.activeLlmRuntime === 'litert_native') {
     throw new Error(
-      '화면 이미지 번역에는 비전(이미지 입력)을 지원하는 API 모델(OpenRouter의 Gemini · GPT · Claude 등) 또는 비전 로컬 서버 연결이 필요합니다.'
+      '화면 이미지 번역에는 비전 GGUF 모델 + mmproj(.gguf) 조합 또는 비전 지원 API(OpenRouter의 Gemini · GPT · Claude 등)가 필요합니다.'
     );
   }
 
@@ -815,7 +815,7 @@ export async function sendVisionLlmPrompt(
 
   if (!targetBaseUrl) {
     throw new Error(
-      '연결된 AI 모델이 없습니다. [설정 -> 추론 설정]에서 OpenRouter 등 비전 지원 API를 연결해 주세요.'
+      '연결된 AI 모델이 없습니다. 로컬 비전 GGUF + mmproj 파일을 추가하거나 [설정 -> 추론 설정]에서 비전 지원 API를 연결해 주세요.'
     );
   }
 
@@ -827,6 +827,7 @@ export async function sendVisionLlmPrompt(
     model: settings.llmModelName || 'local-vision-model',
     temperature: 0.15,
     max_tokens: 2048,
+    ...(isLocal ? { chat_template_kwargs: { enable_thinking: false } } : {}),
     messages: [
       ...(systemInstruction.trim()
         ? [{ role: 'system', content: systemInstruction.trim() }]
@@ -871,11 +872,19 @@ export async function sendVisionLlmPrompt(
         headers,
         body: JSON.stringify(body),
       },
-      90000,
+      settings.activeLlmRuntime === 'llama_native' ? 180000 : 90000,
       signal
     );
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
+      if (
+        settings.activeLlmRuntime === 'llama_native' &&
+        /mmproj|image|multimodal|not supported|clip/i.test(errText)
+      ) {
+        throw new Error(
+          `로컬 비전 처리 실패 (HTTP ${res.status}): 사용 중인 GGUF 모델과 짝이 맞는 mmproj(.gguf) 파일이 선택되었는지 확인해 주세요. (${errText.slice(0, 140)})`
+        );
+      }
       throw new Error(
         `비전 모델 응답 오류 (HTTP ${res.status}): ${errText.slice(0, 180)}`
       );
@@ -887,7 +896,10 @@ export async function sendVisionLlmPrompt(
     const rawContent = data.choices?.[0]?.message?.content ?? data.choices?.[0]?.text ?? '';
     return {
       text: stripThinkingIfDisabled(rawContent, false),
-      model: data.model || settings.llmModelName,
+      model:
+        settings.activeLlmRuntime === 'llama_native'
+          ? `${settings.llmModelName || data.model || 'llama.cpp'} (로컬 비전)`
+          : data.model || settings.llmModelName,
     };
   }
 

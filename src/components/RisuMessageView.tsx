@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { sanitizeRisuHtml } from '../utils/risuRenderer';
+import type { AppThemeMode } from '../types/studio';
+import { resolveEffectiveTheme } from '../utils/i18n';
 
 export interface RisuCardButtonEvent {
   trigger: string;
@@ -10,7 +12,7 @@ export interface RisuCardButtonEvent {
 interface RisuMessageViewProps {
   html: string;
   backgroundHTML?: string;
-  theme: 'dark' | 'light';
+  theme: AppThemeMode;
   largePortrait?: boolean;
   onCardButtonClick?: (ev: RisuCardButtonEvent) => void;
 }
@@ -48,7 +50,7 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = ({
   const hasCardStyles = Boolean(cardStyles.trim());
 
   const srcDoc = useMemo(() => {
-    const isDark = theme === 'dark';
+    const isDark = resolveEffectiveTheme(theme) === 'dark';
     const textColor = isDark ? '#ECEFF4' : '#1E293B';
     const mutedColor = isDark ? '#94A3B8' : '#64748B';
     const surfaceBg = isDark ? '#1A1E28' : '#F1F5F9';
