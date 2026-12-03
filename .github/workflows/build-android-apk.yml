@@ -286,9 +286,12 @@ jobs:
           git -C /tmp/native-build/sdcpp submodule update --init --depth 1 ggml thirdparty/libwebp
           echo "Latest stable-diffusion.cpp HEAD: $(git -C /tmp/native-build/sdcpp log -1 --oneline)"
           # 1) Workaround upstream sd.cpp (#2480) missing <webp/encode.h> under #ifdef SD_USE_WEBP when SD_WEBM=OFF
-          # 2) Isolate SD.cpp's Hexagon HTP DSP skels as libggml-sd-htp-v*.so so they NEVER collide with
-          #    llama.cpp's libggml-htp-v*.so.
-          # 3) Add /vendor/lib64/libcdsprpc.so fallback in htp-drv.cpp for Android ProcessBuilder environments.
+          # 2) Patch sd-server async_worker & cpp-httplib ThreadPool on Android to use 16 MB pthread stacks
+          #    (Android Bionic std::thread defaults to 1 MB stack, which overflows during deep DiT ggml graph
+          #    traversal & Qualcomm libllvm-qgl Vulkan shader compilation -> instant SIGSEGV exit 139).
+          # 3) Install async-signal-safe Android crash logger (SIGSEGV/SIGBUS/SIGABRT/SIGILL) using dladdr.
+          # 4) Isolate SD.cpp's Hexagon HTP DSP skels as libggml-sd-htp-v*.so so they NEVER collide with
+          #    llama.cpp's libggml-htp-v*.so, and add /vendor/lib64/libcdsprpc.so fallback in htp-drv.cpp.
           python3 - << 'PY_SD_PATCH'
           from pathlib import Path
           p = Path("/tmp/native-build/sdcpp/src/dgl/ops/video_encoding.cpp")
@@ -299,6 +302,191 @@ jobs:
               if old in src:
                   p.write_text(src.replace(old, new, 1), encoding="utf-8")
                   print("Patched stable-diffusion.cpp video_encoding.cpp to include <webp/encode.h> under SD_USE_WEBP")
+
+          srv_main = Path("/tmp/native-build/sdcpp/examples/server/main.cpp")
+          if srv_main.is_file():
+              src = srv_main.read_text(encoding="utf-8")
+              inc_old = '#include "runtime.h"\n'
+              inc_new = (
+                  '#include "runtime.h"\n'
+                  "#ifdef __ANDROID__\n"
+                  "#include <csignal>\n"
+                  "#include <cstdio>\n"
+                  "#include <dlfcn.h>\n"
+                  "#include <pthread.h>\n"
+                  "#include <ucontext.h>\n"
+                  "#include <unistd.h>\n"
+                  "static void kora_android_crash_handler(int sig, siginfo_t* info, void* uctx) {\n"
+                  "    void* pc = nullptr;\n"
+                  "#if defined(__aarch64__)\n"
+                  "    if (uctx) pc = reinterpret_cast<void*>(static_cast<ucontext_t*>(uctx)->uc_mcontext.pc);\n"
+                  "#endif\n"
+                  "    Dl_info dli = {};\n"
+                  "    const char* lib = \"unknown\";\n"
+                  "    const char* sym = \"unknown\";\n"
+                  "    if (pc && dladdr(pc, &dli)) {\n"
+                  "        if (dli.dli_fname) lib = dli.dli_fname;\n"
+                  "        if (dli.dli_sname) sym = dli.dli_sname;\n"
+                  "    }\n"
+                  "    char buf[512];\n"
+                  "    int len = snprintf(buf, sizeof(buf),\n"
+                  "        \"\\n[E] [KORA-CRASH] sig=%d code=%d addr=%p pc=%p in %s (%s)\\n\",\n"
+                  "        sig, info ? info->si_code : 0, info ? info->si_addr : nullptr, pc, lib, sym);\n"
+                  "    if (len > 0) {\n"
+                  "        size_t out_len = static_cast<size_t>(len) < sizeof(buf) ? static_cast<size_t>(len) : sizeof(buf) - 1;\n"
+                  "        ssize_t ignored = write(STDERR_FILENO, buf, out_len);\n"
+                  "        (void)ignored;\n"
+                  "    }\n"
+                  "    _exit(128 + sig);\n"
+                  "}\n"
+                  "static void kora_install_android_crash_handlers() {\n"
+                  "    static char alt_stack[65536];\n"
+                  "    stack_t ss = {};\n"
+                  "    ss.ss_sp = alt_stack;\n"
+                  "    ss.ss_size = sizeof(alt_stack);\n"
+                  "    sigaltstack(&ss, nullptr);\n"
+                  "    struct sigaction sa = {};\n"
+                  "    sa.sa_sigaction = kora_android_crash_handler;\n"
+                  "    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;\n"
+                  "    sigemptyset(&sa.sa_mask);\n"
+                  "    sigaction(SIGSEGV, &sa, nullptr);\n"
+                  "    sigaction(SIGBUS, &sa, nullptr);\n"
+                  "    sigaction(SIGILL, &sa, nullptr);\n"
+                  "    sigaction(SIGFPE, &sa, nullptr);\n"
+                  "    sigaction(SIGABRT, &sa, nullptr);\n"
+                  "}\n"
+                  "static void* kora_async_worker_entry(void* arg) {\n"
+                  "    static char worker_alt_stack[65536];\n"
+                  "    stack_t ss = {};\n"
+                  "    ss.ss_sp = worker_alt_stack;\n"
+                  "    ss.ss_size = sizeof(worker_alt_stack);\n"
+                  "    sigaltstack(&ss, nullptr);\n"
+                  "    async_job_worker(*static_cast<ServerRuntime*>(arg));\n"
+                  "    return nullptr;\n"
+                  "}\n"
+                  "#endif\n"
+              )
+              main_old = "int main(int argc, const char** argv) {\n"
+              main_new = (
+                  "int main(int argc, const char** argv) {\n"
+                  "#ifdef __ANDROID__\n"
+                  "    kora_install_android_crash_handlers();\n"
+                  "#endif\n"
+              )
+              worker_old = "    std::thread async_worker(async_job_worker, std::ref(runtime));"
+              worker_new = (
+                  "#ifdef __ANDROID__\n"
+                  "    pthread_t async_worker_tid = 0;\n"
+                  "    bool async_worker_started = false;\n"
+                  "    {\n"
+                  "        pthread_attr_t attr;\n"
+                  "        pthread_attr_init(&attr);\n"
+                  "        pthread_attr_setstacksize(&attr, 16 * 1024 * 1024);\n"
+                  "        if (pthread_create(&async_worker_tid, &attr, kora_async_worker_entry, &runtime) == 0) {\n"
+                  "            async_worker_started = true;\n"
+                  "        }\n"
+                  "        pthread_attr_destroy(&attr);\n"
+                  "    }\n"
+                  "    if (!async_worker_started) {\n"
+                  "        LOG_ERROR(\"failed to start 16MB-stack async_job_worker pthread\");\n"
+                  "        return 1;\n"
+                  "    }\n"
+                  "#else\n"
+                  "    std::thread async_worker(async_job_worker, std::ref(runtime));\n"
+                  "#endif"
+              )
+              join_old = "    async_worker.join();"
+              join_new = (
+                  "#ifdef __ANDROID__\n"
+                  "    if (async_worker_started) pthread_join(async_worker_tid, nullptr);\n"
+                  "#else\n"
+                  "    async_worker.join();\n"
+                  "#endif"
+              )
+              if inc_old in src and main_old in src and worker_old in src and join_old in src:
+                  src = src.replace(inc_old, inc_new, 1)
+                  src = src.replace(main_old, main_new, 1)
+                  src = src.replace(worker_old, worker_new, 1)
+                  src = src.replace(join_old, join_new, 1)
+                  srv_main.write_text(src, encoding="utf-8")
+                  print("Patched examples/server/main.cpp with 16MB Android async_worker stack & crash handler")
+              else:
+                  raise RuntimeError("Failed to match expected anchors in examples/server/main.cpp")
+
+          httplib_h = Path("/tmp/native-build/sdcpp/thirdparty/httplib.h")
+          if httplib_h.is_file():
+              hsrc = httplib_h.read_text(encoding="utf-8")
+              tp_old = (
+                  "  explicit ThreadPool(size_t n, size_t mqr = 0)\n"
+                  "      : shutdown_(false), max_queued_requests_(mqr) {\n"
+                  "    threads_.reserve(n);\n"
+                  "    while (n) {\n"
+                  "      threads_.emplace_back(worker(*this));\n"
+                  "      n--;\n"
+                  "    }\n"
+                  "  }"
+              )
+              tp_new = (
+                  "  explicit ThreadPool(size_t n, size_t mqr = 0)\n"
+                  "      : shutdown_(false), max_queued_requests_(mqr) {\n"
+                  "#ifdef __ANDROID__\n"
+                  "    pthreads_.reserve(n);\n"
+                  "    pthread_attr_t attr;\n"
+                  "    pthread_attr_init(&attr);\n"
+                  "    pthread_attr_setstacksize(&attr, 16 * 1024 * 1024);\n"
+                  "    while (n) {\n"
+                  "      pthread_t tid = 0;\n"
+                  "      if (pthread_create(&tid, &attr, &ThreadPool::pthread_entry, this) == 0) {\n"
+                  "        pthreads_.push_back(tid);\n"
+                  "      }\n"
+                  "      n--;\n"
+                  "    }\n"
+                  "    pthread_attr_destroy(&attr);\n"
+                  "#else\n"
+                  "    threads_.reserve(n);\n"
+                  "    while (n) {\n"
+                  "      threads_.emplace_back(worker(*this));\n"
+                  "      n--;\n"
+                  "    }\n"
+                  "#endif\n"
+                  "  }"
+              )
+              sh_old = (
+                  "    // Join...\n"
+                  "    for (auto &t : threads_) {\n"
+                  "      t.join();\n"
+                  "    }"
+              )
+              sh_new = (
+                  "    // Join...\n"
+                  "#ifdef __ANDROID__\n"
+                  "    for (auto tid : pthreads_) {\n"
+                  "      pthread_join(tid, nullptr);\n"
+                  "    }\n"
+                  "#else\n"
+                  "    for (auto &t : threads_) {\n"
+                  "      t.join();\n"
+                  "    }\n"
+                  "#endif"
+              )
+              mem_old = "  std::vector<std::thread> threads_;"
+              mem_new = (
+                  "#ifdef __ANDROID__\n"
+                  "  static void *pthread_entry(void *arg) {\n"
+                  "    worker(*static_cast<ThreadPool *>(arg))();\n"
+                  "    return nullptr;\n"
+                  "  }\n"
+                  "  std::vector<pthread_t> pthreads_;\n"
+                  "#else\n"
+                  "  std::vector<std::thread> threads_;\n"
+                  "#endif"
+              )
+              if tp_old in hsrc and sh_old in hsrc and mem_old in hsrc:
+                  hsrc = hsrc.replace(tp_old, tp_new, 1).replace(sh_old, sh_new, 1).replace(mem_old, mem_new, 1)
+                  httplib_h.write_text(hsrc, encoding="utf-8")
+                  print("Patched thirdparty/httplib.h ThreadPool with 16MB Android pthread stacks")
+              else:
+                  print("WARNING: thirdparty/httplib.h ThreadPool anchors changed; skipping httplib stack patch")
 
           hex_dir = Path("/tmp/native-build/sdcpp/ggml/src/ggml-hexagon")
           if hex_dir.is_dir():

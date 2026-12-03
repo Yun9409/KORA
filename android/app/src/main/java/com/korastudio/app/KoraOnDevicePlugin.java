@@ -146,6 +146,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean sdSupportsMaxVramFlag = false;
     private volatile boolean sdSupportsBatchedCfgFlag = false;
     private volatile boolean sdSupportsCondCacheFlag = false;
+    private volatile boolean sdSupportsDisablePrefetchFlag = false;
     private volatile boolean sdVulkanDetected = false;
     private volatile boolean sdHexagonDetected = false;
     private volatile int sdHexagonCount = 0;
@@ -1328,10 +1329,6 @@ public class KoraOnDevicePlugin extends Plugin {
         env.put("DSP_LIBRARY_PATH", dspPath);
         env.put("GGML_OPENCL_KERNEL_CACHE_DIR", getContext().getCacheDir().getAbsolutePath());
 
-        // On Android unified memory, prevent Vulkan from hoarding up to 1 GiB of released dead buffers
-        // between Text Encoder -> Diffusion -> VAE stages.
-        env.put("GGML_VK_REUSE_BUFFERS", "0");
-
         int htpCount = Math.max(1, Math.min(4, hexagonDevices));
         String acc = accelerator != null ? accelerator.trim().toLowerCase(Locale.ROOT) : "auto";
         if ("cpu".equals(acc)) {
@@ -2292,6 +2289,7 @@ public class KoraOnDevicePlugin extends Plugin {
             sdSupportsMaxVramFlag = helpOut.contains("--max-vram");
             sdSupportsBatchedCfgFlag = helpOut.contains("--batched-cfg");
             sdSupportsCondCacheFlag = helpOut.contains("--conditioning-cache-size");
+            sdSupportsDisablePrefetchFlag = helpOut.contains("--disable-prefetch");
 
             boolean hasSdHtpSkel = false;
             File nativeDir = new File(getContext().getApplicationInfo().nativeLibraryDir);
@@ -2417,6 +2415,7 @@ public class KoraOnDevicePlugin extends Plugin {
         boolean diffusionConvDirect = safeBool(call, "diffusionConvDirect", false);
         boolean vaeConvDirect = safeBool(call, "vaeConvDirect", false);
         String accelerator = call.getString("accelerator", "auto");
+        boolean vulkanSafeMode = safeBool(call, "vulkanSafeMode", false);
 
         if (modelPath == null || modelPath.trim().isEmpty()) {
             call.reject("실행할 이미지 생성 모델 파일(.safetensors / .gguf / .ckpt)을 먼저 선택해 주세요.");
@@ -2436,6 +2435,21 @@ public class KoraOnDevicePlugin extends Plugin {
         IO_EXECUTOR.execute(() -> {
             try {
                 stopSdInternal();
+
+                // Reclaim cached background apps BEFORE measuring availGiB so --max-vram gets accurate headroom
+                long totalSdWeightBytes = modelFile.length();
+                if (llmPath != null && !llmPath.trim().isEmpty()) {
+                    File lf = new File(llmPath.trim());
+                    if (lf.isFile()) totalSdWeightBytes += lf.length();
+                }
+                if (t5xxlPath != null && !t5xxlPath.trim().isEmpty()) {
+                    File tf = new File(t5xxlPath.trim());
+                    if (tf.isFile()) totalSdWeightBytes += tf.length();
+                }
+                if (totalSdWeightBytes > 2L * 1024L * 1024L * 1024L) {
+                    sweepNonEssentialBackgroundApps();
+                    System.gc();
+                }
 
                 sdPort = port;
                 sdLoadedModel = modelFile.getName();
@@ -2513,7 +2527,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         stepCacheMode, stepCacheThreshold, stepCacheStart, stepCacheEnd,
                         slgLayers, slgScale, slgStart, slgEnd, extraModelArgs, loraApplyMode,
                         clipOnCpu, vaeOnCpu, diffusionFlashAttn, diffusionConvDirect, vaeConvDirect,
-                        "hexagon", 1
+                        "hexagon", 1, vulkanSafeMode
                     );
 
                     // Automatic Vulkan GPU fallback if Hexagon FastRPC session fails on this device/model
@@ -2529,7 +2543,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             stepCacheMode, stepCacheThreshold, stepCacheStart, stepCacheEnd,
                             slgLayers, slgScale, slgStart, slgEnd, extraModelArgs, loraApplyMode,
                             clipOnCpu, vaeOnCpu, diffusionFlashAttn, diffusionConvDirect, vaeConvDirect,
-                            "vulkan", 1
+                            "vulkan", 1, vulkanSafeMode
                         );
                     }
                 } else {
@@ -2543,7 +2557,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         stepCacheMode, stepCacheThreshold, stepCacheStart, stepCacheEnd,
                         slgLayers, slgScale, slgStart, slgEnd, extraModelArgs, loraApplyMode,
                         clipOnCpu, vaeOnCpu, diffusionFlashAttn, diffusionConvDirect, vaeConvDirect,
-                        effectiveAcc, 1
+                        effectiveAcc, 1, vulkanSafeMode
                     );
                 }
 
@@ -2615,7 +2629,8 @@ public class KoraOnDevicePlugin extends Plugin {
         boolean diffusionConvDirect,
         boolean vaeConvDirect,
         String attemptAcc,
-        int attemptHexDevices
+        int attemptHexDevices,
+        boolean vulkanSafeMode
     ) throws Exception {
         boolean useHexagonNpu = "hexagon".equalsIgnoreCase(attemptAcc);
         boolean isCpuOnly = "cpu".equalsIgnoreCase(attemptAcc);
@@ -2794,13 +2809,23 @@ public class KoraOnDevicePlugin extends Plugin {
             cmd.add("--offload-to-cpu");
         }
 
-        // Bound managed compute/weight memory well below Android's live free RAM so sd.cpp automatically reclaims
-        // or segments graphs BEFORE Android lmkd SIGKILLs sd-server (note: --max-vram excludes OS + ~1.5 GiB Vulkan driver overhead).
+        // Bound managed compute/weight memory below Android's physical RAM ceiling while giving each
+        // stage (Text Encoder -> DiT -> VAE) enough room to run unsegmented (~62-65% of total RAM on 16GB = ~9.5 GiB).
+        // Because --params-backend disk releases each stage before loading the next, peak total system RAM stays ~12-13 GB
+        // without forcing Qwen3.5 9B into slow 100s disk thrashing or "prompt encoding failed".
         if (sdSupportsMaxVramFlag && !isCpuOnly && availGiB > 1.5 && totalGiB > 2.0) {
-            double budgetGiB = Math.min(availGiB - 3.0, totalGiB * 0.45);
-            budgetGiB = Math.max(2.0, Math.min(budgetGiB, 12.0));
+            double budgetGiB = useDiskParams
+                ? Math.min(Math.max(availGiB - 1.8, totalGiB * 0.52), totalGiB * 0.65)
+                : Math.min(availGiB - 2.5, totalGiB * 0.50);
+            budgetGiB = Math.max(3.5, Math.min(budgetGiB, 12.0));
             cmd.add("--max-vram");
             cmd.add(String.format(Locale.US, "%.1f", budgetGiB));
+        }
+
+        // Disable async next-segment prefetch on Android disk-backed execution to avoid double staging RAM
+        // and Qualcomm Adreno Vulkan async transfer queue hazards (upstream PR #2479).
+        if (sdSupportsDisablePrefetchFlag && (useDiskParams || vulkanSafeMode)) {
+            cmd.add("--disable-prefetch");
         }
 
         // Unbatched CFG cuts diffusion activation/attention peak RAM nearly in half when cfg_scale > 1.0
@@ -2842,15 +2867,20 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         if (sdSupportsLegacyFlashAttnFlag) {
-            String faMode = diffusionFlashAttn ? "on" : "auto";
-            if ("on".equalsIgnoreCase(flashAttn)) {
-                faMode = "on";
-            } else if ("off".equalsIgnoreCase(flashAttn)) {
-                faMode = diffusionFlashAttn ? "off,diffusion=on" : "off";
+            String faMode;
+            if (vulkanSafeMode) {
+                faMode = "off";
+            } else {
+                faMode = diffusionFlashAttn ? "on" : "auto";
+                if ("on".equalsIgnoreCase(flashAttn)) {
+                    faMode = "on";
+                } else if ("off".equalsIgnoreCase(flashAttn)) {
+                    faMode = diffusionFlashAttn ? "off,diffusion=on" : "off";
+                }
             }
             cmd.add("--flash-attn");
             cmd.add(faMode);
-        } else {
+        } else if (!vulkanSafeMode) {
             if ("on".equalsIgnoreCase(flashAttn) || (useHexagonNpu && !"off".equalsIgnoreCase(flashAttn))) {
                 cmd.add("--fa");
             } else if (diffusionFlashAttn && !"off".equalsIgnoreCase(flashAttn)) {
@@ -2955,6 +2985,21 @@ public class KoraOnDevicePlugin extends Plugin {
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
         configureNativeAcceleratorEnv(pb, useHexagonNpu ? "hexagon_sd" : attemptAcc, sdHexDevices);
+        if (!isCpuOnly) {
+            java.util.Map<String, String> sdEnv = pb.environment();
+            // Prevent Qualcomm Adreno Vulkan driver SIGSEGV (exit 139) in vkCreateComputePipelines:
+            // - GGML_VK_DISABLE_COOPMAT / COOPMAT2: avoids Adreno libllvm-qgl.so SIGSEGV on KHR coopmat fp16 shaders (llama.cpp #29952)
+            // - GGML_VK_DISABLE_FUSION: avoids Adreno CreateQGLCProgram SIGSEGV on require_full_subgroups fused MOSS shaders (llama.cpp #29165, sd.cpp #2273)
+            sdEnv.put("GGML_VK_DISABLE_COOPMAT", "1");
+            sdEnv.put("GGML_VK_DISABLE_COOPMAT2", "1");
+            sdEnv.put("GGML_VK_DISABLE_FUSION", "1");
+            if (vulkanSafeMode) {
+                sdEnv.put("GGML_VK_DISABLE_INTEGER_DOT_PRODUCT", "1");
+                sdEnv.put("GGML_VK_DISABLE_ASYNC", "1");
+                sdEnv.put("GGML_VK_SERIALIZE_SUBMISSIONS", "1");
+                sdActiveBackend = "Vulkan GPU (안전 호환 모드)";
+            }
+        }
         pb.redirectErrorStream(true);
         pb.directory(getContext().getCacheDir());
         Process proc = pb.start();
@@ -3084,14 +3129,14 @@ public class KoraOnDevicePlugin extends Plugin {
         sdActiveBackend = detectHardwareBackendFromLog(trimmed, sdActiveBackend);
 
         String lower = trimmed.toLowerCase(Locale.ROOT);
-        boolean isPrimaryError = lower.contains("[error") || lower.contains("error:")
-            || lower.contains("unknown argument") || lower.contains("invalid argument");
+        boolean isPrimaryError = lower.contains("[kora-crash]") || lower.contains("[error")
+            || lower.contains("error:") || lower.contains("unknown argument") || lower.contains("invalid argument");
         boolean isSecondaryError = lower.contains("failed to") || lower.contains("cannot ");
         if (!trimmed.startsWith("--") && !trimmed.startsWith("-")) {
-            if (isPrimaryError && (sdFirstErrorLine.isEmpty() || sdFirstErrorLine.startsWith("ggml-hex:"))) {
-                sdFirstErrorLine = trimmed.length() > 220 ? trimmed.substring(0, 220) : trimmed;
+            if (isPrimaryError && (sdFirstErrorLine.isEmpty() || sdFirstErrorLine.startsWith("ggml-hex:") || lower.contains("[kora-crash]"))) {
+                sdFirstErrorLine = trimmed.length() > 300 ? trimmed.substring(0, 300) : trimmed;
             } else if (sdFirstErrorLine.isEmpty() && isSecondaryError) {
-                sdFirstErrorLine = trimmed.length() > 220 ? trimmed.substring(0, 220) : trimmed;
+                sdFirstErrorLine = trimmed.length() > 260 ? trimmed.substring(0, 260) : trimmed;
             }
         }
         if (lower.contains("loading tensors completed") || lower.contains("load tensors completed")) {
@@ -3106,7 +3151,7 @@ public class KoraOnDevicePlugin extends Plugin {
             sdPhase = "텍스트 프롬프트 인코딩 중...";
             sdCurrentStep = 0;
             sdTotalSteps = 0;
-        } else if (lower.contains("sampling using") || lower.contains("start sampling") || lower.contains("generate_image")) {
+        } else if (lower.contains("sampling started") || lower.contains("sampling using") || lower.contains("start sampling") || lower.contains("generate_image")) {
             sdSamplingActive = true;
             sdPhase = "이미지 디노이징 샘플링 중...";
             sdCurrentStep = 0;
@@ -3152,7 +3197,7 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         synchronized (sdLogRing) {
-            if (sdLogRing.size() >= 30) sdLogRing.removeFirst();
+            if (sdLogRing.size() >= 50) sdLogRing.removeFirst();
             sdLogRing.addLast(trimmed);
         }
     }
@@ -3165,7 +3210,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 sb.append(s);
             }
             String full = sb.toString();
-            return full.length() > 360 ? full.substring(full.length() - 360) : full;
+            return full.length() > 1200 ? full.substring(full.length() - 1200) : full;
         }
     }
 

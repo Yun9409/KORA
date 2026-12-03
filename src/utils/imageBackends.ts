@@ -842,15 +842,16 @@ function formatSdNativeCrashMessage(
     .slice(-4)
     .join(' | ');
   const detail = prog.firstError ? `${prog.firstError}${tail ? ` | ${tail}` : ''}` : tail;
+  const recentDetail = detail.length > 420 ? `…${detail.slice(-420)}` : detail;
 
   if (code === 137 || code === 9) {
-    return `내장 SD.cpp 서버가 안드로이드 메모리 부족(OOM, SIGKILL 137)으로 종료되었습니다. 해상도를 낮추거나 단계별 디스크 해제 옵션을 확인해 주세요.${detail ? ` (${detail.slice(0, 220)})` : ''}`;
+    return `내장 SD.cpp 서버가 안드로이드 메모리 부족(OOM, SIGKILL 137)으로 종료되었습니다. 해상도를 낮추거나 단계별 디스크 해제 옵션을 확인해 주세요.${recentDetail ? ` (${recentDetail})` : ''}`;
   }
   if (code > 0) {
-    return `내장 SD.cpp 서버가 생성 중 종료되었습니다 (exit ${code})${detail ? `: ${detail.slice(0, 260)}` : ''}`;
+    return `내장 SD.cpp 서버가 생성 중 종료되었습니다 (exit ${code})${recentDetail ? `: ${recentDetail}` : ''}`;
   }
-  if (detail) {
-    return `내장 SD.cpp 서버 연결이 끊어졌습니다: ${detail.slice(0, 260)}`;
+  if (recentDetail) {
+    return `내장 SD.cpp 서버 연결이 끊어졌습니다: ${recentDetail}`;
   }
   return fallbackMsg;
 }
@@ -921,7 +922,7 @@ async function generateViaSdCppAsync(
       enabled: Boolean(settings.sdNativeVaeTiling),
       target_overlap: Math.max(0.05, Math.min(0.5, settings.sdNativeVaeTileOverlap || 0.5)),
     },
-    preview: settings.sdNativeTaesdPath?.trim() ? 'tae' : 'proj',
+    preview: settings.sdNativeTaesdPath?.trim() ? 'tae' : 'none',
     preview_interval: 1,
     output_format: 'png',
     ...(typeof settings.sdNativeClipSkip === 'number' && settings.sdNativeClipSkip >= 0

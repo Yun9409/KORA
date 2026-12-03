@@ -500,61 +500,63 @@ export async function runWithOnDeviceSdLifecycle<T>(
       .catch(() => {});
   }, 1000);
 
+  const baseStartParams = {
+    modelPath: chosen.filePath,
+    port: 8081,
+    useDiffusionModelFlag: autoStandalone,
+    vaePath: vaeFile,
+    taesdPath: settings.sdNativeTaesdPath?.trim() || undefined,
+    llmPath: llmEncFile,
+    t5xxlPath: t5File,
+    clipLPath: clipLFile,
+    clipGPath: clipGFile,
+    tokenizerPath: settings.sdNativeTokenizerPath?.trim() || undefined,
+    controlNetPath: settings.sdNativeControlNetPath?.trim() || undefined,
+    embdDir: settings.sdNativeEmbdDir?.trim() || undefined,
+    flowShift:
+      settings.sdNativeFlowShift > 0 ? settings.sdNativeFlowShift : undefined,
+    clipSkip:
+      typeof settings.sdNativeClipSkip === 'number' && settings.sdNativeClipSkip >= 0
+        ? settings.sdNativeClipSkip
+        : undefined,
+    eta:
+      typeof settings.sdNativeEta === 'number' && settings.sdNativeEta >= 0
+        ? settings.sdNativeEta
+        : undefined,
+    customSigmas: settings.sdNativeCustomSigmas?.trim() || undefined,
+    loraDir,
+    threads: settings.sdNativeThreads,
+    flashAttn: settings.sdNativeFlashAttn,
+    diffusionFlashAttn: settings.sdNativeDiffusionFa,
+    diffusionConvDirect: settings.sdNativeDiffusionConvDirect,
+    vaeConvDirect: settings.sdNativeVaeConvDirect,
+    vaeTiling: settings.sdNativeVaeTiling,
+    vaeTileOverlap: settings.sdNativeVaeTileOverlap,
+    offloadToCpu: settings.sdNativeOffloadCpu,
+    clipOnCpu: settings.sdNativeClipOnCpu,
+    vaeOnCpu: settings.sdNativeVaeOnCpu,
+    weightType: settings.sdNativeWeightType,
+    tensorTypeRules: settings.sdNativeTensorTypeRules?.trim() || undefined,
+    prediction: settings.sdNativePrediction,
+    rng: settings.sdNativeRng,
+    samplerRng: settings.sdNativeSamplerRng,
+    stepCacheMode: settings.sdNativeStepCacheMode,
+    stepCacheThreshold: settings.sdNativeStepCacheThreshold,
+    stepCacheStart: settings.sdNativeStepCacheStart,
+    stepCacheEnd: settings.sdNativeStepCacheEnd,
+    slgLayers: settings.sdNativeSlgLayers?.trim() || undefined,
+    slgScale: settings.sdNativeSlgScale > 0 ? settings.sdNativeSlgScale : undefined,
+    slgStart: settings.sdNativeSlgStart,
+    slgEnd: settings.sdNativeSlgEnd,
+    extraModelArgs: settings.sdNativeExtraModelArgs?.trim() || undefined,
+    loraApplyMode: settings.sdNativeLoraApplyMode,
+    useMmap: settings.sdNativeAccelerator === 'cpu' ? settings.useMmap : false,
+    accelerator: settings.sdNativeAccelerator || 'auto',
+  };
+
   let startedBackend = '';
   try {
-    const startRes = await KoraOnDevice.startSdServer({
-      modelPath: chosen.filePath,
-      port: 8081,
-      useDiffusionModelFlag: autoStandalone,
-      vaePath: vaeFile,
-      taesdPath: settings.sdNativeTaesdPath?.trim() || undefined,
-      llmPath: llmEncFile,
-      t5xxlPath: t5File,
-      clipLPath: clipLFile,
-      clipGPath: clipGFile,
-      tokenizerPath: settings.sdNativeTokenizerPath?.trim() || undefined,
-      controlNetPath: settings.sdNativeControlNetPath?.trim() || undefined,
-      embdDir: settings.sdNativeEmbdDir?.trim() || undefined,
-      flowShift:
-        settings.sdNativeFlowShift > 0 ? settings.sdNativeFlowShift : undefined,
-      clipSkip:
-        typeof settings.sdNativeClipSkip === 'number' && settings.sdNativeClipSkip >= 0
-          ? settings.sdNativeClipSkip
-          : undefined,
-      eta:
-        typeof settings.sdNativeEta === 'number' && settings.sdNativeEta >= 0
-          ? settings.sdNativeEta
-          : undefined,
-      customSigmas: settings.sdNativeCustomSigmas?.trim() || undefined,
-      loraDir,
-      threads: settings.sdNativeThreads,
-      flashAttn: settings.sdNativeFlashAttn,
-      diffusionFlashAttn: settings.sdNativeDiffusionFa,
-      diffusionConvDirect: settings.sdNativeDiffusionConvDirect,
-      vaeConvDirect: settings.sdNativeVaeConvDirect,
-      vaeTiling: settings.sdNativeVaeTiling,
-      vaeTileOverlap: settings.sdNativeVaeTileOverlap,
-      offloadToCpu: settings.sdNativeOffloadCpu,
-      clipOnCpu: settings.sdNativeClipOnCpu,
-      vaeOnCpu: settings.sdNativeVaeOnCpu,
-      weightType: settings.sdNativeWeightType,
-      tensorTypeRules: settings.sdNativeTensorTypeRules?.trim() || undefined,
-      prediction: settings.sdNativePrediction,
-      rng: settings.sdNativeRng,
-      samplerRng: settings.sdNativeSamplerRng,
-      stepCacheMode: settings.sdNativeStepCacheMode,
-      stepCacheThreshold: settings.sdNativeStepCacheThreshold,
-      stepCacheStart: settings.sdNativeStepCacheStart,
-      stepCacheEnd: settings.sdNativeStepCacheEnd,
-      slgLayers: settings.sdNativeSlgLayers?.trim() || undefined,
-      slgScale: settings.sdNativeSlgScale > 0 ? settings.sdNativeSlgScale : undefined,
-      slgStart: settings.sdNativeSlgStart,
-      slgEnd: settings.sdNativeSlgEnd,
-      extraModelArgs: settings.sdNativeExtraModelArgs?.trim() || undefined,
-      loraApplyMode: settings.sdNativeLoraApplyMode,
-      useMmap: settings.sdNativeAccelerator === 'cpu' ? settings.useMmap : false,
-      accelerator: settings.sdNativeAccelerator || 'auto',
-    });
+    const startRes = await KoraOnDevice.startSdServer(baseStartParams);
     startedBackend = startRes.backend || '';
   } finally {
     bootPollActive = false;
@@ -572,7 +574,37 @@ export async function runWithOnDeviceSdLifecycle<T>(
     options?.onStatus?.(
       startedBackend ? `이미지 생성 중 (${startedBackend})...` : '이미지 생성 중...'
     );
-    return await task();
+    try {
+      return await task();
+    } catch (firstErr) {
+      const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      const isAbort = firstErr instanceof Error && firstErr.name === 'AbortError';
+      const isNativeGpuSignalCrash =
+        !isAbort &&
+        settings.sdNativeAccelerator !== 'cpu' &&
+        /(exit (139|134|135|132)|SIGSEGV|KORA-CRASH)/i.test(msg);
+
+      if (isNativeGpuSignalCrash && !options?.signal?.aborted) {
+        options?.onStatus?.('GPU 호환 안전 모드로 전환하여 자동 재시도 중...');
+        options?.onProgress?.({
+          accelerator: 'Vulkan GPU (안전 호환 모드)',
+          phase: 'GPU 셰이더 안전 모드로 자동 재시작 중...',
+          step: 0,
+          totalSteps: settings.imgSteps,
+          percent: 0,
+        });
+        await unloadLocalSdServer();
+        const safeRes = await KoraOnDevice.startSdServer({
+          ...baseStartParams,
+          accelerator: 'vulkan',
+          vulkanSafeMode: true,
+        });
+        const safeBackend = safeRes.backend || 'Vulkan GPU (안전 호환 모드)';
+        options?.onStatus?.(`이미지 생성 중 (${safeBackend})...`);
+        return await task();
+      }
+      throw firstErr;
+    }
   } finally {
     if (options?.signal) {
       options.signal.removeEventListener('abort', onAbortKillSd);

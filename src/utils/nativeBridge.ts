@@ -207,6 +207,7 @@ export interface StartSdParams {
   loraApplyMode?: 'auto' | 'immediately' | 'at_runtime';
   useMmap?: boolean;
   accelerator?: 'auto' | 'vulkan' | 'hexagon' | 'cpu';
+  vulkanSafeMode?: boolean;
 }
 
 export interface NativeDownloadStatus {
