@@ -686,20 +686,20 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             </div>
 
             {activeGroup && (
-              <div className="flex items-center gap-1.5 flex-wrap">
+              <div className="grid grid-cols-3 sm:flex items-center gap-1.5 w-full sm:w-auto">
                 <button
                   type="button"
                   onClick={() => {
                     setRosterOpen((v) => !v);
                     setRoomConfigOpen(false);
                   }}
-                  className={`min-h-[36px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap ${
+                  className={`min-h-[34px] px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap ${
                     rosterOpen
                       ? 'border border-teal-500/50 bg-teal-500/15 text-teal-600 dark:text-teal-300'
                       : 'kora-btn-glass text-slate-700 dark:text-slate-100'
                   }`}
                 >
-                  <UserPlus className="w-3.5 h-3.5" />
+                  <UserPlus className="w-3.5 h-3.5 shrink-0" />
                   참여자 ({activeMembers.length})
                 </button>
                 <button
@@ -708,21 +708,21 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     setRoomConfigOpen((v) => !v);
                     setRosterOpen(false);
                   }}
-                  className={`min-h-[36px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap ${
+                  className={`min-h-[34px] px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap ${
                     roomConfigOpen
                       ? 'border border-[#3B9EFF]/50 bg-[#3B9EFF]/15 text-[#3B9EFF]'
                       : 'kora-btn-glass text-slate-700 dark:text-slate-100'
                   }`}
                 >
-                  <Sliders className="w-3.5 h-3.5" />
+                  <Sliders className="w-3.5 h-3.5 shrink-0" />
                   세계관 · 규칙
                 </button>
                 <button
                   type="button"
                   onClick={() => onOpenLtmView(activeGroup.id)}
-                  className="kora-btn-glass min-h-[36px] px-2.5 rounded-xl text-xs font-semibold text-indigo-600 dark:text-indigo-300 flex items-center gap-1 whitespace-nowrap tabular-nums"
+                  className="kora-btn-glass min-h-[34px] px-2.5 rounded-xl text-xs font-semibold text-indigo-600 dark:text-indigo-300 flex items-center justify-center gap-1 whitespace-nowrap tabular-nums"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
                   LTM ({roomLtmCount})
                 </button>
               </div>

@@ -338,6 +338,29 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
+    private boolean isNonTempThermalZoneName(String lower) {
+        // Qualcomm/Exynos/Samsung kernels expose non-temperature BCL (Battery Current Limiting),
+        // voltage/current alarm, step-trip threshold, and virtual ceiling zones that output constant
+        // sentinel values such as 100000/105000 (100°C/105°C) even when the phone is cool.
+        return lower.contains("bcl")
+            || lower.contains("step")
+            || lower.contains("trip")
+            || lower.contains("limit")
+            || lower.contains("alarm")
+            || lower.contains("crit")
+            || lower.contains("virtual")
+            || lower.contains("test")
+            || lower.contains("lmh")
+            || lower.contains("ibat")
+            || lower.contains("vbat")
+            || lower.contains("vph")
+            || lower.contains("socd")
+            || lower.contains("modem-lte")
+            || lower.contains("sdr")
+            || lower.contains("cw-")
+            || lower.equals("cw");
+    }
+
     private double normalizeRawTempC(double raw) {
         if (Double.isNaN(raw) || Double.isInfinite(raw)) return Double.NaN;
         double abs = Math.abs(raw);
@@ -349,7 +372,8 @@ public class KoraOnDevicePlugin extends Plugin {
         } else {
             c = raw;
         }
-        if (c < 5.0 || c > 125.0) return Double.NaN;
+        // Reject impossible/sentinel values (smartphone SoCs shut down around 92-95°C)
+        if (c < 10.0 || c > 95.0) return Double.NaN;
         return Math.round(c * 10.0) / 10.0;
     }
 
@@ -361,7 +385,7 @@ public class KoraOnDevicePlugin extends Plugin {
         if (lower.contains("batt") || lower.contains("bms") || lower.equals("fg") || lower.contains("bcold") || lower.contains("battery")) {
             return new ThermalSensorReading(cleanName, "배터리 (" + cleanName + ")", "battery", tempC, 6);
         }
-        // Primary Chip / CPU / SoC sensors
+        // Primary Chip / CPU / SoC sensors (prefer -usr / real CPU die sensors)
         if (lower.contains("cpu") || lower.contains("cpuss") || lower.contains("soc")
                 || lower.startsWith("ap_") || lower.startsWith("ap-") || lower.contains("apss")
                 || lower.contains("mtktscpu") || lower.contains("mtktsap")
@@ -370,7 +394,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 || lower.contains("prime") || lower.contains("gold") || lower.contains("silver")
                 || lower.contains("cluster") || lower.contains("exynos") || lower.contains("aoss")
                 || lower.contains("ddr") || lower.contains("core")) {
-            return new ThermalSensorReading(cleanName, "칩/CPU (" + cleanName + ")", "chip", tempC, 1);
+            int prio = lower.contains("usr") || lower.contains("avg") ? 1 : 2;
+            return new ThermalSensorReading(cleanName, "칩/CPU (" + cleanName + ")", "chip", tempC, prio);
         }
         // GPU / NPU / TPU / DSP chip sensors
         if (lower.contains("gpu") || lower.contains("g3d") || lower.contains("npu")
@@ -402,14 +427,15 @@ public class KoraOnDevicePlugin extends Plugin {
         for (File zone : children) {
             String zName = zone.getName();
             if (!zName.startsWith("thermal_zone")) continue;
+            String typeStr = readSmallSysfsFile(new File(zone, "type"));
+            String sensorName = (typeStr != null && !typeStr.isEmpty()) ? typeStr : zName;
+            String key = sensorName.toLowerCase(Locale.ROOT);
+            if (isNonTempThermalZoneName(key)) continue;
             String tempStr = readSmallSysfsFile(new File(zone, "temp"));
             if (tempStr == null || tempStr.isEmpty()) continue;
             try {
                 double tempC = normalizeRawTempC(Double.parseDouble(tempStr));
                 if (Double.isNaN(tempC)) continue;
-                String typeStr = readSmallSysfsFile(new File(zone, "type"));
-                String sensorName = (typeStr != null && !typeStr.isEmpty()) ? typeStr : zName;
-                String key = sensorName.toLowerCase(Locale.ROOT);
                 ThermalSensorReading reading = classifyThermalSensor(sensorName, tempC);
                 ThermalSensorReading existing = out.get(key);
                 if (existing == null || reading.tempC > existing.tempC) {
@@ -573,8 +599,20 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
 
-        // Sort: chip (CPU -> GPU -> SoC) first, highest temp first within same priority, then skin, other, battery
-        List<ThermalSensorReading> sorted = new ArrayList<>(sensorMap.values());
+        // Cross-check sensors against OS thermalStatus & batteryTempC to drop stuck sentinel/trip zones
+        double maxPlausibleChipC = (thermalStatus <= 1) ? 80.0 : (thermalStatus == 2 ? 88.0 : 95.0);
+        if (batteryTempC > 0.0 && thermalStatus <= 1) {
+            maxPlausibleChipC = Math.min(maxPlausibleChipC, batteryTempC + 36.0);
+        }
+        List<ThermalSensorReading> sorted = new ArrayList<>();
+        for (ThermalSensorReading r : sensorMap.values()) {
+            if ("battery".equals(r.category)) {
+                sorted.add(r);
+                continue;
+            }
+            if (r.tempC > maxPlausibleChipC) continue;
+            sorted.add(r);
+        }
         Collections.sort(sorted, new Comparator<ThermalSensorReading>() {
             @Override
             public int compare(ThermalSensorReading a, ThermalSensorReading b) {
@@ -583,11 +621,20 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         });
 
-        ThermalSensorReading bestChip = null;
-        ThermalSensorReading bestPrimary = null;
+        // Pick a realistic representative chip sensor (avoid single hot/stuck outlier when multiple chip sensors exist)
+        List<ThermalSensorReading> chipList = new ArrayList<>();
         for (ThermalSensorReading r : sorted) {
-            if (bestPrimary == null) bestPrimary = r;
-            if (bestChip == null && "chip".equals(r.category)) bestChip = r;
+            if ("chip".equals(r.category)) chipList.add(r);
+        }
+        ThermalSensorReading bestChip = null;
+        if (chipList.size() >= 3) {
+            // Take upper-median (index 1 or 25% from top) of chip sensors to ignore single stuck sensors
+            bestChip = chipList.get(Math.min(1, chipList.size() - 1));
+        } else if (!chipList.isEmpty()) {
+            bestChip = chipList.get(0);
+        }
+        ThermalSensorReading bestPrimary = bestChip != null ? bestChip : (sorted.isEmpty() ? null : sorted.get(0));
+        for (ThermalSensorReading r : sorted) {
             if (batteryTempC < 0 && "battery".equals(r.category)) batteryTempC = r.tempC;
         }
 
@@ -677,8 +724,11 @@ public class KoraOnDevicePlugin extends Plugin {
                     // Best-effort cache file sweep
                 }
 
-                // Trim WebView in-memory HTTP/image decode cache only (false = preserve disk/IDB/localStorage)
+                // Trim MainActivity file-resolution caches + WebView in-memory HTTP/image decode cache
                 try {
+                    if (getActivity() instanceof MainActivity) {
+                        ((MainActivity) getActivity()).clearRuntimeCaches();
+                    }
                     if (getActivity() != null && getBridge() != null && getBridge().getWebView() != null) {
                         getActivity().runOnUiThread(() -> {
                             try {

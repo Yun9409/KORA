@@ -87,6 +87,69 @@ export async function loadAllCharAssetsFromIdb(): Promise<
 }
 
 /**
+ * Lightweight startup loader: iterates IndexedDB with a cursor and keeps ONLY avatars
+ * (dropping massive base64 CharX asset arrays for inactive cards) so boot RAM stays tiny.
+ */
+export async function loadCharAvatarsOnlyFromIdb(): Promise<
+  Record<string, { avatar: string; assetCount: number }>
+> {
+  const result: Record<string, { avatar: string; assetCount: number }> = {};
+  try {
+    const db = await openAssetDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(ASSET_STORE_NAME, 'readonly');
+      const req = tx.objectStore(ASSET_STORE_NAME).openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const rec = cursor.value as StoredCharMedia;
+        if (rec && rec.charId) {
+          result[rec.charId] = {
+            avatar: rec.avatar || '',
+            assetCount: Array.isArray(rec.assets) ? rec.assets.length : 0,
+          };
+        }
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+  } catch {
+    // Return empty map if IDB unavailable
+  }
+  return result;
+}
+
+/**
+ * Loads full CharX / PNG / .risum assets strictly on-demand for a single active character.
+ */
+export async function loadSingleCharAssetsFromIdb(
+  charId: string
+): Promise<{ avatar: string; assets: CharxAsset[] } | null> {
+  if (!charId) return null;
+  try {
+    const db = await openAssetDb();
+    const rec = await new Promise<StoredCharMedia | undefined>((resolve, reject) => {
+      const tx = db.transaction(ASSET_STORE_NAME, 'readonly');
+      const req = tx.objectStore(ASSET_STORE_NAME).get(charId);
+      req.onsuccess = () => resolve(req.result as StoredCharMedia | undefined);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    if (!rec) return null;
+    return {
+      avatar: rec.avatar || '',
+      assets: Array.isArray(rec.assets) ? rec.assets : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Frees mobile storage by deleting a character's IndexedDB assets when the card is removed.
  */
 export async function deleteCharAssetsFromIdb(charId: string): Promise<void> {

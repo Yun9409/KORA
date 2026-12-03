@@ -178,7 +178,7 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="font-semibold flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
                 <HardDrive className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                실제 RAM 사용량
+                기기 전체 RAM 사용량
               </span>
               <span className={`font-mono font-bold tabular-nums ${getRamToneClass(ramPercent)}`}>
                 {totalRamGB > 0 ? `${ramPercent}%` : '확인 불가'}
@@ -195,14 +195,14 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
                   <span>
-                    사용 <strong className="text-slate-900 dark:text-white">{formatRamGb(usedRamGB)}</strong> /{' '}
+                    전체 <strong className="text-slate-900 dark:text-white">{formatRamGb(usedRamGB)}</strong> /{' '}
                     {formatRamGb(totalRamGB)} GB
                   </span>
                   <span>여유 {formatRamGb(freeRamGB)} GB</span>
                 </div>
                 {typeof metrics?.appRamMB === 'number' && metrics.appRamMB > 0 && (
-                  <p className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                    Kora 앱 점유 (로컬 엔진 포함): {formatFreedMemory(metrics.appRamMB)}
+                  <p className="text-[10px] font-mono tabular-nums text-[#1A7FE8] dark:text-[#7AC4FF]">
+                    Kora 앱 실제 사용량: {formatFreedMemory(metrics.appRamMB)} (OS·타 앱 제외)
                   </p>
                 )}
               </>
@@ -331,33 +331,32 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
     );
   }
 
-  // Compact toolbar variant for RAM-heavy workspaces (1:1 Chat, Group Chat, Image Studio, Local Models, RPG Maker)
+  // Compact single-row toolbar variant for RAM-heavy workspaces (1:1 Chat, Group Chat, Image Studio, Local Models, RPG Maker)
   return (
     <div className={`space-y-1.5 ${className}`}>
       <div
-        className={`${surfaceCls} rounded-xl px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2`}
+        className={`${surfaceCls} rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 flex-nowrap`}
       >
-        {/* Left: Live Actual RAM + Chip Temperature (clickable to expand all sensors) */}
+        {/* Left: Single-row Live RAM + Chip Temperature (clickable to expand details & sensors) */}
         <button
           type="button"
           onClick={() => setSensorsOpen((v) => !v)}
-          className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0 text-left group"
-          title="탭하여 기기 온도 센서 및 메모리 상세 보기"
+          className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden text-left"
+          title="탭하여 Kora 앱 메모리 및 기기 온도 센서 상세 보기"
         >
           {/* Real RAM Usage */}
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums">
+          <span className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums whitespace-nowrap shrink-0">
             <HardDrive className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
             {totalRamGB > 0 ? (
               <>
-                <span className={darkSurface ? 'text-slate-300' : 'text-slate-600 dark:text-slate-300'}>
-                  RAM{' '}
-                  <strong className={darkSurface ? 'text-white' : 'text-slate-900 dark:text-white'}>
-                    {formatRamGb(usedRamGB)}
-                  </strong>
-                  /{formatRamGb(totalRamGB)}GB
+                <strong className={darkSurface ? 'text-white' : 'text-slate-900 dark:text-white'}>
+                  {usedRamGB.toFixed(1)}
+                </strong>
+                <span className={darkSurface ? 'text-slate-400' : 'text-slate-500 dark:text-slate-400'}>
+                  /{totalRamGB.toFixed(1)}G
                 </span>
                 <span className={`font-bold ${getRamToneClass(ramPercent)}`}>
-                  ({ramPercent}%)
+                  {ramPercent}%
                 </span>
               </>
             ) : (
@@ -367,8 +366,15 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
             )}
           </span>
 
+          {/* Kora App Own RAM Footprint (visible on wider screens) */}
+          {typeof metrics?.appRamMB === 'number' && metrics.appRamMB > 0 && (
+            <span className="hidden sm:inline-flex items-center text-[10px] font-mono tabular-nums text-[#1A7FE8] dark:text-[#7AC4FF] whitespace-nowrap shrink-0">
+              앱 {formatFreedMemory(metrics.appRamMB)}
+            </span>
+          )}
+
           {/* Chip-Prioritized Temperature */}
-          <span className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums">
+          <span className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums whitespace-nowrap min-w-0 truncate">
             <Thermometer
               className={`w-3.5 h-3.5 shrink-0 ${
                 primaryTempC > 0
@@ -378,7 +384,7 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
             />
             {primaryTempC > 0 ? (
               <span
-                className={`font-semibold ${getTempToneClass(
+                className={`font-semibold truncate ${getTempToneClass(
                   primaryTempC,
                   thermalStatus,
                   isChipTemp
@@ -387,37 +393,26 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
                 {tempBadgeLabel} {primaryTempC.toFixed(1)}°C
               </span>
             ) : (
-              <span className={darkSurface ? 'text-slate-300' : 'text-slate-500 dark:text-slate-400'}>
-                {metrics?.isNative ? `열 ${getThermalStatusText(thermalStatus)}` : '센서 대기'}
+              <span className={`truncate ${darkSurface ? 'text-slate-300' : 'text-slate-500 dark:text-slate-400'}`}>
+                {metrics?.isNative ? getThermalStatusText(thermalStatus) : '센서'}
               </span>
             )}
-            {sensors.length > 0 && (
-              <span className="text-[10px] opacity-65 flex items-center">
-                {sensorsOpen ? (
-                  <ChevronUp className="w-3 h-3" />
-                ) : (
-                  <ChevronDown className="w-3 h-3" />
-                )}
-              </span>
-            )}
-          </span>
-
-          {showCleanBadge && lastClean && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-emerald-500/18 text-emerald-600 dark:text-emerald-300 tabular-nums">
-              <Sparkles className="w-2.5 h-2.5" />
-              {lastClean.freedMB > 0
-                ? `-${formatFreedMemory(lastClean.freedMB)} 확보`
-                : '정리 완료'}
+            <span className="text-[10px] opacity-65 flex items-center shrink-0">
+              {sensorsOpen ? (
+                <ChevronUp className="w-3 h-3" />
+              ) : (
+                <ChevronDown className="w-3 h-3" />
+              )}
             </span>
-          )}
+          </span>
         </button>
 
-        {/* Right: 1-Tap Memory Cleanup Button */}
+        {/* Right: 1-Tap Memory Cleanup Button (strictly pinned on the same row) */}
         <button
           type="button"
           disabled={cleaning}
           onClick={() => void handleClean()}
-          className={`kora-press min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors disabled:opacity-50 ${
+          className={`kora-press h-7 px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors disabled:opacity-50 ${
             darkSurface
               ? 'border-emerald-400/35 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200'
               : 'border-emerald-500/40 bg-emerald-500/12 hover:bg-emerald-500/22 text-emerald-700 dark:text-emerald-300'
@@ -429,22 +424,36 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
           ) : (
             <Trash2 className="w-3 h-3 shrink-0" />
           )}
-          <span>{cleaning ? '정리 중...' : '메모리 정리'}</span>
+          <span>{cleaning ? '정리 중' : '메모리 정리'}</span>
         </button>
       </div>
 
-      {/* Inline Expandable Sensor Drawer */}
+      {/* Slim Cleanup Feedback Row (separate from single-row bar so alignment never breaks) */}
+      {showCleanBadge && lastClean && (
+        <div className="px-2.5 py-1 rounded-lg bg-emerald-500/14 border border-emerald-500/28 text-[10px] font-medium text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5 tabular-nums">
+          <Sparkles className="w-3 h-3 shrink-0" />
+          <span className="truncate">
+            메모리 정리 완료
+            {lastClean.freedMB > 0 ? ` · ${formatFreedMemory(lastClean.freedMB)} 확보` : ''}
+            {lastClean.stoppedEngines.length > 0
+              ? ` · 해제: ${lastClean.stoppedEngines.join(', ')}`
+              : ''}
+          </span>
+        </div>
+      )}
+
+      {/* Inline Expandable Sensor & RAM Breakdown Drawer */}
       {sensorsOpen && (
         <div className={`${tileCls} rounded-xl p-2.5 space-y-2 text-[11px]`}>
-          <div className="flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono tabular-nums">
             <span className={darkSurface ? 'text-slate-200' : 'text-slate-700 dark:text-slate-200'}>
               {totalRamGB > 0
-                ? `사용 ${formatRamGb(usedRamGB)} GB · 여유 ${formatRamGb(freeRamGB)} GB / 전체 ${formatRamGb(totalRamGB)} GB`
+                ? `기기 전체 ${formatRamGb(usedRamGB)} / ${formatRamGb(totalRamGB)} GB (여유 ${formatRamGb(freeRamGB)} GB)`
                 : '브라우저 미리보기 모드 (실제 RAM/센서는 Android 기기에서 표시)'}
             </span>
             {typeof metrics?.appRamMB === 'number' && metrics.appRamMB > 0 && (
-              <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                앱 점유: {formatFreedMemory(metrics.appRamMB)}
+              <span className="text-[10px] text-[#1A7FE8] dark:text-[#7AC4FF] font-semibold">
+                Kora 앱 사용: {formatFreedMemory(metrics.appRamMB)}
               </span>
             )}
           </div>

@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Monitor, Moon, Sun } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { KoraCartridge } from './types/cartridge';
@@ -27,23 +27,8 @@ import {
   loadActiveKoreanTagDictionary,
 } from './data/koreanTagCsv';
 import { HomeLauncher, type LaunchOrigin } from './components/HomeLauncher';
-import { RisuFullMiniApp } from './components/RisuFullMiniApp';
-import { ChatWorkspace } from './components/ChatWorkspace';
-import { GroupChatView } from './components/GroupChatView';
-import { LtmConstellationView } from './components/LtmConstellationView';
-import { ImageStudioView } from './components/ImageStudioView';
-import {
-  CharacterWorkshopView,
-  type WorkshopTab,
-} from './components/CharacterWorkshopView';
-import {
-  EngineSettingsView,
-  type SettingsSectionTab,
-} from './components/EngineSettingsView';
-import { CartridgeVaultModal } from './components/CartridgeVaultModal';
-import { CustomPackRunner } from './components/CustomPackRunner';
-import { RpgMakerPlayerView } from './components/RpgMakerPlayerView';
-import { LocaleEmulatorView } from './components/LocaleEmulatorView';
+import type { WorkshopTab } from './components/CharacterWorkshopView';
+import type { SettingsSectionTab } from './components/EngineSettingsView';
 import {
   DropletTransitionOverlay,
   type DropletLaunchEvent,
@@ -60,9 +45,44 @@ import {
 } from './utils/tokenVault';
 import {
   deleteCharAssetsFromIdb,
-  loadAllCharAssetsFromIdb,
+  loadCharAvatarsOnlyFromIdb,
+  loadSingleCharAssetsFromIdb,
   saveCharAssetsToIdb,
 } from './utils/assetStore';
+
+const RisuFullMiniApp = lazy(() =>
+  import('./components/RisuFullMiniApp').then((m) => ({ default: m.RisuFullMiniApp }))
+);
+const ChatWorkspace = lazy(() =>
+  import('./components/ChatWorkspace').then((m) => ({ default: m.ChatWorkspace }))
+);
+const GroupChatView = lazy(() =>
+  import('./components/GroupChatView').then((m) => ({ default: m.GroupChatView }))
+);
+const LtmConstellationView = lazy(() =>
+  import('./components/LtmConstellationView').then((m) => ({ default: m.LtmConstellationView }))
+);
+const ImageStudioView = lazy(() =>
+  import('./components/ImageStudioView').then((m) => ({ default: m.ImageStudioView }))
+);
+const CharacterWorkshopView = lazy(() =>
+  import('./components/CharacterWorkshopView').then((m) => ({ default: m.CharacterWorkshopView }))
+);
+const EngineSettingsView = lazy(() =>
+  import('./components/EngineSettingsView').then((m) => ({ default: m.EngineSettingsView }))
+);
+const CartridgeVaultModal = lazy(() =>
+  import('./components/CartridgeVaultModal').then((m) => ({ default: m.CartridgeVaultModal }))
+);
+const CustomPackRunner = lazy(() =>
+  import('./components/CustomPackRunner').then((m) => ({ default: m.CustomPackRunner }))
+);
+const RpgMakerPlayerView = lazy(() =>
+  import('./components/RpgMakerPlayerView').then((m) => ({ default: m.RpgMakerPlayerView }))
+);
+const LocaleEmulatorView = lazy(() =>
+  import('./components/LocaleEmulatorView').then((m) => ({ default: m.LocaleEmulatorView }))
+);
 import {
   deleteWebAppBundleFromIdb,
   loadCartridges,
@@ -575,7 +595,7 @@ export default function App() {
     let active = true;
     (async () => {
       try {
-        const [idbValues, storedMediaMap, idbCartridges] = await Promise.all([
+        const [idbValues, storedAvatarMap, idbCartridges] = await Promise.all([
           idbGetMany([
             PERSIST_KEYS.STUDIO_CORE,
             PERSIST_KEYS.GROUP_WORLDVIEWS,
@@ -584,7 +604,7 @@ export default function App() {
             PERSIST_KEYS.LTM_SETTINGS,
             PERSIST_KEYS.UI_SELECTION,
           ]),
-          loadAllCharAssetsFromIdb(),
+          loadCharAvatarsOnlyFromIdb(),
           loadCartridgesAsync(),
         ]);
 
@@ -605,24 +625,23 @@ export default function App() {
             }>
           | undefined;
 
-        const mergeMedia = (list: CharacterCard[]) => {
-          if (Object.keys(storedMediaMap).length === 0) return list;
+        const mergeAvatars = (list: CharacterCard[]) => {
+          if (Object.keys(storedAvatarMap).length === 0) return list;
           return list.map((c) => {
-            const media = storedMediaMap[c.id];
+            const media = storedAvatarMap[c.id];
             if (!media) return c;
             return {
               ...c,
               avatar: media.avatar || c.avatar,
-              assets: media.assets.length > 0 ? media.assets : c.assets,
             };
           });
         };
 
         if (core) {
           if (Array.isArray(core.characters) && core.characters.length > 0) {
-            setCharacters(mergeMedia(core.characters));
-          } else if (Object.keys(storedMediaMap).length > 0) {
-            setCharacters((prev) => mergeMedia(prev));
+            setCharacters(mergeAvatars(core.characters));
+          } else if (Object.keys(storedAvatarMap).length > 0) {
+            setCharacters((prev) => mergeAvatars(prev));
           }
           if (typeof core.activeCharId === 'string' && core.activeCharId) {
             setActiveCharId(core.activeCharId);
@@ -675,8 +694,8 @@ export default function App() {
               civitaiToken: prev.civitaiToken,
             }));
           }
-        } else if (Object.keys(storedMediaMap).length > 0) {
-          setCharacters((prev) => mergeMedia(prev));
+        } else if (Object.keys(storedAvatarMap).length > 0) {
+          setCharacters((prev) => mergeAvatars(prev));
         }
 
         const savedWorldviews = idbValues[PERSIST_KEYS.GROUP_WORLDVIEWS];
@@ -811,6 +830,70 @@ export default function App() {
     applyDomI18nLanguage(lang);
   }, [settings.language]);
 
+  // On-demand CharX/PNG asset hydration: load heavy base64 assets ONLY for the active character
+  // when inside Chat or Workshop, and release inactive characters' asset arrays from RAM (kept safely in IDB).
+  useEffect(() => {
+    if (!storageHydrated || !activeCharId) return;
+    const needsAssets = activeTab === 'chat' || activeTab === 'workshop';
+    if (!needsAssets) {
+      setCharacters((prev) => {
+        if (!prev.some((c) => c.assets.length > 0)) return prev;
+        return prev.map((c) => {
+          if (c.assets.length > 0) {
+            void saveCharAssetsToIdb(c.id, c.assets, c.avatar);
+            return { ...c, assets: [] };
+          }
+          return c;
+        });
+      });
+      return;
+    }
+
+    let active = true;
+    void loadSingleCharAssetsFromIdb(activeCharId).then((media) => {
+      if (!active) return;
+      setCharacters((prev) => {
+        let changed = false;
+        const next = prev.map((c) => {
+          if (c.id === activeCharId) {
+            if (media && media.assets.length > 0 && c.assets.length === 0) {
+              changed = true;
+              return { ...c, avatar: media.avatar || c.avatar, assets: media.assets };
+            }
+            return c;
+          }
+          if (c.assets.length > 0) {
+            void saveCharAssetsToIdb(c.id, c.assets, c.avatar);
+            changed = true;
+            return { ...c, assets: [] };
+          }
+          return c;
+        });
+        return changed ? next : prev;
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeCharId, activeTab, storageHydrated]);
+
+  // Memory Cleanup listener: release dormant RisuAI iframe & inactive character assets immediately
+  useEffect(() => {
+    const onCleanup = () => {
+      if (activeTab !== 'risu') {
+        setRisuVisited(false);
+      }
+      setCharacters((prev) => {
+        const keepId = activeTab === 'chat' || activeTab === 'workshop' ? activeCharId : '';
+        return prev.some((c) => c.id !== keepId && c.assets.length > 0)
+          ? prev.map((c) => (c.id !== keepId && c.assets.length > 0 ? { ...c, assets: [] } : c))
+          : prev;
+      });
+    };
+    window.addEventListener('kora:memory-cleanup', onCleanup);
+    return () => window.removeEventListener('kora:memory-cleanup', onCleanup);
+  }, [activeTab, activeCharId]);
+
   // Auto-save FULL unstripped App Data to unlimited IndexedDB + compact fast-boot localStorage mirror
   useEffect(() => {
     if (!storageHydrated) return;
@@ -827,9 +910,13 @@ export default function App() {
       civitaiToken: '',
     };
 
-    // 1. Primary unlimited persistence in IndexedDB (zero avatar/asset/history caps)
+    // 1. Primary unlimited persistence in IndexedDB (character media assets live in kora_studio_assets_v1
+    //    to avoid duplicating 100MB+ base64 arrays in STUDIO_CORE & keeping boot RAM lightweight)
+    const lightCharacters = characters.map((c) =>
+      c.assets.length > 0 ? { ...c, assets: [] } : c
+    );
     const fullPayload = {
-      characters,
+      characters: lightCharacters,
       activeCharId,
       presets,
       activePresetId,
@@ -1399,36 +1486,45 @@ export default function App() {
           immersiveGameActive && activeTab === 'rpgmaker' ? 'pb-0' : 'pb-[var(--safe-bottom)]'
         }`}
       >
-        {/* Persistent Home Launcher stays mounted behind active apps for zero-jank silky return & recede */}
-        <div
-          aria-hidden={activeTab !== 'home'}
-          className={`kora-layer-home ${
-            activeTab !== 'home' || homeLaunching ? 'kora-layer-home-hidden' : ''
-          }`}
-        >
-          <HomeLauncher
-            models={models}
-            settings={settings}
-            cartridges={cartridges}
-            isLaunching={homeLaunching}
-            onUpdateSettings={updateSettings}
-            onOpenApp={(app, origin, accent) =>
-              triggerHomeDropletLaunch(origin, accent || '#3B9EFF', () =>
-                navigateToTab(app)
-              )
-            }
-            onLaunchCartridge={(pack, origin) =>
-              triggerHomeDropletLaunch(origin, pack.accent || '#3B9EFF', () => {
-                void handleLaunchCartridge(pack);
-              })
-            }
-            onEjectCartridge={handleEjectCartridge}
-            onMoveCartridge={handleMoveCartridge}
-            onOpenVault={() => setVaultOpen(true)}
-          />
-        </div>
+        {/* Mount HomeLauncher only when visible or transitioning to save mobile WebView DOM/GPU RAM */}
+        {(activeTab === 'home' || homeLaunching) && (
+          <div
+            aria-hidden={activeTab !== 'home'}
+            className={`kora-layer-home ${
+              activeTab !== 'home' || homeLaunching ? 'kora-layer-home-hidden' : ''
+            }`}
+          >
+            <HomeLauncher
+              models={models}
+              settings={settings}
+              cartridges={cartridges}
+              isLaunching={homeLaunching}
+              onUpdateSettings={updateSettings}
+              onOpenApp={(app, origin, accent) =>
+                triggerHomeDropletLaunch(origin, accent || '#3B9EFF', () =>
+                  navigateToTab(app)
+                )
+              }
+              onLaunchCartridge={(pack, origin) =>
+                triggerHomeDropletLaunch(origin, pack.accent || '#3B9EFF', () => {
+                  void handleLaunchCartridge(pack);
+                })
+              }
+              onEjectCartridge={handleEjectCartridge}
+              onMoveCartridge={handleMoveCartridge}
+              onOpenVault={() => setVaultOpen(true)}
+            />
+          </div>
+        )}
 
-        {/* Persistent RisuAI Layer: stays mounted after first launch so DB writes never abort on tab switch */}
+        <Suspense
+          fallback={
+            <div className="kora-layer-app flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
+              불러오는 중...
+            </div>
+          }
+        >
+        {/* Persistent RisuAI Layer: stays mounted after first launch until Memory Cleanup releases it */}
         {risuVisited && (
           <div
             aria-hidden={activeTab !== 'risu'}
@@ -1839,17 +1935,22 @@ export default function App() {
             )}
           </div>
         )}
+        </Suspense>
       </main>
 
-      {/* Cartridge Vault Modal (Offline Mount / Eject / Import / Create) */}
-      <CartridgeVaultModal
-        open={vaultOpen}
-        cartridges={cartridges}
-        onClose={() => setVaultOpen(false)}
-        onToggleMount={handleToggleMountCartridge}
-        onAddCartridge={handleAddCartridge}
-        onDeleteCartridge={handleDeleteCartridge}
-      />
+      {/* Cartridge Vault Modal (Mounted strictly when open to save RAM) */}
+      {vaultOpen && (
+        <Suspense fallback={null}>
+          <CartridgeVaultModal
+            open={vaultOpen}
+            cartridges={cartridges}
+            onClose={() => setVaultOpen(false)}
+            onToggleMount={handleToggleMountCartridge}
+            onAddCartridge={handleAddCartridge}
+            onDeleteCartridge={handleDeleteCartridge}
+          />
+        </Suspense>
+      )}
 
       {/* Home-only Water Droplet Drop & Concentric Glass Ripple Overlay */}
       <DropletTransitionOverlay event={dropletEvent} />

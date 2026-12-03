@@ -206,11 +206,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     [models]
   );
 
-  const activeLocalModel = useMemo(
-    () => localLlms.find((m) => m.id === settings.activeLocalModelId) || null,
-    [localLlms, settings.activeLocalModelId]
-  );
-
   const charSessions: ChatSession[] = useMemo(() => {
     if (!activeChar) return [];
     const list = sessionsByChar[activeChar.id];
@@ -1951,209 +1946,214 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       {/* Main Chat Column */}
       <div className="kora-studio-canvas flex flex-1 flex-col min-w-0">
-        {/* Chat Sub-header */}
-        <div className="kora-glass-bar border-b border-slate-200/60 dark:border-white/[0.08] flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <button
-              type="button"
-              onClick={() => setCharDrawerOpen(true)}
-              className="kora-btn-glass lg:hidden h-9 w-9 shrink-0 flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200"
-              aria-label="캐릭터 목록 열기"
-            >
-              <BookOpen className="w-4 h-4" />
-            </button>
-            {activeChar && (
-              <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                {activeChar.avatar ? (
-                  <img
-                    src={activeChar.avatar}
-                    alt={activeChar.name}
-                    referrerPolicy="no-referrer"
-                    className="w-9 h-9 rounded-xl object-cover shrink-0 border border-white/25 dark:border-white/10"
-                  />
-                ) : (
-                  <div className="kora-glass-tile w-9 h-9 rounded-xl shrink-0 flex items-center justify-center">
-                    <User className="w-4 h-4 text-slate-400" />
-                  </div>
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <h1 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                      {activeChar.name}
-                    </h1>
+        {/* Chat Sub-header (Clean 3-tier aligned layout: Identity · Full-Width Model Picker · Action Bar) */}
+        <div className="kora-glass-bar border-b border-slate-200/60 dark:border-white/[0.08] px-3 sm:px-4 py-2.5 space-y-2 shrink-0">
+          {/* Row 1: Character Identity + Session + Character Config */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => setCharDrawerOpen(true)}
+                className="kora-btn-glass lg:hidden h-9 w-9 shrink-0 flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200"
+                aria-label="캐릭터 목록 열기"
+              >
+                <BookOpen className="w-4 h-4" />
+              </button>
+              {activeChar && (
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  {activeChar.avatar ? (
+                    <img
+                      src={activeChar.avatar}
+                      alt={activeChar.name}
+                      referrerPolicy="no-referrer"
+                      className="w-9 h-9 rounded-xl object-cover shrink-0 border border-white/25 dark:border-white/10"
+                    />
+                  ) : (
+                    <div className="kora-glass-tile w-9 h-9 rounded-xl shrink-0 flex items-center justify-center">
+                      <User className="w-4 h-4 text-slate-400" />
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h1 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {activeChar.name}
+                      </h1>
+                    </div>
                     <button
                       type="button"
                       onClick={() => setSessionsModalOpen(true)}
-                      className="text-[11px] font-mono text-[#1A7FE8] dark:text-[#6CB8FF] hover:underline truncate shrink-0 flex items-center gap-1"
+                      className="text-[11px] font-mono text-[#1A7FE8] dark:text-[#6CB8FF] hover:underline flex items-center gap-1 max-w-full"
                       title="멀티 채팅방 전환 · 새 채팅 · 대화 분기"
                     >
                       <MessageSquarePlus className="w-3 h-3 shrink-0" />
-                      <span className="max-w-[96px] truncate">
+                      <span className="truncate">
                         {activeSession?.name || '채팅 #1'}
                       </span>
                     </button>
                   </div>
-                  <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                    {settings.activeLlmRuntime === 'litert_native'
-                      ? `[LiteRT ${settings.liteRtBackend.toUpperCase()}] ${activeLocalModel?.fileName || settings.llmModelName || '모델 선택 필요'}`
-                      : settings.activeLlmRuntime === 'llama_native'
-                        ? `[llama.cpp] ${activeLocalModel?.fileName || settings.llmModelName || '모델 선택 필요'}`
-                        : settings.llmBaseUrl.trim()
-                          ? `${settings.llmModelName || '모델 선택 필요'} · ${settings.llmBaseUrl.replace(/^https?:\/\//, '').split('/')[0]}`
-                          : '모델 미연결'}
-                  </p>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setCharConfigOpen(true)}
+              className="kora-btn-glass h-9 w-9 shrink-0 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:text-[#3B9EFF]"
+              aria-label="캐릭터 및 채팅 상세 설정"
+              title="캐릭터 및 채팅 상세 설정"
+            >
+              <Settings2 className="w-4 h-4" />
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-1.5 w-full sm:w-auto shrink-0">
-            {/* Unified Active Model Selector */}
-            <div className="flex items-center gap-1.5 min-w-[155px] flex-1 sm:flex-none">
-              <select
-                value={
+          {/* Row 2: Dedicated Full-Width Active Model Selector */}
+          <div className="flex items-center gap-1.5 w-full">
+            <select
+              value={
+                (settings.activeLlmRuntime === 'llama_native' ||
+                  settings.activeLlmRuntime === 'litert_native') &&
+                settings.activeLocalModelId &&
+                localLlms.some((m) => m.id === settings.activeLocalModelId)
+                  ? `local::${settings.activeLocalModelId}`
+                  : settings.llmBaseUrl.trim() && settings.llmModelName.trim()
+                    ? `api::${settings.llmModelName}`
+                    : ''
+              }
+              onChange={(e) => {
+                const val = e.target.value;
+                if (!val) return;
+                if (val === '__open_models__') {
+                  onOpenModelsApp();
+                  return;
+                }
+                if (val === '__open_settings__') {
+                  onOpenSettingsApp();
+                  return;
+                }
+                if (val.startsWith('local::')) {
+                  const modelId = val.slice('local::'.length);
+                  const found = localLlms.find((m) => m.id === modelId);
+                  if (found) void handleLoadLocalModel(found);
+                } else if (val.startsWith('api::')) {
+                  const modelName = val.slice('api::'.length);
+                  onUpdateSettings({
+                    activeLlmRuntime: 'api',
+                    llmModelName: modelName,
+                  });
+                }
+              }}
+              disabled={startingLocalLlm}
+              aria-label="활성 채팅 모델 선택"
+              className="kora-input h-9 flex-1 min-w-0 w-full px-3 rounded-xl font-mono text-xs text-slate-800 dark:text-slate-100"
+            >
+              {localLlms.length === 0 &&
+                (!settings.llmBaseUrl.trim() ||
+                  (settings.llmFetchedModels.length === 0 &&
+                    !settings.llmModelName.trim())) && (
+                  <option value="">모델 없음 — 연결 필요</option>
+                )}
+              {(localLlms.length > 0 ||
+                (settings.llmBaseUrl.trim() &&
+                  (settings.llmFetchedModels.length > 0 ||
+                    settings.llmModelName.trim()))) &&
+                !(
                   (settings.activeLlmRuntime === 'llama_native' ||
                     settings.activeLlmRuntime === 'litert_native') &&
                   settings.activeLocalModelId &&
                   localLlms.some((m) => m.id === settings.activeLocalModelId)
-                    ? `local::${settings.activeLocalModelId}`
-                    : settings.llmBaseUrl.trim() && settings.llmModelName.trim()
-                      ? `api::${settings.llmModelName}`
-                      : ''
-                }
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (!val) return;
-                  if (val === '__open_models__') {
-                    onOpenModelsApp();
-                    return;
-                  }
-                  if (val === '__open_settings__') {
-                    onOpenSettingsApp();
-                    return;
-                  }
-                  if (val.startsWith('local::')) {
-                    const modelId = val.slice('local::'.length);
-                    const found = localLlms.find((m) => m.id === modelId);
-                    if (found) void handleLoadLocalModel(found);
-                  } else if (val.startsWith('api::')) {
-                    const modelName = val.slice('api::'.length);
-                    onUpdateSettings({
-                      activeLlmRuntime: 'api',
-                      llmModelName: modelName,
-                    });
-                  }
-                }}
-                disabled={startingLocalLlm}
-                aria-label="활성 채팅 모델 선택"
-                className="kora-input h-9 flex-1 sm:flex-none min-w-[110px] max-w-full sm:max-w-[210px] px-2.5 rounded-xl font-mono text-xs text-slate-700 dark:text-slate-200"
-              >
-                {localLlms.length === 0 &&
-                  (!settings.llmBaseUrl.trim() ||
-                    (settings.llmFetchedModels.length === 0 &&
-                      !settings.llmModelName.trim())) && (
-                    <option value="">모델 없음 — 연결 필요</option>
-                  )}
-                {(localLlms.length > 0 ||
-                  (settings.llmBaseUrl.trim() &&
-                    (settings.llmFetchedModels.length > 0 ||
-                      settings.llmModelName.trim()))) &&
-                  !(
-                    (settings.activeLlmRuntime === 'llama_native' ||
-                      settings.activeLlmRuntime === 'litert_native') &&
-                    settings.activeLocalModelId &&
-                    localLlms.some((m) => m.id === settings.activeLocalModelId)
-                  ) &&
-                  !(settings.llmBaseUrl.trim() && settings.llmModelName.trim()) && (
-                    <option value="">채팅 모델 선택...</option>
-                  )}
-                {localLlms.length > 0 && (
-                  <optgroup label="내 기기 로컬 LLM (.gguf / .litertlm)">
-                    {localLlms.map((lm) => {
-                      const isLite =
-                        lm.format === 'LITERT' ||
-                        /\.(litertlm|task)$/i.test(lm.fileName);
-                      return (
-                        <option key={lm.id} value={`local::${lm.id}`}>
-                          [{isLite ? 'LiteRT' : 'GGUF'}] {lm.fileName}
+                ) &&
+                !(settings.llmBaseUrl.trim() && settings.llmModelName.trim()) && (
+                  <option value="">채팅 모델 선택...</option>
+                )}
+              {localLlms.length > 0 && (
+                <optgroup label="내 기기 로컬 LLM (.gguf / .litertlm)">
+                  {localLlms.map((lm) => {
+                    const isLite =
+                      lm.format === 'LITERT' ||
+                      /\.(litertlm|task)$/i.test(lm.fileName);
+                    return (
+                      <option key={lm.id} value={`local::${lm.id}`}>
+                        [{isLite ? 'LiteRT' : 'GGUF'}] {lm.fileName}
+                      </option>
+                    );
+                  })}
+                </optgroup>
+              )}
+              {Boolean(settings.llmBaseUrl.trim()) &&
+                (settings.llmFetchedModels.length > 0 ||
+                  Boolean(settings.llmModelName.trim())) && (
+                  <optgroup label="연결된 API 모델">
+                    {settings.llmModelName &&
+                      !settings.llmFetchedModels.includes(settings.llmModelName) && (
+                        <option value={`api::${settings.llmModelName}`}>
+                          [API] {settings.llmModelName}
                         </option>
-                      );
-                    })}
+                      )}
+                    {settings.llmFetchedModels.map((m) => (
+                      <option key={m} value={`api::${m}`}>
+                        [API] {m}
+                      </option>
+                    ))}
                   </optgroup>
                 )}
-                {Boolean(settings.llmBaseUrl.trim()) &&
-                  (settings.llmFetchedModels.length > 0 ||
-                    Boolean(settings.llmModelName.trim())) && (
-                    <optgroup label="연결된 API 모델">
-                      {settings.llmModelName &&
-                        !settings.llmFetchedModels.includes(settings.llmModelName) && (
-                          <option value={`api::${settings.llmModelName}`}>
-                            [API] {settings.llmModelName}
-                          </option>
-                        )}
-                      {settings.llmFetchedModels.map((m) => (
-                        <option key={m} value={`api::${m}`}>
-                          [API] {m}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                <optgroup label="모델 추가 / 설정">
-                  <option value="__open_models__">+ 로컬 모델 스캔·로드 열기</option>
-                  <option value="__open_settings__">+ API · 엔진 상세 설정 열기</option>
-                </optgroup>
-              </select>
-              {settings.llmBaseUrl.trim() && (
-                <button
-                  type="button"
-                  disabled={refreshingModels || startingLocalLlm}
-                  onClick={async () => {
-                    setRefreshingModels(true);
-                    setChatError(null);
-                    try {
-                      const res = await testLocalLlmConnection(
-                        settings.llmBaseUrl,
-                        settings.llmAccessToken
+              <optgroup label="모델 추가 / 설정">
+                <option value="__open_models__">+ 로컬 모델 스캔·로드 열기</option>
+                <option value="__open_settings__">+ API · 엔진 상세 설정 열기</option>
+              </optgroup>
+            </select>
+            {settings.llmBaseUrl.trim() && (
+              <button
+                type="button"
+                disabled={refreshingModels || startingLocalLlm}
+                onClick={async () => {
+                  setRefreshingModels(true);
+                  setChatError(null);
+                  try {
+                    const res = await testLocalLlmConnection(
+                      settings.llmBaseUrl,
+                      settings.llmAccessToken
+                    );
+                    if (res.ok && res.models) {
+                      onUpdateSettings({
+                        llmFetchedModels: res.models,
+                        activeLlmRuntime: 'api',
+                        ...(res.models[0] && !res.models.includes(settings.llmModelName)
+                          ? { llmModelName: res.models[0] }
+                          : {}),
+                      });
+                      setImportNotice(
+                        `API 모델 ${res.models.length}개를 불러왔습니다.`
                       );
-                      if (res.ok && res.models) {
-                        onUpdateSettings({
-                          llmFetchedModels: res.models,
-                          activeLlmRuntime: 'api',
-                          ...(res.models[0] && !res.models.includes(settings.llmModelName)
-                            ? { llmModelName: res.models[0] }
-                            : {}),
-                        });
-                        setImportNotice(
-                          `API 모델 ${res.models.length}개를 불러왔습니다.`
-                        );
-                        setTimeout(() => setImportNotice(null), 3500);
-                      } else {
-                        setChatError(res.message);
-                      }
-                    } finally {
-                      setRefreshingModels(false);
+                      setTimeout(() => setImportNotice(null), 3500);
+                    } else {
+                      setChatError(res.message);
                     }
-                  }}
-                  className="kora-btn-glass h-9 w-9 shrink-0 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:text-[#3B9EFF]"
-                  aria-label="모델 목록 새로고침"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${
-                      refreshingModels || startingLocalLlm ? 'animate-spin' : ''
-                    }`}
-                  />
-                </button>
-              )}
-            </div>
+                  } finally {
+                    setRefreshingModels(false);
+                  }
+                }}
+                className="kora-btn-glass h-9 w-9 shrink-0 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:text-[#3B9EFF]"
+                aria-label="모델 목록 새로고침"
+                title="API 모델 목록 새로고침"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${
+                    refreshingModels || startingLocalLlm ? 'animate-spin' : ''
+                  }`}
+                />
+              </button>
+            )}
+          </div>
 
-            {/* Persona Switcher */}
+          {/* Row 3: Uniform Single-Line Quick-Action Bar (evenly aligned left-to-right, zero ragged wrapping) */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 -mb-0.5">
             <button
               type="button"
               onClick={() => {
                 setEditingPersonaId(null);
                 setPersonaModalOpen(true);
               }}
-              className="kora-btn-glass h-9 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+              className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
               title="내 페르소나 선택 및 관리"
             >
               <User className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
@@ -2164,7 +2164,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => setAssetsModalOpen(true)}
-                className="kora-btn-glass h-9 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums"
+                className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums"
               >
                 <ImageIcon className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
                 에셋 {activeChar.assets.length}
@@ -2176,7 +2176,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 type="button"
                 disabled={ltmSummarizing}
                 onClick={() => void handleManualSoloLtmSummarize()}
-                className="kora-btn-glass h-9 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
+                className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
                 title="최근 대화를 장기기억(LTM) 별자리로 즉시 요약"
               >
                 <Sparkles
@@ -2192,7 +2192,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenLtm(activeSession?.id)}
-                className="kora-btn-glass h-9 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums"
+                className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums"
                 title="장기기억(LTM) 별자리 그래프 보기"
               >
                 <Database className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
@@ -2204,7 +2204,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={onOpenGroupChat}
-                className="kora-btn-glass h-9 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+                className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
                 title="그룹 채팅 열기"
               >
                 <Users className="w-3.5 h-3.5 text-teal-400 shrink-0" />
@@ -2215,19 +2215,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setPresetModalOpen(true)}
-              className="kora-btn-glass h-9 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+              className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
             >
               <Layers className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
               RisuP · 모듈
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCharConfigOpen(true)}
-              className="kora-btn-glass h-9 w-9 shrink-0 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300"
-              aria-label="캐릭터 및 채팅 상세 설정"
-            >
-              <Settings2 className="w-4 h-4" />
             </button>
           </div>
         </div>

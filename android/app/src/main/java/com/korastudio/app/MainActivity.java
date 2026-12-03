@@ -1185,6 +1185,28 @@ public class MainActivity extends BridgeActivity {
         return "application/octet-stream";
     }
 
+    public void clearRuntimeCaches() {
+        rpgResolvedFileCache.clear();
+        cachedLocaleConfig = null;
+        localeConfigLastMod = -1L;
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            clearRuntimeCaches();
+            try {
+                Bridge bridge = getBridge();
+                if (bridge != null && bridge.getWebView() != null) {
+                    bridge.getWebView().clearCache(false);
+                }
+            } catch (Throwable ignored) {
+                // Best-effort memory trim
+            }
+        }
+    }
+
     private static final class BoundedInputStream extends InputStream {
         private final InputStream delegate;
         private long remaining;

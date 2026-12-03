@@ -67,30 +67,75 @@ export function normalizeMetricsFromRaw(
         ? Math.max(0, Math.min(100, Math.round((usedRamGB / totalRamGB) * 100)))
         : 0;
 
-  const thermalSensors: ThermalSensorReading[] = Array.isArray(raw.thermalSensors)
-    ? raw.thermalSensors.filter(
-        (s): s is ThermalSensorReading =>
-          Boolean(s && typeof s.tempC === 'number' && Number.isFinite(s.tempC))
-      )
-    : [];
-
-  const chipTempC =
-    typeof raw.chipTempC === 'number' && Number.isFinite(raw.chipTempC) ? raw.chipTempC : -1;
+  const thermalStatus = typeof raw.thermalStatus === 'number' ? raw.thermalStatus : 0;
   const batteryTempC =
     typeof raw.batteryTempC === 'number' && Number.isFinite(raw.batteryTempC)
       ? raw.batteryTempC
       : -1;
-  const primaryTempC =
-    typeof raw.primaryTempC === 'number' && Number.isFinite(raw.primaryTempC)
+  const maxPlausibleTemp =
+    thermalStatus <= 1
+      ? Math.min(82, batteryTempC > 0 ? batteryTempC + 36 : 82)
+      : thermalStatus === 2
+        ? 88
+        : 95;
+  const isBogusZone = (name: string) =>
+    /bcl|step|trip|limit|alarm|crit|virtual|test|lmh|ibat|vbat|vph|socd|sdr/i.test(name);
+
+  const thermalSensors: ThermalSensorReading[] = Array.isArray(raw.thermalSensors)
+    ? raw.thermalSensors.filter(
+        (s): s is ThermalSensorReading =>
+          Boolean(
+            s &&
+              typeof s.tempC === 'number' &&
+              Number.isFinite(s.tempC) &&
+              s.tempC >= 10 &&
+              (s.category === 'battery'
+                ? s.tempC <= 75
+                : s.tempC <= maxPlausibleTemp && !isBogusZone(s.name || ''))
+          )
+      )
+    : [];
+
+  const validChipSensors = thermalSensors.filter((s) => s.category === 'chip');
+  const chosenChipSensor =
+    validChipSensors.length >= 3 ? validChipSensors[1] : validChipSensors[0];
+  const rawChipC =
+    typeof raw.chipTempC === 'number' &&
+    Number.isFinite(raw.chipTempC) &&
+    raw.chipTempC >= 10 &&
+    raw.chipTempC <= maxPlausibleTemp
+      ? raw.chipTempC
+      : -1;
+  const chipTempC = chosenChipSensor ? chosenChipSensor.tempC : rawChipC;
+  const bestNonBatt = thermalSensors.find((s) => s.category !== 'battery');
+  const rawPrimaryC =
+    typeof raw.primaryTempC === 'number' &&
+    Number.isFinite(raw.primaryTempC) &&
+    raw.primaryTempC >= 10 &&
+    (raw.primaryTempSource === 'battery'
+      ? raw.primaryTempC <= 75
+      : raw.primaryTempC <= maxPlausibleTemp)
       ? raw.primaryTempC
-      : chipTempC > 0
-        ? chipTempC
-        : batteryTempC > 0
-          ? batteryTempC
-          : -1;
-  const primaryTempSource =
-    raw.primaryTempSource ||
-    (chipTempC > 0 ? 'chip' : batteryTempC > 0 ? 'battery' : 'none');
+      : -1;
+  const primaryTempC =
+    chosenChipSensor?.tempC ??
+    (chipTempC > 0
+      ? chipTempC
+      : bestNonBatt?.tempC ?? (rawPrimaryC > 0 ? rawPrimaryC : batteryTempC > 0 ? batteryTempC : -1));
+  const primaryTempSource: DeviceHardwareMetrics['primaryTempSource'] = chosenChipSensor
+    ? 'chip'
+    : chipTempC > 0
+      ? 'chip'
+      : bestNonBatt
+        ? bestNonBatt.category
+        : rawPrimaryC > 0 && raw.primaryTempSource
+          ? raw.primaryTempSource
+          : batteryTempC > 0
+            ? 'battery'
+            : 'none';
+  const primaryTempLabel =
+    chosenChipSensor?.label ||
+    (chipTempC > 0 ? raw.chipTempLabel || '칩/SoC' : bestNonBatt?.label || (primaryTempSource === 'battery' ? '배터리' : raw.primaryTempLabel || ''));
 
   return {
     isNative,
@@ -103,15 +148,15 @@ export function normalizeMetricsFromRaw(
     lowMemory: Boolean(raw.lowMemory),
     cpuCores: Number(raw.cpuCores || navigator.hardwareConcurrency || 0),
     primaryTempC,
-    primaryTempLabel: raw.primaryTempLabel || raw.chipTempLabel || '',
+    primaryTempLabel,
     primaryTempSource,
     chipTempC,
-    chipTempLabel: raw.chipTempLabel || '',
+    chipTempLabel: chosenChipSensor?.label || raw.chipTempLabel || '',
     batteryTempC,
-    thermalStatus: typeof raw.thermalStatus === 'number' ? raw.thermalStatus : 0,
+    thermalStatus,
     thermalHeadroom: typeof raw.thermalHeadroom === 'number' ? raw.thermalHeadroom : -1,
     thermalSensors,
-    hasChipSensor: chipTempC > 0 || thermalSensors.some((s) => s.category === 'chip'),
+    hasChipSensor: chipTempC > 0 || validChipSensors.length > 0,
     sensorApiAvailable:
       primaryTempC > 0 || thermalSensors.length > 0 || typeof raw.thermalStatus === 'number',
     llamaRunning: Boolean(raw.llamaRunning),
@@ -220,6 +265,13 @@ export async function cleanDeviceMemoryNow(): Promise<MemoryCleanupSummary> {
   cleaningInProgress = true;
   notifyAll();
   cancelLocalLlmIdleUnload();
+
+  // Notify React views (App.tsx, dormant RisuAI iframe, inactive character assets) to release RAM before GC
+  try {
+    window.dispatchEvent(new CustomEvent('kora:memory-cleanup'));
+  } catch {
+    // Ignore event dispatch failure
+  }
 
   try {
     if (!isNativeAndroidApp()) {
