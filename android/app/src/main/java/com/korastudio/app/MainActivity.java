@@ -641,6 +641,8 @@ public class MainActivity extends BridgeActivity {
 
     private static final Pattern HEAD_OPEN_TAG_PATTERN =
         Pattern.compile("<head(?:\\s[^>]*)?>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MAIN_JS_SCRIPT_TAG_PATTERN =
+        Pattern.compile("<script\\b[^>]*\\bsrc\\s*=\\s*[\"'][^\"']*js/main\\.js(?:\\?[^\"']*)?[\"'][^>]*>", Pattern.CASE_INSENSITIVE);
 
     private static WebResourceResponse makeRpg404Response() {
         Map<String, String> headers = new HashMap<>();
@@ -903,6 +905,13 @@ public class MainActivity extends BridgeActivity {
                         html = html.substring(0, m.end()) + bridgeTag + html.substring(m.end());
                     } else {
                         html = bridgeTag + html;
+                    }
+                }
+                if (!html.contains("__koraTryHook")) {
+                    Matcher mainMatcher = MAIN_JS_SCRIPT_TAG_PATTERN.matcher(html);
+                    if (mainMatcher.find()) {
+                        String preMainHook = "<script>window.__koraTryHook&&window.__koraTryHook();</script>";
+                        html = html.substring(0, mainMatcher.start()) + preMainHook + html.substring(mainMatcher.start());
                     }
                 }
                 byte[] outBytes = html.getBytes(StandardCharsets.UTF_8);
