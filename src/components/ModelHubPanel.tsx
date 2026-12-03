@@ -70,7 +70,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   // On-Device GGUF / LiteRT Converter state
   const [convertFormat, setConvertFormat] = useState<'gguf' | 'litert'>('gguf');
   const [sourceModelId, setSourceModelId] = useState('');
-  const [quantType, setQuantType] = useState<'q4_k' | 'q4_0' | 'q5_k' | 'q6_k' | 'q8_0' | 'f16'>('q8_0');
+  const [quantType, setQuantType] = useState<'q4_0' | 'q8_0' | 'mxfp4' | 'q4_k' | 'q5_k' | 'q6_k' | 'f16'>('q4_0');
   const [bakeVaeId, setBakeVaeId] = useState('');
   const [turboMode, setTurboMode] = useState<'none' | 'turbo_4step' | 'turbo_8step'>('none');
   const [turboLoraId, setTurboLoraId] = useState('');
@@ -133,11 +133,17 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       format,
       engine: format === 'LITERT' ? 'litert' : item.category === 'llm' ? 'llama.cpp' : 'sd.cpp',
       baseArch: 'SDXL / Illustrious',
-      quantization: lower.includes('q4_k')
-        ? 'Q4_K_M'
-        : lower.includes('q8')
-          ? 'Q8_0'
-          : 'FP16',
+      quantization: lower.includes('mxfp4')
+        ? 'MXFP4'
+        : lower.includes('q4_0')
+          ? 'Q4_0'
+          : lower.includes('q4_k')
+            ? 'Q4_K_M'
+            : lower.includes('q8')
+              ? 'Q8_0'
+              : lower.includes('fp8') || lower.includes('e4m3')
+                ? 'FP8'
+                : 'FP16',
       sizeMB: Math.max(1, Math.round(sizeBytes / (1024 * 1024)) || item.sizeMB || 100),
       addedAt: new Date().toISOString().slice(0, 10),
       source: item.source,
@@ -330,11 +336,12 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
             if (st.status === 'completed') {
               const newId = `gguf-${Date.now()}`;
               const quantMap: Record<string, QuantType> = {
-                q4_k: 'Q4_K_M',
                 q4_0: 'Q4_0',
+                mxfp4: 'MXFP4',
+                q8_0: 'Q8_0',
+                q4_k: 'Q4_K_M',
                 q5_k: 'Q5_K_M',
                 q6_k: 'Q5_K_M',
-                q8_0: 'Q8_0',
                 f16: 'FP16',
               };
               const convertedModel: LocalModel = {
@@ -363,10 +370,13 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
               };
               onAddModel(convertedModel);
 
-              // Auto-activate converted model + Turbo 4/8-step settings
+              // Auto-activate converted model + Hexagon NPU/Vulkan accelerator + Turbo 4/8-step settings
+              const isHexagonQuant =
+                quantType === 'q4_0' || quantType === 'q8_0' || quantType === 'mxfp4';
               const patch: Partial<EngineSettings> = {
                 activeLocalImageModelId: newId,
                 sdNativeLoraApplyMode: 'at_runtime',
+                sdNativeAccelerator: isHexagonQuant ? 'auto' : 'vulkan',
               };
               if (selectedTurbo && selectedTurbo.steps > 0) {
                 patch.imgSteps = selectedTurbo.steps;
@@ -390,7 +400,9 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
               setHubNotice(
                 `GGUF 양자화 변환 완료! ${st.outputName} (${Math.round(
                   st.outputBytes / (1024 * 1024)
-                )} MB) — 자동으로 활성 모델에 연결되었습니다.`
+                )} MB) — ${
+                  isHexagonQuant ? 'Hexagon NPU 가속 호환 · ' : 'Vulkan GPU 호환 · '
+                }자동으로 활성 모델에 연결되었습니다.`
               );
             } else if (st.status === 'error') {
               setHubError(st.error || 'GGUF 변환 중 오류가 발생했습니다.');
@@ -827,10 +839,10 @@ EOF`;
             <div>
               <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                 <Zap className="w-4 h-4 text-[#3B9EFF]" />
-                대용량 모델 양자화 변환 (GGUF 온디바이스 · LiteRT NPU)
+                대용량 모델 양자화 변환 (Hexagon NPU GGUF · LiteRT)
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                메모리가 부족한 FP16/BF16 체크포인트를 기기에서 바로 Q4_K/Q8_0 GGUF로 압축하고 4/8-Step Turbo LoRA를 자동 페어링합니다.
+                FP16/BF16 체크포인트를 기기에서 바로 Snapdragon Hexagon NPU 가속용 Q4_0 · Q8_0 · MXFP4 GGUF로 압축합니다.
               </p>
             </div>
             <div className="kora-surface flex items-center gap-1 p-1 rounded-xl shrink-0">
@@ -843,7 +855,7 @@ EOF`;
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                GGUF 온디바이스 변환
+                GGUF 온디바이스 (NPU)
               </button>
               <button
                 type="button"
@@ -882,6 +894,21 @@ EOF`;
 
             {convertFormat === 'gguf' ? (
               <>
+                <div className="rounded-xl border border-sky-500/30 bg-sky-500/8 p-3 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed space-y-1">
+                  <p className="font-semibold text-sky-700 dark:text-sky-300">
+                    Snapdragon Hexagon NPU (HTP0) 가속 포맷 안내
+                  </p>
+                  <p>
+                    • <strong>Hexagon NPU 초고속 GGUF</strong>: <code>Q4_0</code>(최고 속도·RAM ~70% 절감), <code>Q8_0</code>(고화질·~50% 절감), <code>MXFP4</code>(최신 4비트)
+                  </p>
+                  <p>
+                    • <strong>변환 불필요(원본 직행)</strong>: <code>FP8 (F8_E4M3)</code> 및 <code>ConvRot (MOSS W4A4·W8A8)</code> <code>.safetensors</code>는 변환 없이 바로 NPU로 가속됩니다.
+                  </p>
+                  <p>
+                    • <strong>Vulkan GPU 전용</strong>: <code>Q4_K</code> · <code>Q5_K</code> · <code>Q6_K</code>는 NPU 미가속 포맷으로 Vulkan GPU에서 실행됩니다.
+                  </p>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -892,11 +919,12 @@ EOF`;
                       onChange={(e) => setQuantType(e.target.value as typeof quantType)}
                       className={inputClass}
                     >
-                      <option value="q8_0">Q8_0 (Nightmare 표준 · 용량/RAM ~50% 절감 · 무손실급)</option>
-                      <option value="q5_k">Q5_K (균형 · 용량/RAM ~62% 절감)</option>
-                      <option value="q4_k">Q4_K (모바일 추천 · 용량/RAM ~70% 절감)</option>
-                      <option value="q4_0">Q4_0 (초경량 · 8GB RAM 기기용)</option>
-                      <option value="q6_k">Q6_K (고화질 압축)</option>
+                      <option value="q4_0">Q4_0 (Hexagon NPU 초고속 권장 · 용량/RAM ~70% 절감)</option>
+                      <option value="q8_0">Q8_0 (Hexagon NPU 고화질 권장 · 용량/RAM ~50% 절감)</option>
+                      <option value="mxfp4">MXFP4 (Hexagon NPU 최신 4비트 · FLUX/DiT 권장)</option>
+                      <option value="q4_k">Q4_K (Vulkan GPU 전용 · NPU 미가속 · ~70% 절감)</option>
+                      <option value="q5_k">Q5_K (Vulkan GPU 전용 · NPU 미가속 · ~62% 절감)</option>
+                      <option value="q6_k">Q6_K (Vulkan GPU 전용 · 고화질)</option>
                       <option value="f16">F16 (GGUF 컨테이너 변환만)</option>
                     </select>
                   </div>

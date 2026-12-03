@@ -548,10 +548,7 @@ export async function runWithOnDeviceSdLifecycle<T>(
       extraModelArgs: settings.sdNativeExtraModelArgs?.trim() || undefined,
       loraApplyMode: settings.sdNativeLoraApplyMode,
       useMmap: settings.sdNativeAccelerator === 'cpu' ? settings.useMmap : false,
-      accelerator:
-        settings.sdNativeAccelerator === 'hexagon'
-          ? 'vulkan'
-          : settings.sdNativeAccelerator || 'auto',
+      accelerator: settings.sdNativeAccelerator || 'auto',
     });
     startedBackend = startRes.backend || '';
   } finally {

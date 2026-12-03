@@ -27,11 +27,13 @@ export type ModelFormat =
 export type QuantType =
   | 'Q4_K_M'
   | 'Q4_0'
+  | 'MXFP4'
   | 'Q5_K_M'
   | 'Q8_0'
   | 'IQ4_XS'
   | 'W4A16'
   | 'INT4'
+  | 'FP8'
   | 'FP16'
   | 'BF16';
 
@@ -435,6 +437,7 @@ export interface EngineSettings {
     | 'q5_1'
     | 'q4_k'
     | 'q4_0'
+    | 'mxfp4'
     | 'q4_1'
     | 'q3_k'
     | 'q2_k'

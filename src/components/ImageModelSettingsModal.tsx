@@ -106,16 +106,17 @@ const WEIGHT_TYPES: Array<{ value: EngineSettings['sdNativeWeightType']; label: 
   { value: 'f32', label: 'f32' },
   { value: 'f16', label: 'f16' },
   { value: 'bf16', label: 'bf16' },
-  { value: 'f8_e4m3', label: 'f8_e4m3' },
+  { value: 'f8_e4m3', label: 'f8_e4m3 (Hexagon NPU v79+)' },
   { value: 'f8_e5m2', label: 'f8_e5m2' },
-  { value: 'q8_0', label: 'q8_0' },
-  { value: 'q6_k', label: 'q6_k' },
+  { value: 'q8_0', label: 'q8_0 (Hexagon NPU 권장)' },
+  { value: 'mxfp4', label: 'mxfp4 (Hexagon NPU 4비트)' },
+  { value: 'q4_0', label: 'q4_0 (Hexagon NPU 초고속)' },
+  { value: 'q6_k', label: 'q6_k (Vulkan GPU)' },
   { value: 'q5_1', label: 'q5_1' },
   { value: 'q5_0', label: 'q5_0' },
-  { value: 'q5_k', label: 'q5_k' },
+  { value: 'q5_k', label: 'q5_k (Vulkan GPU)' },
   { value: 'q4_1', label: 'q4_1' },
-  { value: 'q4_0', label: 'q4_0' },
-  { value: 'q4_k', label: 'q4_k' },
+  { value: 'q4_k', label: 'q4_k (Vulkan GPU)' },
   { value: 'q3_k', label: 'q3_k' },
   { value: 'q2_k', label: 'q2_k' },
   { value: 'iq4_nl', label: 'iq4_nl' },
@@ -837,21 +838,22 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                   하드웨어 · 메모리 최적화
                 </h3>
 
-                {/* Hardware Accelerator Selector (SD.cpp = Vulkan GPU / CPU; QNN NPU = Embedded Nightmare) */}
+                {/* Hardware Accelerator Selector (SD.cpp Hexagon NPU HTP0 / Vulkan GPU / CPU) */}
                 <div className="space-y-2">
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
-                    SD.cpp 하드웨어 가속 백엔드 (Vulkan GPU · CPU)
+                    SD.cpp 하드웨어 가속 백엔드 (Hexagon NPU · Vulkan GPU)
                   </label>
                   <div className="grid grid-cols-2 gap-2">
                     {(
                       [
-                        { id: 'vulkan', label: 'Vulkan GPU (자동 · 권장)' },
+                        { id: 'auto', label: '자동 (NPU·GPU 권장)' },
+                        { id: 'hexagon', label: 'Hexagon NPU (HTP0)' },
+                        { id: 'vulkan', label: 'Vulkan GPU' },
                         { id: 'cpu', label: 'CPU 전용' },
                       ] as const
                     ).map((acc) => {
                       const currentAcc = settings.sdNativeAccelerator || 'auto';
-                      const active =
-                        acc.id === 'cpu' ? currentAcc === 'cpu' : currentAcc !== 'cpu';
+                      const active = currentAcc === acc.id;
                       return (
                         <button
                           key={acc.id}
@@ -868,13 +870,13 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                       );
                     })}
                   </div>
-                  <div className="rounded-xl border border-violet-500/30 bg-violet-500/8 p-3 space-y-2 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                  <div className="rounded-xl border border-sky-500/30 bg-sky-500/8 p-3 space-y-2 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
                     <p>
-                      <strong className="text-slate-800 dark:text-slate-100">SD.cpp</strong>는 일반{' '}
-                      <code>.safetensors</code> / <code>.gguf</code> 모델을{' '}
-                      <strong>Vulkan GPU</strong>로 가속합니다(업스트림 SD.cpp는 QNN NPU 미지원).
-                      스냅드래곤 <strong>Hexagon NPU (QNN)</strong> 초고속 가속이 필요하면 Local Dream과 동일한 QNN NPU 엔진이 내장된{' '}
-                      <strong className="text-violet-600 dark:text-violet-300">나이트메어 (NPU)</strong>를 사용해 주세요.
+                      <strong className="text-slate-800 dark:text-slate-100">SD.cpp (Hexagon 최적화 엔진)</strong>는 스냅드래곤{' '}
+                      <strong className="text-sky-600 dark:text-sky-300">Hexagon NPU (HTP0)</strong>로{' '}
+                      <code>Q4_0</code> · <code>MXFP4</code> · <code>Q8_0</code> GGUF와{' '}
+                      <code>FP8</code> · <code>ConvRot (MOSS W4A4/W8A8)</code> safetensors를 초고속 가속합니다.
+                      <code>Q4_K</code>/<code>Q5_K</code>/<code>Q6_K</code> GGUF는 자동 모드에서 <strong>Vulkan GPU</strong>로 연결됩니다.
                     </p>
                     <button
                       type="button"

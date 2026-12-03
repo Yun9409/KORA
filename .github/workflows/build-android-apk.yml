@@ -259,10 +259,19 @@ jobs:
       - name: Cross-compile ARM64 stable-diffusion.cpp with Vulkan GPU (+ Hexagon NPU when available)
         run: |
           mkdir -p /tmp/native-build android/app/src/main/jniLibs/arm64-v8a
-          git clone --depth 1 https://github.com/leejet/stable-diffusion.cpp.git /tmp/native-build/sdcpp
+          # Build happyyzy/stable-diffusion.cpp (work/qualcomm-hexagon-optimizations) — the real
+          # Qualcomm Hexagon NPU (HTP0) + Vulkan GPU sd.cpp engine used by Local Dream v3 / Layla.
+          if git clone --branch work/qualcomm-hexagon-optimizations --single-branch --depth 1 https://github.com/happyyzy/stable-diffusion.cpp.git /tmp/native-build/sdcpp; then
+            echo "Cloned happyyzy/stable-diffusion.cpp (work/qualcomm-hexagon-optimizations)"
+          else
+            echo "happyyzy/stable-diffusion.cpp clone failed; falling back to upstream leejet/stable-diffusion.cpp"
+            git clone --depth 1 https://github.com/leejet/stable-diffusion.cpp.git /tmp/native-build/sdcpp
+          fi
           git -C /tmp/native-build/sdcpp submodule update --init --depth 1 ggml thirdparty/libwebp
           echo "Latest stable-diffusion.cpp HEAD: $(git -C /tmp/native-build/sdcpp log -1 --oneline)"
-          # Workaround upstream sd.cpp (#2480) missing <webp/encode.h> under #ifdef SD_USE_WEBP when SD_WEBM=OFF
+          # 1) Workaround upstream sd.cpp (#2480) missing <webp/encode.h> under #ifdef SD_USE_WEBP when SD_WEBM=OFF
+          # 2) Isolate SD.cpp's Hexagon HTP DSP skels as libggml-sd-htp-v*.so so they NEVER collide with
+          #    llama.cpp's libggml-htp-v*.so (which has a different htp_iface.idl start() signature).
           python3 - << 'PY_SD_PATCH'
           from pathlib import Path
           p = Path("/tmp/native-build/sdcpp/src/dgl/ops/video_encoding.cpp")
@@ -273,6 +282,20 @@ jobs:
               if old in src:
                   p.write_text(src.replace(old, new, 1), encoding="utf-8")
                   print("Patched stable-diffusion.cpp video_encoding.cpp to include <webp/encode.h> under SD_USE_WEBP")
+
+          hex_dir = Path("/tmp/native-build/sdcpp/ggml/src/ggml-hexagon")
+          if hex_dir.is_dir():
+              patches = [
+                  (hex_dir / "CMakeLists.txt", "libggml-htp-", "libggml-sd-htp-"),
+                  (hex_dir / "htp/CMakeLists.txt", "set(HTP_LIB ggml-htp-${DSP_VERSION})", "set(HTP_LIB ggml-sd-htp-${DSP_VERSION})"),
+                  (hex_dir / "ggml-hexagon.cpp", "file:///libggml-htp-v%u.so", "file:///libggml-sd-htp-v%u.so"),
+              ]
+              for fp, old_s, new_s in patches:
+                  if fp.is_file():
+                      content = fp.read_text(encoding="utf-8")
+                      if old_s in content:
+                          fp.write_text(content.replace(old_s, new_s), encoding="utf-8")
+                          print(f"Isolated SD Hexagon HTP skel name in {fp.name}: {old_s} -> {new_s}")
           PY_SD_PATCH
           {
             echo "SD_SHA=$(git -C /tmp/native-build/sdcpp rev-parse HEAD)"
@@ -289,9 +312,10 @@ jobs:
           echo "SD.cpp glslc: ${GLSLC_BIN:-NOT_FOUND} | NDK Vulkan lib: $VK_NDK_LIB"
 
           SD_BUILT=0
-          # Attempt 1: If sd.cpp's ggml submodule supports Hexagon NPU, build with BOTH Vulkan GPU + Hexagon NPU (statically linked ggml to prevent ABI collision with llama.cpp)
+          # Attempt 1: Build happyyzy/stable-diffusion.cpp with BOTH Qualcomm Hexagon NPU (HTP0) + Vulkan GPU
+          # (statically linked ggml + isolated libggml-sd-htp-v*.so skels to prevent any collision with llama.cpp)
           if [ -d /tmp/native-build/sdcpp/ggml/src/ggml-hexagon ] && docker image inspect ghcr.io/snapdragon-toolchain/arm64-android:v0.8 >/dev/null 2>&1; then
-            echo "Detected ggml-hexagon inside stable-diffusion.cpp! Attempting Vulkan GPU + Hexagon NPU build..."
+            echo "Detected ggml-hexagon inside stable-diffusion.cpp! Attempting Qualcomm Hexagon NPU + Vulkan GPU build..."
             cat << 'SD_NPU_EOF' > /tmp/native-build/sdcpp/_build_sd_npu.sh
           set -e
           NDK="${ANDROID_NDK_ROOT:-${ANDROID_NDK:-$(ls -d /opt/android-ndk* 2>/dev/null | head -n 1)}}"
@@ -339,6 +363,10 @@ jobs:
             -DSD_WEBP=ON \
             -DSD_WEBM=OFF
           cmake --build build-npu --target sd-server sd-cli -j"$(nproc)"
+          for T in $(ninja -C build-npu -t targets all 2>/dev/null | cut -d: -f1 | grep -E '^htp-v' | sort -u); do
+            echo "Building SD.cpp Hexagon HTP skel target: $T"
+            cmake --build build-npu --target "$T" -j"$(nproc)" || true
+          done
           SD_NPU_EOF
             if docker run --rm --platform linux/amd64 \
               -u "$(id -u):$(id -g)" \
@@ -351,9 +379,11 @@ jobs:
               SD_CLI_BIN=$(find /tmp/native-build/sdcpp/build-npu -maxdepth 4 -type f -name "sd-cli" | head -n 1)
               cp "$SD_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_server.so
               cp "$SD_CLI_BIN" android/app/src/main/jniLibs/arm64-v8a/libsd_cli.so
-              find /tmp/native-build/sdcpp/build-npu -type f -name "libggml-htp*.so" ! -path "*/CMakeFiles/*" -exec cp -f {} android/app/src/main/jniLibs/arm64-v8a/ \;
+              find /tmp/native-build/sdcpp/build-npu -type f -name "libggml-sd-htp*.so" ! -path "*/CMakeFiles/*" -exec cp -f {} android/app/src/main/jniLibs/arm64-v8a/ \;
+              SD_HTP_COUNT=$(ls -1 android/app/src/main/jniLibs/arm64-v8a/libggml-sd-htp*.so 2>/dev/null | wc -l)
+              echo "Bundled SD.cpp Hexagon HTP skels: $SD_HTP_COUNT"
               SD_BUILT=1
-              echo "stable-diffusion.cpp Vulkan GPU + Hexagon NPU build SUCCEEDED!"
+              echo "stable-diffusion.cpp Qualcomm Hexagon NPU + Vulkan GPU build SUCCEEDED!"
             else
               echo "Hexagon+Vulkan static build for sd.cpp failed; falling back to pure NDK Vulkan GPU build..."
             fi
@@ -651,6 +681,7 @@ jobs:
           unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "libllama_server\.so|libggml.*\.so|libsd_server\.so|libsd_cli\.so|libstable_diffusion_core\.so|libnmjs\.so|libnmqnn\.so|assets/ditlibs/|assets/tags/danbooru_ko\.csv|litert|assets/public/risu/index\.html"
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libsd_server.so") -ge 1
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libsd_cli.so") -ge 1
+          echo "SD.cpp Hexagon HTP skels in APK: $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c 'libggml-sd-htp' || true)"
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libllama_server.so") -ge 1
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libstable_diffusion_core.so") -ge 1
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libnmjs.so") -ge 1

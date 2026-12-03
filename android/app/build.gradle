@@ -52,9 +52,11 @@ android {
             useLegacyPackaging = true
             pickFirsts.add('**/libc++_shared.so')
             pickFirsts.add('**/libggml-htp*.so')
+            pickFirsts.add('**/libggml-sd-htp*.so')
             pickFirsts.add('**/libonnxruntime.so')
             pickFirsts.add('**/libonnxruntime4j_jni.so')
             keepDebugSymbols.add('**/libggml-htp*.so')
+            keepDebugSymbols.add('**/libggml-sd-htp*.so')
             keepDebugSymbols.add('**/libstable_diffusion_core.so')
             keepDebugSymbols.add('**/libnmqnn.so')
             keepDebugSymbols.add('**/libnmjs.so')

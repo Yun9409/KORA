@@ -104,7 +104,7 @@ const BACKEND_MODES: Array<{ id: ImageBackendMode; shortLabel: string; label: st
   { id: 'nightmare', shortLabel: '나이트메어 (NPU)', label: '나이트메어 (QNN NPU)' },
   { id: 'comfyui', shortLabel: 'ComfyUI', label: 'ComfyUI' },
   { id: 'forge', shortLabel: 'Forge Neo', label: 'WebUI Forge Neo' },
-  { id: 'sd_native', shortLabel: 'SD.cpp (GPU)', label: 'SD.cpp (Vulkan GPU)' },
+  { id: 'sd_native', shortLabel: 'SD.cpp (NPU·GPU)', label: 'SD.cpp (Hexagon NPU · Vulkan)' },
   { id: 'openrouter', shortLabel: 'OpenRouter', label: 'OpenRouter' },
   { id: 'novelai', shortLabel: 'NovelAI', label: 'NovelAI V5' },
   { id: 'custom_api', shortLabel: '커스텀 API', label: '커스텀 API' },

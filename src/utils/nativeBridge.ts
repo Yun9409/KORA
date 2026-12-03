@@ -221,7 +221,7 @@ export interface NativeDownloadStatus {
 
 export interface ConvertGgufParams {
   sourcePath: string;
-  quantType: 'q4_k' | 'q4_0' | 'q5_k' | 'q6_k' | 'q8_0' | 'f16';
+  quantType: 'q4_0' | 'q8_0' | 'mxfp4' | 'q4_k' | 'q5_k' | 'q6_k' | 'f16';
   vaePath?: string;
   tensorTypeRules?: string;
   outputFileName?: string;
