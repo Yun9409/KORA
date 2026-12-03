@@ -2592,6 +2592,22 @@ public class KoraOnDevicePlugin extends Plugin {
                     fos.write(manifest.toString(2).getBytes(StandardCharsets.UTF_8));
                 }
 
+                // Stamp the current APK install metadata so a future APK upgrade automatically invalidates older Web OTA files
+                try {
+                    Context stampCtx = getContext();
+                    PackageInfo stampPkg = stampCtx.getPackageManager().getPackageInfo(stampCtx.getPackageName(), 0);
+                    long stampVc = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                        ? stampPkg.getLongVersionCode()
+                        : stampPkg.versionCode;
+                    String apkStamp = stampVc + ":" + stampPkg.lastUpdateTime;
+                    File stagedStamp = new File(stagingDir, ".apk_stamp");
+                    try (FileOutputStream fos = new FileOutputStream(stagedStamp)) {
+                        fos.write(apkStamp.getBytes(StandardCharsets.UTF_8));
+                    }
+                } catch (Exception ignored) {
+                    // Best-effort APK stamp
+                }
+
                 deleteDirRecursive(backupDir);
                 if (targetDir.exists()) {
                     if (!targetDir.renameTo(backupDir)) {

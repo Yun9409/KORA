@@ -1,7 +1,10 @@
 package com.korastudio.app;
 
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.webkit.CookieManager;
@@ -46,9 +49,11 @@ public class MainActivity extends BridgeActivity {
     private final Map<String, File> rpgResolvedFileCache = new ConcurrentHashMap<>();
     private volatile long localeConfigLastMod = -1L;
     private volatile JSONObject cachedLocaleConfig = null;
+    private volatile long currentApkUpdateTime = 0L;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        boolean purgedStaleWebOta = invalidateStaleWebOtaIfApkUpgraded();
         registerPlugin(KoraOnDevicePlugin.class);
         super.onCreate(savedInstanceState);
 
@@ -91,6 +96,13 @@ public class MainActivity extends BridgeActivity {
                     ws.setDatabaseEnabled(true);
                     ws.setAllowFileAccess(true);
                     ws.setMediaPlaybackRequiresUserGesture(false);
+                }
+                if (purgedStaleWebOta) {
+                    try {
+                        bridgeWebView.clearCache(true);
+                    } catch (Throwable ignored) {
+                        // Ignore cache clear failure
+                    }
                 }
                 bridgeWebView.post(() -> {
                     if (bridgeWebView.getParent() instanceof View) {
@@ -182,6 +194,68 @@ public class MainActivity extends BridgeActivity {
         super.onStop();
     }
 
+    private boolean invalidateStaleWebOtaIfApkUpgraded() {
+        String currentStamp = "";
+        try {
+            PackageManager pm = getPackageManager();
+            PackageInfo pkg = pm.getPackageInfo(getPackageName(), 0);
+            long versionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? pkg.getLongVersionCode()
+                : pkg.versionCode;
+            currentApkUpdateTime = pkg.lastUpdateTime;
+            currentStamp = versionCode + ":" + pkg.lastUpdateTime;
+        } catch (Throwable ignored) {
+            return false;
+        }
+
+        File otaRoot = new File(getFilesDir(), "kora_web_ota");
+        if (!otaRoot.exists()) {
+            return false;
+        }
+
+        File stampFile = new File(otaRoot, ".apk_stamp");
+        String storedStamp = "";
+        if (stampFile.isFile()) {
+            try (FileInputStream fis = new FileInputStream(stampFile);
+                 ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[256];
+                int n;
+                while ((n = fis.read(buf)) != -1) {
+                    baos.write(buf, 0, n);
+                }
+                storedStamp = new String(baos.toByteArray(), StandardCharsets.UTF_8).trim();
+            } catch (Throwable ignored) {
+                storedStamp = "";
+            }
+        }
+
+        // If no stamp exists (pre-fix OTA) or APK was upgraded/reinstalled since OTA was applied,
+        // purge the stale Web OTA override so the newly installed APK assets and kora-rpgmaker-bridge.js take effect immediately.
+        if (!currentStamp.isEmpty() && !currentStamp.equals(storedStamp)) {
+            deleteRecursiveQuietly(otaRoot);
+            return true;
+        }
+        return false;
+    }
+
+    private void deleteRecursiveQuietly(File file) {
+        if (file == null || !file.exists()) return;
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursiveQuietly(child);
+                }
+            }
+        }
+        try {
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+        } catch (Throwable ignored) {
+            // Ignore
+        }
+    }
+
     private WebResourceResponse tryServeKoraWebOtaFile(WebResourceRequest request) {
         if (request == null) return null;
         Uri uri = request.getUrl();
@@ -227,7 +301,7 @@ public class MainActivity extends BridgeActivity {
             String mime = guessMimeType(target.getName());
             String encoding = isTextMime(mime) ? "UTF-8" : null;
             Map<String, String> headers = new HashMap<>();
-            headers.put("Cache-Control", "no-cache");
+            headers.put("Cache-Control", "no-store, no-cache, must-revalidate");
             headers.put("Access-Control-Allow-Origin", "*");
             return new WebResourceResponse(
                 mime,
@@ -815,11 +889,14 @@ public class MainActivity extends BridgeActivity {
                 String localeJson = localeProfile != null
                     ? localeProfile.toString().replace("</", "<\\/")
                     : "null";
+                String bridgeSrc = currentApkUpdateTime > 0L
+                    ? "/kora-rpgmaker-bridge.js?v=" + currentApkUpdateTime
+                    : "/kora-rpgmaker-bridge.js";
                 String bridgeTag =
                     "<script>window.__KORA_RPG_GAME_ID__=" + safeGameIdJson + ";" +
                     "window.__KORA_GAME_ENGINE__=" + safeEngineJson + ";" +
                     "window.__KORA_LOCALE_PROFILE__=" + localeJson + ";</script>" +
-                    "<script src=\"/kora-rpgmaker-bridge.js\"></script>";
+                    "<script src=\"" + bridgeSrc + "\"></script>";
                 if (!html.contains("kora-rpgmaker-bridge.js")) {
                     Matcher m = HEAD_OPEN_TAG_PATTERN.matcher(html);
                     if (m.find()) {

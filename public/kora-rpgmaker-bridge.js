@@ -519,8 +519,9 @@
         return false;
       }
 
-      // Share internal asset probe helper with the bridge's PluginManager dependency checker
+      // Share internal asset probe & directory listing helpers with the bridge's PluginManager dependency checker
       window.__KORA_ASSET_EXISTS__ = syncCheckAssetExists;
+      window.__KORA_LIST_DIR__ = syncListRealDir;
 
       function getEncodingOption(opts) {
         if (typeof opts === 'string') return opts;
@@ -1466,6 +1467,220 @@
     } catch (_) {}
   })();
 
+  var BRIDGE_BUILD_TAG = 'b2';
+  var cachedPluginDirMap = null;
+
+  function scanPluginsDirIndex() {
+    if (cachedPluginDirMap !== null) return cachedPluginDirMap;
+    cachedPluginDirMap = Object.create(null);
+    var listDir = typeof window.__KORA_LIST_DIR__ === 'function' ? window.__KORA_LIST_DIR__ : null;
+    if (!listDir) return cachedPluginDirMap;
+    try {
+      var topEntries = listDir('js/plugins');
+      if (!Array.isArray(topEntries)) return cachedPluginDirMap;
+      for (var i = 0; i < topEntries.length; i++) {
+        var entry = String(topEntries[i] || '');
+        if (!entry) continue;
+        if (/\.js$/i.test(entry)) {
+          var noExt = entry.replace(/\.js$/i, '');
+          var key = noExt.toLowerCase();
+          if (!cachedPluginDirMap[key]) cachedPluginDirMap[key] = noExt;
+        } else if (entry.indexOf('.') === -1) {
+          var subEntries = listDir('js/plugins/' + entry);
+          if (Array.isArray(subEntries)) {
+            for (var j = 0; j < subEntries.length; j++) {
+              var sub = String(subEntries[j] || '');
+              if (/\.js$/i.test(sub)) {
+                var subNoExt = sub.replace(/\.js$/i, '');
+                var subKey = subNoExt.toLowerCase();
+                if (!cachedPluginDirMap[subKey]) cachedPluginDirMap[subKey] = entry + '/' + subNoExt;
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return cachedPluginDirMap;
+  }
+
+  function hasQueuedPluginMatching(baseLower) {
+    for (var i = 0; i < pluginQueue.length; i++) {
+      if (pluginQueue[i] && extractBasePluginName(pluginQueue[i].url) === baseLower) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Last-resort compatible PluginManagerEx implementation used ONLY when a game's js/plugins/
+  // genuinely lacks PluginCommonBase.js (or failed to define PluginManagerEx before dependent plugins run).
+  function installPluginManagerExFallbackShim() {
+    if (typeof window.PluginManagerEx !== 'undefined') return;
+
+    function parseParamValue(val) {
+      if (val === null || val === undefined) return val;
+      if (typeof val === 'boolean' || typeof val === 'number') return val;
+      if (Array.isArray(val)) {
+        return val.map(parseParamValue);
+      }
+      if (typeof val === 'object') {
+        var objOut = {};
+        var keys = Object.keys(val);
+        for (var i = 0; i < keys.length; i++) {
+          objOut[keys[i]] = parseParamValue(val[keys[i]]);
+        }
+        return objOut;
+      }
+      var s = String(val);
+      if (s === 'true') return true;
+      if (s === 'false') return false;
+      if (s !== '' && !isNaN(Number(s)) && /^-?\d+(?:\.\d+)?$/.test(s.trim())) {
+        return Number(s);
+      }
+      var trimmed = s.trim();
+      if ((trimmed.charAt(0) === '{' && trimmed.charAt(trimmed.length - 1) === '}') ||
+          (trimmed.charAt(0) === '[' && trimmed.charAt(trimmed.length - 1) === ']')) {
+        try {
+          return parseParamValue(JSON.parse(trimmed));
+        } catch (_) {
+          return s;
+        }
+      }
+      return s;
+    }
+
+    function findPluginName(script) {
+      var src = script && script.src ? String(script.src) : '';
+      if (!src && document.currentScript && document.currentScript.src) {
+        src = String(document.currentScript.src);
+      }
+      var clean = src.split('?')[0].split('#')[0];
+      var m = clean.match(/\/js\/plugins\/(.+)\.js$/i);
+      if (m && m[1]) {
+        try { return decodeURIComponent(m[1]); } catch (_) { return m[1]; }
+      }
+      var base = clean.replace(/^.*\/([^/]+)\.js$/i, '$1');
+      try { return decodeURIComponent(base); } catch (_) { return base; }
+    }
+
+    function convertVariables(text) {
+      if (typeof text !== 'string') return text;
+      var out = text.replace(/\\V\[(\d+)\]/gi, function (_, id) {
+        try {
+          return window.$gameVariables ? String(window.$gameVariables.value(parseInt(id, 10))) : '0';
+        } catch (_) {
+          return '0';
+        }
+      });
+      return out;
+    }
+
+    window.PluginManagerEx = {
+      __koraShim: true,
+      findPluginName: findPluginName,
+      createParameter: function (script) {
+        var name = findPluginName(script);
+        var raw = (window.PluginManager && typeof window.PluginManager.parameters === 'function')
+          ? window.PluginManager.parameters(name)
+          : {};
+        if ((!raw || Object.keys(raw).length === 0) && name.indexOf('/') !== -1 && window.PluginManager) {
+          raw = window.PluginManager.parameters(name.split('/').pop());
+        }
+        return parseParamValue(raw || {});
+      },
+      convertVariables: convertVariables,
+      convertEscapeCharacters: convertVariables,
+      escapeMetaName: function (name) {
+        return String(name || '');
+      },
+      findMetaValue: function (obj, names) {
+        if (!obj || !obj.meta) return undefined;
+        var list = Array.isArray(names) ? names : [names];
+        for (var i = 0; i < list.length; i++) {
+          var key = list[i];
+          if (Object.prototype.hasOwnProperty.call(obj.meta, key)) {
+            return parseParamValue(obj.meta[key]);
+          }
+        }
+        return undefined;
+      },
+      findMetaProperty: function (obj, names) {
+        return this.findMetaValue(obj, names);
+      },
+      registerCommand: function (script, commandName, func) {
+        var pluginName = findPluginName(script);
+        if (window.PluginManager && typeof window.PluginManager.registerCommand === 'function') {
+          window.PluginManager.registerCommand(pluginName, commandName, function (args) {
+            return func.call(this, parseParamValue(args || {}));
+          });
+        }
+      },
+      throwError: function (message, script) {
+        throw new Error('[' + findPluginName(script) + '] ' + String(message || 'Plugin error'));
+      },
+    };
+  }
+
+  // Last-resort compatible CGMZ_Temp stub used ONLY when a CGMZ_* plugin is about to execute
+  // and CGMZ_Core.js is absent from disk or did not define CGMZ_Temp.
+  function installCgmzTempFallbackShim() {
+    if (typeof window.CGMZ_Temp !== 'undefined') return;
+    function CGMZ_Temp() {
+      this.initialize.apply(this, arguments);
+    }
+    CGMZ_Temp.prototype.initialize = function () {
+      this._pluginData = Object.create(null);
+      this._updateListeners = [];
+      this.createPluginData();
+      this.registerPluginCommands();
+    };
+    CGMZ_Temp.prototype.createPluginData = function () {};
+    CGMZ_Temp.prototype.registerPluginCommands = function () {};
+    CGMZ_Temp.prototype.addUpdateListener = function (fn) {
+      if (typeof fn === 'function') this._updateListeners.push(fn);
+    };
+    CGMZ_Temp.prototype.update = function () {};
+    CGMZ_Temp.prototype.getPluginData = function (key) { return this._pluginData[key]; };
+    CGMZ_Temp.prototype.addPluginData = function (key, val) { this._pluginData[key] = val; };
+    CGMZ_Temp.prototype.addImage = function () {};
+    CGMZ_Temp.prototype.getImage = function () { return null; };
+    CGMZ_Temp.__koraShim = true;
+    window.CGMZ_Temp = CGMZ_Temp;
+    window.CGMZ = window.CGMZ || {};
+    if (typeof window.CGMZ_Utils === 'undefined') {
+      window.CGMZ_Utils = {
+        parseJSON: function (jsonString, defaultValue) {
+          try { return JSON.parse(jsonString); } catch (_) { return defaultValue; }
+        },
+      };
+    }
+    if (typeof window.$cgmzTemp === 'undefined') {
+      try { window.$cgmzTemp = new CGMZ_Temp(); } catch (_) {}
+    }
+  }
+
+  function ensureMissingBasePluginCompat(itemUrl) {
+    var base = extractBasePluginName(itemUrl);
+    if (!base) return;
+    var isMz = state.engine === 'MZ' || (window.Utils && window.Utils.RPGMAKER_NAME === 'MZ');
+    if (
+      isMz &&
+      base !== 'plugincommonbase' &&
+      typeof window.PluginManagerEx === 'undefined' &&
+      !hasQueuedPluginMatching('plugincommonbase')
+    ) {
+      installPluginManagerExFallbackShim();
+    }
+    if (
+      base.indexOf('cgmz_') === 0 &&
+      base !== 'cgmz_core' &&
+      typeof window.CGMZ_Temp === 'undefined' &&
+      !hasQueuedPluginMatching('cgmz_core')
+    ) {
+      installCgmzTempFallbackShim();
+    }
+  }
+
   function flushNextPluginScript() {
     if (pluginLoading) return;
     if (pluginQueue.length === 0) {
@@ -1482,6 +1697,7 @@
     }
     pluginLoading = true;
     var item = pluginQueue.shift();
+    ensureMissingBasePluginCompat(item.url);
     var script = document.createElement('script');
     script.type = 'text/javascript';
     script.src = item.url;
@@ -1520,6 +1736,7 @@
     if (!Array.isArray(rawPlugins)) return rawPlugins;
     var list = rawPlugins.slice();
     var checkExists = typeof window.__KORA_ASSET_EXISTS__ === 'function' ? window.__KORA_ASSET_EXISTS__ : null;
+    var pluginDirIndex = scanPluginsDirIndex();
 
     function findEnabledIndex(baseLower) {
       for (var i = 0; i < list.length; i++) {
@@ -1562,33 +1779,38 @@
         var moved = list.splice(baseIdx, 1)[0];
         var insertAt = rule.prefix === null ? 0 : Math.min(depIdx, list.length);
         list.splice(insertAt, 0, moved);
-      } else if (baseIdx === -1 && checkExists) {
+      } else if (baseIdx === -1) {
         // If a dependent plugin is enabled (or MZ game has PluginCommonBase.js on disk) and base wasn't enabled,
-        // check if the base plugin file exists in js/plugins/ and auto-prepend it safely!
+        // locate the base plugin file anywhere under js/plugins/ (including subfolders) and auto-prepend it safely!
         var shouldProbe = rule.prefix !== null
           ? depIdx >= 0
           : (state.engine === 'MZ' || (window.Utils && window.Utils.RPGMAKER_NAME === 'MZ'));
         if (shouldProbe) {
-          for (var c = 0; c < rule.candidates.length; c++) {
-            var candName = rule.candidates[c];
-            if (checkExists('js/plugins/' + candName + '.js')) {
-              var existingDisabled = null;
-              for (var k = 0; k < list.length; k++) {
-                if (list[k] && extractBasePluginName(list[k].name) === rule.base) {
-                  existingDisabled = list[k];
-                  break;
-                }
+          var foundRelName = pluginDirIndex[rule.base] || null;
+          if (!foundRelName && checkExists) {
+            for (var c = 0; c < rule.candidates.length; c++) {
+              if (checkExists('js/plugins/' + rule.candidates[c] + '.js')) {
+                foundRelName = rule.candidates[c];
+                break;
               }
-              var injected = {
-                name: existingDisabled ? existingDisabled.name : candName,
-                status: true,
-                description: (existingDisabled && existingDisabled.description) || '',
-                parameters: (existingDisabled && existingDisabled.parameters) || {},
-              };
-              var at = rule.prefix === null ? 0 : Math.max(0, depIdx);
-              list.splice(at, 0, injected);
-              break;
             }
+          }
+          if (foundRelName) {
+            var existingDisabled = null;
+            for (var k = 0; k < list.length; k++) {
+              if (list[k] && extractBasePluginName(list[k].name) === rule.base) {
+                existingDisabled = list[k];
+                break;
+              }
+            }
+            var injected = {
+              name: existingDisabled ? existingDisabled.name : foundRelName,
+              status: true,
+              description: (existingDisabled && existingDisabled.description) || '',
+              parameters: (existingDisabled && existingDisabled.parameters) || {},
+            };
+            var at = rule.prefix === null ? 0 : Math.max(0, depIdx);
+            list.splice(at, 0, injected);
           }
         }
       }
@@ -1958,7 +2180,16 @@
       };
 
       if (typeof MutationObserver !== 'undefined' && document.documentElement) {
-        var scriptObserver = new MutationObserver(function () {
+        var scriptObserver = new MutationObserver(function (mutations) {
+          if (mutations) {
+            for (var m = 0; m < mutations.length; m++) {
+              var added = mutations[m].addedNodes;
+              if (!added) continue;
+              for (var n = 0; n < added.length; n++) {
+                inspectAddedScript(added[n]);
+              }
+            }
+          }
           tryInstallEngineHooks();
           if (pluginManagerHooked && storageHooked && sceneRunHooked && speedHooked && messageHooked && cheatHooked) {
             scriptObserver.disconnect();
@@ -1984,6 +2215,7 @@
     }
   }, 50);
 
+  document.addEventListener('readystatechange', tryInstallEngineHooks);
   document.addEventListener('DOMContentLoaded', tryInstallEngineHooks);
   window.addEventListener('load', tryInstallEngineHooks);
 
@@ -2006,16 +2238,15 @@
       }
       var sm = window.SceneManager;
       var sb = window.Scene_Boot;
-      if (!sm || !sb) return;
 
       // Once Scene_Boot has transitioned to Title/Map/Custom scene, stop watching!
-      if (sm._scene && !(sm._scene instanceof sb)) {
+      if (sm && sb && sm._scene && !(sm._scene instanceof sb)) {
         window.clearInterval(watchdog);
         return;
       }
 
       // 1) Safe auto-unblock after 6s if Scene_Boot is stuck solely on fonts or localforage/config
-      if (elapsed >= 6000 && sm._scene && sm._scene instanceof sb) {
+      if (elapsed >= 6000 && sm && sb && sm._scene && sm._scene instanceof sb) {
         try {
           var dbLoaded = !window.DataManager || typeof window.DataManager.isDatabaseLoaded !== 'function'
             || window.DataManager.isDatabaseLoaded();
@@ -2042,15 +2273,16 @@
         } catch (_) {}
       }
 
-      // 2) Safe fallback after 8s if MZ effekseer.initRuntime stalled silently before SceneManager.run(Scene_Boot)
+      // 2) Safe fallback after 8s if MZ effekseer.initRuntime or a non-critical plugin error stalled SceneManager.run(Scene_Boot)
       if (
         !effekseerFallbackTried &&
         elapsed >= 8000 &&
         document.readyState === 'complete' &&
+        sm &&
+        sb &&
         !sm._scene &&
         !pluginLoading &&
-        pluginQueue.length === 0 &&
-        reportedErrorCount === 0
+        pluginQueue.length === 0
       ) {
         effekseerFallbackTried = true;
         try {
@@ -2065,23 +2297,30 @@
         stallReported = true;
         var reasons = [];
         try {
-          if (pluginLoading || pluginQueue.length > 0) {
-            reasons.push('플러그인 로드 대기(' + pluginQueue.length + ')');
-          }
-          if (!sm._scene) {
-            reasons.push('엔진 부트 시작 실패(Effekseer/main.js)');
+          if (!sm || !sb) {
+            reasons.push('코어 엔진 스크립트 로드 미완료');
           } else {
-            if (window.DataManager && typeof window.DataManager.isDatabaseLoaded === 'function' && !window.DataManager.isDatabaseLoaded()) {
-              reasons.push('data/*.json 데이터베이스 로드 미완료');
+            if (pluginLoading || pluginQueue.length > 0) {
+              reasons.push('플러그인 로드 대기(' + pluginQueue.length + ')');
             }
-            if (window.ImageManager && typeof window.ImageManager.isReady === 'function' && !window.ImageManager.isReady()) {
-              reasons.push('이미지 리소스 로드 미완료');
-            }
-            if (window.FontManager && typeof window.FontManager.isReady === 'function' && !window.FontManager.isReady()) {
-              reasons.push('폰트 로드 미완료');
-            }
-            if (window.ConfigManager && typeof window.ConfigManager.isLoaded === 'function' && !window.ConfigManager.isLoaded()) {
-              reasons.push('설정(Config) 로드 미완료');
+            if (!sm._scene) {
+              reasons.push('엔진 부트 시작 실패(Effekseer/main.js)');
+            } else {
+              if (window.DataManager && typeof window.DataManager.isDatabaseLoaded === 'function' && !window.DataManager.isDatabaseLoaded()) {
+                reasons.push('data/*.json 데이터베이스 로드 미완료');
+              }
+              if (window.ImageManager && typeof window.ImageManager.isReady === 'function' && !window.ImageManager.isReady()) {
+                reasons.push('이미지 리소스 로드 미완료');
+              }
+              if (window.FontManager && typeof window.FontManager.isReady === 'function' && !window.FontManager.isReady()) {
+                reasons.push('폰트 로드 미완료');
+              }
+              if (window.ConfigManager && typeof window.ConfigManager.isLoaded === 'function' && !window.ConfigManager.isLoaded()) {
+                reasons.push('설정(Config) 로드 미완료');
+              }
+              if (window.Graphics && typeof window.Graphics._loadingCount === 'number' && window.Graphics._loadingCount > 0) {
+                reasons.push('Graphics 로딩 대기(' + window.Graphics._loadingCount + ')');
+              }
             }
           }
         } catch (_) {}
@@ -2090,7 +2329,7 @@
         if (failedAssetUrls.length > 0) {
           detail += ' · 누락 파일: ' + failedAssetUrls.slice(0, 3).join(', ');
         }
-        reportGameError('로딩 지연 감지: ' + detail, '', 0);
+        reportGameError('로딩 지연 감지 [' + BRIDGE_BUILD_TAG + ']: ' + detail, '', 0);
       }
     }, 1000);
   })();
@@ -2684,9 +2923,9 @@
     reportedErrorCount++;
     var msgText = String(message);
     if (msgText.indexOf('PluginManagerEx is not defined') !== -1) {
-      msgText += ' (기반 플러그인 PluginCommonBase.js 누락/비활성)';
+      msgText += ' (기반 플러그인 PluginCommonBase.js 누락/비활성 [' + BRIDGE_BUILD_TAG + '])';
     } else if (msgText.indexOf('CGMZ_Temp is not defined') !== -1) {
-      msgText += ' (기반 플러그인 CGMZ_Core.js 누락/버전 불일치)';
+      msgText += ' (기반 플러그인 CGMZ_Core.js 누락/버전 불일치 [' + BRIDGE_BUILD_TAG + '])';
     }
     postParent({
       type: 'kora-rpg-error',
