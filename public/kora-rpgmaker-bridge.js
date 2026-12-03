@@ -1470,12 +1470,13 @@
     } catch (_) {}
   })();
 
-  var BRIDGE_BUILD_TAG = 'b3';
+  var BRIDGE_BUILD_TAG = 'b4';
   var cachedPluginDirMap = null;
   var fontForceUnlocked = false;
   var fontAssetFailed = false;
   var fontHooked = false;
   var decrypterHooked = false;
+  var mvOrigLoadGlobalInfo = null;
 
   function scanPluginsDirIndex() {
     if (cachedPluginDirMap !== null) return cachedPluginDirMap;
@@ -1761,6 +1762,29 @@
       if (settled) return;
       settled = true;
       if (safetyTimer) window.clearTimeout(safetyTimer);
+      // If an MZ-only CGMZ_* plugin overwrote MV's synchronous DataManager.loadGlobalInfo(),
+      // preserve MV's synchronous array return so DataManager.isAnySavefileExists / Scene_Load never break!
+      try {
+        if (
+          mvOrigLoadGlobalInfo &&
+          window.Utils && window.Utils.RPGMAKER_NAME === 'MV' &&
+          window.DataManager &&
+          typeof window.DataManager.loadGlobalInfo === 'function' &&
+          window.DataManager.loadGlobalInfo !== mvOrigLoadGlobalInfo &&
+          !window.DataManager.loadGlobalInfo.__koraMvWrapped
+        ) {
+          var pluginLoadGlobalInfo = window.DataManager.loadGlobalInfo;
+          var wrappedLoadGlobalInfo = function () {
+            try {
+              var res = pluginLoadGlobalInfo.apply(this, arguments);
+              if (Array.isArray(res)) return res;
+            } catch (_) {}
+            return mvOrigLoadGlobalInfo.apply(this, arguments);
+          };
+          wrappedLoadGlobalInfo.__koraMvWrapped = true;
+          window.DataManager.loadGlobalInfo = wrappedLoadGlobalInfo;
+        }
+      } catch (_) {}
       pluginLoading = false;
       tryInstallEngineHooks();
       flushNextPluginScript();
@@ -1991,6 +2015,54 @@
       }
       if (typeof window.StorageManager.isLocalMode === 'function') {
         window.StorageManager.isLocalMode = function () { return false; };
+      }
+      // Capture MV's original synchronous DataManager.loadGlobalInfo before MZ plugins can overwrite it
+      if (!mvOrigLoadGlobalInfo && window.Utils && window.Utils.RPGMAKER_NAME === 'MV' && window.DataManager && typeof window.DataManager.loadGlobalInfo === 'function') {
+        mvOrigLoadGlobalInfo = window.DataManager.loadGlobalInfo;
+      }
+      // MZ StorageManager.loadObject / saveObject / loadZip / saveZip compatibility polyfill on MV
+      // (fixes MZ plugins like CGMZ_GlobalData.js that call StorageManager.loadObject inside MV games)
+      if (typeof window.StorageManager.loadObject !== 'function') {
+        window.StorageManager.loadObject = function (saveName) {
+          return new Promise(function (resolve, reject) {
+            try {
+              var key = SAVE_PREFIX + 'mzobj_' + String(saveName || 'global');
+              var raw = window.localStorage ? window.localStorage.getItem(key) : null;
+              if (raw !== null && raw !== undefined) {
+                resolve(JSON.parse(raw));
+              } else {
+                reject(new Error('Save file not found: ' + saveName));
+              }
+            } catch (err) {
+              reject(err);
+            }
+          });
+        };
+      }
+      if (typeof window.StorageManager.saveObject !== 'function') {
+        window.StorageManager.saveObject = function (saveName, object) {
+          return new Promise(function (resolve) {
+            try {
+              var key = SAVE_PREFIX + 'mzobj_' + String(saveName || 'global');
+              if (window.localStorage) {
+                window.localStorage.setItem(key, JSON.stringify(object));
+              }
+            } catch (_) {}
+            resolve(true);
+          });
+        };
+      }
+      if (typeof window.StorageManager.loadZip !== 'function') {
+        window.StorageManager.loadZip = function (saveName) {
+          return window.StorageManager.loadObject(saveName).then(function (obj) {
+            return typeof obj === 'string' ? obj : JSON.stringify(obj);
+          });
+        };
+      }
+      if (typeof window.StorageManager.saveZip !== 'function') {
+        window.StorageManager.saveZip = function (saveName, zip) {
+          return window.StorageManager.saveObject(saveName, zip);
+        };
       }
     }
 

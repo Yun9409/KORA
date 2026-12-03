@@ -3865,6 +3865,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     while ((entry = zis.getNextEntry()) != null) {
                         String rawName = entry.getName();
                         if (rawName == null || rawName.isEmpty()) continue;
+                        if (StandardCharsets.UTF_8.equals(cs) && rawName.indexOf('\uFFFD') >= 0) {
+                            throw new IllegalArgumentException("ZIP entry name contains U+FFFD under UTF-8");
+                        }
                         String normName = rawName.replace('\\', '/');
                         while (normName.startsWith("/")) normName = normName.substring(1);
                         if (normName.isEmpty() || normName.contains("../")) {

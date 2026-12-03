@@ -27,15 +27,21 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CharsetEncoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -459,32 +465,171 @@ public class MainActivity extends BridgeActivity {
         return null;
     }
 
+    private static volatile List<Charset> cachedMojibakeSourceCharsets = null;
+    private static volatile List<Charset> cachedMojibakeWrongCharsets = null;
+
+    private static List<Charset> getMojibakeSourceCharsets() {
+        if (cachedMojibakeSourceCharsets != null) return cachedMojibakeSourceCharsets;
+        List<Charset> list = new ArrayList<>();
+        for (String name : new String[] { "MS932", "Shift_JIS", "GBK", "Big5", "x-windows-949", "EUC-KR" }) {
+            try {
+                Charset cs = Charset.forName(name);
+                if (!list.contains(cs)) list.add(cs);
+            } catch (Exception ignored) {}
+        }
+        cachedMojibakeSourceCharsets = list;
+        return list;
+    }
+
+    private static List<Charset> getMojibakeWrongCharsets() {
+        if (cachedMojibakeWrongCharsets != null) return cachedMojibakeWrongCharsets;
+        List<Charset> list = new ArrayList<>();
+        for (String name : new String[] { "x-windows-949", "EUC-KR", "IBM437", "windows-1252", "ISO-8859-1", "UTF-8", "GBK" }) {
+            try {
+                Charset cs = Charset.forName(name);
+                if (!list.contains(cs)) list.add(cs);
+            } catch (Exception ignored) {}
+        }
+        cachedMojibakeWrongCharsets = list;
+        return list;
+    }
+
+    private static boolean hasNonAscii(String s) {
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) >= 0x80) return true;
+        }
+        return false;
+    }
+
+    private static byte[] encodeStrictOrNull(String text, Charset cs) {
+        try {
+            CharsetEncoder enc = cs.newEncoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+            ByteBuffer bb = enc.encode(CharBuffer.wrap(text));
+            byte[] out = new byte[bb.remaining()];
+            bb.get(out);
+            return out;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String sanitizeWinFilenameChars(String s) {
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+                sb.append('_');
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String getLowerExt(String name) {
+        if (name == null) return "";
+        int dot = name.lastIndexOf('.');
+        return dot >= 0 ? name.substring(dot).toLowerCase(Locale.ROOT) : "";
+    }
+
+    private File findMatchingChild(File dir, String seg, boolean dirsOnly) {
+        if (dir == null || seg == null || seg.isEmpty()) return null;
+        File exact = new File(dir, seg);
+        if (exact.exists() && (!dirsOnly || exact.isDirectory())) {
+            return exact;
+        }
+        File[] children = dir.listFiles();
+        if (children == null || children.length == 0) return null;
+
+        String segNfc = Normalizer.normalize(seg, Normalizer.Form.NFC);
+        String segNfkc = Normalizer.normalize(seg, Normalizer.Form.NFKC);
+
+        // Pass 1: Fast case-insensitive / Unicode NFC & NFKC (handles macOS NFD & half-width Kana)
+        for (File child : children) {
+            if (dirsOnly && !child.isDirectory()) continue;
+            String childName = child.getName();
+            if (childName.equalsIgnoreCase(seg)) return child;
+            if (Normalizer.normalize(childName, Normalizer.Form.NFC).equalsIgnoreCase(segNfc)) return child;
+            if (Normalizer.normalize(childName, Normalizer.Form.NFKC).equalsIgnoreCase(segNfkc)) return child;
+        }
+
+        // Pass 2: Transparent ZIP mojibake resolution for Japanese/CJK filenames extracted with wrong charset
+        // (e.g. Shift-JIS/MS932 filenames decoded as MS949/EUC-KR, CP437, Windows-1252, Latin-1, or UTF-8 U+FFFD)
+        if (!hasNonAscii(seg)) return null;
+
+        String segExt = dirsOnly ? "" : getLowerExt(seg);
+        Set<String> mojibakeCandidates = new HashSet<>();
+        List<Charset> srcCharsets = getMojibakeSourceCharsets();
+        List<Charset> wrongCharsets = getMojibakeWrongCharsets();
+
+        for (Charset srcCs : srcCharsets) {
+            byte[] encoded = encodeStrictOrNull(segNfc, srcCs);
+            if (encoded == null) continue;
+            for (Charset wrongCs : wrongCharsets) {
+                if (wrongCs.equals(srcCs)) continue;
+                try {
+                    String garbled = new String(encoded, wrongCs);
+                    mojibakeCandidates.add(garbled.toLowerCase(Locale.ROOT));
+                    mojibakeCandidates.add(Normalizer.normalize(garbled, Normalizer.Form.NFC).toLowerCase(Locale.ROOT));
+                    String sanitized = sanitizeWinFilenameChars(garbled);
+                    mojibakeCandidates.add(sanitized.toLowerCase(Locale.ROOT));
+                    if (garbled.indexOf('\uFFFD') >= 0) {
+                        mojibakeCandidates.add(sanitized.replace('\uFFFD', '_').toLowerCase(Locale.ROOT));
+                        mojibakeCandidates.add(garbled.replace('\uFFFD', '?').toLowerCase(Locale.ROOT));
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+
+        if (!mojibakeCandidates.isEmpty()) {
+            for (File child : children) {
+                if (dirsOnly && !child.isDirectory()) continue;
+                String childName = child.getName();
+                if (!dirsOnly && !segExt.isEmpty() && !getLowerExt(childName).equals(segExt)) continue;
+                if (mojibakeCandidates.contains(childName.toLowerCase(Locale.ROOT))) return child;
+                String childNfcLower = Normalizer.normalize(childName, Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
+                if (mojibakeCandidates.contains(childNfcLower)) return child;
+            }
+        }
+
+        // Pass 3: Reverse mojibake check (re-encode disk name with wrong extractor charset -> decode as MS932/GBK/Big5)
+        for (File child : children) {
+            if (dirsOnly && !child.isDirectory()) continue;
+            String childName = child.getName();
+            if (!dirsOnly && !segExt.isEmpty() && !getLowerExt(childName).equals(segExt)) continue;
+            if (!hasNonAscii(childName)) continue;
+            for (Charset wrongCs : wrongCharsets) {
+                if (StandardCharsets.UTF_8.equals(wrongCs)) continue;
+                byte[] diskRaw = encodeStrictOrNull(childName, wrongCs);
+                if (diskRaw == null) continue;
+                for (Charset srcCs : srcCharsets) {
+                    if (srcCs.equals(wrongCs)) continue;
+                    try {
+                        String recovered = new String(diskRaw, srcCs);
+                        if (recovered.equalsIgnoreCase(seg)
+                            || Normalizer.normalize(recovered, Normalizer.Form.NFC).equalsIgnoreCase(segNfc)) {
+                            return child;
+                        }
+                    } catch (Exception ignored) {}
+                }
+            }
+        }
+
+        return null;
+    }
+
     private File walkSegmentsIgnoreCase(File canonicalRoot, String relPath) {
         String[] segments = relPath.split("/");
         File cur = canonicalRoot;
-        for (String seg : segments) {
+        for (int i = 0; i < segments.length; i++) {
+            String seg = segments[i];
             if (seg == null || seg.isEmpty() || ".".equals(seg)) continue;
             if ("..".equals(seg)) return null;
-            File exact = new File(cur, seg);
-            if (exact.exists()) {
-                cur = exact;
-                continue;
-            }
-            File[] children = cur.listFiles();
-            if (children == null) return null;
-            String segNfc = Normalizer.normalize(seg, Normalizer.Form.NFC);
-            File matched = null;
-            for (File child : children) {
-                String childName = child.getName();
-                if (childName.equalsIgnoreCase(seg)) {
-                    matched = child;
-                    break;
-                }
-                if (Normalizer.normalize(childName, Normalizer.Form.NFC).equalsIgnoreCase(segNfc)) {
-                    matched = child;
-                    break;
-                }
-            }
+            boolean isLast = (i == segments.length - 1);
+            File matched = findMatchingChild(cur, seg, !isLast);
             if (matched == null) return null;
             cur = matched;
         }
@@ -636,6 +781,8 @@ public class MainActivity extends BridgeActivity {
         if (lower.endsWith(".ogg_")) return relPath.substring(0, relPath.length() - 5) + ".m4a_";
         if (lower.endsWith(".rpgmvm")) return relPath.substring(0, relPath.length() - 7) + ".rpgmvo";
         if (lower.endsWith(".rpgmvo")) return relPath.substring(0, relPath.length() - 7) + ".rpgmvm";
+        if (lower.endsWith(".rpgmvp")) return relPath.substring(0, relPath.length() - 7) + ".png_";
+        if (lower.endsWith(".png_")) return relPath.substring(0, relPath.length() - 5) + ".rpgmvp";
         return null;
     }
 
@@ -701,24 +848,7 @@ public class MainActivity extends BridgeActivity {
         for (String seg : segments) {
             if (seg == null || seg.isEmpty() || ".".equals(seg)) continue;
             if ("..".equals(seg)) return null;
-            File exact = new File(cur, seg);
-            if (exact.isDirectory()) {
-                cur = exact;
-                continue;
-            }
-            File[] children = cur.listFiles();
-            if (children == null) return null;
-            String segNfc = Normalizer.normalize(seg, Normalizer.Form.NFC);
-            File matched = null;
-            for (File child : children) {
-                if (!child.isDirectory()) continue;
-                String childName = child.getName();
-                if (childName.equalsIgnoreCase(seg)
-                    || Normalizer.normalize(childName, Normalizer.Form.NFC).equalsIgnoreCase(segNfc)) {
-                    matched = child;
-                    break;
-                }
-            }
+            File matched = findMatchingChild(cur, seg, true);
             if (matched == null) return null;
             cur = matched;
         }
