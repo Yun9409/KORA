@@ -404,14 +404,19 @@ export async function runWithOnDeviceSdLifecycle<T>(
   }
 
   const allLocalFiles = models.filter((m) => Boolean(m.filePath));
-  const localImageModels = allLocalFiles.filter(
+  const primaryImageModels = allLocalFiles.filter((m) => m.category === 'image');
+  const fallbackImageModels = allLocalFiles.filter(
     (m) =>
-      m.category === 'image' ||
+      m.category !== 'vae' &&
+      m.category !== 'encoder' &&
+      m.category !== 'lora' &&
+      m.category !== 'llm' &&
       /\.(safetensors|ckpt|gguf)$/i.test(m.fileName)
   );
   const chosen =
-    localImageModels.find((m) => m.id === settings.activeLocalImageModelId) ||
-    localImageModels[0];
+    allLocalFiles.find((m) => m.id === settings.activeLocalImageModelId) ||
+    primaryImageModels[0] ||
+    fallbackImageModels[0];
 
   if (!chosen?.filePath) {
     throw new Error(

@@ -142,6 +142,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean sdSupportsLegacyConvDirectFlag = false;
     private volatile boolean sdSupportsTokenizerFlag = false;
     private volatile boolean sdSupportsCorsOriginsFlag = false;
+    private volatile boolean sdSupportsSlgFlag = false;
     private volatile boolean sdHexagonDetected = false;
     private volatile int sdHexagonCount = 0;
     private volatile String sdFirstErrorLine = "";
@@ -1291,34 +1292,35 @@ public class KoraOnDevicePlugin extends Plugin {
     private void configureNativeAcceleratorEnv(ProcessBuilder pb, String accelerator, int hexagonDevices) {
         String nativeDir = getContext().getApplicationInfo().nativeLibraryDir;
         java.util.Map<String, String> env = pb.environment();
+        // CRITICAL ORDER (verified on Snapdragon Android 12-16):
+        //   nativeDir -> /system/lib64 -> /vendor/lib64 -> /vendor/lib64/egl
+        // Putting /system/lib64 STRICTLY BEFORE /vendor/lib64 ensures /system/lib64/libvulkan.so
+        // resolves /system/lib64/libc++.so (never /vendor/lib64/libc++.so), while /vendor/lib64
+        // allows ggml-hexagon (htpdrv_init) to dlopen("libcdsprpc.so") and OpenCL to load libOpenCL.so.
+        StringBuilder ld = new StringBuilder();
+        ld.append(nativeDir)
+          .append(":/system/lib64:/vendor/lib64:/vendor/lib64/egl");
         String existingLd = env.get("LD_LIBRARY_PATH");
-        // NEVER include /vendor/lib64, /system/lib64, or /apex/* in LD_LIBRARY_PATH!
-        // On Android Treble (Android 10-16), adding /vendor/lib64 breaks linker namespaces and
-        // causes /system/lib64/libvulkan.so to load /vendor/lib64/libc++.so instead of
-        // /system/lib64/libc++.so, crashing with missing libc++ symbols.
         if (existingLd != null && !existingLd.isEmpty()) {
-            StringBuilder cleanLd = new StringBuilder(nativeDir);
             for (String part : existingLd.split(":")) {
                 String p = part.trim();
                 if (!p.isEmpty()
                         && !p.equals(nativeDir)
-                        && !p.startsWith("/vendor/")
-                        && !p.startsWith("/system/")
+                        && !p.equals("/system/lib64")
+                        && !p.equals("/vendor/lib64")
+                        && !p.equals("/vendor/lib64/egl")
                         && !p.startsWith("/apex/")) {
-                    cleanLd.append(':').append(p);
+                    ld.append(':').append(p);
                 }
             }
-            env.put("LD_LIBRARY_PATH", cleanLd.toString());
-        } else {
-            env.put("LD_LIBRARY_PATH", nativeDir);
         }
+        env.put("LD_LIBRARY_PATH", ld.toString());
 
-        // Hexagon NPU (Snapdragon HTP) DSP skel lookup + OpenCL kernel cache
+        // Hexagon NPU (Snapdragon HTP) DSP skel lookup (set BOTH ADSP_LIBRARY_PATH and DSP_LIBRARY_PATH)
+        String dspPath = nativeDir + ";/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/system/lib/rfsa/adsp;/dsp";
         env.put("GGML_HEXAGON_LIBHTP_DIR", nativeDir);
-        env.put(
-            "ADSP_LIBRARY_PATH",
-            nativeDir + ";/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/system/lib/rfsa/adsp;/dsp"
-        );
+        env.put("ADSP_LIBRARY_PATH", dspPath);
+        env.put("DSP_LIBRARY_PATH", dspPath);
         env.put("GGML_OPENCL_KERNEL_CACHE_DIR", getContext().getCacheDir().getAbsolutePath());
 
         int htpCount = Math.max(1, Math.min(4, hexagonDevices));
@@ -2262,6 +2264,7 @@ public class KoraOnDevicePlugin extends Plugin {
             sdSupportsLegacyConvDirectFlag = helpOut.contains("--conv-direct");
             sdSupportsTokenizerFlag = helpOut.contains("--tokenizer");
             sdSupportsCorsOriginsFlag = helpOut.contains("--cors-origins");
+            sdSupportsSlgFlag = helpOut.contains("--slg-scale");
 
             boolean hasSdHtpSkel = false;
             File nativeDir = new File(getContext().getApplicationInfo().nativeLibraryDir);
@@ -2281,10 +2284,14 @@ public class KoraOnDevicePlugin extends Plugin {
                 devCmd.add(sdBin.getAbsolutePath());
                 devCmd.add("--list-devices");
                 String devOut = runQuickProbeCommand(devCmd, "hexagon", 6L);
+                boolean cdspFailed = devOut.contains("failed to load libcdsprpc.so")
+                    || devOut.contains("failed to load /vendor/lib64/libcdsprpc.so");
                 int count = 0;
-                for (int idx = 0; idx < 4; idx++) {
-                    if (devOut.contains("HTP" + idx)) {
-                        count++;
+                if (!cdspFailed) {
+                    for (int idx = 0; idx < 4; idx++) {
+                        if (devOut.contains("HTP" + idx)) {
+                            count++;
+                        }
                     }
                 }
                 sdHexagonCount = count;
@@ -2851,7 +2858,7 @@ public class KoraOnDevicePlugin extends Plugin {
             cmd.add("--cache-option");
             cmd.add(cacheOpt);
         }
-        if (slgScale > 0.0) {
+        if (sdSupportsSlgFlag && slgScale > 0.0) {
             cmd.add("--slg-scale");
             cmd.add(String.valueOf(slgScale));
             if (slgLayers != null && !slgLayers.trim().isEmpty()) {
@@ -2911,7 +2918,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 sdLoadedModel = "";
                 sdLoadedPath = "";
                 sdActiveBackend = "";
-                return "내장 stable-diffusion.cpp 서버가 종료되었습니다 (exit " + proc.exitValue() + "): " + errSummary;
+                return "내장 stable-diffusion.cpp 서버가 종료되었습니다 (exit " + proc.exitValue()
+                    + ", 모델: " + modelFile.getName() + "): " + errSummary;
             }
             if (checkLocalHttpOk("http://127.0.0.1:" + port + "/sdapi/v1/samplers") ||
                 checkLocalHttpOk("http://127.0.0.1:" + port + "/")) {
@@ -2978,12 +2986,15 @@ public class KoraOnDevicePlugin extends Plugin {
         sdActiveBackend = detectHardwareBackendFromLog(trimmed, sdActiveBackend);
 
         String lower = trimmed.toLowerCase(Locale.ROOT);
-        if (sdFirstErrorLine.isEmpty()
-                && !trimmed.startsWith("--")
-                && !trimmed.startsWith("-")
-                && (lower.contains("error:") || lower.contains("[error]") || lower.contains("unknown argument")
-                    || lower.contains("invalid argument") || lower.contains("failed to") || lower.contains("cannot "))) {
-            sdFirstErrorLine = trimmed.length() > 220 ? trimmed.substring(0, 220) : trimmed;
+        boolean isPrimaryError = lower.contains("[error") || lower.contains("error:")
+            || lower.contains("unknown argument") || lower.contains("invalid argument");
+        boolean isSecondaryError = lower.contains("failed to") || lower.contains("cannot ");
+        if (!trimmed.startsWith("--") && !trimmed.startsWith("-")) {
+            if (isPrimaryError && (sdFirstErrorLine.isEmpty() || sdFirstErrorLine.startsWith("ggml-hex:"))) {
+                sdFirstErrorLine = trimmed.length() > 220 ? trimmed.substring(0, 220) : trimmed;
+            } else if (sdFirstErrorLine.isEmpty() && isSecondaryError) {
+                sdFirstErrorLine = trimmed.length() > 220 ? trimmed.substring(0, 220) : trimmed;
+            }
         }
         if (lower.contains("loading tensors completed") || lower.contains("load tensors completed")) {
             sdSamplingActive = false;

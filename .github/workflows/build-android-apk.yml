@@ -88,6 +88,27 @@ jobs:
           mkdir -p /tmp/native-build android/app/src/main/jniLibs/arm64-v8a
           git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /tmp/native-build/llamacpp
           echo "Latest llama.cpp HEAD: $(git -C /tmp/native-build/llamacpp log -1 --oneline)"
+          # Ensure ggml-hexagon htpdrv_init() also falls back to /vendor/lib64/libcdsprpc.so on Android
+          python3 - << 'PY_LLAMA_HEX_PATCH'
+          from pathlib import Path
+          drv = Path("/tmp/native-build/llamacpp/ggml/src/ggml-hexagon/htp-drv.cpp")
+          if drv.is_file():
+              src = drv.read_text(encoding="utf-8")
+              old = '    fs::path path{ drv_path.c_str() };\n    dl_handle_ptr handle { dl_load_library(path) };'
+              new = (
+                  '    fs::path path{ drv_path.c_str() };\n'
+                  '    dl_handle_ptr handle { dl_load_library(path) };\n'
+                  '    if (!handle) {\n'
+                  '        for (const char * alt : { "/vendor/lib64/libcdsprpc.so", "/system/vendor/lib64/libcdsprpc.so", "/odm/lib64/libcdsprpc.so" }) {\n'
+                  '            handle.reset(dl_load_library(fs::path{ alt }));\n'
+                  '            if (handle) { GGML_LOG_INFO("ggml-hex: Loaded driver via fallback %s\\n", alt); break; }\n'
+                  '        }\n'
+                  '    }'
+              )
+              if old in src:
+                  drv.write_text(src.replace(old, new, 1), encoding="utf-8")
+                  print("Patched llama.cpp htp-drv.cpp with /vendor/lib64/libcdsprpc.so fallback")
+          PY_LLAMA_HEX_PATCH
           {
             echo "LLAMA_SHA=$(git -C /tmp/native-build/llamacpp rev-parse HEAD)"
             echo "LLAMA_SHORT=$(git -C /tmp/native-build/llamacpp rev-parse --short HEAD)"
@@ -259,19 +280,15 @@ jobs:
       - name: Cross-compile ARM64 stable-diffusion.cpp with Vulkan GPU (+ Hexagon NPU when available)
         run: |
           mkdir -p /tmp/native-build android/app/src/main/jniLibs/arm64-v8a
-          # Build happyyzy/stable-diffusion.cpp (work/qualcomm-hexagon-optimizations) — the real
-          # Qualcomm Hexagon NPU (HTP0) + Vulkan GPU sd.cpp engine used by Local Dream v3 / Layla.
-          if git clone --branch work/qualcomm-hexagon-optimizations --single-branch --depth 1 https://github.com/happyyzy/stable-diffusion.cpp.git /tmp/native-build/sdcpp; then
-            echo "Cloned happyyzy/stable-diffusion.cpp (work/qualcomm-hexagon-optimizations)"
-          else
-            echo "happyyzy/stable-diffusion.cpp clone failed; falling back to upstream leejet/stable-diffusion.cpp"
-            git clone --depth 1 https://github.com/leejet/stable-diffusion.cpp.git /tmp/native-build/sdcpp
-          fi
+          # Build latest upstream leejet/stable-diffusion.cpp (supports MOSS-Image, FLUX.2/3, Anima, Z-Image,
+          # Qwen-Image 2.1, Nucleus-Image, ConvRot INT4, SDXL, SD1.5 AND includes upstream ggml-hexagon NPU + Vulkan GPU).
+          git clone --depth 1 https://github.com/leejet/stable-diffusion.cpp.git /tmp/native-build/sdcpp
           git -C /tmp/native-build/sdcpp submodule update --init --depth 1 ggml thirdparty/libwebp
           echo "Latest stable-diffusion.cpp HEAD: $(git -C /tmp/native-build/sdcpp log -1 --oneline)"
           # 1) Workaround upstream sd.cpp (#2480) missing <webp/encode.h> under #ifdef SD_USE_WEBP when SD_WEBM=OFF
           # 2) Isolate SD.cpp's Hexagon HTP DSP skels as libggml-sd-htp-v*.so so they NEVER collide with
-          #    llama.cpp's libggml-htp-v*.so (which has a different htp_iface.idl start() signature).
+          #    llama.cpp's libggml-htp-v*.so.
+          # 3) Add /vendor/lib64/libcdsprpc.so fallback in htp-drv.cpp for Android ProcessBuilder environments.
           python3 - << 'PY_SD_PATCH'
           from pathlib import Path
           p = Path("/tmp/native-build/sdcpp/src/dgl/ops/video_encoding.cpp")
@@ -288,7 +305,7 @@ jobs:
               patches = [
                   (hex_dir / "CMakeLists.txt", "libggml-htp-", "libggml-sd-htp-"),
                   (hex_dir / "htp/CMakeLists.txt", "set(HTP_LIB ggml-htp-${DSP_VERSION})", "set(HTP_LIB ggml-sd-htp-${DSP_VERSION})"),
-                  (hex_dir / "ggml-hexagon.cpp", "file:///libggml-htp-v%u.so", "file:///libggml-sd-htp-v%u.so"),
+                  (hex_dir / "ggml-hexagon.cpp", "libggml-htp-v", "libggml-sd-htp-v"),
               ]
               for fp, old_s, new_s in patches:
                   if fp.is_file():
@@ -296,6 +313,24 @@ jobs:
                       if old_s in content:
                           fp.write_text(content.replace(old_s, new_s), encoding="utf-8")
                           print(f"Isolated SD Hexagon HTP skel name in {fp.name}: {old_s} -> {new_s}")
+
+              drv = hex_dir / "htp-drv.cpp"
+              if drv.is_file():
+                  src = drv.read_text(encoding="utf-8")
+                  old = '    fs::path path{ drv_path.c_str() };\n    dl_handle_ptr handle { dl_load_library(path) };'
+                  new = (
+                      '    fs::path path{ drv_path.c_str() };\n'
+                      '    dl_handle_ptr handle { dl_load_library(path) };\n'
+                      '    if (!handle) {\n'
+                      '        for (const char * alt : { "/vendor/lib64/libcdsprpc.so", "/system/vendor/lib64/libcdsprpc.so", "/odm/lib64/libcdsprpc.so" }) {\n'
+                      '            handle.reset(dl_load_library(fs::path{ alt }));\n'
+                      '            if (handle) { GGML_LOG_INFO("ggml-hex: Loaded driver via fallback %s\\n", alt); break; }\n'
+                      '        }\n'
+                      '    }'
+                  )
+                  if old in src:
+                      drv.write_text(src.replace(old, new, 1), encoding="utf-8")
+                      print("Patched sd.cpp htp-drv.cpp with /vendor/lib64/libcdsprpc.so fallback")
           PY_SD_PATCH
           {
             echo "SD_SHA=$(git -C /tmp/native-build/sdcpp rev-parse HEAD)"
