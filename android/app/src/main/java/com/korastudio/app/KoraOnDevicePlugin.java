@@ -139,6 +139,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean sdSupportsLegacyConvDirectFlag = false;
     private volatile boolean sdSupportsTokenizerFlag = false;
     private volatile boolean sdHexagonDetected = false;
+    private volatile int sdHexagonCount = 0;
 
     // Native on-device Model / LoRA / Companion file downloader state
     private volatile boolean dlActive = false;
@@ -1279,6 +1280,10 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private void configureNativeAcceleratorEnv(ProcessBuilder pb, String accelerator) {
+        configureNativeAcceleratorEnv(pb, accelerator, 4);
+    }
+
+    private void configureNativeAcceleratorEnv(ProcessBuilder pb, String accelerator, int hexagonDevices) {
         String nativeDir = getContext().getApplicationInfo().nativeLibraryDir;
         java.util.Map<String, String> env = pb.environment();
         String existingLd = env.get("LD_LIBRARY_PATH");
@@ -1311,40 +1316,65 @@ public class KoraOnDevicePlugin extends Plugin {
         );
         env.put("GGML_OPENCL_KERNEL_CACHE_DIR", getContext().getCacheDir().getAbsolutePath());
 
+        int htpCount = Math.max(1, Math.min(4, hexagonDevices));
         String acc = accelerator != null ? accelerator.trim().toLowerCase(Locale.ROOT) : "auto";
         if ("cpu".equals(acc)) {
             env.put("GGML_DISABLE_VULKAN", "1");
             env.put("GGML_VK_VISIBLE_DEVICES", "");
             env.put("GGML_HEXAGON_DEVICES", "0");
             env.put("GGML_HEXAGON_NDEV", "0");
+            env.remove("GGML_HEXAGON_POWER_MODE");
+            env.remove("GGML_HEXAGON_NHVX");
+            env.remove("GGML_HEXAGON_NHMX");
+            env.remove("GGML_HEXAGON_OPFUSION");
             env.remove("GGML_OPENCL_DEVICE");
         } else if ("vulkan".equals(acc)) {
             env.remove("GGML_DISABLE_VULKAN");
             env.remove("GGML_VK_VISIBLE_DEVICES");
             env.put("GGML_HEXAGON_DEVICES", "0");
             env.put("GGML_HEXAGON_NDEV", "0");
+            env.remove("GGML_HEXAGON_POWER_MODE");
+            env.remove("GGML_HEXAGON_NHVX");
+            env.remove("GGML_HEXAGON_NHMX");
+            env.remove("GGML_HEXAGON_OPFUSION");
             env.remove("GGML_OPENCL_DEVICE");
         } else if ("hexagon".equals(acc)) {
-            env.remove("GGML_HEXAGON_DEVICES");
+            // Full-load Hexagon NPU: up to 4 virtual HTP sessions (HTP0~HTP3), burst clock, all HVX + HMX + op fusion
+            env.put("GGML_HEXAGON_DEVICES", String.valueOf(htpCount));
             env.remove("GGML_HEXAGON_NDEV");
+            env.put("GGML_HEXAGON_POWER_MODE", "burst");
+            env.put("GGML_HEXAGON_NHVX", "0");
+            env.put("GGML_HEXAGON_NHMX", "1");
+            env.put("GGML_HEXAGON_OPFUSION", "1");
             env.put("GGML_HEXAGON_HOSTBUF", "1");
             env.put("GGML_DISABLE_VULKAN", "1");
             env.put("GGML_VK_VISIBLE_DEVICES", "");
             env.remove("GGML_OPENCL_DEVICE");
         } else {
-            // auto: let Hexagon NPU (default 1 CDSP core on phones) + Vulkan GPU (Adreno/Mali/Xclipse) + OpenCL auto-detect
+            // auto: full-load Hexagon NPU (HTP0~HTP3, burst clock, all HVX+HMX) + Vulkan GPU fallback
             env.remove("GGML_DISABLE_VULKAN");
             env.remove("GGML_VK_VISIBLE_DEVICES");
-            env.remove("GGML_HEXAGON_DEVICES");
+            env.put("GGML_HEXAGON_DEVICES", String.valueOf(htpCount));
             env.remove("GGML_HEXAGON_NDEV");
-            env.remove("GGML_OPENCL_DEVICE");
+            env.put("GGML_HEXAGON_POWER_MODE", "burst");
+            env.put("GGML_HEXAGON_NHVX", "0");
+            env.put("GGML_HEXAGON_NHMX", "1");
+            env.put("GGML_HEXAGON_OPFUSION", "1");
             env.put("GGML_HEXAGON_HOSTBUF", "1");
+            env.remove("GGML_OPENCL_DEVICE");
         }
     }
 
     private String detectHardwareBackendFromLog(String line, String current) {
         if (line == null || line.isEmpty()) return current;
         String lower = line.toLowerCase(Locale.ROOT);
+        if (lower.contains("htp3") && !lower.contains("error") && !lower.contains("failed")) {
+            return "Hexagon NPU (HTP0~3 풀로드)";
+        }
+        if (lower.contains("htp1") && !lower.contains("error") && !lower.contains("failed")
+                && !current.contains("HTP0~3")) {
+            return "Hexagon NPU (HTP0~1+)";
+        }
         if (lower.contains("htp0") || lower.contains("ggml-hex: device") || lower.contains("ggml_hexagon")) {
             if (lower.contains("error") || lower.contains("failed") || lower.contains("not found") || lower.contains("skipping")) {
                 return current;
@@ -1798,6 +1828,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 String nglArg;
                 if ("cpu".equalsIgnoreCase(effAcc)) {
                     nglArg = "0";
+                } else if ("hexagon".equalsIgnoreCase(effAcc) && nGpuLayers < 0) {
+                    nglArg = "99";
                 } else if (nGpuLayers < 0) {
                     nglArg = "auto";
                 } else {
@@ -1829,25 +1861,35 @@ public class KoraOnDevicePlugin extends Plugin {
                             noMmprojOffload = true;
                         }
                     }
-                    if (pressure > 0.88 && "auto".equalsIgnoreCase(effAcc) && nGpuLayers < 0) {
-                        // Model exceeds ~88% of free anonymous RAM: use demand-paged CPU mmap so UFS storage backs weights safely
+                    if (pressure > 0.90 && "auto".equalsIgnoreCase(effAcc) && nGpuLayers < 0) {
+                        // Model exceeds ~90% of free anonymous RAM: use demand-paged CPU mmap so UFS storage backs weights safely
                         nglArg = "0";
                         effAcc = "cpu";
                         effCtx = Math.min(effCtx, 4096);
-                    } else if (pressure > 0.78 && "auto".equalsIgnoreCase(effAcc) && nGpuLayers < 0) {
-                        // Partial GPU offload leaves headroom for KV cache and Android compositor
-                        nglArg = "12";
                     }
                 }
 
                 long bootTimeoutMs = totalWeightBytes > 5L * 1024L * 1024L * 1024L ? 180_000L : 90_000L;
+                // Default full-load 4/4 HTP sessions (HTP0~HTP3) on Snapdragon Hexagon NPU
+                int initialHtpDevices = ("hexagon".equalsIgnoreCase(effAcc) || "auto".equalsIgnoreCase(effAcc)) ? 4 : 1;
 
                 String firstErr = launchLlamaAttempt(
                     llamaBin, modelFile, resolvedMmproj, port, effCtx, threads, threadsBatch,
                     effBatch, effUbatch, nglArg, safeK, safeV, faMode, effMmap, effMlock,
                     contextShift, useJinja, chatTemplateMode, customChatTemplate,
-                    ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload, bootTimeoutMs
+                    ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload, bootTimeoutMs, initialHtpDevices
                 );
+
+                // If 4 concurrent HTP sessions fail on a chipset with lower CDSP session cap, retry cleanly with 1 HTP session
+                if (firstErr != null && initialHtpDevices > 1 && !looksLikeLlamaOomError(firstErr)) {
+                    stopLlamaInternal();
+                    firstErr = launchLlamaAttempt(
+                        llamaBin, modelFile, resolvedMmproj, port, effCtx, threads, threadsBatch,
+                        effBatch, effUbatch, nglArg, safeK, safeV, faMode, effMmap, effMlock,
+                        contextShift, useJinja, chatTemplateMode, customChatTemplate,
+                        ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload, bootTimeoutMs, 1
+                    );
+                }
 
                 boolean memoryRescueUsed = appliedAutoTightFit && "0".equals(nglArg);
 
@@ -1861,7 +1903,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         512, 256, "0", "q4_0", "q4_0", "on", true, false,
                         contextShift, useJinja, chatTemplateMode, customChatTemplate,
                         ropeFreqBase, ropeFreqScale, "cpu", true, resolvedMmproj != null,
-                        Math.max(bootTimeoutMs, 150_000L)
+                        Math.max(bootTimeoutMs, 150_000L), 1
                     );
                     if (rescueErr == null) {
                         firstErr = null;
@@ -1937,7 +1979,8 @@ public class KoraOnDevicePlugin extends Plugin {
         String accelerator,
         boolean maxMemoryMode,
         boolean noMmprojOffload,
-        long timeoutMs
+        long timeoutMs,
+        int hexagonDevices
     ) throws Exception {
         llamaPort = port;
         llamaLoadedModel = modelFile.getName();
@@ -2028,7 +2071,7 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
-        configureNativeAcceleratorEnv(pb, accelerator);
+        configureNativeAcceleratorEnv(pb, accelerator, hexagonDevices);
         pb.redirectErrorStream(true);
         pb.directory(getContext().getCacheDir());
         Process proc = pb.start();
@@ -2202,11 +2245,20 @@ public class KoraOnDevicePlugin extends Plugin {
                 devCmd.add(sdBin.getAbsolutePath());
                 devCmd.add("--list-devices");
                 String devOut = runQuickProbeCommand(devCmd, "hexagon", 6L);
-                sdHexagonDetected = devOut.contains("HTP0");
+                int count = 0;
+                for (int idx = 0; idx < 4; idx++) {
+                    if (devOut.contains("HTP" + idx)) {
+                        count++;
+                    }
+                }
+                sdHexagonCount = count;
+                sdHexagonDetected = count > 0;
             } else {
+                sdHexagonCount = 0;
                 sdHexagonDetected = false;
             }
         } catch (Exception ignored) {
+            sdHexagonCount = 0;
             sdHexagonDetected = false;
         } finally {
             sdCapsProbed = true;
@@ -2449,17 +2501,32 @@ public class KoraOnDevicePlugin extends Plugin {
                 cmd.add("-t");
                 cmd.add(String.valueOf(effectiveThreads));
 
+                int sdHexDevices = 1;
                 if (useHexagonNpu) {
                     String teTarget = clipOnCpu ? "cpu" : "HTP0";
                     String vaeTarget = vaeOnCpu ? "cpu" : "HTP0";
+                    String diffTarget = "HTP0";
+                    // For large diffusion checkpoints (>3.2GB) that exceed a single HTP session's ~3.5GB VA space,
+                    // split across all available HTP sessions (HTP0&HTP1&HTP2&HTP3) for full-load NPU residency.
+                    if (modelFile.length() > 3_200_000_000L && sdHexagonCount >= 2) {
+                        sdHexDevices = sdHexagonCount;
+                        StringBuilder sb = new StringBuilder();
+                        for (int idx = 0; idx < sdHexagonCount; idx++) {
+                            if (idx > 0) sb.append('&');
+                            sb.append("HTP").append(idx);
+                        }
+                        diffTarget = sb.toString();
+                    }
                     cmd.add("--backend");
-                    cmd.add("diffusion=HTP0,te=" + teTarget + ",vae=" + vaeTarget);
+                    cmd.add("diffusion=" + diffTarget + ",te=" + teTarget + ",vae=" + vaeTarget);
                     if (offloadToCpu && sdSupportsParamsBackendFlag) {
                         // Release text encoder weights from RAM after prompt conditioning (happyyzy recommendation)
                         cmd.add("--params-backend");
                         cmd.add("te=disk");
                     }
-                    sdActiveBackend = "Hexagon NPU (HTP0)";
+                    sdActiveBackend = sdHexDevices > 1
+                        ? ("Hexagon NPU (HTP0~" + (sdHexDevices - 1) + " 풀로드)")
+                        : "Hexagon NPU (HTP0 풀로드)";
                 } else if (isCpuOnly && sdSupportsBackendFlag) {
                     cmd.add("--backend");
                     cmd.add("cpu");
@@ -2555,7 +2622,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (!useHexagonNpu && vaeOnCpu) {
                     cmd.add("--vae-on-cpu");
                 }
-                if (vaeTiling) {
+                // On Hexagon NPU, happyyzy/sd.cpp direct HTP0 VAE decode is ~2s at 1024px and automatically
+                // retries with spatial tiling only if an extreme resolution runs out of memory.
+                if (vaeTiling && !useHexagonNpu) {
                     cmd.add("--vae-tiling");
                     if (vaeTileOverlap > 0.0 && vaeTileOverlap < 1.0 && Math.abs(vaeTileOverlap - 0.5) > 0.001) {
                         cmd.add("--vae-tile-overlap");
@@ -2594,7 +2663,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
 
                 ProcessBuilder pb = new ProcessBuilder(cmd);
-                configureNativeAcceleratorEnv(pb, effectiveAcc);
+                configureNativeAcceleratorEnv(pb, effectiveAcc, sdHexDevices);
                 pb.redirectErrorStream(true);
                 pb.directory(getContext().getCacheDir());
                 Process proc = pb.start();
