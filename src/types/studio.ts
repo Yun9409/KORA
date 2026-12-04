@@ -330,6 +330,8 @@ export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
+  /** Optional reasoning / <think> trace kept separate from character dialogue */
+  thinking?: string;
   createdAt: string;
   modelUsed?: string;
   greetingIndex?: number;

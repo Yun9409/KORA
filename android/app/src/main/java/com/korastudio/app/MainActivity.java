@@ -2,10 +2,13 @@ package com.korastudio.app;
 
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.res.AssetManager;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.WebResourceRequest;
@@ -26,6 +29,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -56,6 +60,9 @@ public class MainActivity extends BridgeActivity {
     private volatile long localeConfigLastMod = -1L;
     private volatile JSONObject cachedLocaleConfig = null;
     private volatile long currentApkUpdateTime = 0L;
+    private volatile byte[] cachedSystemFontBytes = null;
+    private volatile String cachedSystemFontMime = "font/ttf";
+    private volatile boolean systemFontResolved = false;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -110,6 +117,8 @@ public class MainActivity extends BridgeActivity {
                     ws.setDatabaseEnabled(true);
                     ws.setAllowFileAccess(true);
                     ws.setMediaPlaybackRequiresUserGesture(false);
+                    ws.setStandardFontFamily("sans-serif");
+                    ws.setSansSerifFontFamily("sans-serif");
                 }
                 if (purgedStaleWebOta) {
                     try {
@@ -131,6 +140,10 @@ public class MainActivity extends BridgeActivity {
             bridge.setWebViewClient(new BridgeWebViewClient(bridge) {
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                    WebResourceResponse sysFont = tryServeSystemFont(request);
+                    if (sysFont != null) {
+                        return sysFont;
+                    }
                     WebResourceResponse rpgMaker = tryServeRpgMakerFile(request);
                     if (rpgMaker != null) {
                         return rpgMaker;
@@ -199,6 +212,8 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        // Re-check device system font in case user changed system font in Settings
+        systemFontResolved = false;
         try {
             Bridge currentBridge = getBridge();
             WebView webView = currentBridge != null ? currentBridge.getWebView() : null;
@@ -285,6 +300,202 @@ public class MainActivity extends BridgeActivity {
         } catch (Throwable ignored) {
             // Ignore
         }
+    }
+
+    private static byte[] readAllBytesLimited(InputStream is, int maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int total = 0;
+        int n;
+        while ((n = is.read(buf)) != -1) {
+            total += n;
+            if (total > maxBytes) return null;
+            out.write(buf, 0, n);
+        }
+        return total > 0 ? out.toByteArray() : null;
+    }
+
+    private File findFontFileInDir(File dir) {
+        if (dir == null || !dir.isDirectory()) return null;
+        File[] files = dir.listFiles();
+        if (files == null) return null;
+        File fallback = null;
+        for (File f : files) {
+            if (!f.isFile() || !f.canRead()) continue;
+            String lower = f.getName().toLowerCase(Locale.ROOT);
+            if (!lower.endsWith(".ttf") && !lower.endsWith(".otf")) continue;
+            if (lower.contains("regular") || (!lower.contains("bold") && !lower.contains("italic"))) {
+                return f;
+            }
+            if (fallback == null) fallback = f;
+        }
+        return fallback;
+    }
+
+    private byte[] readFontFromFlipFontPackage(String pkgOrName) {
+        if (pkgOrName == null || pkgOrName.trim().isEmpty()) return null;
+        String clean = pkgOrName.trim();
+        if ("default".equalsIgnoreCase(clean)) return null;
+        try {
+            PackageManager pm = getPackageManager();
+            List<String> candidatePkgs = new ArrayList<>();
+            if (clean.contains(".")) {
+                candidatePkgs.add(clean);
+            } else {
+                candidatePkgs.add("com.monotype.android.font." + clean.toLowerCase(Locale.ROOT));
+            }
+            for (String pkg : candidatePkgs) {
+                try {
+                    AssetManager am = pm.getResourcesForApplication(pkg).getAssets();
+                    String[] fontAssets = am.list("fonts");
+                    if (fontAssets != null) {
+                        for (String name : fontAssets) {
+                            String lower = name.toLowerCase(Locale.ROOT);
+                            if (lower.endsWith(".ttf") || lower.endsWith(".otf")) {
+                                try (InputStream is = am.open("fonts/" + name)) {
+                                    byte[] data = readAllBytesLimited(is, 28 * 1024 * 1024);
+                                    if (data != null && data.length > 1024) {
+                                        cachedSystemFontMime = lower.endsWith(".otf") ? "font/otf" : "font/ttf";
+                                        return data;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    // Try next package
+                }
+            }
+        } catch (Throwable ignored) {
+            // Ignore
+        }
+        return null;
+    }
+
+    private synchronized void ensureSystemFontResolved() {
+        if (systemFontResolved) return;
+        systemFontResolved = true;
+        cachedSystemFontBytes = null;
+        cachedSystemFontMime = "font/ttf";
+
+        // 1. Samsung One UI / Galaxy custom FlipFont via Typeface reflection
+        String[] reflectMethods = new String[] { "getFontPathFlipFont", "semGetFontPathFlipFont" };
+        for (String mName : reflectMethods) {
+            try {
+                Method m = Typeface.class.getMethod(mName, android.content.Context.class, int.class);
+                for (int style : new int[] { 1, 0 }) {
+                    Object res = m.invoke(null, getApplicationContext(), style);
+                    if (res instanceof String) {
+                        String path = ((String) res).trim();
+                        if (!path.isEmpty() && !"default".equalsIgnoreCase(path)) {
+                            File f = new File(path);
+                            if (f.isDirectory()) {
+                                f = findFontFileInDir(f);
+                            }
+                            if (f != null && f.isFile() && f.canRead()) {
+                                try (InputStream is = new FileInputStream(f)) {
+                                    byte[] data = readAllBytesLimited(is, 28 * 1024 * 1024);
+                                    if (data != null && data.length > 1024) {
+                                        cachedSystemFontMime = f.getName().toLowerCase(Locale.ROOT).endsWith(".otf")
+                                            ? "font/otf"
+                                            : "font/ttf";
+                                        cachedSystemFontBytes = data;
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Non-Samsung device or hidden API restricted
+            }
+        }
+
+        // 2. Samsung Settings FlipFont package / name lookup
+        try {
+            String[] settingKeys = new String[] { "flip_font_style", "Font_Type" };
+            for (String key : settingKeys) {
+                String val = null;
+                try {
+                    val = Settings.Global.getString(getContentResolver(), key);
+                } catch (Throwable ignored) {}
+                if (val == null || val.trim().isEmpty()) {
+                    try {
+                        val = Settings.System.getString(getContentResolver(), key);
+                    } catch (Throwable ignored) {}
+                }
+                if (val != null && !val.trim().isEmpty() && !"default".equalsIgnoreCase(val.trim())) {
+                    byte[] pkgFont = readFontFromFlipFontPackage(val);
+                    if (pkgFont != null) {
+                        cachedSystemFontBytes = pkgFont;
+                        return;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Ignore
+        }
+
+        // 3. Device OEM UI sans-serif font files (Samsung One UI Sans / SamsungOne / Xiaomi MiSans / Pixel GoogleSans)
+        String[] oemFontCandidates = new String[] {
+            "/system/fonts/OneUISans-Regular.ttf",
+            "/system/fonts/OneUISansVF.ttf",
+            "/system/fonts/OneUISansAPPVF.ttf",
+            "/system/fonts/SamsungOne-400.ttf",
+            "/system/fonts/SamsungOneUI-Regular.ttf",
+            "/system/fonts/SamsungSans-Regular.ttf",
+            "/system/fonts/MiSansVF.ttf",
+            "/system/fonts/GoogleSans-Regular.ttf",
+            "/system/fonts/GoogleSansText-Regular.ttf"
+        };
+        for (String p : oemFontCandidates) {
+            File f = new File(p);
+            if (f.isFile() && f.canRead()) {
+                try (InputStream is = new FileInputStream(f)) {
+                    byte[] data = readAllBytesLimited(is, 28 * 1024 * 1024);
+                    if (data != null && data.length > 1024) {
+                        cachedSystemFontMime = "font/ttf";
+                        cachedSystemFontBytes = data;
+                        return;
+                    }
+                } catch (Throwable ignored) {
+                    // Try next
+                }
+            }
+        }
+    }
+
+    private WebResourceResponse tryServeSystemFont(WebResourceRequest request) {
+        if (request == null) return null;
+        Uri uri = request.getUrl();
+        if (uri == null) return null;
+        if (!"localhost".equalsIgnoreCase(uri.getHost())) return null;
+        String path = uri.getPath();
+        if (!"/_kora_system_font".equals(path)) return null;
+
+        ensureSystemFontResolved();
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Access-Control-Allow-Origin", "*");
+        headers.put("Cache-Control", "no-cache");
+        if (cachedSystemFontBytes != null && cachedSystemFontBytes.length > 0) {
+            return new WebResourceResponse(
+                cachedSystemFontMime,
+                null,
+                200,
+                "OK",
+                headers,
+                new ByteArrayInputStream(cachedSystemFontBytes)
+            );
+        }
+        return new WebResourceResponse(
+            "text/plain",
+            "UTF-8",
+            404,
+            "Not Found",
+            headers,
+            new ByteArrayInputStream(new byte[0])
+        );
     }
 
     private WebResourceResponse tryServeKoraWebOtaFile(WebResourceRequest request) {

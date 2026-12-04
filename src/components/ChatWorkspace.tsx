@@ -51,7 +51,11 @@ import {
   parseRisuPresetFile,
 } from '../utils/fileParsers';
 import { retrieveLocalContext } from '../utils/localRag';
-import { sendLocalLlmChat, testLocalLlmConnection } from '../utils/localBackends';
+import {
+  extractThinkingAndContent,
+  sendLocalLlmChat,
+  testLocalLlmConnection,
+} from '../utils/localBackends';
 import { applyPresetSampling } from '../utils/presetUtils';
 import {
   formatLtmPromptBlock,
@@ -279,7 +283,25 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
+  const [streamingContent, setStreamingContent] = useState('');
+  const [streamingThinking, setStreamingThinking] = useState('');
+  const [streamingIsThinking, setStreamingIsThinking] = useState(false);
+  const [streamingThinkingOpen, setStreamingThinkingOpen] = useState(false);
+  const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});
+  const [genElapsedSec, setGenElapsedSec] = useState(0);
   const [isSummarizing, setIsSummarizing] = useState(false);
+
+  useEffect(() => {
+    if (!isSending) {
+      setGenElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setGenElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isSending]);
   const [chatError, setChatError] = useState<string | null>(null);
   const [charDrawerOpen, setCharDrawerOpen] = useState(false);
   const [sessionsModalOpen, setSessionsModalOpen] = useState(false);
@@ -938,6 +960,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     }
     sendingLockRef.current = false;
     setIsSending(false);
+    setLlmStatusMsg(null);
+    setStreamingContent('');
+    setStreamingThinking('');
+    setStreamingIsThinking(false);
+    setStreamingThinkingOpen(false);
     setImportNotice('생성을 중단했습니다.');
     setTimeout(() => setImportNotice(null), 2500);
   };
@@ -952,6 +979,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const controller = new AbortController();
     abortControllerRef.current = controller;
     setChatError(null);
+    setStreamingContent('');
+    setStreamingThinking('');
+    setStreamingIsThinking(false);
+    setStreamingThinkingOpen(false);
     setIsSending(true);
 
     try {
@@ -980,7 +1011,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             effectiveChatSettings,
             compiledSystemPrompt,
             apiMessages,
-            controller.signal
+            controller.signal,
+            effectiveUserName,
+            (upd) => {
+              if (runId !== generationRunIdRef.current || controller.signal.aborted) return;
+              setStreamingContent(upd.content);
+              setStreamingThinking(upd.thinking);
+              setStreamingIsThinking(upd.isThinking);
+            }
           );
         },
         { onStatus: (msg) => setLlmStatusMsg(msg) }
@@ -1029,6 +1067,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           updated[lastIdx] = {
             ...lastMsg,
             content: `${lastMsg.content}${glue}${postProcessed}`,
+            thinking: localRes.thinking
+              ? [lastMsg.thinking, localRes.thinking].filter(Boolean).join('\n\n---\n\n')
+              : lastMsg.thinking,
             modelUsed: localRes.model,
           };
           updateMessagesInActiveSession(updated, cleanMutatedVars);
@@ -1040,6 +1081,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         id: `msg-${Date.now()}-a`,
         role: 'assistant',
         content: postProcessed,
+        ...(localRes.thinking ? { thinking: localRes.thinking } : {}),
         createdAt: new Date().toLocaleTimeString('ko-KR', {
           hour: '2-digit',
           minute: '2-digit',
@@ -1130,6 +1172,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         abortControllerRef.current = null;
         sendingLockRef.current = false;
         setLlmStatusMsg(null);
+        setStreamingContent('');
+        setStreamingThinking('');
+        setStreamingIsThinking(false);
+        setStreamingThinkingOpen(false);
         setIsSending(false);
       }
     }
@@ -2441,6 +2487,42 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                               : 'kora-surface px-4 py-3 text-slate-800 dark:text-slate-100'
                         }`}
                       >
+                        {!isUser && (() => {
+                          const msgThinking =
+                            msg.thinking || extractThinkingAndContent(msg.content).thinking;
+                          if (!msgThinking) return null;
+                          const isOpen = Boolean(expandedThinkingIds[msg.id]);
+                          return (
+                            <div className="mb-2.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedThinkingIds((prev) => ({
+                                    ...prev,
+                                    [msg.id]: !prev[msg.id],
+                                  }))
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.06] hover:bg-slate-900/[0.10] dark:hover:bg-white/[0.11] border border-slate-300/40 dark:border-white/[0.1] text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors"
+                              >
+                                <Sparkles className="w-3 h-3 text-[#3B9EFF]" />
+                                <span>{isOpen ? '추론 과정 숨기기' : '추론 과정 보기'}</span>
+                                <ChevronDown
+                                  className={`w-3 h-3 transition-transform ${
+                                    isOpen ? 'rotate-180' : ''
+                                  }`}
+                                />
+                              </button>
+                              {isOpen && (
+                                <div
+                                  data-no-i18n="true"
+                                  className="mt-2 p-2.5 rounded-xl bg-slate-900/[0.04] dark:bg-black/30 border border-slate-200/60 dark:border-white/[0.08] text-xs text-slate-600 dark:text-slate-300/90 whitespace-pre-wrap break-words leading-relaxed max-h-64 overflow-y-auto"
+                                >
+                                  {msgThinking}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                         {useRisuFrame ? (
                           <RisuMessageView
                             html={processed.html}
@@ -2452,7 +2534,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         ) : (
                           <div data-no-i18n="true" className="whitespace-pre-wrap break-words">
                             <ChatFormattedText
-                              text={isUser ? msg.content : processed.plainText}
+                              text={
+                                isUser
+                                  ? msg.content
+                                  : extractThinkingAndContent(processed.plainText).content
+                              }
                               colors={settings.chatTextColors}
                               theme={settings.theme}
                               isUser={isUser}
@@ -2656,116 +2742,136 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               );
             })}
 
-            {(isSending || generatingSceneMsgId) && (
-              <div className="kora-surface px-4 py-3 rounded-2xl text-xs text-slate-600 dark:text-slate-300 space-y-2.5">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    {generatingSceneMsgId && sceneProgress?.previewDataUrl ? (
-                      <img
-                        src={sceneProgress.previewDataUrl}
-                        alt="실시간 디노이징 미리보기"
-                        className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl object-cover shrink-0 border border-slate-200/60 dark:border-white/[0.1]"
-                      />
-                    ) : (
-                      <RefreshCw className="w-4 h-4 text-[#3B9EFF] animate-spin shrink-0" />
-                    )}
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
-                          {generatingSceneMsgId
-                            ? sceneProgress?.phase || sceneGenStatus || '장면 이미지 생성 중...'
-                            : llmStatusMsg ||
-                              (settings.activeLlmRuntime === 'litert_native'
-                                ? 'LiteRT-LM 온디바이스 응답 생성 중...'
-                                : settings.activeLlmRuntime === 'llama_native'
-                                  ? 'llama.cpp 로컬 응답 생성 중...'
-                                  : '응답 생성 중...')}
-                        </span>
-                        {generatingSceneMsgId && sceneProgress?.accelerator && (
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
-                              /vulkan|hexagon|npu|htp|opencl|gpu/i.test(sceneProgress.accelerator)
-                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                                : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                            }`}
-                          >
-                            {sceneProgress.accelerator}
-                          </span>
-                        )}
-                      </div>
-                      {generatingSceneMsgId && (
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                          <span>
-                            {String(Math.floor(sceneElapsedSec / 60)).padStart(2, '0')}:
-                            {String(sceneElapsedSec % 60).padStart(2, '0')}
-                          </span>
-                          {sceneProgress?.step && sceneProgress?.totalSteps ? (
-                            <span className="text-[#3B9EFF] font-semibold">
-                              Step {sceneProgress.step}/{sceneProgress.totalSteps}
-                              {typeof sceneProgress.percent === 'number'
-                                ? ` (${Math.round(sceneProgress.percent)}%)`
-                                : ''}
-                            </span>
-                          ) : null}
-                          {sceneProgress?.secPerStep ? (
-                            <span>{sceneProgress.secPerStep.toFixed(1)}s/step</span>
-                          ) : null}
-                          {typeof sceneProgress?.etaSeconds === 'number' &&
-                            sceneProgress.etaSeconds > 0 && (
-                              <span>
-                                남은 ~
-                                {sceneProgress.etaSeconds >= 60
-                                  ? `${Math.floor(sceneProgress.etaSeconds / 60)}분 ${Math.round(
-                                      sceneProgress.etaSeconds % 60
-                                    )}초`
-                                  : `${Math.round(sceneProgress.etaSeconds)}초`}
-                              </span>
-                            )}
-                        </div>
-                      )}
-                      {generatingSceneMsgId && sceneProgress?.lastLog && (
-                        <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 truncate">
-                          {sceneProgress.lastLog}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (generatingSceneMsgId) {
-                        sceneAbortRef.current?.abort();
-                      } else {
-                        handleStopGeneration();
-                      }
-                    }}
-                    className="h-9 px-3 rounded-xl bg-rose-500/12 border border-rose-500/30 text-rose-600 dark:text-rose-400 font-semibold hover:bg-rose-500/20 flex items-center gap-1 whitespace-nowrap shrink-0"
-                  >
-                    <Square className="w-3 h-3 fill-current" />
-                    생성 중단
-                  </button>
-                </div>
-                {generatingSceneMsgId && (
-                  <div className="h-1.5 w-full rounded-full bg-slate-200/70 dark:bg-white/[0.1] overflow-hidden">
-                    <div
-                      className={`h-full rounded-full bg-[#3B9EFF] transition-all duration-300 ${
-                        typeof sceneProgress?.percent !== 'number' ? 'animate-pulse w-1/3' : ''
-                      }`}
-                      style={
-                        typeof sceneProgress?.percent === 'number'
-                          ? { width: `${Math.max(3, Math.min(100, sceneProgress.percent))}%` }
-                          : undefined
-                      }
-                    />
+            {/* Active Character Turn Bubble during Generation / Thinking */}
+            {isSending && activeChar && (
+              <div className="flex gap-3 justify-start">
+                {activeChar.avatar ? (
+                  <img
+                    src={activeChar.avatar}
+                    alt={activeChar.name}
+                    referrerPolicy="no-referrer"
+                    className="w-9 h-9 rounded-xl object-cover shrink-0 mt-0.5 border border-white/25 dark:border-white/10"
+                  />
+                ) : (
+                  <div className="kora-glass-tile w-9 h-9 rounded-xl shrink-0 mt-0.5 flex items-center justify-center">
+                    <User className="w-4 h-4 text-slate-400" />
                   </div>
                 )}
+
+                <div className="max-w-[86%] sm:max-w-[78%] space-y-1.5 items-start">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                      {effectiveCharName}
+                    </span>
+                    {settings.llmModelName && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-[11px] truncate max-w-[180px]">
+                          {settings.llmModelName}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="kora-surface px-4 py-3 rounded-2xl text-[15px] leading-relaxed text-slate-800 dark:text-slate-100 space-y-2.5">
+                    {/* Thinking Header + Collapsible Reasoning Viewer */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(!streamingContent || streamingIsThinking) && (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#3B9EFF]">
+                          <Sparkles className="w-3.5 h-3.5 animate-pulse shrink-0" />
+                          <span>Thinking...</span>
+                        </span>
+                      )}
+                      {streamingThinking && (
+                        <button
+                          type="button"
+                          onClick={() => setStreamingThinkingOpen((v) => !v)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.06] hover:bg-slate-900/[0.10] dark:hover:bg-white/[0.11] border border-slate-300/40 dark:border-white/[0.1] text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors"
+                        >
+                          <span>
+                            {streamingThinkingOpen ? '추론 과정 숨기기' : '추론 과정 보기'}
+                          </span>
+                          <ChevronDown
+                            className={`w-3 h-3 transition-transform ${
+                              streamingThinkingOpen ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+                      )}
+                    </div>
+
+                    {streamingThinking && streamingThinkingOpen && (
+                      <div
+                        data-no-i18n="true"
+                        className="p-2.5 rounded-xl bg-slate-900/[0.04] dark:bg-black/30 border border-slate-200/60 dark:border-white/[0.08] text-xs text-slate-600 dark:text-slate-300/90 whitespace-pre-wrap break-words leading-relaxed max-h-60 overflow-y-auto"
+                      >
+                        {streamingThinking}
+                      </div>
+                    )}
+
+                    {streamingContent && (
+                      <div data-no-i18n="true" className="whitespace-pre-wrap break-words">
+                        <ChatFormattedText
+                          text={streamingContent}
+                          colors={settings.chatTextColors}
+                          theme={settings.theme}
+                          isUser={false}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
             )}
           </div>
         </div>
 
         {/* Bottom Composer */}
-        <div className="kora-glass-bar border-t border-slate-200/60 dark:border-white/[0.08] px-3 pt-3 sm:px-4 sm:pt-3.5 pb-[max(0.75rem,var(--safe-bottom))]">
+        <div className="kora-glass-bar border-t border-slate-200/60 dark:border-white/[0.08] px-3 pt-2.5 sm:px-4 sm:pt-3 pb-[max(0.75rem,var(--safe-bottom))] space-y-2">
+          {/* Compact Model Loading / Generating / Scene Status Strip inside Composer */}
+          {(isSending || generatingSceneMsgId) && (
+            <div className="max-w-3xl mx-auto px-3 py-1.5 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.05] border border-slate-200/60 dark:border-white/[0.08] flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                {generatingSceneMsgId && sceneProgress?.previewDataUrl ? (
+                  <img
+                    src={sceneProgress.previewDataUrl}
+                    alt="미리보기"
+                    className="w-7 h-7 rounded-lg object-cover shrink-0"
+                  />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5 text-[#3B9EFF] animate-spin shrink-0" />
+                )}
+                <span className="truncate font-medium">
+                  {generatingSceneMsgId
+                    ? sceneProgress?.phase || sceneGenStatus || '장면 이미지 생성 중...'
+                    : llmStatusMsg ||
+                      (streamingIsThinking
+                        ? '추론 중...'
+                        : streamingContent
+                          ? '응답 입력 중...'
+                          : '응답 준비 중...')}
+                </span>
+                <span className="text-[11px] tabular-nums text-slate-400 shrink-0">
+                  {String(
+                    Math.floor((generatingSceneMsgId ? sceneElapsedSec : genElapsedSec) / 60)
+                  ).padStart(2, '0')}
+                  :
+                  {String(
+                    (generatingSceneMsgId ? sceneElapsedSec : genElapsedSec) % 60
+                  ).padStart(2, '0')}
+                </span>
+              </div>
+              {generatingSceneMsgId && (
+                <button
+                  type="button"
+                  onClick={() => sceneAbortRef.current?.abort()}
+                  className="text-[11px] font-semibold text-rose-500 hover:underline shrink-0"
+                >
+                  중단
+                </button>
+              )}
+            </div>
+          )}
           <div className="max-w-3xl mx-auto flex items-end gap-2">
             <div ref={sceneToolMenuRef} className="relative flex items-center shrink-0">
               <button
@@ -2814,7 +2920,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       }}
                       className="text-[11px] font-semibold text-[#3B9EFF] hover:underline whitespace-nowrap"
                     >
-                      스튜디오 열기
+                      통합 갤러리
                     </button>
                   </div>
 

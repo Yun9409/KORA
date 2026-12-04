@@ -579,13 +579,69 @@ export async function testLocalLlmConnection(
   }
 }
 
-function stripThinkingIfDisabled(raw: string, keepThinking: boolean): string {
-  if (keepThinking) return raw;
-  return raw.replace(/<think>[\s\S]*?<\/think>\s*/gi, '').trim();
+export interface LlmStreamUpdate {
+  content: string;
+  thinking: string;
+  isThinking: boolean;
+}
+
+export interface LlmChatResult {
+  text: string;
+  thinking?: string;
+  model: string;
 }
 
 /**
- * Unified chat sender supporting ALL 3 real runtimes + AbortSignal + full Unsloth/LM Studio/Layla sampling:
+ * Splits reasoning/thinking traces from character dialogue, supporting BOTH:
+ * - Separate `reasoning_content` / `reasoning` fields (llama.cpp --jinja, DeepSeek-R1, OpenRouter)
+ * - Inline `<think>...</think>` or `<thought>...</thought>` tags (including unclosed tags during live streaming)
+ */
+export function extractThinkingAndContent(
+  rawContent: string,
+  externalReasoning = ''
+): LlmStreamUpdate {
+  const thinkingParts: string[] = [];
+  if (externalReasoning && externalReasoning.trim()) {
+    thinkingParts.push(externalReasoning.trim());
+  }
+
+  let remaining = rawContent || '';
+  let isThinking = false;
+
+  // 1. Extract all completed <think>...</think> and <thought>...</thought> blocks
+  const closedRe = /<(think|thought)>([\s\S]*?)<\/\1>/gi;
+  remaining = remaining.replace(closedRe, (_m, _tag, inner: string) => {
+    const clean = (inner || '').trim();
+    if (clean) thinkingParts.push(clean);
+    return '';
+  });
+
+  // 2. Check for an unclosed <think> or <thought> tag while streaming
+  const openMatch = remaining.match(/<(think|thought)>([\s\S]*)$/i);
+  if (openMatch && typeof openMatch.index === 'number') {
+    const partialThink = (openMatch[2] || '').trim();
+    if (partialThink) thinkingParts.push(partialThink);
+    remaining = remaining.slice(0, openMatch.index);
+    isThinking = true;
+  } else if (externalReasoning && externalReasoning.trim() && !remaining.trim()) {
+    // Model is currently streaming reasoning_content before any final answer tokens arrive
+    isThinking = true;
+  }
+
+  return {
+    content: remaining.replace(/^\s+/, ''),
+    thinking: thinkingParts.join('\n\n'),
+    isThinking,
+  };
+}
+
+function stripThinkingIfDisabled(raw: string, keepThinking: boolean): string {
+  if (keepThinking) return raw;
+  return raw.replace(/<(think|thought)>[\s\S]*?<\/\1>\s*/gi, '').trim();
+}
+
+/**
+ * Unified chat sender supporting ALL 3 real runtimes + real-time SSE streaming + thinking separation:
  * 1) litert_native -> Google AI Edge LiteRT-LM (.litertlm / .task) inside Android app
  * 2) llama_native  -> Embedded llama.cpp server (127.0.0.1:8080/v1) inside Android app
  * 3) api           -> OpenRouter or any OpenAI-compatible HTTP endpoint
@@ -595,8 +651,9 @@ export async function sendLocalLlmChat(
   systemInstruction: string,
   messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
   signal?: AbortSignal,
-  userPersonaName?: string
-): Promise<{ text: string; model: string }> {
+  userPersonaName?: string,
+  onStream?: (update: LlmStreamUpdate) => void
+): Promise<LlmChatResult> {
   if (signal?.aborted) {
     throw createAbortError();
   }
@@ -637,8 +694,10 @@ export async function sendLocalLlmChat(
           });
       }
     );
+    const parsedLiteRt = extractThinkingAndContent(res.text || '');
     return {
-      text: stripThinkingIfDisabled(res.text || '', settings.keepThinking),
+      text: parsedLiteRt.content || (res.text || ''),
+      thinking: parsedLiteRt.thinking || undefined,
       model: `${res.model} (LiteRT ${res.backend})`,
     };
   }
@@ -804,6 +863,161 @@ export async function sendLocalLlmChat(
       cleanToken || undefined,
       settings.llmExtraHeadersJson
     );
+
+    // Real-time SSE streaming path (eliminates multi-minute frozen wait on Qwen3.5-9B / thinking models!)
+    if (onStream) {
+      const streamFetch = getNativeWebViewFetch() || fetch;
+      const streamUrl = resolveEffectiveHttpUrl(completionsUrl);
+      const streamController = new AbortController();
+      const onExternalAbort = () => streamController.abort();
+      if (signal) {
+        signal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+      // 180s for initial prompt eval -> resets to 90s on every received SSE chunk
+      let idleTimer: ReturnType<typeof setTimeout> | null = setTimeout(
+        () => streamController.abort(),
+        180000
+      );
+      const resetIdleTimer = (ms = 90000) => {
+        if (idleTimer !== null) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => streamController.abort(), ms);
+      };
+
+      let receivedAnyChunk = false;
+      let rawContentAcc = '';
+      let reasoningAcc = '';
+      let resolvedModel = '';
+      let fellBackToNonStream = false;
+
+      try {
+        const res = await streamFetch(streamUrl, {
+          method: 'POST',
+          headers: { ...headers, Accept: 'text/event-stream, application/json' },
+          body: JSON.stringify({ ...body, stream: true }),
+          signal: streamController.signal,
+        });
+
+        if (!res.ok) {
+          const errText = await res.text().catch(() => '');
+          if (res.status === 401) {
+            throw new Error(
+              `API 인증 실패 (HTTP 401) — [설정]에서 API 키가 정상 저장되었는지 확인해 주세요. (${errText.slice(0, 140)})`
+            );
+          }
+          throw new Error(`HTTP ${res.status}: ${errText.slice(0, 220)}`);
+        }
+
+        const ctype = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.body && !ctype.includes('application/json')) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder('utf-8');
+          let sseBuf = '';
+          let lastEmitAt = 0;
+
+          const emitNow = (force = false) => {
+            const now = Date.now();
+            if (!force && now - lastEmitAt < 50) return;
+            lastEmitAt = now;
+            onStream(extractThinkingAndContent(rawContentAcc, reasoningAcc));
+          };
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            receivedAnyChunk = true;
+            resetIdleTimer(90000);
+            sseBuf += decoder.decode(value, { stream: true });
+
+            const lines = sseBuf.split(/\r?\n/);
+            sseBuf = lines.pop() ?? '';
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line || line.startsWith(':')) continue;
+              if (!line.startsWith('data:')) continue;
+              const payloadStr = line.slice(5).trim();
+              if (!payloadStr || payloadStr === '[DONE]') continue;
+              try {
+                const evt = JSON.parse(payloadStr) as {
+                  model?: string;
+                  choices?: Array<{
+                    delta?: {
+                      content?: string | null;
+                      reasoning_content?: string | null;
+                      reasoning?: string | null;
+                    };
+                    text?: string | null;
+                  }>;
+                };
+                if (evt.model && !resolvedModel) resolvedModel = evt.model;
+                const ch = evt.choices?.[0];
+                const d = ch?.delta;
+                if (d?.reasoning_content) reasoningAcc += d.reasoning_content;
+                else if (d?.reasoning) reasoningAcc += d.reasoning;
+                if (typeof d?.content === 'string') rawContentAcc += d.content;
+                else if (typeof ch?.text === 'string') rawContentAcc += ch.text;
+              } catch {
+                // Ignore partial/keepalive JSON line
+              }
+            }
+            emitNow(false);
+          }
+
+          const finalParsed = extractThinkingAndContent(rawContentAcc, reasoningAcc);
+          onStream({ ...finalParsed, isThinking: false });
+          return {
+            text: finalParsed.content,
+            thinking: finalParsed.thinking || undefined,
+            model:
+              settings.activeLlmRuntime === 'llama_native'
+                ? `${settings.llmModelName || resolvedModel || 'llama.cpp'} (로컬 GGUF)`
+                : resolvedModel || settings.llmModelName,
+          };
+        } else {
+          // Server ignored stream:true and returned standard JSON
+          const data = (await res.json()) as {
+            model?: string;
+            choices?: Array<{
+              message?: { content?: string; reasoning_content?: string; reasoning?: string };
+              text?: string;
+            }>;
+          };
+          const msgObj = data.choices?.[0]?.message;
+          const rawContent = msgObj?.content ?? data.choices?.[0]?.text ?? '';
+          const reasoning = (msgObj?.reasoning_content || msgObj?.reasoning || '').trim();
+          const finalParsed = extractThinkingAndContent(rawContent, reasoning);
+          onStream({ ...finalParsed, isThinking: false });
+          return {
+            text: finalParsed.content,
+            thinking: finalParsed.thinking || undefined,
+            model:
+              settings.activeLlmRuntime === 'llama_native'
+                ? `${settings.llmModelName || data.model || 'llama.cpp'} (로컬 GGUF)`
+                : data.model || settings.llmModelName,
+          };
+        }
+      } catch (err) {
+        if (signal?.aborted) {
+          throw createAbortError();
+        }
+        if (streamController.signal.aborted) {
+          throw new Error('응답 생성 시간 초과 (잠시 후 다시 시도해 주세요)');
+        }
+        // Only fall back to CapacitorHttp non-streaming if CORS/network failed BEFORE receiving any tokens on remote URL
+        if (!receivedAnyChunk && !isLoopbackHttpUrl(streamUrl) && isNativeAndroidApp()) {
+          fellBackToNonStream = true;
+        } else {
+          throw err;
+        }
+      } finally {
+        if (idleTimer !== null) clearTimeout(idleTimer);
+        if (signal) signal.removeEventListener('abort', onExternalAbort);
+      }
+
+      if (!fellBackToNonStream) {
+        return { text: '', model: settings.llmModelName };
+      }
+    }
+
     const res = await safeFetch(
       completionsUrl,
       {
@@ -818,7 +1032,7 @@ export async function sendLocalLlmChat(
       const errText = await res.text().catch(() => '');
       if (res.status === 401) {
         throw new Error(
-          `API 인증 실패 (HTTP 401) — [API · 설정]에서 API 키(OpenRouter는 sk-or-v1-...)가 정상 저장되었는지 확인해 주세요. (${errText.slice(0, 140)})`
+          `API 인증 실패 (HTTP 401) — [설정]에서 API 키가 정상 저장되었는지 확인해 주세요. (${errText.slice(0, 140)})`
         );
       }
       throw new Error(`HTTP ${res.status}: ${errText.slice(0, 220)}`);
@@ -826,19 +1040,17 @@ export async function sendLocalLlmChat(
     const data = (await res.json()) as {
       model?: string;
       choices?: Array<{
-        message?: { content?: string; reasoning_content?: string };
+        message?: { content?: string; reasoning_content?: string; reasoning?: string };
         text?: string;
       }>;
     };
     const msgObj = data.choices?.[0]?.message;
     const rawContent = msgObj?.content ?? data.choices?.[0]?.text ?? '';
-    const reasoning = msgObj?.reasoning_content?.trim();
-    const combined =
-      settings.keepThinking && reasoning
-        ? `<think>\n${reasoning}\n</think>\n\n${rawContent}`
-        : stripThinkingIfDisabled(rawContent, settings.keepThinking);
+    const reasoning = (msgObj?.reasoning_content || msgObj?.reasoning || '').trim();
+    const parsed = extractThinkingAndContent(rawContent, reasoning);
     return {
-      text: combined,
+      text: parsed.content,
+      thinking: parsed.thinking || undefined,
       model:
         settings.activeLlmRuntime === 'llama_native'
           ? `${settings.llmModelName || data.model || 'llama.cpp'} (로컬 GGUF)`
@@ -866,8 +1078,10 @@ export async function sendLocalLlmChat(
   if (!res.ok) {
     throw new Error(data.error || `원격 LLM API 오류 (HTTP ${res.status})`);
   }
+  const parsedProxy = extractThinkingAndContent(data.text ?? '');
   return {
-    text: stripThinkingIfDisabled(data.text ?? '', settings.keepThinking),
+    text: parsedProxy.content,
+    thinking: parsedProxy.thinking || undefined,
     model: data.model || settings.llmModelName,
   };
 }
