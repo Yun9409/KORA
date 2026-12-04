@@ -188,10 +188,10 @@ function formatSize(sizeMB: number): string {
 
 const CATEGORY_LABELS: Record<LocalModel['category'], string> = {
   llm: 'LLM 채팅',
-  image: '이미지 생성 (SD.cpp)',
+  image: '이미지 모델 파일',
   lora: 'LoRA 어댑터',
-  vae: 'VAE 디코더',
-  encoder: '텍스트 인코더 (T5/CLIP)',
+  vae: 'VAE 파일',
+  encoder: '비전 프로젝터 · 인코더',
   video: '비디오 모델',
 };
 
@@ -289,7 +289,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       filePath,
       category,
       format,
-      engine: category === 'llm' ? (isLiteRt ? 'litert' : 'llama.cpp') : 'sd.cpp',
+      engine: category === 'llm' ? (isLiteRt ? 'litert' : 'llama.cpp') : 'external',
       baseArch: category === 'llm' ? 'LLM' : inferImageArchFromName(fileName),
       quantization: inferQuantFromName(fileName),
       sizeMB: Math.max(1, Math.round(sizeBytes / (1024 * 1024))),
@@ -307,24 +307,14 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     const isGguf = /\.gguf$/i.test(model.fileName) || model.format === 'GGUF';
     let nextCategory: LocalModel['category'];
     if (isGguf) {
-      // GGUF files can be used as Chat LLM, SD.cpp image model, or SD.cpp text encoder
-      if (model.category === 'encoder') {
-        nextCategory = 'llm';
-      } else if (model.category === 'llm') {
-        nextCategory = 'image';
-      } else if (model.category === 'image') {
-        nextCategory = 'encoder';
-      } else {
-        nextCategory = 'llm';
-      }
+      nextCategory = model.category === 'llm' ? 'encoder' : 'llm';
     } else {
-      // Safetensors / CKPT cannot run in llama.cpp; toggle between Image and Text Encoder
-      nextCategory = model.category === 'image' ? 'encoder' : 'image';
+      nextCategory = model.category === 'image' ? 'lora' : 'image';
     }
     onUpdateModel({
       ...model,
       category: nextCategory,
-      engine: nextCategory === 'llm' ? 'llama.cpp' : 'sd.cpp',
+      engine: nextCategory === 'llm' ? 'llama.cpp' : 'external',
       baseArch: nextCategory === 'llm' ? 'LLM' : inferImageArchFromName(model.fileName),
     });
     setNotice(
@@ -443,11 +433,6 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     setError(null);
     setNotice(null);
 
-    if (model.category === 'vae') {
-      onUpdateSettings({ sdNativeVaeModelId: model.id });
-      setNotice(`SD.cpp 보조 VAE 모델로 지정됨: ${model.fileName}`);
-      return;
-    }
     if (model.category === 'encoder') {
       const lower = model.fileName.toLowerCase();
       if (
@@ -465,14 +450,9 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
         );
         return;
       }
-      if (lower.includes('clip')) {
-        onUpdateSettings({ sdNativeClipLId: model.id });
-      } else if (lower.includes('qwen') || lower.includes('moss') || lower.includes('llm')) {
-        onUpdateSettings({ sdNativeLlmEncoderId: model.id });
-      } else {
-        onUpdateSettings({ sdNativeT5xxlId: model.id });
-      }
-      setNotice(`SD.cpp 텍스트 인코더로 지정됨: ${model.fileName}`);
+      setNotice(
+        `${model.fileName} 파일은 외부 툴(Nightmare · ComfyUI · Forge)에서 직접 선택해 사용할 수 있습니다.`
+      );
       return;
     }
     if (model.category === 'lora') {
@@ -488,33 +468,15 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           ],
         });
       }
-      setNotice(`LoRA 활성화됨: ${cleanName} (이미지 생성 시 자동 적용)`);
+      setNotice(`LoRA 목록에 등록됨: ${cleanName} (외부 툴 워크플로우 설정을 우선 적용)`);
       return;
     }
 
-    if (model.category === 'image') {
-      const lowerName = model.fileName.toLowerCase();
-      const autoUseDiffusionFlag =
-        settings.sdNativeUseStandaloneDiffusion ||
-        lowerName.includes('moss') ||
-        lowerName.includes('anima') ||
-        lowerName.includes('krea') ||
-        lowerName.includes('flux') ||
-        lowerName.includes('chroma') ||
-        lowerName.includes('z-image') ||
-        lowerName.includes('z_image') ||
-        lowerName.includes('qwen-image') ||
-        lowerName.includes('qwen_image') ||
-        lowerName.includes('sd3');
-
-      onUpdateSettings({
-        imageBackend: 'sd_native',
-        activeLocalImageModelId: model.id,
-        sdNativeUseStandaloneDiffusion: autoUseDiffusionFlag,
-      });
+    if (model.category === 'image' || model.category === 'vae') {
       setNotice(
-        `이미지 모델 선택됨: ${model.fileName} — [이미지 생성] 실행 시 자동 로드되며 완료 즉시 메모리에서 해제됩니다.`
+        `${model.fileName} — 이미지 모델·VAE는 나이트메어 / ComfyUI / Forge 자체 설정에서 선택해 주세요.`
       );
+      onOpenImageStudio();
       return;
     }
 
@@ -538,7 +500,6 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     try {
       await KoraOnDevice.stopLlamaServer().catch(() => undefined);
       await KoraOnDevice.unloadLiteRtModel().catch(() => undefined);
-      await KoraOnDevice.stopSdServer().catch(() => undefined);
       if (
         settings.activeLlmRuntime === 'llama_native' ||
         settings.activeLlmRuntime === 'litert_native'
@@ -548,7 +509,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           activeLocalModelId: '',
         });
       }
-      setNotice('실행 중인 로컬 엔진(LLM · SD.cpp)을 언로드하고 메모리를 해제했습니다.');
+      setNotice('실행 중인 로컬 LLM 엔진을 언로드하고 메모리를 해제했습니다.');
       await refreshStatus();
     } catch (err) {
       setError(err instanceof Error ? err.message : '언로드 실패');
@@ -571,16 +532,11 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     ) {
       return true;
     }
-    if (engineStatus?.sdRunning && engineStatus.sdLoadedPath === model.filePath) {
-      return true;
-    }
     return false;
   };
 
   const anyEngineRunning = Boolean(
-    engineStatus?.llamaRunning ||
-      engineStatus?.liteRtLoaded ||
-      engineStatus?.sdRunning
+    engineStatus?.llamaRunning || engineStatus?.liteRtLoaded
   );
 
   return (
@@ -610,10 +566,10 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                내 기기 로컬 모델 (LLM · 이미지 생성)
+                내 기기 로컬 모델 (LLM · 리소스 파일)
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                지원 포맷: .gguf (llama.cpp / SD.cpp) · .litertlm (LiteRT-LM) · .safetensors / .ckpt (stable-diffusion.cpp)
+                지원 포맷: .gguf (llama.cpp · mmproj) · .litertlm (LiteRT-LM) · .safetensors / .ckpt (외부 이미지 툴 리소스)
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -627,14 +583,14 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                   채팅 열기
                 </button>
               )}
-              {engineStatus?.sdRunning && (
+              {engineStatus?.hasNightmareEmbedded && (
                 <button
                   type="button"
                   onClick={onOpenImageStudio}
-                  className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="kora-btn-glass min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 text-slate-800 dark:text-slate-100"
                 >
-                  <ImagePlus className="w-3.5 h-3.5" />
-                  이미지 생성 열기
+                  <ImagePlus className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                  이미지 스튜디오
                 </button>
               )}
             </div>
@@ -761,12 +717,8 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                     : '미포함'}
                 </p>
                 <p className="text-slate-600 dark:text-slate-300">
-                  stable-diffusion.cpp (8081):{' '}
-                  {engineStatus.hasSdBinary
-                    ? engineStatus.sdRunning
-                      ? `실행 중 (${engineStatus.sdLoadedModel})`
-                      : '대기 중'
-                    : '미포함'}
+                  나이트메어 NPU (QNN):{' '}
+                  {engineStatus.hasNightmareEmbedded ? '내장 준비됨 (8820)' : '미포함'}
                 </p>
               </div>
               <div className="kora-glass-tile p-3 rounded-xl space-y-1 tabular-nums">
@@ -792,7 +744,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
             </div>
           ) : (
             <p className="text-xs text-slate-500 dark:text-slate-400 pt-2">
-              Android 기기에서 실행하면 실시간 RAM·저장공간 및 내장 llama.cpp / LiteRT-LM / stable-diffusion.cpp 엔진 상태가 표시됩니다.
+              Android 기기에서 실행하면 실시간 RAM·저장공간 및 내장 llama.cpp / LiteRT-LM / 나이트메어 NPU 엔진 상태가 표시됩니다.
             </p>
           )}
         </CollapsibleBlock>
@@ -832,7 +784,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                이미지 · SD.cpp ({imageAssetCount})
+                이미지 · 리소스 ({imageAssetCount})
               </button>
             </div>
 
@@ -855,7 +807,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                 등록된 로컬 모델이 없습니다
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-                상단의 [기기 모델 자동 스캔] 또는 [파일 직접 선택]을 눌러 기기에 저장된 .gguf / .litertlm (채팅) 또는 .safetensors / .gguf (SD.cpp 이미지 생성) 파일을 등록해 주세요.
+                상단의 [기기 모델 자동 스캔] 또는 [파일 직접 선택]을 눌러 기기에 저장된 .gguf / .litertlm (로컬 채팅·mmproj) 또는 외부 이미지 툴 리소스 파일을 등록해 주세요.
               </p>
             </div>
           ) : (
@@ -875,25 +827,15 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                     settings.activeLocalModelId === model.id &&
                     (settings.activeLlmRuntime === 'llama_native' ||
                       settings.activeLlmRuntime === 'litert_native')) ||
-                  (model.category === 'image' &&
-                    settings.imageBackend === 'sd_native' &&
-                    settings.activeLocalImageModelId === model.id) ||
-                  (model.category === 'vae' && settings.sdNativeVaeModelId === model.id) ||
                   (model.category === 'encoder' &&
-                    (settings.llamaMmprojModelId === model.id ||
-                      settings.sdNativeLlmEncoderId === model.id ||
-                      settings.sdNativeT5xxlId === model.id ||
-                      settings.sdNativeClipLId === model.id ||
-                      settings.sdNativeClipGId === model.id));
-                const isAlsoSdEncoder =
-                  model.category === 'llm' && settings.sdNativeLlmEncoderId === model.id;
+                    settings.llamaMmprojModelId === model.id);
                 const canSwitchCategory =
                   !isLiteRt &&
                   Boolean(onUpdateModel) &&
                   (model.format === 'GGUF' ||
                     /\.gguf$/i.test(model.fileName) ||
                     model.category === 'image' ||
-                    model.category === 'encoder');
+                    model.category === 'lora');
 
                 const engineLabel =
                   model.category === 'llm'
@@ -901,7 +843,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                       ? 'LiteRT-LM (GPU/CPU)'
                       : 'llama.cpp (GGUF)'
                     : model.category === 'image'
-                      ? `stable-diffusion.cpp · ${model.baseArch}`
+                      ? `외부 이미지 리소스 · ${model.baseArch}`
                       : CATEGORY_LABELS[model.category];
 
                 return (
@@ -926,7 +868,6 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                       <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
                         {engineLabel} · {model.quantization}
                         {running ? ' · 실행 중' : isSelected ? ' · 선택됨 (자동 로드)' : ''}
-                        {isAlsoSdEncoder ? ' · 이미지 인코더 겸용' : ''}
                       </p>
 
                       {model.filePath && (
@@ -979,11 +920,11 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                         >
                           <Play className="w-3.5 h-3.5" />
                           {isImageCategory
-                            ? '이미지 모델로 선택 (자동 로드)'
+                            ? '이미지 스튜디오 열기'
                             : isAuxAsset
                               ? isSelected
-                                ? '보조 슬롯에 연결됨'
-                                : '보조 경로로 지정'
+                                ? 'mmproj 비전 프로젝터 연결됨'
+                                : '연결 · 안내 보기'
                               : '채팅 모델로 선택 (자동 로드)'}
                         </button>
                       )}
@@ -998,8 +939,8 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                             model.category === 'encoder'
                               ? 'LLM 채팅 모델로 전환'
                               : model.category === 'llm'
-                                ? '이미지 생성(SD.cpp) / 보조 인코더로 용도 전환'
-                                : 'LLM 채팅 / 보조 인코더로 용도 전환'
+                                ? '비전 프로젝터(mmproj)로 용도 전환'
+                                : '이미지 / LoRA 용도 전환'
                           }
                         >
                           <ArrowLeftRight className="w-4 h-4" />

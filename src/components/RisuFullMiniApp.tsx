@@ -38,7 +38,7 @@ interface RisuMeta {
 }
 
 const LOCAL_OPENAI_ENDPOINT = 'http://127.0.0.1:8080/v1/chat/completions';
-const LOCAL_SD_WEBUI_ENDPOINT = 'http://127.0.0.1:8081';
+const DEFAULT_NIGHTMARE_ENDPOINT = 'http://127.0.0.1:8820';
 const DEFAULT_OTA_MANIFEST_URL =
   'https://github.com/Yun9409/KORA/releases/download/risu-latest/risu-version.json';
 
@@ -506,33 +506,44 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
               </button>
             </div>
 
-            {/* Local SD.cpp WebUI Image Generation Bridge */}
-            <div className="pt-2 border-t border-slate-900/10 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-slate-700 dark:text-slate-300">
-                RisuAI 이미지 생성 (SD WebUI 주소
-                {engineStatus?.sdRunning && engineStatus.sdLoadedModel
-                  ? ` · 실행 중: ${engineStatus.sdLoadedModel}`
-                  : ''}
-                ):
-              </span>
-              <div className="flex items-center gap-1.5">
-                <code className="kora-glass-tile px-2.5 py-1 rounded-lg text-slate-800 dark:text-slate-100 font-mono text-[11px] select-all">
-                  {LOCAL_SD_WEBUI_ENDPOINT}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => void copyText(LOCAL_SD_WEBUI_ENDPOINT, 'sd_url')}
-                  className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
-                >
-                  {copiedTarget === 'sd_url' ? (
-                    <Check className="w-3 h-3 text-emerald-500" />
-                  ) : (
-                    <Copy className="w-3 h-3 text-[#3B9EFF]" />
-                  )}
-                  {copiedTarget === 'sd_url' ? '복사됨' : 'SD 주소 복사'}
-                </button>
-              </div>
-            </div>
+            {/* Local Nightmare / Forge SD WebUI Image Generation Bridge */}
+            {(() => {
+              const activeSdApiEndpoint =
+                settings.imageBackend === 'forge' && settings.forgeBaseUrl.trim()
+                  ? settings.forgeBaseUrl.trim().replace(/\/+$/, '')
+                  : (settings.nightmareBaseUrl.trim() || DEFAULT_NIGHTMARE_ENDPOINT).replace(
+                      /\/+$/,
+                      ''
+                    );
+              const bridgeLabel =
+                settings.imageBackend === 'forge' && settings.forgeBaseUrl.trim()
+                  ? 'Forge WebUI'
+                  : '나이트메어 SDAPI';
+              return (
+                <div className="pt-2 border-t border-slate-900/10 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-700 dark:text-slate-300">
+                    RisuAI 이미지 생성 ({bridgeLabel} 주소):
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <code className="kora-glass-tile px-2.5 py-1 rounded-lg text-slate-800 dark:text-slate-100 font-mono text-[11px] select-all">
+                      {activeSdApiEndpoint}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void copyText(activeSdApiEndpoint, 'sd_url')}
+                      className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
+                    >
+                      {copiedTarget === 'sd_url' ? (
+                        <Check className="w-3 h-3 text-emerald-500" />
+                      ) : (
+                        <Copy className="w-3 h-3 text-[#3B9EFF]" />
+                      )}
+                      {copiedTarget === 'sd_url' ? '복사됨' : 'SD 주소 복사'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* RisuAI Same-Origin Auto-Update Section */}
             <div className="pt-2 border-t border-slate-900/10 dark:border-white/10 space-y-2">

@@ -91,12 +91,18 @@ export type ChatTemplatePreset =
 
 export type ImageBackendMode =
   | 'nightmare'
-  | 'sd_native'
   | 'openrouter'
   | 'novelai'
   | 'forge'
   | 'comfyui'
   | 'custom_api';
+
+export interface SavedComfyWorkflow {
+  id: string;
+  name: string;
+  workflowJson: string;
+  updatedAt: string;
+}
 
 export type CustomImageApiProtocol =
   | 'openai_images'
@@ -144,7 +150,7 @@ export interface LocalModel {
   filePath?: string;
   category: 'llm' | 'image' | 'video' | 'lora' | 'vae' | 'encoder';
   format: ModelFormat;
-  engine: 'llama.cpp' | 'litert' | 'sd.cpp' | 'qnn' | 'forge' | 'comfyui';
+  engine: 'llama.cpp' | 'litert' | 'qnn' | 'forge' | 'comfyui' | 'external';
   baseArch: ImageBaseArch;
   quantization: QuantType;
   sizeMB: number;
@@ -399,85 +405,8 @@ export interface EngineSettings {
   customLlmApiPresets: CustomApiEndpointPreset[];
   rememberTokens: boolean;
 
-  // Image Generation Studio (2026-12 Multi-Backend + Custom API + Nightmare Node Graph)
+  // Image Generation Studio (Nightmare NPU, ComfyUI, Forge Neo, OpenRouter, NovelAI, Custom API)
   imageBackend: ImageBackendMode;
-  activeLocalImageModelId: string;
-  sdNativeUseStandaloneDiffusion: boolean;
-  sdNativeVaeModelId: string;
-  sdNativeTaesdPath: string;
-  sdNativeLlmEncoderId: string;
-  sdNativeT5xxlId: string;
-  sdNativeClipLId: string;
-  sdNativeClipGId: string;
-  sdNativeTokenizerPath: string;
-  sdNativeControlNetPath: string;
-  sdNativeEmbdDir: string;
-  sdNativeFlowShift: number;
-  sdNativeClipSkip: number;
-  sdNativeEta: number;
-  sdNativeCustomSigmas: string;
-  sdNativeVaeTiling: boolean;
-  sdNativeVaeTileOverlap: number;
-  sdNativeOffloadCpu: boolean;
-  sdNativeClipOnCpu: boolean;
-  sdNativeVaeOnCpu: boolean;
-  sdNativeDiffusionFa: boolean;
-  sdNativeDiffusionConvDirect: boolean;
-  sdNativeVaeConvDirect: boolean;
-  sdNativeFlashAttn: 'auto' | 'on' | 'off';
-  sdNativeWeightType:
-    | 'auto'
-    | 'f32'
-    | 'f16'
-    | 'bf16'
-    | 'q8_0'
-    | 'q6_k'
-    | 'q5_k'
-    | 'q5_0'
-    | 'q5_1'
-    | 'q4_k'
-    | 'q4_0'
-    | 'mxfp4'
-    | 'q4_1'
-    | 'q3_k'
-    | 'q2_k'
-    | 'iq4_nl'
-    | 'iq4_xs'
-    | 'f8_e4m3'
-    | 'f8_e5m2';
-  sdNativeTensorTypeRules: string;
-  sdNativePrediction:
-    | 'auto'
-    | 'eps'
-    | 'v'
-    | 'edm_v'
-    | 'sd3_flow'
-    | 'flux_flow'
-    | 'sefi_flow'
-    | 'minit2i_flow'
-    | 'sensenova_u1_flow';
-  sdNativeRng: 'auto' | 'std_default' | 'cuda' | 'cpu';
-  sdNativeSamplerRng: 'auto' | 'std_default' | 'cuda' | 'cpu';
-  sdNativeStepCacheMode:
-    | 'default'
-    | 'disabled'
-    | 'easycache'
-    | 'ucache'
-    | 'dbcache'
-    | 'taylorseer'
-    | 'cache_dit'
-    | 'spectrum';
-  sdNativeStepCacheThreshold: number;
-  sdNativeStepCacheStart: number;
-  sdNativeStepCacheEnd: number;
-  sdNativeSlgLayers: string;
-  sdNativeSlgScale: number;
-  sdNativeSlgStart: number;
-  sdNativeSlgEnd: number;
-  sdNativeExtraModelArgs: string;
-  sdNativeLoraApplyMode: 'auto' | 'immediately' | 'at_runtime';
-  sdNativeThreads: number;
-  sdNativeAccelerator: 'auto' | 'vulkan' | 'hexagon' | 'cpu';
   activeLoras: ActiveLoraItem[];
 
   nightmareBaseUrl: string;
@@ -496,6 +425,10 @@ export interface EngineSettings {
   comfyVaeName: string;
   comfyClipType: string;
   comfyCustomWorkflowJson: string;
+  /** Multiple user-saved ComfyUI API workflows selectable from Chat & Image Studio */
+  comfySavedWorkflows: SavedComfyWorkflow[];
+  /** '' or '__last__' = auto-connect to ComfyUI's last-used workflow (/history); otherwise SavedComfyWorkflow.id */
+  comfySelectedWorkflowId: string;
 
   customImageApiUrl: string;
   customImageApiModel: string;

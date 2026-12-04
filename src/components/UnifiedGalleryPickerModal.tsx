@@ -14,7 +14,6 @@ interface UnifiedGalleryPickerModalProps {
 }
 
 const BACKEND_LABELS: Record<ImageBackendMode, string> = {
-  sd_native: '내장 SD.cpp',
   nightmare: 'Nightmare',
   forge: 'Forge',
   comfyui: 'ComfyUI',

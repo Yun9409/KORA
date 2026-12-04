@@ -38,6 +38,8 @@ export interface GenerateImageParams {
   prompt: string;
   negativePrompt?: string;
   initImageDataUrl?: string;
+  /** When true (e.g. Chat scene generation), pass ONLY prompt (+ negative if non-empty + seed) and preserve external tool's model/LoRA/parameter settings */
+  promptOnly?: boolean;
   signal?: AbortSignal;
   onProgress?: (progress: ImageGenerationProgress) => void;
 }
@@ -57,6 +59,7 @@ export interface ImageBackendProbeResult {
   flows?: string[];
   samplers?: string[];
   schedulers?: string[];
+  hasLastUsedWorkflow?: boolean;
   comfyCatalog?: {
     checkpoints: string[];
     unets: string[];
@@ -70,7 +73,6 @@ export interface ImageBackendProbeResult {
 export interface SamplerOption {
   value: string;
   label: string;
-  sdcpp?: string;
   forge?: string;
   comfy?: string;
   nai?: string;
@@ -79,70 +81,58 @@ export interface SamplerOption {
 export interface SchedulerOption {
   value: string;
   label: string;
-  sdcpp?: string;
   forge?: string;
   comfy?: string;
   nai?: string;
 }
 
 /**
- * Full 2026 verified sampler suite (stable-diffusion.cpp options.h + Forge + ComfyUI + NovelAI V5)
+ * Full 2026 verified sampler suite (Nightmare + Forge + ComfyUI + NovelAI V5)
  */
 export const ALL_IMAGE_SAMPLERS: SamplerOption[] = [
-  { value: 'default', label: '기본값 (모델 자동 선택)', sdcpp: 'default', forge: 'Euler a', comfy: 'euler', nai: 'k_euler_ancestral' },
-  { value: 'euler_a', label: 'Euler a (범용 · 애니메이션 권장)', sdcpp: 'euler_a', forge: 'Euler a', comfy: 'euler_ancestral', nai: 'k_euler_ancestral' },
-  { value: 'euler', label: 'Euler (MOSS · Flux 2 · Z-Image · Qwen 권장)', sdcpp: 'euler', forge: 'Euler', comfy: 'euler', nai: 'k_euler' },
-  { value: 'heun', label: 'Heun', sdcpp: 'heun', forge: 'Heun', comfy: 'heun', nai: 'k_euler' },
-  { value: 'dpm2', label: 'DPM2', sdcpp: 'dpm2', forge: 'DPM2', comfy: 'dpm_2', nai: 'k_dpm_2' },
-  { value: 'dpm++2s_a', label: 'DPM++ 2S Ancestral', sdcpp: 'dpm++2s_a', forge: 'DPM++ 2S a', comfy: 'dpmpp_2s_ancestral', nai: 'k_dpmpp_2s_ancestral' },
-  { value: 'dpm++2m', label: 'DPM++ 2M', sdcpp: 'dpm++2m', forge: 'DPM++ 2M', comfy: 'dpmpp_2m', nai: 'k_dpmpp_2m' },
-  { value: 'dpm++2mv2', label: 'DPM++ 2M v2 (SD.cpp)', sdcpp: 'dpm++2mv2', forge: 'DPM++ 2M', comfy: 'dpmpp_2m', nai: 'k_dpmpp_2m' },
-  { value: 'dpm++2m_sde', label: 'DPM++ 2M SDE', sdcpp: 'dpm++2m_sde', forge: 'DPM++ 2M SDE', comfy: 'dpmpp_2m_sde', nai: 'k_dpmpp_2m_sde' },
-  { value: 'dpm++2m_sde_bt', label: 'DPM++ 2M SDE Brownian (SD.cpp)', sdcpp: 'dpm++2m_sde_bt', forge: 'DPM++ 2M SDE Heun', comfy: 'dpmpp_2m_sde_gpu', nai: 'k_dpmpp_2m_sde' },
-  { value: 'dpm++3m_sde', label: 'DPM++ 3M SDE', sdcpp: 'dpm++2m_sde', forge: 'DPM++ 3M SDE', comfy: 'dpmpp_3m_sde', nai: 'k_dpmpp_2m_sde' },
-  { value: 'dpm++_sde', label: 'DPM++ SDE', sdcpp: 'dpm++2s_a', forge: 'DPM++ SDE', comfy: 'dpmpp_sde', nai: 'k_dpmpp_sde' },
-  { value: 'res_multistep', label: 'RES Multistep (DiT / Flux 2 / MOSS)', sdcpp: 'res_multistep', forge: 'Restart', comfy: 'res_multistep', nai: 'k_euler' },
-  { value: 'res_2s', label: 'RES 2S (고정밀 DiT)', sdcpp: 'res_2s', forge: 'Restart', comfy: 'res_2s', nai: 'k_euler' },
-  { value: 'er_sde', label: 'ER-SDE (Anima / 최신 Flow)', sdcpp: 'er_sde', forge: 'DPM++ 2M SDE', comfy: 'er_sde', nai: 'k_dpmpp_2m_sde' },
-  { value: 'euler_cfg_pp', label: 'Euler CFG++', sdcpp: 'euler_cfg_pp', forge: 'Euler', comfy: 'euler_cfg_pp', nai: 'k_euler' },
-  { value: 'euler_a_cfg_pp', label: 'Euler a CFG++', sdcpp: 'euler_a_cfg_pp', forge: 'Euler a', comfy: 'euler_ancestral_cfg_pp', nai: 'k_euler_ancestral' },
-  { value: 'euler_ge', label: 'Euler GE (SD.cpp)', sdcpp: 'euler_ge', forge: 'Euler', comfy: 'euler', nai: 'k_euler' },
-  { value: 'ipndm', label: 'iPNDM', sdcpp: 'ipndm', forge: 'PLMS', comfy: 'ipndm', nai: 'k_euler' },
-  { value: 'ipndm_v', label: 'iPNDM-v', sdcpp: 'ipndm_v', forge: 'PLMS', comfy: 'ipndm_v', nai: 'k_euler' },
-  { value: 'lcm', label: 'LCM (4~8 스텝 고속)', sdcpp: 'lcm', forge: 'LCM', comfy: 'lcm', nai: 'k_euler' },
-  { value: 'tcd', label: 'TCD (고속 증류 모델)', sdcpp: 'tcd', forge: 'TCD', comfy: 'tcd', nai: 'k_euler' },
-  { value: 'ddim_trailing', label: 'DDIM Trailing', sdcpp: 'ddim_trailing', forge: 'DDIM', comfy: 'ddim', nai: 'ddim_v3' },
-  { value: 'ddim', label: 'DDIM', sdcpp: 'ddim_trailing', forge: 'DDIM', comfy: 'ddim', nai: 'ddim_v3' },
-  { value: 'lms', label: 'LMS', sdcpp: 'lms', forge: 'LMS', comfy: 'lms', nai: 'k_euler' },
-  { value: 'uni_pc', label: 'UniPC', sdcpp: 'euler', forge: 'UniPC', comfy: 'uni_pc', nai: 'k_euler' },
-  { value: 'uni_pc_bh2', label: 'UniPC BH2', sdcpp: 'euler', forge: 'UniPC', comfy: 'uni_pc_bh2', nai: 'k_euler' },
+  { value: 'default', label: '기본값 (모델 자동 선택)', forge: 'Euler a', comfy: 'euler', nai: 'k_euler_ancestral' },
+  { value: 'euler_a', label: 'Euler a (범용 · 애니메이션 권장)', forge: 'Euler a', comfy: 'euler_ancestral', nai: 'k_euler_ancestral' },
+  { value: 'euler', label: 'Euler (MOSS · Flux 2 · Z-Image · Qwen 권장)', forge: 'Euler', comfy: 'euler', nai: 'k_euler' },
+  { value: 'heun', label: 'Heun', forge: 'Heun', comfy: 'heun', nai: 'k_euler' },
+  { value: 'dpm2', label: 'DPM2', forge: 'DPM2', comfy: 'dpm_2', nai: 'k_dpm_2' },
+  { value: 'dpm++2s_a', label: 'DPM++ 2S Ancestral', forge: 'DPM++ 2S a', comfy: 'dpmpp_2s_ancestral', nai: 'k_dpmpp_2s_ancestral' },
+  { value: 'dpm++2m', label: 'DPM++ 2M', forge: 'DPM++ 2M', comfy: 'dpmpp_2m', nai: 'k_dpmpp_2m' },
+  { value: 'dpm++2m_sde', label: 'DPM++ 2M SDE', forge: 'DPM++ 2M SDE', comfy: 'dpmpp_2m_sde', nai: 'k_dpmpp_2m_sde' },
+  { value: 'dpm++3m_sde', label: 'DPM++ 3M SDE', forge: 'DPM++ 3M SDE', comfy: 'dpmpp_3m_sde', nai: 'k_dpmpp_2m_sde' },
+  { value: 'dpm++_sde', label: 'DPM++ SDE', forge: 'DPM++ SDE', comfy: 'dpmpp_sde', nai: 'k_dpmpp_sde' },
+  { value: 'res_multistep', label: 'RES Multistep (DiT / Flux 2 / MOSS)', forge: 'Restart', comfy: 'res_multistep', nai: 'k_euler' },
+  { value: 'res_2s', label: 'RES 2S (고정밀 DiT)', forge: 'Restart', comfy: 'res_2s', nai: 'k_euler' },
+  { value: 'er_sde', label: 'ER-SDE (Anima / 최신 Flow)', forge: 'DPM++ 2M SDE', comfy: 'er_sde', nai: 'k_dpmpp_2m_sde' },
+  { value: 'euler_cfg_pp', label: 'Euler CFG++', forge: 'Euler', comfy: 'euler_cfg_pp', nai: 'k_euler' },
+  { value: 'euler_a_cfg_pp', label: 'Euler a CFG++', forge: 'Euler a', comfy: 'euler_ancestral_cfg_pp', nai: 'k_euler_ancestral' },
+  { value: 'ipndm', label: 'iPNDM', forge: 'PLMS', comfy: 'ipndm', nai: 'k_euler' },
+  { value: 'ipndm_v', label: 'iPNDM-v', forge: 'PLMS', comfy: 'ipndm_v', nai: 'k_euler' },
+  { value: 'lcm', label: 'LCM (4~8 스텝 고속)', forge: 'LCM', comfy: 'lcm', nai: 'k_euler' },
+  { value: 'tcd', label: 'TCD (고속 증류 모델)', forge: 'TCD', comfy: 'tcd', nai: 'k_euler' },
+  { value: 'ddim_trailing', label: 'DDIM Trailing', forge: 'DDIM', comfy: 'ddim', nai: 'ddim_v3' },
+  { value: 'ddim', label: 'DDIM', forge: 'DDIM', comfy: 'ddim', nai: 'ddim_v3' },
+  { value: 'lms', label: 'LMS', forge: 'LMS', comfy: 'lms', nai: 'k_euler' },
+  { value: 'uni_pc', label: 'UniPC', forge: 'UniPC', comfy: 'uni_pc', nai: 'k_euler' },
+  { value: 'uni_pc_bh2', label: 'UniPC BH2', forge: 'UniPC', comfy: 'uni_pc_bh2', nai: 'k_euler' },
 ];
 
 /**
- * Full 2026 verified scheduler suite (stable-diffusion.cpp options.h + Forge + ComfyUI + NovelAI V5)
+ * Full 2026 verified scheduler suite (Nightmare + Forge + ComfyUI + NovelAI V5)
  */
 export const ALL_IMAGE_SCHEDULERS: SchedulerOption[] = [
-  { value: 'default', label: 'Default / Automatic (모델 권장 자동)', sdcpp: 'default', forge: 'Automatic', comfy: 'normal', nai: 'karras' },
-  { value: 'karras', label: 'Karras (SDXL / Illustrious / NAI 권장)', sdcpp: 'karras', forge: 'Karras', comfy: 'karras', nai: 'karras' },
-  { value: 'simple', label: 'Simple (FLUX / Z-Image / MOSS 권장)', sdcpp: 'simple', forge: 'Simple', comfy: 'simple', nai: 'native' },
-  { value: 'beta', label: 'Beta (DiT / 세부 묘사 강화)', sdcpp: 'beta', forge: 'Beta', comfy: 'beta', nai: 'karras' },
-  { value: 'sgm_uniform', label: 'SGM Uniform (Turbo / Lightning)', sdcpp: 'sgm_uniform', forge: 'SGM Uniform', comfy: 'sgm_uniform', nai: 'native' },
-  { value: 'discrete', label: 'Discrete / Normal', sdcpp: 'discrete', forge: 'Normal', comfy: 'normal', nai: 'native' },
-  { value: 'exponential', label: 'Exponential', sdcpp: 'exponential', forge: 'Exponential', comfy: 'exponential', nai: 'exponential' },
-  { value: 'polyexponential', label: 'Polyexponential (NovelAI / Forge)', sdcpp: 'exponential', forge: 'Polyexponential', comfy: 'exponential', nai: 'polyexponential' },
-  { value: 'ays', label: 'AYS (Align Your Steps · 저스텝 고품질)', sdcpp: 'ays', forge: 'Align Your Steps', comfy: 'ays', nai: 'karras' },
-  { value: 'gits', label: 'GITS (SD.cpp)', sdcpp: 'gits', forge: 'Karras', comfy: 'gits', nai: 'karras' },
-  { value: 'kl_optimal', label: 'KL Optimal', sdcpp: 'kl_optimal', forge: 'KL Optimal', comfy: 'kl_optimal', nai: 'karras' },
-  { value: 'bong_tangent', label: 'Bong Tangent (Anima / 최신 DiT)', sdcpp: 'bong_tangent', forge: 'Beta', comfy: 'bong_tangent', nai: 'karras' },
-  { value: 'smoothstep', label: 'Smoothstep', sdcpp: 'smoothstep', forge: 'Normal', comfy: 'normal', nai: 'native' },
-  { value: 'lcm', label: 'LCM', sdcpp: 'lcm', forge: 'Simple', comfy: 'simple', nai: 'native' },
-  { value: 'flux', label: 'Flux (SD.cpp)', sdcpp: 'flux', forge: 'Simple', comfy: 'simple', nai: 'native' },
-  { value: 'flux2', label: 'Flux 2 (SD.cpp)', sdcpp: 'flux2', forge: 'Simple', comfy: 'simple', nai: 'native' },
-  { value: 'logit_normal', label: 'Logit Normal (Flow Matching)', sdcpp: 'logit_normal', forge: 'Simple', comfy: 'simple', nai: 'native' },
-  { value: 'ddim_uniform', label: 'DDIM Uniform', sdcpp: 'discrete', forge: 'DDIM', comfy: 'ddim_uniform', nai: 'native' },
-  { value: 'ltx2', label: 'LTX-2 (SD.cpp)', sdcpp: 'ltx2', forge: 'Simple', comfy: 'simple', nai: 'native' },
-  { value: 'llada_image', label: 'LLaDA Image (SD.cpp)', sdcpp: 'llada_image', forge: 'Simple', comfy: 'simple', nai: 'native' },
-  { value: 'native', label: 'Native (NovelAI V5 기본)', sdcpp: 'default', forge: 'Automatic', comfy: 'normal', nai: 'native' },
+  { value: 'default', label: 'Default / Automatic (모델 권장 자동)', forge: 'Automatic', comfy: 'normal', nai: 'karras' },
+  { value: 'karras', label: 'Karras (SDXL / Illustrious / NAI 권장)', forge: 'Karras', comfy: 'karras', nai: 'karras' },
+  { value: 'simple', label: 'Simple (FLUX / Z-Image / MOSS 권장)', forge: 'Simple', comfy: 'simple', nai: 'native' },
+  { value: 'beta', label: 'Beta (DiT / 세부 묘사 강화)', forge: 'Beta', comfy: 'beta', nai: 'karras' },
+  { value: 'sgm_uniform', label: 'SGM Uniform (Turbo / Lightning)', forge: 'SGM Uniform', comfy: 'sgm_uniform', nai: 'native' },
+  { value: 'discrete', label: 'Discrete / Normal', forge: 'Normal', comfy: 'normal', nai: 'native' },
+  { value: 'exponential', label: 'Exponential', forge: 'Exponential', comfy: 'exponential', nai: 'exponential' },
+  { value: 'polyexponential', label: 'Polyexponential (NovelAI / Forge)', forge: 'Polyexponential', comfy: 'exponential', nai: 'polyexponential' },
+  { value: 'ays', label: 'AYS (Align Your Steps · 저스텝 고품질)', forge: 'Align Your Steps', comfy: 'ays', nai: 'karras' },
+  { value: 'kl_optimal', label: 'KL Optimal', forge: 'KL Optimal', comfy: 'kl_optimal', nai: 'karras' },
+  { value: 'bong_tangent', label: 'Bong Tangent (Anima / 최신 DiT)', forge: 'Beta', comfy: 'bong_tangent', nai: 'karras' },
+  { value: 'ddim_uniform', label: 'DDIM Uniform', forge: 'DDIM', comfy: 'ddim_uniform', nai: 'native' },
+  { value: 'native', label: 'Native (NovelAI V5 기본)', forge: 'Automatic', comfy: 'normal', nai: 'native' },
 ];
 
 export function mapSamplerForBackend(rawSampler: string, backend: ImageBackendMode): string {
@@ -150,13 +140,11 @@ export function mapSamplerForBackend(rawSampler: string, backend: ImageBackendMo
   const found = ALL_IMAGE_SAMPLERS.find(
     (s) =>
       s.value.toLowerCase() === clean.toLowerCase() ||
-      s.sdcpp?.toLowerCase() === clean.toLowerCase() ||
       s.forge?.toLowerCase() === clean.toLowerCase() ||
       s.comfy?.toLowerCase() === clean.toLowerCase() ||
       s.nai?.toLowerCase() === clean.toLowerCase()
   );
   if (!found) return clean;
-  if (backend === 'sd_native') return found.sdcpp || clean;
   if (backend === 'forge' || backend === 'nightmare') return found.forge || clean;
   if (backend === 'comfyui') return found.comfy || clean;
   if (backend === 'novelai') return found.nai || 'k_euler_ancestral';
@@ -165,82 +153,18 @@ export function mapSamplerForBackend(rawSampler: string, backend: ImageBackendMo
 
 export function mapSchedulerForBackend(rawScheduler: string, backend: ImageBackendMode): string {
   const clean = (rawScheduler || 'default').trim();
-  if (clean === 'automatic' && backend === 'sd_native') return 'default';
   const found = ALL_IMAGE_SCHEDULERS.find(
     (s) =>
       s.value.toLowerCase() === clean.toLowerCase() ||
-      s.sdcpp?.toLowerCase() === clean.toLowerCase() ||
       s.forge?.toLowerCase() === clean.toLowerCase() ||
       s.comfy?.toLowerCase() === clean.toLowerCase() ||
       s.nai?.toLowerCase() === clean.toLowerCase()
   );
   if (!found) return clean;
-  if (backend === 'sd_native') return found.sdcpp || 'default';
   if (backend === 'forge' || backend === 'nightmare') return found.forge || 'Automatic';
   if (backend === 'comfyui') return found.comfy || 'normal';
   if (backend === 'novelai') return found.nai || 'karras';
   return clean;
-}
-
-/**
- * Detects standalone DiT / Flow checkpoints that require external Text Encoder + VAE files
- */
-export function isStandaloneDitModelName(fileName: string): boolean {
-  const lower = (fileName || '').toLowerCase();
-  return (
-    lower.includes('moss') ||
-    lower.includes('anima') ||
-    lower.includes('flux') ||
-    lower.includes('chroma') ||
-    lower.includes('z-image') ||
-    lower.includes('z_image') ||
-    lower.includes('qwen-image') ||
-    lower.includes('qwen_image') ||
-    lower.includes('krea') ||
-    lower.includes('sd3') ||
-    lower.includes('sd-3')
-  );
-}
-
-/**
- * Models that use an LLM text encoder (--llm) + VAE (+ optional tokenizer) and do NOT require T5-XXL / CLIP-L / CLIP-G
- */
-export function isLlmOnlyDitModelName(fileName: string): boolean {
-  const lower = (fileName || '').toLowerCase();
-  return (
-    lower.includes('moss') ||
-    lower.includes('anima') ||
-    lower.includes('z-image') ||
-    lower.includes('z_image') ||
-    lower.includes('qwen-image') ||
-    lower.includes('qwen_image') ||
-    lower.includes('flux2') ||
-    lower.includes('flux-2') ||
-    lower.includes('flux_2')
-  );
-}
-
-export function isMossOrFlux2ModelName(fileName: string): boolean {
-  const lower = (fileName || '').toLowerCase();
-  return (
-    lower.includes('moss') ||
-    lower.includes('flux2') ||
-    lower.includes('flux-2') ||
-    lower.includes('flux_2')
-  );
-}
-
-export function isFlux1AeVaeFileName(fileName: string): boolean {
-  const lower = (fileName || '').toLowerCase();
-  if (lower.includes('flux2') || lower.includes('flux-2') || lower.includes('flux_2') || lower.includes('moss')) {
-    return false;
-  }
-  return (
-    lower === 'ae.safetensors' ||
-    lower.endsWith('/ae.safetensors') ||
-    lower.includes('flux1_ae') ||
-    lower.includes('flux_ae')
-  );
 }
 
 /**
@@ -283,7 +207,6 @@ export function getEffectiveImageToken(
         sanitizeBearerToken(settings.imageAccessToken) ||
         sanitizeBearerToken(settings.llmAccessToken)
       );
-    case 'sd_native':
     default:
       return '';
   }
@@ -774,394 +697,10 @@ async function fetchRemoteImageAsDataUrl(
   return imageUrl;
 }
 
-async function resolveStructuredSdCppLoras(
-  rootUrl: string,
-  activeLoras: EngineSettings['activeLoras'],
-  extraHeaders?: Record<string, string>
-): Promise<Array<{ path: string; multiplier: number }>> {
-  const enabled = (activeLoras || []).filter(
-    (l) => l && (l.name || l.filePath) && typeof l.weight === 'number' && l.weight !== 0
-  );
-  if (enabled.length === 0) return [];
-
-  let serverLoras: Array<{ name?: string; path?: string }> = [];
-  try {
-    const res = await resolveRemoteOrJsonCall({
-      targetUrl: `${rootUrl}/sdapi/v1/loras`,
-      method: 'GET',
-      extraHeaders: { ...(extraHeaders || {}), Connection: 'close' },
-      timeoutMs: 5000,
-    });
-    if (Array.isArray(res.data)) {
-      serverLoras = res.data as Array<{ name?: string; path?: string }>;
-    }
-  } catch {
-    // Fallback to basename matching
-  }
-
-  const out: Array<{ path: string; multiplier: number }> = [];
-  for (const lora of enabled) {
-    const rawFile = lora.filePath ? lora.filePath.split(/[\\/]/).pop() || '' : '';
-    const cleanName = (lora.name || rawFile).trim();
-    const cleanStem = cleanName.replace(/\.(safetensors|pt|ckpt|gguf)$/i, '').toLowerCase();
-    const rawLower = rawFile.toLowerCase();
-
-    const matched = serverLoras.find((entry) => {
-      const p = (entry.path || '').trim();
-      const n = (entry.name || '').trim();
-      const pBase = p.split(/[\\/]/).pop()?.toLowerCase() || '';
-      const pStem = pBase.replace(/\.(safetensors|pt|ckpt|gguf)$/i, '');
-      return (
-        (rawLower && pBase === rawLower) ||
-        (cleanStem && (pStem === cleanStem || n.toLowerCase() === cleanStem))
-      );
-    });
-
-    const resolvedPath =
-      matched?.path ||
-      rawFile ||
-      (/\.(safetensors|pt|ckpt|gguf)$/i.test(cleanName) ? cleanName : `${cleanName}.safetensors`);
-
-    if (resolvedPath) {
-      out.push({ path: resolvedPath, multiplier: lora.weight });
-    }
-  }
-  return out;
-}
-
-function formatSdNativeCrashMessage(
-  prog: Awaited<ReturnType<typeof KoraOnDevice.getSdProgress>> | null,
-  fallbackMsg: string
-): string {
-  if (!prog) return fallbackMsg;
-  const code = typeof prog.exitCode === 'number' ? prog.exitCode : -1;
-  const tail = (prog.logTail || prog.lastLog || '')
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .slice(-4)
-    .join(' | ');
-  const detail = prog.firstError ? `${prog.firstError}${tail ? ` | ${tail}` : ''}` : tail;
-  const recentDetail = detail.length > 420 ? `…${detail.slice(-420)}` : detail;
-
-  if (code === 137 || code === 9) {
-    return `내장 SD.cpp 서버가 안드로이드 메모리 부족(OOM, SIGKILL 137)으로 종료되었습니다. 해상도를 낮추거나 단계별 디스크 해제 옵션을 확인해 주세요.${recentDetail ? ` (${recentDetail})` : ''}`;
-  }
-  if (code > 0) {
-    return `내장 SD.cpp 서버가 생성 중 종료되었습니다 (exit ${code})${recentDetail ? `: ${recentDetail}` : ''}`;
-  }
-  if (recentDetail) {
-    return `내장 SD.cpp 서버 연결이 끊어졌습니다: ${recentDetail}`;
-  }
-  return fallbackMsg;
-}
-
 /**
- * 1-A. Native On-Device stable-diffusion.cpp Async Job API (`/sdcpp/v1/img_gen` + `/sdcpp/v1/jobs/{id}`)
- * Uses short-lived HTTP requests so Android OkHttp never drops long-running generation sockets.
- * Automatically falls back to `/sdapi/v1/txt2img` if the server does not expose `/sdcpp/v1/img_gen`.
- */
-async function generateViaSdCppAsync(
-  baseOrFullUrl: string,
-  settings: EngineSettings,
-  params: GenerateImageParams,
-  token?: string,
-  extraHeaders?: Record<string, string>
-): Promise<GenerateImageResult> {
-  const clean = normalizeUrl(baseOrFullUrl) || 'http://127.0.0.1:8081';
-  const rootUrl = clean.replace(/\/(sdapi|sdcpp)\/v1.*$/i, '');
-  const isNativeAndroidSd = isNativeAndroidApp();
-  const closeHeaders: Record<string, string> = {
-    ...(extraHeaders || {}),
-    ...(isNativeAndroidSd ? { Connection: 'close' } : {}),
-  };
-
-  const usedSeed = resolveSeed(settings.imgSeed);
-  const samplerName = mapSamplerForBackend(settings.imgSampler, 'sd_native');
-  const schedulerName = mapSchedulerForBackend(settings.imgScheduler, 'sd_native');
-  const structuredLoras = await resolveStructuredSdCppLoras(rootUrl, settings.activeLoras, closeHeaders);
-
-  const guidance: Record<string, unknown> = {
-    txt_cfg: settings.imgCfgScale,
-    img_cfg: settings.imgCfgScale,
-    distilled_guidance: settings.imgDistilledCfg,
-  };
-  if (settings.sdNativeSlgScale > 0) {
-    const parsedLayers = (settings.sdNativeSlgLayers || '')
-      .split(/[,\s]+/)
-      .map((s) => Number(s.trim()))
-      .filter((n) => Number.isInteger(n) && n >= 0);
-    guidance.slg = {
-      layers: parsedLayers.length > 0 ? parsedLayers : [7, 8, 9],
-      layer_start: settings.sdNativeSlgStart,
-      layer_end: settings.sdNativeSlgEnd,
-      scale: settings.sdNativeSlgScale,
-    };
-  }
-
-  const sampleParams: Record<string, unknown> = {
-    sample_steps: Math.max(1, settings.imgSteps),
-    guidance,
-    ...(samplerName && samplerName !== 'default' ? { sample_method: samplerName } : {}),
-    ...(schedulerName && schedulerName !== 'default' ? { scheduler: schedulerName } : {}),
-    ...(settings.sdNativeFlowShift > 0 ? { flow_shift: settings.sdNativeFlowShift } : {}),
-    ...(typeof settings.sdNativeEta === 'number' && settings.sdNativeEta >= 0
-      ? { eta: settings.sdNativeEta }
-      : {}),
-  };
-
-  const jobPayload: Record<string, unknown> = {
-    prompt: params.prompt.trim(),
-    negative_prompt: (params.negativePrompt ?? settings.imgNegativePrompt).trim(),
-    width: Math.max(256, Math.round(settings.imgWidth / 16) * 16),
-    height: Math.max(256, Math.round(settings.imgHeight / 16) * 16),
-    seed: usedSeed,
-    batch_count: 1,
-    sample_params: sampleParams,
-    vae_tiling_params: {
-      enabled: Boolean(settings.sdNativeVaeTiling),
-      target_overlap: Math.max(0.05, Math.min(0.5, settings.sdNativeVaeTileOverlap || 0.5)),
-    },
-    preview: settings.sdNativeTaesdPath?.trim() ? 'tae' : 'none',
-    preview_interval: 1,
-    output_format: 'png',
-    ...(typeof settings.sdNativeClipSkip === 'number' && settings.sdNativeClipSkip >= 0
-      ? { clip_skip: settings.sdNativeClipSkip }
-      : {}),
-    ...(structuredLoras.length > 0 ? { lora: structuredLoras } : {}),
-  };
-
-  if (params.initImageDataUrl) {
-    jobPayload.init_image = params.initImageDataUrl;
-    jobPayload.strength = settings.imgDenoisingStrength;
-  }
-
-  let submitRes: { isBinary: boolean; contentType: string; data?: unknown };
-  try {
-    submitRes = await resolveRemoteOrJsonCall({
-      targetUrl: `${rootUrl}/sdcpp/v1/img_gen`,
-      method: 'POST',
-      token,
-      extraHeaders: closeHeaders,
-      payload: jobPayload,
-      timeoutMs: 30000,
-      signal: params.signal,
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    // Older sd-server build without /sdcpp/v1/img_gen -> fall back cleanly to /sdapi/v1/txt2img
-    if (/HTTP (404|405|501)/i.test(msg)) {
-      return generateViaSdApi(baseOrFullUrl, settings, params, 'sd_native', token, extraHeaders);
-    }
-    if (isNativeAndroidSd) {
-      await new Promise((r) => window.setTimeout(r, 250));
-      const prog = await KoraOnDevice.getSdProgress().catch(() => null);
-      if (prog && !prog.running) {
-        throw new Error(formatSdNativeCrashMessage(prog, msg));
-      }
-    }
-    throw err;
-  }
-
-  const submitted = submitRes.data as { id?: string; poll_url?: string } | undefined;
-  const jobId = submitted?.id;
-  if (!jobId) {
-    return generateViaSdApi(baseOrFullUrl, settings, params, 'sd_native', token, extraHeaders);
-  }
-  const pollUrl = submitted?.poll_url
-    ? (submitted.poll_url.startsWith('http') ? submitted.poll_url : `${rootUrl}${submitted.poll_url}`)
-    : `${rootUrl}/sdcpp/v1/jobs/${encodeURIComponent(jobId)}`;
-
-  const onAbortJob = () => {
-    void resolveRemoteOrJsonCall({
-      targetUrl: `${rootUrl}/sdcpp/v1/jobs/${encodeURIComponent(jobId)}/cancel`,
-      method: 'POST',
-      token,
-      extraHeaders: closeHeaders,
-      payload: {},
-      timeoutMs: 5000,
-    }).catch(() => {});
-  };
-  if (params.signal) {
-    params.signal.addEventListener('abort', onAbortJob, { once: true });
-  }
-
-  let consecutiveErrors = 0;
-  let lastPreviewDataUrl: string | undefined;
-  let lastAccelerator: string | undefined;
-
-  try {
-    while (true) {
-      if (params.signal?.aborted) {
-        const abortErr = new Error('이미지 생성이 취소되었습니다.');
-        abortErr.name = 'AbortError';
-        throw abortErr;
-      }
-
-      const [jobPoll, nativeProg] = await Promise.all([
-        resolveRemoteOrJsonCall({
-          targetUrl: pollUrl,
-          method: 'GET',
-          token,
-          extraHeaders: closeHeaders,
-          timeoutMs: 15000,
-          signal: params.signal,
-        }).catch((e) => ({ __error: e })),
-        isNativeAndroidSd ? KoraOnDevice.getSdProgress().catch(() => null) : Promise.resolve(null),
-      ]);
-
-      if (nativeProg?.backend) {
-        lastAccelerator = nativeProg.backend;
-      }
-
-      if ('__error' in jobPoll) {
-        consecutiveErrors += 1;
-        const rawMsg =
-          jobPoll.__error instanceof Error ? jobPoll.__error.message : String(jobPoll.__error);
-        if (isNativeAndroidSd) {
-          // Wait briefly for the process exit code & last stderr lines to flush
-          await new Promise((r) => window.setTimeout(r, 250));
-          const latestProg = await KoraOnDevice.getSdProgress().catch(() => nativeProg);
-          if (latestProg && !latestProg.running) {
-            throw new Error(formatSdNativeCrashMessage(latestProg, rawMsg));
-          }
-        }
-        if (consecutiveErrors >= 5) {
-          throw new Error(`내장 SD.cpp 작업 상태 조회 실패: ${rawMsg}`);
-        }
-        await new Promise((r) => window.setTimeout(r, 900));
-        continue;
-      }
-
-      consecutiveErrors = 0;
-      const job = jobPoll.data as {
-        status?: string;
-        progress?: {
-          stage?: string;
-          detail?: string;
-          completed?: number | null;
-          total?: number | null;
-          unit?: string | null;
-        };
-        preview?: {
-          step?: number;
-          total_steps?: number;
-          b64_json?: string;
-        };
-        result?: {
-          images?: Array<{ b64_json?: string; generation_info?: string }>;
-        } | null;
-        error?: { code?: string; message?: string } | null;
-      };
-
-      if (job?.preview?.b64_json && job.preview.b64_json.length > 64) {
-        const rawPrev = job.preview.b64_json.trim();
-        lastPreviewDataUrl = rawPrev.startsWith('data:image/')
-          ? rawPrev
-          : `data:${rawPrev.startsWith('iVBOR') ? 'image/png' : 'image/jpeg'};base64,${rawPrev}`;
-      }
-
-      const jStep =
-        typeof job?.progress?.completed === 'number' && job.progress.unit === 'steps'
-          ? job.progress.completed
-          : typeof job?.preview?.step === 'number'
-            ? job.preview.step
-            : nativeProg && nativeProg.totalSteps > 0
-              ? nativeProg.step
-              : undefined;
-      const jTotal =
-        typeof job?.progress?.total === 'number' && job.progress.total > 0 && job.progress.unit === 'steps'
-          ? job.progress.total
-          : typeof job?.preview?.total_steps === 'number' && job.preview.total_steps > 0
-            ? job.preview.total_steps
-            : nativeProg && nativeProg.totalSteps > 0
-              ? nativeProg.totalSteps
-              : Math.max(1, settings.imgSteps);
-
-      const percent =
-        jStep !== undefined && jTotal > 0
-          ? Math.min(100, Math.max(0, Math.round((jStep / jTotal) * 100)))
-          : undefined;
-      const secPerStep =
-        nativeProg && nativeProg.secPerStep > 0 ? nativeProg.secPerStep : undefined;
-      const etaSeconds =
-        secPerStep && jStep !== undefined && jTotal > jStep
-          ? Math.round((jTotal - jStep) * secPerStep)
-          : undefined;
-
-      const stageMap: Record<string, string> = {
-        loading: '모델 가중치 로드 중...',
-        encoding: '텍스트 프롬프트 인코딩 중...',
-        sampling: jStep !== undefined ? `디노이징 샘플링 중 (${jStep}/${jTotal})` : '이미지 디노이징 샘플링 중...',
-        decoding: 'VAE 최종 이미지 디코딩 중...',
-      };
-      const stageKey = (job?.progress?.stage || '').toLowerCase();
-      const phase =
-        stageMap[stageKey] ||
-        nativeProg?.phase ||
-        job?.progress?.detail ||
-        '이미지 생성 중...';
-
-      const tailLines = nativeProg?.logTail
-        ? nativeProg.logTail
-            .split(/\r?\n/)
-            .map((l) => l.trim())
-            .filter(Boolean)
-            .slice(-4)
-            .join('\n')
-        : undefined;
-
-      params.onProgress?.({
-        step: jStep,
-        totalSteps: jTotal,
-        percent,
-        etaSeconds,
-        secPerStep,
-        phase,
-        accelerator: lastAccelerator,
-        previewDataUrl: lastPreviewDataUrl,
-        lastLog: nativeProg?.lastLog || undefined,
-        logTail: tailLines || undefined,
-      });
-
-      const status = (job?.status || '').toLowerCase();
-      if (status === 'completed') {
-        const firstImg = job?.result?.images?.[0]?.b64_json;
-        if (!firstImg) {
-          throw new Error('SD.cpp 서버 응답에 생성된 이미지가 없습니다.');
-        }
-        const bytes = base64ToUint8(firstImg);
-        const mime = detectImageMime(bytes);
-        return {
-          dataUrl: ensureDataUrl(firstImg, mime),
-          seed: usedSeed,
-          model: 'sd.cpp (온디바이스)',
-          backend: 'sd_native',
-        };
-      }
-
-      if (status === 'cancelled') {
-        const abortErr = new Error('이미지 생성이 취소되었습니다.');
-        abortErr.name = 'AbortError';
-        throw abortErr;
-      }
-
-      if (status === 'failed') {
-        const errDetail = job?.error?.message || job?.error?.code || '생성 작업 실패';
-        throw new Error(`SD.cpp 이미지 생성 실패: ${errDetail}`);
-      }
-
-      await new Promise((r) => window.setTimeout(r, 900));
-    }
-  } finally {
-    if (params.signal) {
-      params.signal.removeEventListener('abort', onAbortJob);
-    }
-  }
-}
-
-/**
- * 1. SD WebUI / Forge / On-Device sd.cpp (`/sdapi/v1/txt2img` & `/sdapi/v1/img2img`)
+ * 1. SD WebUI / Forge Neo (`/sdapi/v1/txt2img` & `/sdapi/v1/img2img`)
+ * In promptOnly mode (Chat scene generation) or when no override model is set,
+ * Forge keeps its currently loaded checkpoint, VAE, and LoRAs untouched.
  */
 async function generateViaSdApi(
   baseOrFullUrl: string,
@@ -1171,7 +710,7 @@ async function generateViaSdApi(
   token?: string,
   extraHeaders?: Record<string, string>
 ): Promise<GenerateImageResult> {
-  const clean = normalizeUrl(baseOrFullUrl) || 'http://127.0.0.1:8081';
+  const clean = normalizeUrl(baseOrFullUrl) || 'http://127.0.0.1:7860';
   const isImg2Img = Boolean(params.initImageDataUrl);
   let targetUrl = clean;
   if (!/\/sdapi\/v1\/(txt2img|img2img)$/i.test(clean)) {
@@ -1183,31 +722,21 @@ async function generateViaSdApi(
 
   const usedSeed = resolveSeed(settings.imgSeed);
   const rootUrl = clean.replace(/\/sdapi\/v1.*$/i, '');
-  const isNativeAndroidSd = backendTag === 'sd_native' && isNativeAndroidApp();
-  const effectiveExtraHeaders: Record<string, string> = {
-    ...(extraHeaders || {}),
-    ...(isNativeAndroidSd ? { Connection: 'close' } : {}),
-  };
-
-  // Upstream leejet/stable-diffusion.cpp ignores <lora:...> tags in prompt and requires structured `lora` array
-  const structuredLoras =
-    backendTag === 'sd_native'
-      ? await resolveStructuredSdCppLoras(rootUrl, settings.activeLoras, effectiveExtraHeaders)
-      : [];
-  const promptWithLoras =
-    backendTag === 'sd_native'
-      ? params.prompt.trim()
-      : appendActiveLorasToPrompt(params.prompt, settings.activeLoras);
+  const promptWithLoras = params.promptOnly
+    ? params.prompt.trim()
+    : appendActiveLorasToPrompt(params.prompt, settings.activeLoras);
   const samplerName = mapSamplerForBackend(settings.imgSampler, backendTag);
   const schedulerName = mapSchedulerForBackend(settings.imgScheduler, backendTag);
 
-  const idTask = `kora-${Date.now()}`;
-  const stepMultiple = backendTag === 'sd_native' ? 16 : 8;
+  params.onProgress?.({
+    phase: backendTag === 'forge' ? 'Forge Neo에 프롬프트 전송 중...' : 'SD API 요청 전송 중...',
+  });
+
   const payload: Record<string, unknown> = {
     prompt: promptWithLoras,
     negative_prompt: (params.negativePrompt ?? settings.imgNegativePrompt).trim(),
-    width: Math.max(256, Math.round(settings.imgWidth / stepMultiple) * stepMultiple),
-    height: Math.max(256, Math.round(settings.imgHeight / stepMultiple) * stepMultiple),
+    width: Math.max(256, Math.round(settings.imgWidth / 8) * 8),
+    height: Math.max(256, Math.round(settings.imgHeight / 8) * 8),
     steps: Math.max(1, settings.imgSteps),
     cfg_scale: settings.imgCfgScale,
     distilled_cfg_scale: settings.imgDistilledCfg,
@@ -1216,26 +745,9 @@ async function generateViaSdApi(
     seed: usedSeed,
     batch_size: 1,
     ...(backendTag === 'forge' ? { send_images: true, save_images: false } : {}),
-    ...(backendTag === 'sd_native'
-      ? {
-          id_task: idTask,
-          preview_method: settings.sdNativeTaesdPath?.trim() ? 'tae' : 'proj',
-          preview_interval: 1,
-          ...(structuredLoras.length > 0 ? { lora: structuredLoras } : {}),
-        }
-      : {}),
   };
 
-  if (backendTag === 'sd_native') {
-    if (typeof settings.sdNativeClipSkip === 'number' && settings.sdNativeClipSkip >= 0) {
-      payload.clip_skip = settings.sdNativeClipSkip;
-    }
-    if (typeof settings.sdNativeEta === 'number' && settings.sdNativeEta >= 0) {
-      payload.eta = settings.sdNativeEta;
-    }
-  }
-
-  if (backendTag === 'forge' && settings.forgeModelName.trim()) {
+  if (!params.promptOnly && backendTag === 'forge' && settings.forgeModelName.trim()) {
     payload.override_settings = {
       sd_model_checkpoint: settings.forgeModelName.trim(),
     };
@@ -1250,10 +762,8 @@ async function generateViaSdApi(
     }
   }
 
-  // On cancel, best-effort interrupt Forge Neo / A1111 / remote sd-server so GPU stops immediately
-  // (happyyzy native Android sd-server does not expose /sdapi/v1/interrupt)
   const onAbortSdApi = () => {
-    if (backendTag === 'forge' || (backendTag === 'sd_native' && !isNativeAndroidSd)) {
+    if (backendTag === 'forge') {
       void resolveRemoteOrJsonCall({
         targetUrl: `${rootUrl}/sdapi/v1/interrupt`,
         method: 'POST',
@@ -1264,41 +774,29 @@ async function generateViaSdApi(
       }).catch(() => {});
     }
   };
-  if (params.signal && (backendTag === 'forge' || (backendTag === 'sd_native' && !isNativeAndroidSd))) {
+  if (params.signal && backendTag === 'forge') {
     params.signal.addEventListener('abort', onAbortSdApi, { once: true });
   }
 
-  // Real-time live preview & step progress polling for both On-Device sd-server and Forge Neo
   let pollStopped = false;
   let pollInFlight = false;
   let lastPreviewDataUrl: string | undefined;
-  let lastAccelerator: string | undefined;
 
   const progressInterval =
-    params.onProgress && (backendTag === 'sd_native' || backendTag === 'forge')
+    params.onProgress && backendTag === 'forge'
       ? window.setInterval(() => {
           if (pollStopped || pollInFlight || params.signal?.aborted) return;
           pollInFlight = true;
-          const progressUrl =
-            backendTag === 'sd_native'
-              ? `${rootUrl}/sdapi/v1/progress?skip_current_image=false&id_task=${encodeURIComponent(idTask)}`
-              : `${rootUrl}/sdapi/v1/progress?skip_current_image=false`;
+          const progressUrl = `${rootUrl}/sdapi/v1/progress?skip_current_image=false`;
 
-          void Promise.all([
-            isNativeAndroidSd
-              ? Promise.resolve(null)
-              : resolveRemoteOrJsonCall({
-                  targetUrl: progressUrl,
-                  method: 'GET',
-                  token,
-                  extraHeaders,
-                  timeoutMs: 4000,
-                }).catch(() => null),
-            isNativeAndroidSd
-              ? KoraOnDevice.getSdProgress().catch(() => null)
-              : Promise.resolve(null),
-          ])
-            .then(([httpProg, nativeProg]) => {
+          void resolveRemoteOrJsonCall({
+            targetUrl: progressUrl,
+            method: 'GET',
+            token,
+            extraHeaders,
+            timeoutMs: 4000,
+          })
+            .then((httpProg) => {
               if (pollStopped || params.signal?.aborted) return;
               const pData = httpProg?.data as
                 | {
@@ -1329,25 +827,14 @@ async function generateViaSdApi(
                 lastPreviewDataUrl = previewDataUrl;
               }
 
-              const httpStep =
+              const step =
                 typeof pData?.state?.sampling_step === 'number'
                   ? pData.state.sampling_step
                   : undefined;
-              const httpTotal =
+              const totalSteps =
                 typeof pData?.state?.sampling_steps === 'number' && pData.state.sampling_steps > 0
                   ? pData.state.sampling_steps
-                  : undefined;
-
-              const nativeStep =
-                nativeProg && nativeProg.totalSteps > 0 ? nativeProg.step : undefined;
-              const nativeTotal =
-                nativeProg && nativeProg.totalSteps > 0 ? nativeProg.totalSteps : undefined;
-
-              const step =
-                httpStep !== undefined && (httpStep > 0 || nativeStep === undefined)
-                  ? httpStep
-                  : nativeStep;
-              const totalSteps = httpTotal ?? nativeTotal ?? Math.max(1, settings.imgSteps);
+                  : Math.max(1, settings.imgSteps);
 
               let percent: number | undefined;
               if (typeof pData?.progress === 'number' && pData.progress > 0) {
@@ -1356,52 +843,27 @@ async function generateViaSdApi(
                 percent = Math.min(100, Math.max(0, Math.round((step / totalSteps) * 100)));
               }
 
-              if (nativeProg?.backend) {
-                lastAccelerator = nativeProg.backend;
-              }
-
-              const secPerStep =
-                nativeProg && nativeProg.secPerStep > 0 ? nativeProg.secPerStep : undefined;
-              let etaSeconds =
+              const etaSeconds =
                 typeof pData?.eta_relative === 'number' && pData.eta_relative > 0
                   ? Math.round(pData.eta_relative)
                   : undefined;
-              if (
-                etaSeconds === undefined &&
-                secPerStep &&
-                step !== undefined &&
-                totalSteps > step
-              ) {
-                etaSeconds = Math.round((totalSteps - step) * secPerStep);
-              }
 
               const phase =
-                nativeProg?.phase ||
-                (step !== undefined && totalSteps > 0
-                  ? `디노이징 샘플링 중 (${step}/${totalSteps})`
-                  : pData?.state?.job || '이미지 생성 중...');
-
-              const tailLines = nativeProg?.logTail
-                ? nativeProg.logTail
-                    .split(/\r?\n/)
-                    .map((l) => l.trim())
-                    .filter(Boolean)
-                    .slice(-4)
-                    .join('\n')
-                : undefined;
+                step !== undefined && totalSteps > 0
+                  ? `Forge 샘플링 중 (${step}/${totalSteps})`
+                  : pData?.state?.job || '이미지 생성 중...';
 
               params.onProgress?.({
                 step,
                 totalSteps,
                 percent,
                 etaSeconds,
-                secPerStep,
                 phase,
-                accelerator: lastAccelerator,
                 previewDataUrl,
-                lastLog: nativeProg?.lastLog || undefined,
-                logTail: tailLines || undefined,
               });
+            })
+            .catch(() => {
+              // Ignore transient progress poll hiccup
             })
             .finally(() => {
               pollInFlight = false;
@@ -1415,50 +877,17 @@ async function generateViaSdApi(
       targetUrl,
       method: 'POST',
       token,
-      extraHeaders: effectiveExtraHeaders,
+      extraHeaders,
       payload,
-      // No artificial timeout for local/self-hosted SD.cpp or Forge Neo (wait until done or user cancels)
       timeoutMs: 0,
       signal: params.signal,
     });
-  } catch (err) {
-    if (params.signal && (backendTag === 'forge' || backendTag === 'sd_native')) {
-      params.signal.removeEventListener('abort', onAbortSdApi);
-    }
-    const msg = err instanceof Error ? err.message : String(err);
-    if (isNativeAndroidSd) {
-      await new Promise((r) => window.setTimeout(r, 250));
-      const prog = await KoraOnDevice.getSdProgress().catch(() => null);
-      if (prog && !prog.running) {
-        throw new Error(formatSdNativeCrashMessage(prog, msg));
-      }
-    }
-    if (
-      backendTag === 'sd_native' &&
-      /cannot load component|load_text_encoder|failed to load/i.test(msg)
-    ) {
-      const lowerMsg = msg.toLowerCase();
-      if (lowerMsg.includes('ae.safetensors') || lowerMsg.includes('/vae/') || lowerMsg.includes('vae')) {
-        throw new Error(
-          `선택한 VAE 파일이 현재 모델 아키텍처와 호환되지 않습니다. 특히 MOSS-Image / FLUX.2 모델은 기존 FLUX.1용 ae.safetensors(16채널)가 아니라 전용 32채널 VAE(flux2-vae.safetensors)가 필요합니다. [모델 · LoRA · GGUF 변환] 탭 맨 위에서 'MOSS-Image / FLUX.2 전용 VAE'를 받아 VAE 슬롯에 지정해 주세요. (원본: ${msg.slice(0, 140)})`
-        );
-      }
-      if (lowerMsg.includes('tokenizer') || lowerMsg.includes('qwen') || lowerMsg.includes('encoder')) {
-        throw new Error(
-          `텍스트 인코더(--llm) 또는 외부 토크나이저(--tokenizer) 로드에 실패했습니다. MOSS-Image는 Qwen3.5-9B GGUF(--llm)와 전용 tokenizer.json(--tokenizer)이 함께 필요합니다. (원본: ${msg.slice(0, 140)})`
-        );
-      }
-      throw new Error(
-        `단독 DiT 모델(MOSS-Image · Anima · FLUX.2 · Z-Image · Qwen-Image)은 체크포인트 안에 텍스트 인코더와 VAE가 들어있지 않습니다. Text Encoder(--llm)와 호환 VAE(--vae) 파일을 각각 지정해 주세요. (원본: ${msg.slice(0, 140)})`
-      );
-    }
-    throw err;
   } finally {
     pollStopped = true;
     if (progressInterval !== null) {
       window.clearInterval(progressInterval);
     }
-    if (params.signal && (backendTag === 'forge' || backendTag === 'sd_native')) {
+    if (params.signal && backendTag === 'forge') {
       params.signal.removeEventListener('abort', onAbortSdApi);
     }
   }
@@ -1488,10 +917,7 @@ async function generateViaSdApi(
   return {
     dataUrl: ensureDataUrl(firstImg, mime),
     seed: actualSeed,
-    model:
-      backendTag === 'sd_native'
-        ? 'sd.cpp (온디바이스)'
-        : settings.forgeModelName || 'SD WebUI / Forge',
+    model: settings.forgeModelName.trim() || 'SD WebUI / Forge (현재 모델)',
     backend: backendTag,
   };
 }
@@ -1518,12 +944,19 @@ async function generateViaChatMultimodal(
     );
   }
 
+  params.onProgress?.({
+    phase:
+      backendTag === 'openrouter'
+        ? 'OpenRouter 이미지 모델에 요청 중...'
+        : '멀티모달 이미지 API 요청 중...',
+  });
+
   const usedSeed = resolveSeed(settings.imgSeed);
   const aspectRatio = resolveAspectRatioString(settings.imgWidth, settings.imgHeight);
-  const fullPrompt =
-    params.negativePrompt && params.negativePrompt.trim()
-      ? `${params.prompt.trim()}\n\n[Avoid / Negative]: ${params.negativePrompt.trim()}`
-      : params.prompt.trim();
+  const neg = (params.negativePrompt ?? '').trim();
+  const fullPrompt = neg
+    ? `${params.prompt.trim()}\n\n[Avoid / Negative]: ${neg}`
+    : params.prompt.trim();
 
   const userContent = params.initImageDataUrl
     ? [
@@ -1532,7 +965,7 @@ async function generateViaChatMultimodal(
       ]
     : fullPrompt;
 
-  const payload: Record<string, unknown> = {
+  const basePayload: Record<string, unknown> = {
     model: modelName.trim() || 'google/gemini-nano-banana-2.1',
     messages: [{ role: 'user', content: userContent }],
     modalities: ['image', 'text'],
@@ -1542,15 +975,39 @@ async function generateViaChatMultimodal(
     seed: usedSeed,
   };
 
-  const res = await resolveRemoteOrJsonCall({
-    targetUrl: completionsUrl,
-    method: 'POST',
-    token: cleanToken,
-    extraHeaders,
-    payload,
-    timeoutMs: 180000,
-    signal: params.signal,
-  });
+  let res: { isBinary: boolean; contentType: string; data?: unknown };
+  try {
+    res = await resolveRemoteOrJsonCall({
+      targetUrl: completionsUrl,
+      method: 'POST',
+      token: cleanToken,
+      extraHeaders,
+      payload: basePayload,
+      timeoutMs: 180000,
+      signal: params.signal,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/400/.test(msg) && /modalit/i.test(msg)) {
+      res = await resolveRemoteOrJsonCall({
+        targetUrl: completionsUrl,
+        method: 'POST',
+        token: cleanToken,
+        extraHeaders,
+        payload: { ...basePayload, modalities: ['image'] },
+        timeoutMs: 180000,
+        signal: params.signal,
+      });
+    } else if (/401|403/.test(msg)) {
+      throw new Error('OpenRouter API 키 인증에 실패했습니다. [API · 설정]에서 키를 확인해 주세요.');
+    } else if (/402/.test(msg)) {
+      throw new Error('OpenRouter 크레딧이 부족합니다. 잔액을 확인하거나 다른 이미지 툴을 선택해 주세요.');
+    } else if (/429/.test(msg)) {
+      throw new Error('OpenRouter 요청 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.');
+    } else {
+      throw err;
+    }
+  }
 
   const dataUrl = await extractImageFromChatMultimodalResponse(res.data, params.signal);
   if (!dataUrl) {
@@ -1588,6 +1045,10 @@ async function generateViaNovelAi(
       'NovelAI API 토큰(pst-...)이 비어 있습니다. [API · 설정 → 이미지 생성 API · 키 관리]에서 저장해 주세요.'
     );
   }
+
+  params.onProgress?.({
+    phase: 'NovelAI 이미지 생성 중...',
+  });
 
   const rawBase = normalizeUrl(settings.novelAiBaseUrl || 'https://image.novelai.net');
   const targetUrl = /\/ai\/generate-image$/i.test(rawBase)
@@ -1647,21 +1108,36 @@ async function generateViaNovelAi(
     parameters.extra_noise_seed = effectiveSeed;
   }
 
-  const res = await resolveRemoteOrJsonCall({
-    targetUrl,
-    method: 'POST',
-    token,
-    extraHeaders: parseExtraHeadersJson(settings.customImageExtraHeadersJson),
-    payload: {
-      input: promptText,
-      model,
-      action,
-      parameters,
-    },
-    expectBinary: true,
-    timeoutMs: 180000,
-    signal: params.signal,
-  });
+  let res: { isBinary: boolean; contentType: string; data?: unknown; bytes?: Uint8Array };
+  try {
+    res = await resolveRemoteOrJsonCall({
+      targetUrl,
+      method: 'POST',
+      token,
+      extraHeaders: parseExtraHeadersJson(settings.customImageExtraHeadersJson),
+      payload: {
+        input: promptText,
+        model,
+        action,
+        parameters,
+      },
+      expectBinary: true,
+      timeoutMs: 180000,
+      signal: params.signal,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/401|403/.test(msg)) {
+      throw new Error('NovelAI API 토큰 인증에 실패했습니다. [API · 설정]에서 pst- 토큰을 확인해 주세요.');
+    }
+    if (/402/.test(msg)) {
+      throw new Error('NovelAI Anlas 잔액이 부족하거나 구독 상태를 확인해 주세요.');
+    }
+    if (/429/.test(msg)) {
+      throw new Error('NovelAI 동시 생성 제한에 걸렸습니다. 잠시 후 다시 시도해 주세요.');
+    }
+    throw err;
+  }
 
   if (!res.bytes || res.bytes.length === 0) {
     throw new Error('NovelAI 응답 데이터가 비어 있습니다.');
@@ -1714,15 +1190,26 @@ async function generateViaOpenAiImages(
       ? `${clean}/images/generations`
       : `${clean}/v1/images/generations`;
 
+  params.onProgress?.({
+    phase: '커스텀 이미지 API 요청 중...',
+  });
+
   const usedSeed = resolveSeed(settings.imgSeed);
   const width = Math.max(256, Math.round(settings.imgWidth / 8) * 8);
   const height = Math.max(256, Math.round(settings.imgHeight / 8) * 8);
   const isOfficialOpenAi = targetUrl.toLowerCase().includes('api.openai.com');
 
+  const openAiValidSize =
+    width > height * 1.12
+      ? '1536x1024'
+      : height > width * 1.12
+        ? '1024x1536'
+        : '1024x1024';
+
   const payload: Record<string, unknown> = {
     prompt: params.prompt.trim(),
     n: 1,
-    size: `${width}x${height}`,
+    size: isOfficialOpenAi ? openAiValidSize : `${width}x${height}`,
     ...(modelName.trim() ? { model: modelName.trim() } : {}),
   };
 
@@ -1732,8 +1219,9 @@ async function generateViaOpenAiImages(
     payload.steps = settings.imgSteps;
     payload.seed = usedSeed;
     payload.response_format = 'b64_json';
-    if (params.negativePrompt ?? settings.imgNegativePrompt) {
-      payload.negative_prompt = (params.negativePrompt ?? settings.imgNegativePrompt).trim();
+    const negText = (params.negativePrompt ?? settings.imgNegativePrompt).trim();
+    if (negText) {
+      payload.negative_prompt = negText;
     }
     if (params.initImageDataUrl) {
       payload.image_url = params.initImageDataUrl;
@@ -1800,6 +1288,14 @@ async function generateViaGeminiRest(
   );
   const usedSeed = resolveSeed(settings.imgSeed);
   const aspectRatio = resolveAspectRatioString(settings.imgWidth, settings.imgHeight);
+  const neg = (params.negativePrompt ?? '').trim();
+  const promptText = neg
+    ? `${params.prompt.trim()}\n\n[Avoid]: ${neg}`
+    : params.prompt.trim();
+
+  params.onProgress?.({
+    phase: `Gemini / Imagen (${model}) 생성 중...`,
+  });
 
   if (model.toLowerCase().startsWith('imagen-')) {
     const targetUrl = `${base}/models/${model}:predict`;
@@ -1811,7 +1307,7 @@ async function generateViaGeminiRest(
         ...extraHeaders,
       },
       payload: {
-        instances: [{ prompt: params.prompt.trim() }],
+        instances: [{ prompt: promptText }],
         parameters: {
           sampleCount: 1,
           aspectRatio,
@@ -1837,7 +1333,7 @@ async function generateViaGeminiRest(
   }
 
   const targetUrl = `${base}/models/${model}:generateContent`;
-  const parts: Array<Record<string, unknown>> = [{ text: params.prompt.trim() }];
+  const parts: Array<Record<string, unknown>> = [{ text: promptText }];
   if (params.initImageDataUrl) {
     const mimeMatch = params.initImageDataUrl.match(/^data:([^;]+);base64,/);
     parts.push({
@@ -1936,9 +1432,86 @@ async function uploadImageToComfyUi(
   }
 }
 
+export interface LastComfyWorkflowResult {
+  promptId: string;
+  workflowJson: string;
+  summary: string;
+}
+
 /**
- * Injects prompt, negative prompt, and seed cleanly into ANY exported ComfyUI API JSON graph
- * (whether it uses `{{prompt}}` placeholders or standard ComfyUI CLIPTextEncode / KSampler nodes).
+ * Fetches the exact API workflow graph of the most recently executed prompt from ComfyUI `/history`.
+ * Lets Kora seamlessly connect to whichever workflow (model, LoRAs, steps, CFG, resolution)
+ * the user last ran in ComfyUI without re-configuring anything.
+ */
+export async function fetchLastUsedComfyWorkflow(
+  settings: EngineSettings,
+  signal?: AbortSignal
+): Promise<LastComfyWorkflowResult | null> {
+  const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
+  const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
+  const token = getEffectiveImageToken(settings, 'comfyui');
+
+  const res = await resolveRemoteOrJsonCall({
+    targetUrl: `${base}/history?max_items=15`,
+    method: 'GET',
+    token,
+    extraHeaders,
+    timeoutMs: 10000,
+    signal,
+  });
+
+  const rawHistory = res.data as Record<
+    string,
+    {
+      prompt?: [number, string, Record<string, { class_type?: string; inputs?: Record<string, unknown> }>, ...unknown[]];
+    }
+  > | null;
+
+  if (!rawHistory || typeof rawHistory !== 'object') return null;
+
+  const candidates = Object.entries(rawHistory)
+    .map(([promptId, entry]) => {
+      const tuple = Array.isArray(entry?.prompt) ? entry.prompt : null;
+      const queueNum = typeof tuple?.[0] === 'number' ? tuple[0] : -1;
+      const graph = tuple?.[2];
+      const hasNodes =
+        graph &&
+        typeof graph === 'object' &&
+        !Array.isArray(graph) &&
+        Object.values(graph).some((n) => n && typeof n === 'object' && typeof n.class_type === 'string');
+      return hasNodes ? { promptId, queueNum, graph } : null;
+    })
+    .filter((item): item is { promptId: string; queueNum: number; graph: Record<string, { class_type?: string; inputs?: Record<string, unknown> }> } => Boolean(item))
+    .sort((a, b) => b.queueNum - a.queueNum);
+
+  const latest = candidates[0];
+  if (!latest) return null;
+
+  // Summarize primary checkpoint / UNET model for clear UI feedback
+  let modelLabel = '';
+  for (const node of Object.values(latest.graph)) {
+    const inp = node?.inputs;
+    if (!inp) continue;
+    const candidate =
+      (typeof inp.ckpt_name === 'string' && inp.ckpt_name) ||
+      (typeof inp.unet_name === 'string' && inp.unet_name) ||
+      (typeof inp.model_name === 'string' && inp.model_name);
+    if (candidate) {
+      modelLabel = candidate.split(/[\\/]/).pop() || candidate;
+      break;
+    }
+  }
+
+  return {
+    promptId: latest.promptId,
+    workflowJson: JSON.stringify(latest.graph, null, 2),
+    summary: modelLabel || `노드 ${Object.keys(latest.graph).length}개 워크플로우`,
+  };
+}
+
+/**
+ * Injects ONLY prompt, negative prompt (when non-empty), and a fresh seed cleanly into ANY ComfyUI API JSON graph.
+ * Preserves ALL workflow settings (model, LoRAs, steps, CFG, sampler, scheduler, resolution).
  */
 function injectParamsIntoComfyApiGraph(
   rawWorkflowJson: string,
@@ -1986,7 +1559,6 @@ function injectParamsIntoComfyApiGraph(
     return rootGraph;
   }
 
-  // Smart graph auto-injection for plain exported ComfyUI API JSON (used by Chat & Studio)
   const entries = Object.entries(rootGraph).filter(
     ([, node]) => node && typeof node === 'object' && typeof node.class_type === 'string'
   );
@@ -1996,14 +1568,69 @@ function injectParamsIntoComfyApiGraph(
     );
   }
 
+  const nodeMap = new Map(entries);
   const positiveNodeIds = new Set<string>();
   const negativeNodeIds = new Set<string>();
+
+  const collectUpstreamConditioning = (startId: string, targetSet: Set<string>, depth = 0) => {
+    if (depth > 4 || !startId || targetSet.has(startId)) return;
+    targetSet.add(startId);
+    const node = nodeMap.get(startId);
+    if (!node?.inputs) return;
+    for (const edgeKey of ['conditioning', 'conditioning_1', 'conditioning_2', 'conditioning_to', 'conditioning_from', 'positive'] as const) {
+      const ref = node.inputs[edgeKey];
+      if (Array.isArray(ref) && typeof ref[0] === 'string') {
+        collectUpstreamConditioning(ref[0], targetSet, depth + 1);
+      }
+    }
+  };
+
   for (const [, node] of entries) {
-    const posRef = node.inputs?.positive;
-    const negRef = node.inputs?.negative;
-    if (Array.isArray(posRef) && typeof posRef[0] === 'string') positiveNodeIds.add(posRef[0]);
-    if (Array.isArray(negRef) && typeof negRef[0] === 'string') negativeNodeIds.add(negRef[0]);
+    const inputs = node.inputs;
+    if (!inputs) continue;
+    for (const posKey of ['positive', 'conditioning'] as const) {
+      const cls = (node.class_type || '').toLowerCase();
+      if (posKey === 'conditioning' && !cls.includes('guider')) continue;
+      const posRef = inputs[posKey];
+      if (Array.isArray(posRef) && typeof posRef[0] === 'string') {
+        collectUpstreamConditioning(posRef[0], positiveNodeIds);
+      }
+    }
+    const negRef = inputs.negative;
+    if (Array.isArray(negRef) && typeof negRef[0] === 'string') {
+      collectUpstreamConditioning(negRef[0], negativeNodeIds);
+    }
   }
+
+  const TEXT_KEYS = ['text', 'prompt', 'clip_l', 't5xxl', 'text_g', 'text_l', 'string', 'value'] as const;
+
+  // Trace upstream string nodes (e.g. PrimitiveString, CR Prompt Text, StringConstant, Wildcard) if encoder input is linked
+  const injectTextIntoNodeOrUpstream = (
+    nodeId: string,
+    value: string,
+    depth = 0
+  ): boolean => {
+    if (depth > 3) return false;
+    const node = nodeMap.get(nodeId);
+    if (!node?.inputs) return false;
+    const cls = (node.class_type || '').toLowerCase();
+    let injected = false;
+    for (const key of TEXT_KEYS) {
+      if (key === 'value' && !cls.includes('string') && !cls.includes('primitive') && !cls.includes('text')) {
+        continue;
+      }
+      const cur = node.inputs[key];
+      if (typeof cur === 'string') {
+        node.inputs[key] = value;
+        injected = true;
+      } else if (Array.isArray(cur) && typeof cur[0] === 'string') {
+        if (injectTextIntoNodeOrUpstream(cur[0], value, depth + 1)) {
+          injected = true;
+        }
+      }
+    }
+    return injected;
+  };
 
   let injectedPositive = false;
   for (const [nodeId, node] of entries) {
@@ -2012,7 +1639,7 @@ function injectParamsIntoComfyApiGraph(
     const title = (node._meta?.title || node.class_type || '').toLowerCase();
     const cls = (node.class_type || '').toLowerCase();
 
-    // Update seed / noise_seed on sampler / noise nodes so every call generates a fresh image
+    // Update seed / noise_seed on samplers & RandomNoise / Seed nodes ONLY (preserve steps/CFG/resolution/model/LoRAs!)
     if (typeof inputs.seed === 'number') {
       inputs.seed = options.seed;
     }
@@ -2020,25 +1647,31 @@ function injectParamsIntoComfyApiGraph(
       inputs.noise_seed = options.seed;
     }
 
-    // Inject positive / negative prompt text into text encoder nodes
-    for (const textKey of ['text', 'prompt', 'clip_l', 't5xxl'] as const) {
-      if (typeof inputs[textKey] !== 'string') continue;
-      const isNeg =
-        negativeNodeIds.has(nodeId) ||
-        title.includes('neg') ||
-        title.includes('부정');
-      const isPos =
-        positiveNodeIds.has(nodeId) ||
-        title.includes('pos') ||
-        title.includes('긍정');
+    const isTextEncoder =
+      cls.includes('textencode') ||
+      cls.includes('cliptext') ||
+      cls.includes('promptencode') ||
+      cls.includes('prompt');
 
-      if (isNeg) {
-        if (options.negativePrompt) inputs[textKey] = options.negativePrompt;
-      } else if (isPos) {
-        inputs[textKey] = options.prompt;
+    const isNeg =
+      negativeNodeIds.has(nodeId) ||
+      title.includes('neg') ||
+      title.includes('부정');
+    const isPos =
+      positiveNodeIds.has(nodeId) ||
+      title.includes('pos') ||
+      title.includes('긍정');
+
+    if (isNeg && !isPos) {
+      if (options.negativePrompt.trim()) {
+        injectTextIntoNodeOrUpstream(nodeId, options.negativePrompt.trim());
+      }
+    } else if (isPos) {
+      if (injectTextIntoNodeOrUpstream(nodeId, options.prompt)) {
         injectedPositive = true;
-      } else if (!injectedPositive && cls.includes('textencode')) {
-        inputs[textKey] = options.prompt;
+      }
+    } else if (!injectedPositive && isTextEncoder) {
+      if (injectTextIntoNodeOrUpstream(nodeId, options.prompt)) {
         injectedPositive = true;
       }
     }
@@ -2048,7 +1681,13 @@ function injectParamsIntoComfyApiGraph(
 }
 
 /**
- * 6. ComfyUI (`/prompt` + `/history/{id}` + `/view`) — zero artificial timeout + interrupt on cancel
+ * 6. ComfyUI (`/prompt` + `/history/{id}` + `/view`)
+ * Workflow priority:
+ *  1) Selected saved workflow (`settings.comfySelectedWorkflowId`)
+ *  2) Explicit `'__last__'` -> last executed workflow from ComfyUI `/history`
+ *  3) Custom workflow JSON in ComfyChair (`settings.comfyCustomWorkflowJson`)
+ *  4) Automatic fallback to last executed workflow from ComfyUI `/history`
+ *  5) Minimal `/object_info`-validated fallback graph only if `/history` is completely empty
  */
 async function generateViaComfyUi(
   settings: EngineSettings,
@@ -2062,10 +1701,48 @@ async function generateViaComfyUi(
   const height = Math.max(256, Math.round(settings.imgHeight / 8) * 8);
   const negText = (params.negativePrompt ?? settings.imgNegativePrompt).trim();
 
+  params.onProgress?.({
+    phase: 'ComfyUI 워크플로우 준비 중...',
+  });
+
+  const savedWorkflows = settings.comfySavedWorkflows || [];
+  const selectedId = (settings.comfySelectedWorkflowId || '').trim();
+  const matchedSaved =
+    selectedId && selectedId !== '__last__'
+      ? savedWorkflows.find((w) => w.id === selectedId)
+      : undefined;
+
+  let chosenWorkflowJson = '';
+  let resolvedWorkflowLabel = '';
+
+  if (matchedSaved?.workflowJson?.trim()) {
+    chosenWorkflowJson = matchedSaved.workflowJson.trim();
+    resolvedWorkflowLabel = `ComfyUI (${matchedSaved.name})`;
+  } else if (selectedId === '__last__') {
+    const lastRun = await fetchLastUsedComfyWorkflow(settings, params.signal).catch(() => null);
+    if (lastRun?.workflowJson) {
+      chosenWorkflowJson = lastRun.workflowJson;
+      resolvedWorkflowLabel = `ComfyUI (최근 워크플로우 · ${lastRun.summary})`;
+    } else if (settings.comfyCustomWorkflowJson.trim()) {
+      chosenWorkflowJson = settings.comfyCustomWorkflowJson.trim();
+      resolvedWorkflowLabel = 'ComfyUI (ComfyChair 워크플로우)';
+    }
+  } else if (settings.comfyCustomWorkflowJson.trim()) {
+    chosenWorkflowJson = settings.comfyCustomWorkflowJson.trim();
+    resolvedWorkflowLabel = 'ComfyUI (ComfyChair 워크플로우)';
+  } else {
+    // No saved/custom workflow selected -> automatically connect to ComfyUI's last-executed workflow!
+    const lastRun = await fetchLastUsedComfyWorkflow(settings, params.signal).catch(() => null);
+    if (lastRun?.workflowJson) {
+      chosenWorkflowJson = lastRun.workflowJson;
+      resolvedWorkflowLabel = `ComfyUI (최근 워크플로우 · ${lastRun.summary})`;
+    }
+  }
+
   let promptGraph: Record<string, unknown>;
 
-  if (settings.comfyCustomWorkflowJson.trim()) {
-    promptGraph = injectParamsIntoComfyApiGraph(settings.comfyCustomWorkflowJson, {
+  if (chosenWorkflowJson) {
+    promptGraph = injectParamsIntoComfyApiGraph(chosenWorkflowJson, {
       prompt: params.prompt.trim(),
       negativePrompt: negText,
       seed: usedSeed,
@@ -2075,7 +1752,7 @@ async function generateViaComfyUi(
       cfg: settings.imgCfgScale,
     });
   } else {
-    // Fetch real installed models on PC ComfyUI (checkpoints + UNET/DiT + CLIP + VAE)
+    // Fallback only when ComfyUI /history has no prior execution and no workflow was saved yet
     const probe = await testImageBackendConnection(settings, 'comfyui');
     const cat = probe.comfyCatalog;
     const ckpts = cat?.checkpoints || [];
@@ -2083,6 +1760,9 @@ async function generateViaComfyUi(
     const clips = cat?.clips || [];
     const vaes = cat?.vaes || [];
     const clipTypes = cat?.clipTypes || [];
+    const serverLoras = cat?.loras || [];
+    const serverSamplers = probe.samplers || [];
+    const serverSchedulers = probe.schedulers || [];
 
     const wantUnet =
       settings.comfyModelLoader === 'unet' ||
@@ -2091,14 +1771,19 @@ async function generateViaComfyUi(
         !ckpts.includes(settings.comfyModelName.trim()) &&
         unets.includes(settings.comfyModelName.trim()));
 
-    const samplerName = mapSamplerForBackend(settings.imgSampler, 'comfyui');
-    const scheduler = mapSchedulerForBackend(settings.imgScheduler, 'comfyui');
-    const graph: Record<string, unknown> = {};
+    let samplerName = mapSamplerForBackend(settings.imgSampler, 'comfyui');
+    if (serverSamplers.length > 0 && !serverSamplers.includes(samplerName)) {
+      samplerName = serverSamplers.includes('euler') ? 'euler' : serverSamplers[0];
+    }
+    let scheduler = mapSchedulerForBackend(settings.imgScheduler, 'comfyui');
+    if (serverSchedulers.length > 0 && !serverSchedulers.includes(scheduler)) {
+      scheduler = serverSchedulers.includes('normal') ? 'normal' : serverSchedulers[0];
+    }
 
+    const graph: Record<string, unknown> = {};
     let modelRef: [string, number];
     let clipRef: [string, number];
     let vaeRef: [string, number];
-    let resolvedModelLabel = settings.comfyModelName.trim();
 
     if (wantUnet) {
       let unetName = settings.comfyModelName.trim();
@@ -2107,7 +1792,7 @@ async function generateViaComfyUi(
       }
       if (!unetName) {
         throw new Error(
-          'PC ComfyUI에서 UNET / 체크포인트 모델을 찾지 못했습니다. [ComfyChair] 탭에서 PC 모델을 불러오거나 워크플로우 JSON을 지정해 주세요.'
+          'PC ComfyUI에서 실행 이력 또는 모델을 찾지 못했습니다. ComfyUI에서 워크플로우를 1회 실행하거나 [ComfyChair] 탭에 워크플로우 JSON을 등록해 주세요.'
         );
       }
       const clipName =
@@ -2122,7 +1807,7 @@ async function generateViaComfyUi(
           : vaes[0]) || '';
       if (!clipName || !vaeName) {
         throw new Error(
-          `PC ComfyUI에 분리 DiT 모델(${unetName}) 실행용 Text Encoder(CLIP) 또는 VAE 파일이 부족합니다. [ComfyChair] 탭에서 PC 모델을 확인하거나 PC 워크플로우 JSON을 불러와 주세요.`
+          `PC ComfyUI에 분리 DiT 모델(${unetName}) 실행용 CLIP 또는 VAE 파일이 부족합니다. ComfyUI에서 워크플로우를 1회 실행해 두면 자동으로 마지막 워크플로우에 연결됩니다.`
         );
       }
 
@@ -2148,7 +1833,7 @@ async function generateViaComfyUi(
       modelRef = ['1', 0];
       clipRef = ['2', 0];
       vaeRef = ['3v', 0];
-      resolvedModelLabel = unetName;
+      resolvedWorkflowLabel = `ComfyUI (${unetName})`;
     } else {
       let ckptName = settings.comfyModelName.trim();
       if (!ckptName || (ckpts.length > 0 && !ckpts.includes(ckptName))) {
@@ -2156,7 +1841,7 @@ async function generateViaComfyUi(
           ckptName = ckpts[0];
         } else {
           throw new Error(
-            'PC ComfyUI에 체크포인트 모델이 없습니다. [ComfyChair] 탭에서 PC 모델 불러오기를 눌러 설치된 모델을 선택하거나 워크플로우 JSON을 지정해 주세요.'
+            'PC ComfyUI에 실행 이력이나 체크포인트 모델이 없습니다. ComfyUI에서 워크플로우를 1회 실행하거나 [ComfyChair] 탭에서 워크플로우를 등록해 주세요.'
           );
         }
       }
@@ -2167,10 +1852,9 @@ async function generateViaComfyUi(
       modelRef = ['4', 0];
       clipRef = ['4', 1];
       vaeRef = ['4', 2];
-      resolvedModelLabel = ckptName;
+      resolvedWorkflowLabel = `ComfyUI (${ckptName})`;
     }
 
-    // Support img2img via /upload/image + LoadImage + VAEEncode
     let latentRef: [string, number] = ['5', 0];
     let denoiseVal = 1;
     if (params.initImageDataUrl) {
@@ -2201,27 +1885,39 @@ async function generateViaComfyUi(
       };
     }
 
-    // Chain active LoRAs if any
-    const activeLoras = (settings.activeLoras || []).filter(
-      (l) => l.name.trim() && l.weight !== 0
-    );
-    activeLoras.forEach((lora, idx) => {
-      const nodeId = String(20 + idx);
-      graph[nodeId] = {
-        inputs: {
-          lora_name: lora.name.endsWith('.safetensors')
-            ? lora.name
-            : `${lora.name}.safetensors`,
-          strength_model: lora.weight,
-          strength_clip: lora.weight,
-          model: modelRef,
-          clip: clipRef,
-        },
-        class_type: 'LoraLoader',
-      };
-      modelRef = [nodeId, 0];
-      clipRef = [nodeId, 1];
-    });
+    if (!params.promptOnly) {
+      const activeLoras = (settings.activeLoras || []).filter(
+        (l) => l.name.trim() && l.weight !== 0
+      );
+      activeLoras.forEach((lora, idx) => {
+        const candidateName = lora.name.endsWith('.safetensors')
+          ? lora.name
+          : `${lora.name}.safetensors`;
+        const matchedServerLora =
+          serverLoras.length === 0
+            ? candidateName
+            : serverLoras.find(
+                (sl) =>
+                  sl.toLowerCase() === candidateName.toLowerCase() ||
+                  sl.toLowerCase().endsWith(`/${candidateName.toLowerCase()}`) ||
+                  sl.toLowerCase().endsWith(`\\${candidateName.toLowerCase()}`)
+              );
+        if (!matchedServerLora) return;
+        const nodeId = String(20 + idx);
+        graph[nodeId] = {
+          inputs: {
+            lora_name: matchedServerLora,
+            strength_model: lora.weight,
+            strength_clip: lora.weight,
+            model: modelRef,
+            clip: clipRef,
+          },
+          class_type: 'LoraLoader',
+        };
+        modelRef = [nodeId, 0];
+        clipRef = [nodeId, 1];
+      });
+    }
 
     graph['6'] = {
       inputs: { text: params.prompt.trim(), clip: clipRef },
@@ -2255,7 +1951,6 @@ async function generateViaComfyUi(
       class_type: 'SaveImage',
     };
 
-    void resolvedModelLabel;
     promptGraph = graph;
   }
 
@@ -2333,6 +2028,10 @@ async function generateViaComfyUi(
   }
 
   try {
+    params.onProgress?.({
+      phase: `${resolvedWorkflowLabel || 'ComfyUI'}에 프롬프트 전송 중...`,
+    });
+
     const submitRes = await resolveRemoteOrJsonCall({
       targetUrl: `${base}/prompt`,
       method: 'POST',
@@ -2373,7 +2072,6 @@ async function generateViaComfyUi(
       }).catch(() => {});
     };
 
-    // Poll until completed, errored, or manually cancelled — NO artificial timeout!
     while (true) {
       if (params.signal?.aborted) {
         interruptComfy();
@@ -2450,9 +2148,7 @@ async function generateViaComfyUi(
               return {
                 dataUrl: `data:${mime};base64,${uint8ToBase64(viewRes.bytes)}`,
                 seed: usedSeed,
-                model: settings.comfyCustomWorkflowJson.trim()
-                  ? 'ComfyUI (ComfyChair 워크플로우)'
-                  : settings.comfyModelName || 'ComfyUI',
+                model: resolvedWorkflowLabel || settings.comfyModelName || 'ComfyUI',
                 backend: 'comfyui',
               };
             }
@@ -2527,9 +2223,8 @@ async function resolveEmbeddedNightmareConnection(settings: EngineSettings): Pro
 
 /**
  * 7. Nightmare Mobile Embedded / Local NPU API (`http://127.0.0.1:8820` — `AbrahamPaulJ/nightmare-mobile`)
- * On Android APK, auto-starts the in-process embedded Nightmare server and injects its live Bearer token automatically.
- * Uses lenient `/sdapi/v1/txt2img` for standard txt2img and `/run` + `/results/...` for img2img or saved/current flows.
- * Zero artificial timeout, live `/sdapi/v1/progress` polling, and `/cancel` on user abort.
+ * Defaults to `current` (last-used workflow) and passes ONLY prompt (+ negative if non-empty + seed)
+ * so Nightmare's own model, LoRAs, steps, CFG, and resolution settings are strictly preserved.
  */
 async function generateViaNightmare(
   settings: EngineSettings,
@@ -2552,8 +2247,13 @@ async function generateViaNightmare(
   const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
   const usedSeed = resolveSeed(settings.imgSeed);
   const isImg2Img = Boolean(params.initImageDataUrl);
-  const flow = (settings.nightmareFlow || 'txt2img').trim();
-  const useNativeRun = isImg2Img || (flow !== '' && flow !== 'txt2img');
+  const negText = (params.negativePrompt ?? settings.imgNegativePrompt).trim();
+  const configuredFlow = (settings.nightmareFlow || 'current').trim();
+  const runFlow =
+    isImg2Img && (!configuredFlow || configuredFlow === 'txt2img')
+      ? 'img2img'
+      : configuredFlow || 'current';
+  const useNativeRun = isImg2Img || runFlow !== 'txt2img';
 
   const onAbortNightmare = () => {
     void resolveRemoteOrJsonCall({
@@ -2575,8 +2275,8 @@ async function generateViaNightmare(
 
   params.onProgress?.({
     phase: conn.embedded
-      ? '내장 나이트메어 NPU 생성 요청 전송 중...'
-      : '나이트메어 NPU 생성 요청 전송 중...',
+      ? `내장 나이트메어 (${runFlow === 'current' ? '마지막 워크플로우' : runFlow}) 요청 중...`
+      : `나이트메어 (${runFlow === 'current' ? '마지막 워크플로우' : runFlow}) 요청 중...`,
     accelerator: '나이트메어 NPU',
   });
 
@@ -2656,66 +2356,102 @@ async function generateViaNightmare(
       }, 1000)
     : null;
 
-  try {
-    if (!useNativeRun) {
-      const samplerName = mapSamplerForBackend(settings.imgSampler, 'nightmare');
-      const payload: Record<string, unknown> = {
-        prompt: params.prompt.trim(),
-        negative_prompt: (params.negativePrompt ?? settings.imgNegativePrompt).trim(),
-        steps: Math.max(1, settings.imgSteps),
-        cfg_scale: settings.imgCfgScale,
-        width: Math.max(256, Math.round(settings.imgWidth / 16) * 16),
-        height: Math.max(256, Math.round(settings.imgHeight / 16) * 16),
-        seed: usedSeed,
-        batch_size: 1,
-        ...(samplerName && samplerName !== 'default' ? { sampler_name: samplerName } : {}),
-        ...(settings.nightmareModelName.trim()
-          ? { override_settings: { sd_model_checkpoint: settings.nightmareModelName.trim() } }
-          : {}),
-      };
-
-      const res = await resolveRemoteOrJsonCall({
-        targetUrl: `${base}/sdapi/v1/txt2img`,
-        method: 'POST',
-        token,
-        extraHeaders,
-        payload,
-        timeoutMs: 0,
-        signal: params.signal,
-      });
-
-      const data = res.data as { images?: string[]; info?: string };
-      const firstImg = data?.images?.[0];
-      if (!firstImg) {
-        throw new Error('Nightmare API 응답에 생성된 이미지(images[0])가 없습니다.');
+  const callWithBootRetry = async (
+    opts: Parameters<typeof resolveRemoteOrJsonCall>[0]
+  ) => {
+    try {
+      return await resolveRemoteOrJsonCall(opts);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        conn.embedded &&
+        !params.signal?.aborted &&
+        /failed to fetch|network|econnrefused|load failed|connection refused/i.test(msg)
+      ) {
+        await new Promise((r) => setTimeout(r, 750));
+        return await resolveRemoteOrJsonCall(opts);
       }
-      const bytes = base64ToUint8(firstImg);
-      const mime = detectImageMime(bytes);
-      return {
-        dataUrl: ensureDataUrl(firstImg, mime),
-        seed: usedSeed,
-        model: settings.nightmareModelName.trim() || 'Nightmare Mobile (NPU)',
-        backend: 'nightmare',
-      };
+      throw err;
     }
+  };
 
-    // Native Nightmare `/run` flow (supports img2img, `current`, `saved:<name>`, and LoRAs)
-    const runFlow = isImg2Img && (!flow || flow === 'txt2img') ? 'img2img' : flow || 'txt2img';
-    const runPayload: Record<string, unknown> = {
-      flow: runFlow,
-      prompt: params.prompt.trim(),
-      negative: (params.negativePrompt ?? settings.imgNegativePrompt).trim(),
+  const runTxt2ImgFallback = async (preserveNightmareSettings: boolean): Promise<GenerateImageResult> => {
+    const samplerName = mapSamplerForBackend(settings.imgSampler, 'nightmare');
+    const payload: Record<string, unknown> = preserveNightmareSettings
+      ? {
+          prompt: params.prompt.trim(),
+          ...(negText ? { negative_prompt: negText } : {}),
+          seed: usedSeed,
+          batch_size: 1,
+        }
+      : {
+          prompt: params.prompt.trim(),
+          ...(negText ? { negative_prompt: negText } : {}),
+          steps: Math.max(1, settings.imgSteps),
+          cfg_scale: settings.imgCfgScale,
+          width: Math.max(256, Math.round(settings.imgWidth / 16) * 16),
+          height: Math.max(256, Math.round(settings.imgHeight / 16) * 16),
+          seed: usedSeed,
+          batch_size: 1,
+          ...(samplerName && samplerName !== 'default' ? { sampler_name: samplerName } : {}),
+          ...(settings.nightmareModelName.trim()
+            ? { override_settings: { sd_model_checkpoint: settings.nightmareModelName.trim() } }
+            : {}),
+        };
+
+    const res = await callWithBootRetry({
+      targetUrl: `${base}/sdapi/v1/txt2img`,
+      method: 'POST',
+      token,
+      extraHeaders,
+      payload,
+      timeoutMs: 0,
+      signal: params.signal,
+    });
+
+    const data = res.data as { images?: string[]; info?: string };
+    const firstImg = data?.images?.[0];
+    if (!firstImg) {
+      throw new Error('Nightmare API 응답에 생성된 이미지(images[0])가 없습니다.');
+    }
+    const bytes = base64ToUint8(firstImg);
+    const mime = detectImageMime(bytes);
+    return {
+      dataUrl: ensureDataUrl(firstImg, mime),
       seed: usedSeed,
-      ...(settings.nightmareModelName.trim()
-        ? { model: settings.nightmareModelName.trim() }
-        : {}),
+      model: settings.nightmareModelName.trim() || 'Nightmare Mobile (NPU)',
+      backend: 'nightmare',
+    };
+  };
+
+  const executeNativeFlow = async (flowId: string): Promise<GenerateImageResult> => {
+    const isWorkflowPreserving =
+      flowId === 'current' || flowId.startsWith('saved:') || Boolean(params.promptOnly);
+    const runPayload: Record<string, unknown> = {
+      flow: flowId,
+      prompt: params.prompt.trim(),
+      ...(negText ? { negative: negText } : {}),
+      seed: usedSeed,
     };
 
-    if (runFlow !== 'current' && !runFlow.startsWith('saved:')) {
+    // Preserve ALL model/LoRA/steps/CFG/resolution settings on workflow runs & chat prompt-only runs
+    if (!isWorkflowPreserving) {
+      if (settings.nightmareModelName.trim()) {
+        runPayload.model = settings.nightmareModelName.trim();
+      }
       runPayload.steps = Math.max(1, settings.imgSteps);
       runPayload.cfg = settings.imgCfgScale;
       runPayload.width = Math.max(256, Math.round(settings.imgWidth / 16) * 16);
       runPayload.height = Math.max(256, Math.round(settings.imgHeight / 16) * 16);
+      const activeLoras = (settings.activeLoras || []).filter(
+        (l) => l.name.trim() && l.weight !== 0
+      );
+      if (activeLoras.length > 0) {
+        runPayload.loras = activeLoras.map((l) => ({
+          name: l.name,
+          strength: l.weight,
+        }));
+      }
     }
 
     if (isImg2Img && params.initImageDataUrl) {
@@ -2723,17 +2459,7 @@ async function generateViaNightmare(
       runPayload.denoise = Math.max(0.05, Math.min(1, settings.imgDenoisingStrength || 0.65));
     }
 
-    const activeLoras = (settings.activeLoras || []).filter(
-      (l) => l.name.trim() && l.weight !== 0
-    );
-    if (activeLoras.length > 0) {
-      runPayload.loras = activeLoras.map((l) => ({
-        name: l.name,
-        strength: l.weight,
-      }));
-    }
-
-    const runRes = await resolveRemoteOrJsonCall({
+    const runRes = await callWithBootRetry({
       targetUrl: `${base}/run`,
       method: 'POST',
       token,
@@ -2768,12 +2494,60 @@ async function generateViaNightmare(
       throw new Error('Nightmare 결과 이미지를 다운로드하지 못했습니다.');
     }
     const mime = detectImageMime(imgRes.bytes);
+    const labelFlow =
+      flowId === 'current'
+        ? '마지막 워크플로우'
+        : flowId.startsWith('saved:')
+          ? flowId.slice(6)
+          : flowId;
     return {
       dataUrl: `data:${mime};base64,${uint8ToBase64(imgRes.bytes)}`,
       seed: usedSeed,
-      model: `${settings.nightmareModelName.trim() || 'Nightmare Mobile'} (${runFlow})`,
+      model: `Nightmare (${labelFlow})`,
       backend: 'nightmare',
     };
+  };
+
+  try {
+    if (!useNativeRun) {
+      return await runTxt2ImgFallback(Boolean(params.promptOnly));
+    }
+
+    try {
+      return await executeNativeFlow(runFlow);
+    } catch (flowErr) {
+      if (flowErr instanceof Error && flowErr.name === 'AbortError') throw flowErr;
+      const errMsg = flowErr instanceof Error ? flowErr.message : String(flowErr);
+      // If `current` has no open workflow on canvas yet, automatically try first saved workflow or prompt-only txt2img
+      if (runFlow === 'current' && /HTTP (400|404|500)/i.test(errMsg) && !/409/.test(errMsg)) {
+        const flowsRes = await resolveRemoteOrJsonCall({
+          targetUrl: `${base}/flows`,
+          method: 'GET',
+          token,
+          extraHeaders,
+          timeoutMs: 6000,
+          signal: params.signal,
+        }).catch(() => null);
+        const fData = flowsRes?.data as
+          | { saved?: Array<string | { id?: string; name?: string }> }
+          | undefined;
+        const firstSavedRaw = Array.isArray(fData?.saved) ? fData.saved[0] : undefined;
+        const firstSavedName =
+          typeof firstSavedRaw === 'string'
+            ? firstSavedRaw
+            : firstSavedRaw?.id || firstSavedRaw?.name || '';
+        if (firstSavedName) {
+          const savedFlowId = firstSavedName.startsWith('saved:')
+            ? firstSavedName
+            : `saved:${firstSavedName}`;
+          return await executeNativeFlow(savedFlowId);
+        }
+        if (!isImg2Img) {
+          return await runTxt2ImgFallback(true);
+        }
+      }
+      throw flowErr;
+    }
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') throw err;
     const msg = err instanceof Error ? err.message : String(err);
@@ -2809,7 +2583,7 @@ async function generateViaNightmare(
 }
 
 /**
- * Unified Image Generation Dispatcher across all 7 backends
+ * Unified Image Generation Dispatcher across all 6 active backends
  */
 export async function generateStudioImage(
   settings: EngineSettings,
@@ -2824,13 +2598,6 @@ export async function generateStudioImage(
   switch (settings.imageBackend) {
     case 'nightmare':
       return generateViaNightmare(settings, params);
-
-    case 'sd_native':
-      return generateViaSdCppAsync(
-        'http://127.0.0.1:8081',
-        settings,
-        params
-      );
 
     case 'openrouter': {
       const effectiveToken = getEffectiveImageToken(settings, 'openrouter');
@@ -2976,7 +2743,7 @@ export async function testImageBackendConnection(
           }
         | Array<string | { id?: string; name?: string }>
         | undefined;
-      const flowSet = new Set<string>(['txt2img', 'img2img', 'current']);
+      const flowSet = new Set<string>(['current', 'txt2img', 'img2img']);
       const collectFlows = (arr?: Array<string | { id?: string; name?: string }>, prefix = '') => {
         if (!Array.isArray(arr)) return;
         for (const item of arr) {
@@ -2987,9 +2754,9 @@ export async function testImageBackendConnection(
       if (Array.isArray(flowsData)) {
         collectFlows(flowsData);
       } else if (flowsData && typeof flowsData === 'object') {
+        collectFlows(flowsData.saved, 'saved:');
         collectFlows(flowsData.flows);
         collectFlows(flowsData.recipes);
-        collectFlows(flowsData.saved, 'saved:');
       }
 
       const samplers = Array.isArray(samplersRes?.data)
@@ -3019,38 +2786,6 @@ export async function testImageBackendConnection(
         models,
         flows: Array.from(flowSet),
         samplers,
-      };
-    }
-
-    if (backend === 'sd_native') {
-      const [samplersRes, schedulersRes] = await Promise.all([
-        resolveRemoteOrJsonCall({
-          targetUrl: 'http://127.0.0.1:8081/sdapi/v1/samplers',
-          method: 'GET',
-          timeoutMs: 8000,
-        }),
-        resolveRemoteOrJsonCall({
-          targetUrl: 'http://127.0.0.1:8081/sdapi/v1/schedulers',
-          method: 'GET',
-          timeoutMs: 6000,
-        }).catch(() => null),
-      ]);
-      const samplers = Array.isArray(samplersRes.data)
-        ? (samplersRes.data as Array<{ name?: string }>)
-            .map((s) => s.name || '')
-            .filter(Boolean)
-        : [];
-      const schedulers = Array.isArray(schedulersRes?.data)
-        ? (schedulersRes?.data as Array<{ name?: string; label?: string }>)
-            .map((s) => s.name || s.label || '')
-            .filter(Boolean)
-        : [];
-      return {
-        ok: true,
-        latencyMs: Math.round(performance.now() - start),
-        message: `온디바이스 stable-diffusion.cpp 연결됨 (127.0.0.1:8081 · 샘플러 ${samplers.length}개 · 스케줄러 ${schedulers.length}개)`,
-        samplers,
-        schedulers,
       };
     }
 
@@ -3166,7 +2901,7 @@ export async function testImageBackendConnection(
     if (backend === 'comfyui') {
       const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
       const token = getEffectiveImageToken(settings, 'comfyui');
-      const [ckptRes, unetRes, clipRes, vaeRes, loraRes, samplerRes] = await Promise.all([
+      const [ckptRes, unetRes, clipRes, vaeRes, loraRes, samplerRes, lastWf] = await Promise.all([
         resolveRemoteOrJsonCall({
           targetUrl: `${base}/object_info/CheckpointLoaderSimple`,
           method: 'GET',
@@ -3209,6 +2944,7 @@ export async function testImageBackendConnection(
           extraHeaders,
           timeoutMs: 8000,
         }).catch(() => null),
+        fetchLastUsedComfyWorkflow(settings).catch(() => null),
       ]);
       const ckptInfo = ckptRes.data as {
         CheckpointLoaderSimple?: {
@@ -3256,10 +2992,13 @@ export async function testImageBackendConnection(
       return {
         ok: true,
         latencyMs: Math.round(performance.now() - start),
-        message: `ComfyUI 연결 성공 · 체크포인트 ${ckpts.length}개 · UNET ${unets.length}개 · CLIP ${clips.length}개 · VAE ${vaes.length}개`,
+        message: `ComfyUI 연결 성공 · 체크포인트 ${ckpts.length}개 · UNET ${unets.length}개${
+          lastWf ? ` · 최근 워크플로우 감지됨 (${lastWf.summary})` : ''
+        }`,
         models: ckpts.length > 0 ? ckpts : unets,
         samplers,
         schedulers,
+        hasLastUsedWorkflow: Boolean(lastWf),
         comfyCatalog: {
           checkpoints: ckpts,
           unets,
@@ -3399,8 +3138,11 @@ export async function buildScenePromptFromChat(
 
   if (hasLlmConfigured && cleanDialogue) {
     try {
-      const sysPrompt =
-        'You are an expert visual scene prompt generator for anime/illustration diffusion models (MOSS-Image, NovelAI V5, Illustrious XL, FLUX.2). Read the character profile and latest chat scene, then output ONE concise, vivid English visual prompt describing the current moment: character appearance, facial expression, pose, clothing, lighting, camera framing, and background. Output ONLY the English visual prompt/tags with zero explanation or markdown.';
+      const preferNatural =
+        settings.imageBackend === 'openrouter' || settings.imageBackend === 'custom_api';
+      const sysPrompt = preferNatural
+        ? 'You are an expert visual scene director for multimodal image generation models (Nano Banana, GPT Image, Imagen, FLUX.2). Read the character profile and latest chat scene, then output ONE concise, vivid English visual description capturing the exact current moment: character appearance, expression, pose, clothing, camera framing, lighting, and background. Output ONLY the English visual prompt with zero commentary or markdown.'
+        : 'You are an expert visual scene prompt generator for anime/illustration diffusion models (Nightmare, ComfyUI, Forge, NovelAI V5, Illustrious XL, MOSS-Image, FLUX.2). Read the character profile and latest chat scene, then output ONE concise, vivid comma-separated English visual prompt/tags describing the current moment: character appearance, facial expression, pose, clothing, lighting, camera framing, and background. Output ONLY the English visual prompt/tags with zero explanation or markdown.';
       const userMsg = [
         `Character: ${options.charName}`,
         options.charAppearance

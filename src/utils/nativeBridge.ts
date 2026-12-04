@@ -33,8 +33,6 @@ export interface DeviceHardwareMetrics {
   llamaLoadedModel?: string;
   liteRtLoaded?: boolean;
   liteRtLoadedModel?: string;
-  sdRunning?: boolean;
-  sdLoadedModel?: string;
 }
 
 export interface CleanupMemoryResult extends DeviceHardwareMetrics {
@@ -51,8 +49,6 @@ export interface CleanupMemoryResult extends DeviceHardwareMetrics {
 export interface OnDeviceEngineStatus {
   hasLlamaBinary: boolean;
   hasLiteRtEngine: boolean;
-  hasSdBinary?: boolean;
-  hasSdCliBinary?: boolean;
   hasNightmareEmbedded?: boolean;
   llamaBinaryPath: string;
   nativeLibDir: string;
@@ -68,11 +64,6 @@ export interface OnDeviceEngineStatus {
   liteRtLoadedModel: string;
   liteRtLoadedPath: string;
   liteRtBackend: string;
-  sdRunning?: boolean;
-  sdLoadedModel?: string;
-  sdLoadedPath?: string;
-  sdActiveBackend?: string;
-  sdBaseUrl?: string;
   freeStorageGB: number;
   totalStorageGB: number;
   freeRamGB: number;
@@ -95,19 +86,6 @@ export interface OnDeviceEngineStatus {
   thermalStatus?: number;
   thermalHeadroom?: number;
   thermalSensors?: ThermalSensorReading[];
-}
-
-export interface OnDeviceSdProgress {
-  running: boolean;
-  exitCode?: number;
-  firstError?: string;
-  backend: string;
-  phase: string;
-  step: number;
-  totalSteps: number;
-  secPerStep: number;
-  lastLog: string;
-  logTail: string;
 }
 
 export interface ScannedLocalFile {
@@ -162,54 +140,6 @@ export interface StartLlamaResult {
   memoryRescueMode?: boolean;
 }
 
-export interface StartSdParams {
-  modelPath: string;
-  port?: number;
-  useDiffusionModelFlag?: boolean;
-  vaePath?: string;
-  taesdPath?: string;
-  llmPath?: string;
-  t5xxlPath?: string;
-  clipLPath?: string;
-  clipGPath?: string;
-  tokenizerPath?: string;
-  controlNetPath?: string;
-  embdDir?: string;
-  loraDir?: string;
-  threads?: number;
-  flashAttn?: 'auto' | 'on' | 'off';
-  flowShift?: number;
-  clipSkip?: number;
-  eta?: number;
-  customSigmas?: string;
-  vaeTiling?: boolean;
-  vaeTileOverlap?: number;
-  offloadToCpu?: boolean;
-  clipOnCpu?: boolean;
-  vaeOnCpu?: boolean;
-  diffusionFlashAttn?: boolean;
-  diffusionConvDirect?: boolean;
-  vaeConvDirect?: boolean;
-  weightType?: EngineSettings['sdNativeWeightType'];
-  tensorTypeRules?: string;
-  prediction?: EngineSettings['sdNativePrediction'];
-  rng?: EngineSettings['sdNativeRng'];
-  samplerRng?: EngineSettings['sdNativeSamplerRng'];
-  stepCacheMode?: EngineSettings['sdNativeStepCacheMode'];
-  stepCacheThreshold?: number;
-  stepCacheStart?: number;
-  stepCacheEnd?: number;
-  slgLayers?: string;
-  slgScale?: number;
-  slgStart?: number;
-  slgEnd?: number;
-  extraModelArgs?: string;
-  loraApplyMode?: 'auto' | 'immediately' | 'at_runtime';
-  useMmap?: boolean;
-  accelerator?: 'auto' | 'vulkan' | 'hexagon' | 'cpu';
-  vulkanSafeMode?: boolean;
-}
-
 export interface NativeDownloadStatus {
   active: boolean;
   downloadId: string;
@@ -220,34 +150,6 @@ export interface NativeDownloadStatus {
   percent: number;
   status: 'idle' | 'downloading' | 'completed' | 'error' | 'cancelled';
   error?: string;
-}
-
-export interface ConvertGgufParams {
-  sourcePath: string;
-  quantType: 'q4_0' | 'q8_0' | 'mxfp4' | 'q4_k' | 'q5_k' | 'q6_k' | 'f16';
-  vaePath?: string;
-  tensorTypeRules?: string;
-  outputFileName?: string;
-}
-
-export interface NativeConvertStatus {
-  active: boolean;
-  status: 'idle' | 'converting' | 'completed' | 'error' | 'cancelled';
-  outputPath: string;
-  outputName: string;
-  quantType: string;
-  outputBytes: number;
-  error?: string;
-  logTail?: string;
-}
-
-export interface StartSdResult {
-  ok: boolean;
-  baseUrl: string;
-  modelName: string;
-  modelPath: string;
-  port: number;
-  backend?: string;
 }
 
 export interface LoadLiteRtParams {
@@ -380,9 +282,6 @@ export interface KoraOnDevicePlugin {
   pickModelFile(): Promise<PickedLocalFile>;
   startLlamaServer(options: StartLlamaParams): Promise<StartLlamaResult>;
   stopLlamaServer(): Promise<{ ok: boolean }>;
-  startSdServer(options: StartSdParams): Promise<StartSdResult>;
-  getSdProgress(): Promise<OnDeviceSdProgress>;
-  stopSdServer(): Promise<{ ok: boolean }>;
   downloadModelFile(options: {
     url: string;
     fileName: string;
@@ -391,13 +290,6 @@ export interface KoraOnDevicePlugin {
   }): Promise<{ ok: boolean; downloadId: string; targetPath: string }>;
   getDownloadStatus(): Promise<NativeDownloadStatus>;
   cancelDownload(): Promise<{ ok: boolean }>;
-  convertModelToGguf(options: ConvertGgufParams): Promise<{
-    ok: boolean;
-    outputPath: string;
-    outputName: string;
-  }>;
-  getConvertStatus(): Promise<NativeConvertStatus>;
-  cancelConvert(): Promise<{ ok: boolean }>;
   loadLiteRtModel(options: LoadLiteRtParams): Promise<LoadLiteRtResult>;
   unloadLiteRtModel(): Promise<{ ok: boolean }>;
   chatLiteRt(options: ChatLiteRtParams): Promise<ChatLiteRtResult>;

@@ -2,18 +2,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertCircle,
-  Ban,
   Check,
   ChevronDown,
   ChevronRight,
   Copy,
-  Database,
   Download,
   FileSpreadsheet,
   Globe,
-  Grid,
   ImagePlus,
   KeyRound,
+  Layers,
   Play,
   RefreshCw,
   RotateCcw,
@@ -40,32 +38,21 @@ import {
   combineImagePrompt,
   enhanceImagePromptWithLlm,
   generateStudioImage,
-  isFlux1AeVaeFileName,
-  isMossOrFlux2ModelName,
-  isStandaloneDitModelName,
   testImageBackendConnection,
   type ImageBackendProbeResult,
   type ImageGenerationProgress,
 } from '../utils/imageBackends';
-import { runWithOnDeviceSdLifecycle } from '../utils/onDeviceLifecycle';
+import { runWithImageBackendLifecycle } from '../utils/onDeviceLifecycle';
 import {
   clearGalleryImagesInIdb,
   deleteGalleryImageFromIdb,
   loadGalleryImagesFromIdb,
   saveGalleryImageToIdb,
 } from '../utils/imageGalleryIdb';
-import {
-  isNativeAndroidApp,
-  KoraOnDevice,
-  type OnDeviceEngineStatus,
-} from '../utils/nativeBridge';
+import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { ComfyChairPanel } from './ComfyChairPanel';
-import {
-  ImageModelSettingsModal,
-  type PickSlotType,
-} from './ImageModelSettingsModal';
-import { ImageNodeGraph } from './ImageNodeGraph';
+import { ImageModelSettingsModal } from './ImageModelSettingsModal';
 import { ModelHubPanel } from './ModelHubPanel';
 import { NumericInput } from './NumericInput';
 import { WebUiBrowserPanel } from './WebUiBrowserPanel';
@@ -98,13 +85,12 @@ interface ImageStudioViewProps {
   onAddModel: (model: LocalModel) => void;
 }
 
-type StudioWorkspaceTab = 'simple' | 'browser' | 'comfychair' | 'graph' | 'hub';
+type StudioWorkspaceTab = 'simple' | 'browser' | 'comfychair' | 'hub';
 
 const BACKEND_MODES: Array<{ id: ImageBackendMode; shortLabel: string; label: string }> = [
   { id: 'nightmare', shortLabel: '나이트메어 (NPU)', label: '나이트메어 (QNN NPU)' },
   { id: 'comfyui', shortLabel: 'ComfyUI', label: 'ComfyUI' },
   { id: 'forge', shortLabel: 'Forge Neo', label: 'WebUI Forge Neo' },
-  { id: 'sd_native', shortLabel: 'SD.cpp (NPU·GPU)', label: 'SD.cpp (Hexagon NPU · Vulkan)' },
   { id: 'openrouter', shortLabel: 'OpenRouter', label: 'OpenRouter' },
   { id: 'novelai', shortLabel: 'NovelAI', label: 'NovelAI V5' },
   { id: 'custom_api', shortLabel: '커스텀 API', label: '커스텀 API' },
@@ -147,7 +133,6 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   onUpdateSettings,
   onSetCharacterAvatar,
   onAddCharacterAsset,
-  onOpenModelsApp,
   onOpenSettingsApp,
   onAddModel,
 }) => {
@@ -174,12 +159,9 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
-  // Local Dream-style sleek accordion states
+  // Clean accordion states
   const [showPrefix, setShowPrefix] = useState(Boolean(settings.imgPromptPrefix?.trim()));
   const [openAdvSampling, setOpenAdvSampling] = useState(false);
-  const [openSlg, setOpenSlg] = useState(false);
-  const [openVaeTiling, setOpenVaeTiling] = useState(false);
-  const [openStepCache, setOpenStepCache] = useState(false);
   const [showCharActions, setShowCharActions] = useState(false);
 
   const [gallery, setGallery] = useState<GeneratedImageItem[]>([]);
@@ -189,7 +171,6 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     activeCharId || characters[0]?.id || ''
   );
   const [assetLabelInput, setAssetLabelInput] = useState('smile');
-  const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
 
   // Korean Danbooru CSV tag autocomplete state
   const [koreanTags, setKoreanTags] = useState<KoreanTagEntry[]>(
@@ -220,51 +201,31 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     return () => window.clearInterval(id);
   }, [generating]);
 
-  const allLocalFiles = useMemo(() => models.filter((m) => Boolean(m.filePath)), [models]);
-
-  const localImageModels = useMemo(
-    () =>
-      allLocalFiles.filter(
-        (m) => m.category === 'image' || /\.(safetensors|ckpt|gguf)$/i.test(m.fileName)
-      ),
-    [allLocalFiles]
-  );
-
-  const activeLocalImageModel = useMemo(
-    () =>
-      localImageModels.find((m) => m.id === settings.activeLocalImageModelId) ||
-      localImageModels[0] ||
-      null,
-    [localImageModels, settings.activeLocalImageModelId]
-  );
-
-  const selectedVaeModel = useMemo(
-    () => allLocalFiles.find((m) => m.id === settings.sdNativeVaeModelId) || null,
-    [allLocalFiles, settings.sdNativeVaeModelId]
-  );
-
-  const hasIncompatibleMossVae = Boolean(
-    settings.imageBackend === 'sd_native' &&
-      activeLocalImageModel &&
-      isMossOrFlux2ModelName(activeLocalImageModel.fileName) &&
-      selectedVaeModel &&
-      isFlux1AeVaeFileName(selectedVaeModel.fileName)
-  );
-
   const activeModelSummary = useMemo(() => {
     switch (settings.imageBackend) {
-      case 'nightmare':
+      case 'nightmare': {
+        const flow = settings.nightmareFlow || 'current';
+        const flowLabel =
+          flow === 'current'
+            ? '마지막 워크플로우'
+            : flow.startsWith('saved:')
+              ? flow.slice(6)
+              : flow;
         return settings.nightmareModelName
-          ? `${settings.nightmareModelName}${settings.nightmareFlow && settings.nightmareFlow !== 'txt2img' ? ` · ${settings.nightmareFlow}` : ''}`
-          : '내장 나이트메어 NPU (자동 연동)';
-      case 'sd_native':
-        return activeLocalImageModel?.fileName || '로컬 모델 미선택';
-      case 'comfyui':
+          ? `${settings.nightmareModelName} · ${flowLabel}`
+          : `나이트메어 · ${flowLabel}`;
+      }
+      case 'comfyui': {
+        const selectedId = settings.comfySelectedWorkflowId || '__last__';
+        if (selectedId === '__last__') return '마지막 실행 워크플로우 자동 연결';
+        const found = (settings.comfySavedWorkflows || []).find((w) => w.id === selectedId);
+        if (found) return `워크플로우: ${found.name}`;
         return settings.comfyCustomWorkflowJson.trim()
           ? 'ComfyChair 워크플로우'
-          : settings.comfyModelName || 'PC ComfyUI 기본';
+          : settings.comfyModelName || '마지막 실행 워크플로우 자동 연결';
+      }
       case 'forge':
-        return settings.forgeModelName || 'Forge 현재 모델';
+        return settings.forgeModelName || 'Forge 현재 모델 유지';
       case 'openrouter':
         return settings.openRouterImageModel || 'google/gemini-nano-banana-2.1';
       case 'novelai':
@@ -272,17 +233,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
       case 'custom_api':
         return settings.customImageApiModel || settings.customImageApiUrl || '커스텀 API';
     }
-  }, [settings, activeLocalImageModel]);
-
-  const refreshNativeStatus = useCallback(async () => {
-    if (!isNative) return;
-    try {
-      const s = await KoraOnDevice.getEngineStatus();
-      setEngineStatus(s);
-    } catch {
-      // Ignore
-    }
-  }, [isNative]);
+  }, [settings]);
 
   const syncCapturedWebUiImages = useCallback(async (): Promise<number> => {
     if (!isNative) return 0;
@@ -325,7 +276,6 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   }, [isNative]);
 
   useEffect(() => {
-    void refreshNativeStatus();
     let mounted = true;
     void loadGalleryImagesFromIdb().then((items) => {
       if (!mounted) return;
@@ -352,7 +302,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
       window.removeEventListener('focus', onResumeSync);
       document.removeEventListener('visibilitychange', onResumeSync);
     };
-  }, [refreshNativeStatus, syncCapturedWebUiImages]);
+  }, [syncCapturedWebUiImages]);
 
   useEffect(() => {
     if (activeCharId && !targetCharId) setTargetCharId(activeCharId);
@@ -363,126 +313,6 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     setTimeout(() => {
       setActionNotice((cur) => (cur === msg ? null : cur));
     }, 3500);
-  };
-
-  const handlePickRawPath = async (
-    field: 'sdNativeTaesdPath' | 'sdNativeControlNetPath' | 'sdNativeEmbdDir'
-  ) => {
-    if (!isNative) {
-      setErrorMsg('기기 파일 선택은 Android APK에서 지원됩니다.');
-      return;
-    }
-    try {
-      const picked = await KoraOnDevice.pickModelFile();
-      onUpdateSettings({ [field]: picked.path });
-      showTempNotice(`${picked.name} 연결됨`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg && !msg.includes('취소')) setErrorMsg(msg);
-    }
-  };
-
-  const handlePickSlotFile = async (slot: PickSlotType) => {
-    if (!isNative) {
-      setErrorMsg('기기 파일 직접 선택은 Android APK에서 지원됩니다.');
-      return;
-    }
-    setErrorMsg(null);
-    try {
-      const picked = await KoraOnDevice.pickModelFile();
-      if (slot === 'tokenizer') {
-        onUpdateSettings({ sdNativeTokenizerPath: picked.path });
-        showTempNotice(`Tokenizer 연결됨: ${picked.name}`);
-        return;
-      }
-
-      const existing = models.find(
-        (m) =>
-          m.filePath === picked.path ||
-          m.fileName.toLowerCase() === picked.name.toLowerCase()
-      );
-      let modelId = existing?.id || '';
-      if (!existing) {
-        modelId = `picked-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        const lower = picked.name.toLowerCase();
-        const isDedicatedEncoder =
-          lower.includes('t5xxl') ||
-          lower.includes('umt5') ||
-          lower.includes('clip_l') ||
-          lower.includes('clip-l') ||
-          lower.includes('clip_g') ||
-          lower.includes('clip-g') ||
-          lower.includes('mmproj') ||
-          lower.includes('text_encoder');
-        const category: LocalModel['category'] =
-          slot === 'vae'
-            ? 'vae'
-            : slot === 'lora'
-              ? 'lora'
-              : slot === 'image'
-                ? 'image'
-                : slot === 'llm' && lower.endsWith('.gguf') && !isDedicatedEncoder
-                  ? 'llm'
-                  : 'encoder';
-        onAddModel({
-          id: modelId,
-          name: picked.name.replace(/\.(safetensors|gguf|ckpt|json)$/i, ''),
-          fileName: picked.name,
-          filePath: picked.path,
-          category,
-          format: lower.endsWith('.gguf')
-            ? 'GGUF'
-            : lower.endsWith('.ckpt')
-              ? 'CKPT'
-              : 'SAFETENSORS',
-          engine: category === 'llm' ? 'llama.cpp' : 'sd.cpp',
-          baseArch:
-            category === 'llm'
-              ? 'LLM'
-              : isStandaloneDitModelName(picked.name)
-                ? 'MOSS'
-                : 'SDXL / Illustrious',
-          quantization: lower.includes('q4') ? 'Q4_K_M' : lower.includes('q8') ? 'Q8_0' : 'FP16',
-          sizeMB: Math.max(1, Math.round(picked.sizeBytes / (1024 * 1024))),
-          addedAt: new Date().toISOString().slice(0, 10),
-          source: 'local',
-        });
-      }
-
-      if (slot === 'image') {
-        onUpdateSettings({
-          activeLocalImageModelId: modelId,
-          sdNativeUseStandaloneDiffusion: isStandaloneDitModelName(picked.name),
-        });
-      } else if (slot === 'vae') {
-        onUpdateSettings({ sdNativeVaeModelId: modelId });
-      } else if (slot === 'llm') {
-        onUpdateSettings({ sdNativeLlmEncoderId: modelId });
-      } else if (slot === 't5xxl') {
-        onUpdateSettings({ sdNativeT5xxlId: modelId });
-      } else if (slot === 'clip_l') {
-        onUpdateSettings({ sdNativeClipLId: modelId });
-      } else if (slot === 'clip_g') {
-        onUpdateSettings({ sdNativeClipGId: modelId });
-      } else if (slot === 'lora') {
-        const cleanName = picked.name.replace(/\.(safetensors|ckpt|gguf)$/i, '');
-        const already = (settings.activeLoras || []).some(
-          (l) => l.name.toLowerCase() === cleanName.toLowerCase()
-        );
-        if (!already) {
-          onUpdateSettings({
-            activeLoras: [
-              ...(settings.activeLoras || []),
-              { id: `lora-${Date.now()}`, name: cleanName, weight: 0.8, filePath: picked.path },
-            ],
-          });
-        }
-      }
-      showTempNotice(`${picked.name} 연결 완료`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg && !msg.includes('취소')) setErrorMsg(msg);
-    }
   };
 
   const handleProbeBackend = async () => {
@@ -575,9 +405,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     setGenerating(true);
     setLiveProgress(null);
     setLifecycleStatus(
-      settings.imageBackend === 'sd_native' && isNative
-        ? '모델 자동 로드 준비 중...'
-        : `${BACKEND_MODES.find((b) => b.id === settings.imageBackend)?.shortLabel || '이미지'} 생성 중...`
+      `${BACKEND_MODES.find((b) => b.id === settings.imageBackend)?.shortLabel || '이미지'} 생성 중...`
     );
     setErrorMsg(null);
 
@@ -597,9 +425,8 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     };
 
     try {
-      const res = await runWithOnDeviceSdLifecycle(
+      const res = await runWithImageBackendLifecycle(
         settings,
-        models,
         () =>
           generateStudioImage(settings, {
             prompt: finalCombinedPrompt,
@@ -610,8 +437,6 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
           }),
         {
           onStatus: (msg) => setLifecycleStatus(msg),
-          onProgress: handleProgress,
-          keepLoaded: false,
           signal: controller.signal,
         }
       );
@@ -631,7 +456,6 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
         backend: res.backend,
         createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
       });
-      await refreshNativeStatus();
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
         showTempNotice('이미지 생성이 취소되었습니다.');
@@ -640,7 +464,6 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
           err instanceof Error ? err.message : '이미지 생성 중 오류가 발생했습니다.'
         );
       }
-      await refreshNativeStatus();
     } finally {
       setGenerating(false);
       setLifecycleStatus(null);
@@ -763,15 +586,6 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
       imgSampler: 'default',
       imgScheduler: 'default',
       imgSeed: -1,
-      sdNativeFlowShift: 0,
-      sdNativeClipSkip: -1,
-      sdNativeEta: -1,
-      sdNativeCustomSigmas: '',
-      sdNativeStepCacheMode: 'default',
-      sdNativeSlgScale: 0,
-      sdNativeSlgLayers: '',
-      sdNativeVaeTiling: true,
-      sdNativeVaeTileOverlap: 0.5,
     });
     showTempNotice('생성 파라미터를 기본값으로 초기화했습니다.');
   };
@@ -851,15 +665,14 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
         {/* Live RAM · Chip Temp · Memory Cleanup Strip */}
         <DeviceHardwareBar variant="compact" />
 
-        {/* Clean 5-Tab Liquid Glass Segmented Switcher */}
+        {/* Clean 4-Tab Liquid Glass Segmented Switcher */}
         <div className="kora-surface flex items-center gap-1 p-1 rounded-2xl overflow-x-auto">
           {(
             [
               { id: 'simple', label: '생성' },
               { id: 'browser', label: '웹UI 브라우저' },
               { id: 'comfychair', label: 'ComfyChair' },
-              { id: 'graph', label: '노드 그래프' },
-              { id: 'hub', label: '허브 · 변환' },
+              { id: 'hub', label: '모델 허브' },
             ] as const
           ).map((t) => (
             <button
@@ -904,29 +717,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
           />
         )}
 
-        {/* TAB 3: Touch Node Graph */}
-        {workspaceTab === 'graph' && (
-          <ImageNodeGraph
-            settings={settings}
-            models={models}
-            prompt={prompt}
-            onChangePrompt={setPrompt}
-            onUpdateSettings={onUpdateSettings}
-            onPickSlotFile={handlePickSlotFile}
-            onOpenHub={() => setWorkspaceTab('hub')}
-            onGenerate={handleGenerate}
-            onSendToComfyChair={(jsonText) => {
-              onUpdateSettings({ comfyCustomWorkflowJson: jsonText, imageBackend: 'comfyui' });
-              setWorkspaceTab('comfychair');
-              showTempNotice('노드 그래프를 ComfyChair 워크플로우 JSON으로 보냈습니다.');
-            }}
-            generating={generating}
-            lifecycleStatus={lifecycleStatus}
-            sdRunning={Boolean(engineStatus?.sdRunning)}
-          />
-        )}
-
-        {/* TAB 4: Model Hub & GGUF Converter */}
+        {/* TAB 4: Model Hub */}
         {workspaceTab === 'hub' && (
           <ModelHubPanel
             settings={settings}
@@ -967,7 +758,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                 })}
               </div>
 
-              {/* Nightmare Quick Action Strip */}
+              {/* Nightmare Quick Action & Workflow Picker Strip */}
               {settings.imageBackend === 'nightmare' && (
                 <div className="kora-surface rounded-2xl !border-violet-500/35 p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
@@ -976,10 +767,31 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                         나이트메어 · 스냅드래곤 QNN NPU
                       </p>
                       <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
-                        Qualcomm QNN Hexagon NPU 초고속 로컬 생성, 노드 그래프 및 한국어 태그 자동완성을 바로 사용할 수 있습니다.
+                        모델·LoRA 설정은 나이트메어 워크플로우를 그대로 따르고 프롬프트만 전달합니다.
                       </p>
                     </div>
                   </div>
+                  <select
+                    value={settings.nightmareFlow || 'current'}
+                    onChange={(e) => onUpdateSettings({ nightmareFlow: e.target.value })}
+                    className="kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none"
+                  >
+                    {Array.from(new Set(['current', ...fetchedFlows, 'txt2img', 'img2img'])).map(
+                      (f) => (
+                        <option key={f} value={f}>
+                          {f === 'current'
+                            ? '마지막 사용 워크플로우 (현재 캔버스 · 모델/LoRA 유지)'
+                            : f.startsWith('saved:')
+                              ? `저장된 워크플로우: ${f.slice(6)}`
+                              : f === 'txt2img'
+                                ? '기본 txt2img (모델/LoRA 유지)'
+                                : f === 'img2img'
+                                  ? 'img2img (참조 이미지 기반)'
+                                  : f}
+                        </option>
+                      )
+                    )}
+                  </select>
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
@@ -996,7 +808,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                       className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-violet-600 dark:text-violet-300 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${probing ? 'animate-spin' : ''}`} />
-                      모델 동기화
+                      워크플로우 동기화
                     </button>
                   </div>
                   {probeNotice && (
@@ -1007,17 +819,66 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                 </div>
               )}
 
-              {/* Direct WebUI Browser Quick Shortcut for ComfyUI / Forge Neo */}
-              {(settings.imageBackend === 'comfyui' || settings.imageBackend === 'forge') && (
+              {/* ComfyUI Workflow Picker + Direct WebUI Browser Quick Shortcut */}
+              {settings.imageBackend === 'comfyui' && (
+                <div className="kora-surface rounded-2xl !border-[#3B9EFF]/35 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                        ComfyUI 워크플로우 연결
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        모델·LoRA·스텝은 워크플로우 설정을 유지하고 프롬프트만 전달합니다.
+                      </p>
+                    </div>
+                  </div>
+                  <select
+                    value={settings.comfySelectedWorkflowId || '__last__'}
+                    onChange={(e) => onUpdateSettings({ comfySelectedWorkflowId: e.target.value })}
+                    className="kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none"
+                  >
+                    <option value="__last__">
+                      마지막 실행 워크플로우 자동 연결 (PC ComfyUI 최근 실행)
+                    </option>
+                    {(settings.comfySavedWorkflows || []).map((wf) => (
+                      <option key={wf.id} value={wf.id}>
+                        저장된 워크플로우: {wf.name}
+                      </option>
+                    ))}
+                    {settings.comfyCustomWorkflowJson.trim() && (
+                      <option value="">ComfyChair 현재 편집 JSON 사용</option>
+                    )}
+                  </select>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setWorkspaceTab('comfychair')}
+                      className="kora-btn-glass min-h-[38px] px-3 rounded-xl text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Layers className="w-3.5 h-3.5 shrink-0" />
+                      워크플로우 관리
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWorkspaceTab('browser')}
+                      className="kora-btn-primary min-h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Globe className="w-3.5 h-3.5 shrink-0" />
+                      웹UI 열기
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Direct WebUI Browser Quick Shortcut for Forge Neo */}
+              {settings.imageBackend === 'forge' && (
                 <div className="kora-surface rounded-2xl !border-[#3B9EFF]/35 px-3.5 py-2.5 flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
-                      {settings.imageBackend === 'comfyui' ? 'ComfyUI' : 'Forge Neo'} 원본 웹UI 바로 접속
+                      Forge Neo 원본 웹UI 바로 접속
                     </p>
                     <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                      {settings.imageBackend === 'comfyui'
-                        ? settings.comfyBaseUrl || 'http://127.0.0.1:8188'
-                        : settings.forgeBaseUrl || 'http://127.0.0.1:7860'}
+                      {settings.forgeBaseUrl || 'http://127.0.0.1:7860'}
                     </p>
                   </div>
                   <button
@@ -1029,21 +890,6 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                     웹UI 열기
                   </button>
                 </div>
-              )}
-
-              {/* Critical Compatibility Alert Only (Zero Noise) */}
-              {hasIncompatibleMossVae && (
-                <button
-                  type="button"
-                  onClick={() => setModelSettingsOpen(true)}
-                  className="w-full text-left px-3.5 py-3 rounded-2xl bg-rose-500/10 border border-rose-500/40 text-xs text-rose-700 dark:text-rose-200 flex items-start gap-2.5"
-                >
-                  <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
-                  <span className="leading-relaxed">
-                    <strong>MOSS/FLUX.2 VAE 불일치</strong> — 모델 설정에서 32ch{' '}
-                    <span className="font-mono">flux2-vae.safetensors</span>로 교체해 주세요.
-                  </span>
-                </button>
               )}
 
               {/* Prompt Card (Clean single surface, hairline dividers) */}
@@ -1457,9 +1303,8 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                 </div>
               </section>
 
-              {/* Local Dream-Style Sleek Hairline Accordion Rows (ADVANCED SAMPLING / SLG / VAE TILING / STEP CACHE) */}
+              {/* Advanced Sampling Accordion */}
               <div className="divide-y divide-white/35 dark:divide-white/[0.08] px-1">
-                {/* 1. 고급 샘플링 */}
                 <div>
                   <button
                     type="button"
@@ -1477,306 +1322,24 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                     )}
                   </button>
                   {openAdvSampling && (
-                    <div className="kora-surface rounded-2xl p-4 mb-3 space-y-3.5">
-                      <div className="grid grid-cols-2 gap-3">
-                        <div className="space-y-1">
-                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                            증류 가이던스
-                          </label>
-                          <NumericInput
-                            value={settings.imgDistilledCfg}
-                            allowFloat
-                            min={1}
-                            max={20}
-                            fallbackOnEmpty={3.5}
-                            onChange={(v) => onUpdateSettings({ imgDistilledCfg: v })}
-                            className={fieldClass}
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                            플로우 시프트 (0=자동)
-                          </label>
-                          <NumericInput
-                            value={settings.sdNativeFlowShift ?? 0}
-                            allowFloat
-                            min={0}
-                            max={20}
-                            fallbackOnEmpty={0}
-                            onChange={(v) => onUpdateSettings({ sdNativeFlowShift: v })}
-                            className={fieldClass}
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                            CLIP 스킵 (-1=자동)
-                          </label>
-                          <NumericInput
-                            value={settings.sdNativeClipSkip ?? -1}
-                            allowMinusOne
-                            min={0}
-                            max={12}
-                            fallbackOnEmpty={-1}
-                            onChange={(v) => onUpdateSettings({ sdNativeClipSkip: v })}
-                            className={fieldClass}
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                            에타 (-1=자동)
-                          </label>
-                          <NumericInput
-                            value={settings.sdNativeEta ?? -1}
-                            allowFloat
-                            allowMinusOne
-                            min={0}
-                            max={1}
-                            fallbackOnEmpty={-1}
-                            onChange={(v) => onUpdateSettings({ sdNativeEta: v })}
-                            className={fieldClass}
-                          />
-                        </div>
-                      </div>
+                    <div className="kora-surface rounded-2xl p-4 mb-3 space-y-3">
                       <div className="space-y-1">
                         <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                          사용자 시그마 (쉼표 구분)
+                          증류 가이던스 (Distilled CFG · Forge/FLUX용)
                         </label>
-                        <input
-                          type="text"
-                          value={settings.sdNativeCustomSigmas || ''}
-                          onChange={(e) =>
-                            onUpdateSettings({ sdNativeCustomSigmas: e.target.value })
-                          }
-                          placeholder="기본값"
+                        <NumericInput
+                          value={settings.imgDistilledCfg}
+                          allowFloat
+                          min={1}
+                          max={20}
+                          fallbackOnEmpty={3.5}
+                          onChange={(v) => onUpdateSettings({ imgDistilledCfg: v })}
                           className={fieldClass}
                         />
                       </div>
                     </div>
                   )}
                 </div>
-
-                {/* 2. 스킵 레이어 가이던스 (SD.cpp) */}
-                {settings.imageBackend === 'sd_native' && (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => setOpenSlg((v) => !v)}
-                      className="w-full min-h-[48px] flex items-center justify-between text-xs font-semibold tracking-wider text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <Ban className="w-4 h-4 text-slate-400" />
-                        스킵 레이어 가이던스 (SLG)
-                      </span>
-                      {openSlg ? (
-                        <ChevronDown className="w-4 h-4 text-slate-400" />
-                      ) : (
-                        <ChevronRight className="w-4 h-4 text-slate-400" />
-                      )}
-                    </button>
-                    {openSlg && (
-                      <div className="kora-surface rounded-2xl p-4 mb-3 grid grid-cols-2 gap-3">
-                        <div className="space-y-1">
-                          <label className="block text-xs text-slate-500">레이어</label>
-                          <input
-                            type="text"
-                            value={settings.sdNativeSlgLayers || ''}
-                            onChange={(e) =>
-                              onUpdateSettings({ sdNativeSlgLayers: e.target.value })
-                            }
-                            placeholder="7, 8, 9"
-                            className={fieldClass}
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label className="block text-xs text-slate-500">강도 (0=끔)</label>
-                          <NumericInput
-                            value={settings.sdNativeSlgScale ?? 0}
-                            allowFloat
-                            min={0}
-                            max={15}
-                            fallbackOnEmpty={0}
-                            onChange={(v) => onUpdateSettings({ sdNativeSlgScale: v })}
-                            className={fieldClass}
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label className="block text-xs text-slate-500">시작</label>
-                          <NumericInput
-                            value={settings.sdNativeSlgStart ?? 0.01}
-                            allowFloat
-                            min={0}
-                            max={1}
-                            fallbackOnEmpty={0.01}
-                            onChange={(v) => onUpdateSettings({ sdNativeSlgStart: v })}
-                            className={fieldClass}
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label className="block text-xs text-slate-500">종료</label>
-                          <NumericInput
-                            value={settings.sdNativeSlgEnd ?? 0.2}
-                            allowFloat
-                            min={0}
-                            max={1}
-                            fallbackOnEmpty={0.2}
-                            onChange={(v) => onUpdateSettings({ sdNativeSlgEnd: v })}
-                            className={fieldClass}
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* 3. VAE 타일링 (SD.cpp) */}
-                {settings.imageBackend === 'sd_native' && (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => setOpenVaeTiling((v) => !v)}
-                      className="w-full min-h-[48px] flex items-center justify-between text-xs font-semibold tracking-wider text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <Grid className="w-4 h-4 text-slate-400" />
-                        VAE 타일링
-                      </span>
-                      {openVaeTiling ? (
-                        <ChevronDown className="w-4 h-4 text-slate-400" />
-                      ) : (
-                        <ChevronRight className="w-4 h-4 text-slate-400" />
-                      )}
-                    </button>
-                    {openVaeTiling && (
-                      <div className="kora-surface rounded-2xl p-4 mb-3 space-y-3">
-                        <label className="flex items-center justify-between cursor-pointer">
-                          <span className="text-xs font-medium text-slate-800 dark:text-slate-100">
-                            VAE 타일링 활성화 (고해상도 메모리 부족 방지)
-                          </span>
-                          <input
-                            type="checkbox"
-                            checked={settings.sdNativeVaeTiling}
-                            onChange={(e) =>
-                              onUpdateSettings({ sdNativeVaeTiling: e.target.checked })
-                            }
-                            className="w-4 h-4 accent-[#3B9EFF]"
-                          />
-                        </label>
-                        <div className="space-y-1">
-                          <label className="block text-xs text-slate-500">타일 겹침 비율</label>
-                          <NumericInput
-                            value={settings.sdNativeVaeTileOverlap ?? 0.5}
-                            allowFloat
-                            min={0.05}
-                            max={0.95}
-                            fallbackOnEmpty={0.5}
-                            onChange={(v) => onUpdateSettings({ sdNativeVaeTileOverlap: v })}
-                            className={fieldClass}
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* 4. 스텝 캐시 (SD.cpp) */}
-                {settings.imageBackend === 'sd_native' && (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => setOpenStepCache((v) => !v)}
-                      className="w-full min-h-[48px] flex items-center justify-between text-xs font-semibold tracking-wider text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <Database className="w-4 h-4 text-slate-400" />
-                        스텝 캐시
-                      </span>
-                      {openStepCache ? (
-                        <ChevronDown className="w-4 h-4 text-slate-400" />
-                      ) : (
-                        <ChevronRight className="w-4 h-4 text-slate-400" />
-                      )}
-                    </button>
-                    {openStepCache && (
-                      <div className="kora-surface rounded-2xl p-4 mb-3 space-y-3">
-                        <div className="flex flex-wrap gap-1.5">
-                          {(
-                            [
-                              'default',
-                              'disabled',
-                              'easycache',
-                              'ucache',
-                              'dbcache',
-                              'taylorseer',
-                              'cache_dit',
-                              'spectrum',
-                            ] as const
-                          ).map((mode) => (
-                            <button
-                              key={mode}
-                              type="button"
-                              onClick={() => onUpdateSettings({ sdNativeStepCacheMode: mode })}
-                              className={`min-h-[34px] px-2.5 rounded-lg border text-xs font-mono transition-colors ${
-                                (settings.sdNativeStepCacheMode || 'default') === mode
-                                  ? 'border-[#3B9EFF]/70 bg-[#3B9EFF]/18 text-[#3B9EFF] font-semibold'
-                                  : 'border-white/50 dark:border-white/[0.12] bg-white/25 dark:bg-white/[0.04] text-slate-700 dark:text-slate-300'
-                              }`}
-                            >
-                              {mode === 'default'
-                                ? '기본값'
-                                : mode === 'disabled'
-                                  ? '사용 안 함'
-                                  : mode}
-                            </button>
-                          ))}
-                        </div>
-                        {settings.sdNativeStepCacheMode &&
-                          settings.sdNativeStepCacheMode !== 'default' &&
-                          settings.sdNativeStepCacheMode !== 'disabled' && (
-                            <div className="grid grid-cols-3 gap-2">
-                              <div className="space-y-1">
-                                <label className="block text-[11px] text-slate-500">임계값</label>
-                                <NumericInput
-                                  value={settings.sdNativeStepCacheThreshold ?? 0.15}
-                                  allowFloat
-                                  min={0.01}
-                                  max={1}
-                                  fallbackOnEmpty={0.15}
-                                  onChange={(v) =>
-                                    onUpdateSettings({ sdNativeStepCacheThreshold: v })
-                                  }
-                                  className={fieldClass}
-                                />
-                              </div>
-                              <div className="space-y-1">
-                                <label className="block text-[11px] text-slate-500">시작</label>
-                                <NumericInput
-                                  value={settings.sdNativeStepCacheStart ?? 0.15}
-                                  allowFloat
-                                  min={0}
-                                  max={1}
-                                  fallbackOnEmpty={0.15}
-                                  onChange={(v) => onUpdateSettings({ sdNativeStepCacheStart: v })}
-                                  className={fieldClass}
-                                />
-                              </div>
-                              <div className="space-y-1">
-                                <label className="block text-[11px] text-slate-500">종료</label>
-                                <NumericInput
-                                  value={settings.sdNativeStepCacheEnd ?? 0.95}
-                                  allowFloat
-                                  min={0}
-                                  max={1}
-                                  fallbackOnEmpty={0.95}
-                                  onChange={(v) => onUpdateSettings({ sdNativeStepCacheEnd: v })}
-                                  className={fieldClass}
-                                />
-                              </div>
-                            </div>
-                          )}
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
 
               {/* Clean Reset Link + Dominant Primary Generate CTA (Local Dream Bottom Action) */}
@@ -2022,17 +1585,9 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
                           </div>
                         )}
 
-                        {settings.imageBackend === 'sd_native' &&
-                        elapsedSec >= 60 &&
-                        !liveProgress?.step ? (
-                          <p className="text-[11px] text-amber-600 dark:text-amber-300 leading-relaxed">
-                            첫 스텝 준비가 오래 걸리고 있습니다. 첫 실행 Vulkan 셰이더 컴파일 또는 고해상도({settings.imgWidth}×{settings.imgHeight}) / CPU 인코더 설정 때문일 수 있으니, 모델 설정에서 CLIP CPU 분리 해제와 해상도 조정을 확인해 주세요.
-                          </p>
-                        ) : (
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            첫 디노이징 스텝이 시작되면 실시간 미리보기 이미지가 바로 표시됩니다
-                          </p>
-                        )}
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          선택한 툴/워크플로우의 모델·LoRA 설정을 유지한 채 이미지를 생성하고 있습니다
+                        </p>
                       </div>
                     )
                   ) : activeImage ? (
@@ -2234,12 +1789,11 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
         )}
       </div>
 
-      {/* Local Dream-Style Dedicated Model Settings Modal */}
+      {/* Dedicated Model & Workflow Settings Modal */}
       <ImageModelSettingsModal
         open={modelSettingsOpen}
         onClose={() => setModelSettingsOpen(false)}
         settings={settings}
-        models={models}
         isNative={isNative}
         probing={probing}
         fetchedModels={fetchedModels}
@@ -2247,12 +1801,8 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
         comfyCatalog={comfyCatalog}
         probeNotice={probeNotice}
         onUpdateSettings={onUpdateSettings}
-        onPickSlotFile={handlePickSlotFile}
-        onPickRawPath={handlePickRawPath}
         onProbeBackend={handleProbeBackend}
-        onOpenModelsApp={onOpenModelsApp}
         onOpenSettingsApp={onOpenSettingsApp}
-        onOpenHubTab={() => setWorkspaceTab('hub')}
         onOpenComfyChairTab={() => setWorkspaceTab('comfychair')}
         onNotify={showTempNotice}
       />

@@ -598,9 +598,6 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                 <p className="text-xs font-mono text-slate-800 dark:text-slate-100">
                   LiteRT-LM: {engineStatus.hasLiteRtEngine ? '준비됨' : '미포함'}
                 </p>
-                <p className="text-xs font-mono text-slate-800 dark:text-slate-100">
-                  SD.cpp: {engineStatus.hasSdBinary ? '준비됨' : '미포함'}
-                </p>
                 <p className="text-xs font-mono text-violet-600 dark:text-violet-300">
                   나이트메어: {engineStatus.hasNightmareEmbedded ? '준비됨' : '미포함'}
                 </p>

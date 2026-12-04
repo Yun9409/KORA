@@ -845,7 +845,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           >
             <div className="space-y-3.5 pt-2">
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                버튼 한 번으로 코라 웹 UI, RPG 메이커(쯔꾸르) 플레이어·브릿지, RisuAI 및 한국어 태그 사전을 APK 재설치 없이 OTA로 즉시 업데이트합니다. 네이티브 엔진(llama.cpp · SD.cpp · Nightmare) 변경이 포함된 경우에만 통합 APK 설치 버튼이 추가로 표시됩니다.
+                버튼 한 번으로 코라 웹 UI, RPG 메이커(쯔꾸르) 플레이어·브릿지, RisuAI 및 한국어 태그 사전을 APK 재설치 없이 OTA로 즉시 업데이트합니다. 네이티브 엔진(llama.cpp · Nightmare) 변경이 포함된 경우에만 통합 APK 설치 버튼이 추가로 표시됩니다.
               </p>
 
               <div className="flex flex-col sm:flex-row gap-2">
@@ -2251,7 +2251,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             (
               {
                 nightmare: '기본 툴: 나이트메어',
-                sd_native: '기본 툴: SD.cpp',
                 comfyui: '기본 툴: ComfyUI',
                 forge: '기본 툴: WebUI Forge Neo',
                 openrouter: '기본 툴: OpenRouter',
@@ -2297,11 +2296,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       id: 'forge',
                       label: 'WebUI Forge Neo',
                       desc: 'Forge / A1111 API',
-                    },
-                    {
-                      id: 'sd_native',
-                      label: 'SD.cpp',
-                      desc: '로컬 체크포인트 실행',
                     },
                     {
                       id: 'openrouter',

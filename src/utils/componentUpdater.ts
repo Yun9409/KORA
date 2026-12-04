@@ -41,12 +41,6 @@ export interface RemoteComponentManifest {
     commitDate?: string;
     commitMessage?: string;
   };
-  sdCpp?: {
-    sha: string;
-    shortSha: string;
-    commitDate?: string;
-    commitMessage?: string;
-  };
   liteRtLm?: {
     version: string;
   };
@@ -68,7 +62,7 @@ export type ComponentUpdateState =
   | 'unknown';
 
 export interface ComponentStatusRow {
-  id: 'app' | 'rpgmaker' | 'risu' | 'llama' | 'sd' | 'nightmare' | 'litert' | 'tags';
+  id: 'app' | 'rpgmaker' | 'risu' | 'llama' | 'nightmare' | 'litert' | 'tags';
   name: string;
   category: 'ota' | 'native' | 'data';
   currentVersion: string;
@@ -207,7 +201,7 @@ export async function inspectInstalledComponents(): Promise<{
  * 2) Auto-applies RisuAI same-origin OTA (Android) without touching RisuAI DB.
  * 3) Auto-applies Kora Studio Web UI & RPG Maker Bridge OTA (Android) without touching App Data.
  * 4) Auto-updates Korean Danbooru tag CSV if a newer version is published in the manifest.
- * 5) Checks if a newer native APK (llama.cpp / stable-diffusion.cpp / LiteRT-LM / Nightmare) exists
+ * 5) Checks if a newer native APK (llama.cpp / LiteRT-LM / Nightmare) exists
  *    so the user can optionally install it when native engines change.
  */
 export async function runOneClickComponentUpdate(options: {
@@ -236,7 +230,6 @@ export async function runOneClickComponentUpdate(options: {
     remoteManifest,
     upRisu,
     upLlama,
-    upSd,
     upNightmare,
   ] = await Promise.all([
     manifestUrl
@@ -244,7 +237,6 @@ export async function runOneClickComponentUpdate(options: {
       : Promise.resolve(null),
     fetchUpstreamHead('kwaroran/RisuAI', 'main'),
     fetchUpstreamHead('ggml-org/llama.cpp', 'master'),
-    fetchUpstreamHead('leejet/stable-diffusion.cpp', 'master'),
     fetchUpstreamLatestRelease('AbrahamPaulJ/nightmare-mobile'),
   ]);
 
@@ -512,35 +504,7 @@ export async function runOneClickComponentUpdate(options: {
           : '네이티브 ARM64 바이너리 내장',
   });
 
-  // Row 4: stable-diffusion.cpp
-  const curSdSha = installed.localManifest?.sdCpp?.sha || '';
-  const curSdShort = installed.localManifest?.sdCpp?.shortSha || '내장 빌드';
-  const sdMatches =
-    Boolean(curSdSha && upSd?.sha) &&
-    curSdSha.toLowerCase() === upSd!.sha.toLowerCase();
-  rows.push({
-    id: 'sd',
-    name: 'stable-diffusion.cpp',
-    category: 'native',
-    currentVersion: curSdShort,
-    latestVersion: upSd?.shortSha || remoteManifest?.sdCpp?.shortSha || '확인 불가',
-    state: sdMatches
-      ? 'up_to_date'
-      : apkUpdateAvailable
-        ? 'apk_ready'
-        : upSd
-          ? 'upstream_newer'
-          : 'unknown',
-    detail: sdMatches
-      ? '최신 stable-diffusion.cpp 빌드 일치'
-      : apkUpdateAvailable
-        ? '신규 통합 APK에 최신 엔진 포함'
-        : upSd
-          ? `업스트림 최신 ${upSd.shortSha} · 일일 자동 빌드 반영`
-          : '네이티브 ARM64 바이너리 내장',
-  });
-
-  // Row 5: Nightmare Mobile
+  // Row 4: Nightmare Mobile
   const curNm = installed.nightmareVersion || '1.6.364';
   const latestNm = upNightmare?.version || remoteManifest?.nightmare?.version || curNm;
   const nmMatches = curNm.replace(/^v/i, '') === latestNm.replace(/^v/i, '');

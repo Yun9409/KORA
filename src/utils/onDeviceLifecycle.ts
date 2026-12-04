@@ -1,9 +1,5 @@
 import type { EngineSettings, LocalModel } from '../types/studio';
 import {
-  isStandaloneDitModelName,
-  type ImageGenerationProgress,
-} from './imageBackends';
-import {
   buildStartLlamaParams,
   isNativeAndroidApp,
   KoraOnDevice,
@@ -200,22 +196,9 @@ export async function unloadAllLocalLlm(): Promise<void> {
 }
 
 /**
- * Unloads on-device stable-diffusion.cpp server to free RAM immediately after generation.
- */
-export async function unloadLocalSdServer(): Promise<void> {
-  if (!isNativeAndroidApp()) return;
-  try {
-    await KoraOnDevice.stopSdServer().catch(() => {});
-  } catch {
-    // Ignore
-  }
-}
-
-/**
  * Ensures the currently selected local LLM (.gguf or .litertlm) is loaded on demand
  * without requiring the user to ever press a manual "Load" button.
- * Supports automatic mmproj attachment for local Vision OCR/image translation
- * and frees SD server RAM before booting large models.
+ * Supports automatic mmproj attachment for local Vision OCR/image translation.
  */
 export async function ensureLocalLlmLoaded(
   settings: EngineSettings,
@@ -295,11 +278,6 @@ export async function ensureLocalLlmLoaded(
     } else if (settings.llamaMmprojModelId !== 'off' || !loadedMmproj) {
       return;
     }
-  }
-
-  // Free image server RAM before loading LLM
-  if (status.sdRunning) {
-    await KoraOnDevice.stopSdServer().catch(() => {});
   }
 
   const mmprojName = desiredMmprojPath
@@ -384,234 +362,32 @@ export async function runWithLocalLlmLifecycle<T>(
 }
 
 /**
- * Resolves the active local image model and starts sd.cpp on demand,
- * executes `task`, and ALWAYS unloads sd.cpp immediately afterwards (unless keepLoaded=true)
- * so the phone never holds 5-10 GB of diffusion weights idle in RAM.
+ * Coordinates on-device RAM before running an image generation backend:
+ * When running embedded Nightmare Mobile (QNN NPU) on Android, automatically
+ * unloads any resident local LLM (llama.cpp / LiteRT-LM) first so QNN NPU has clean RAM
+ * (especially important right after local LLM extracted a scene prompt from chat!).
  */
-export async function runWithOnDeviceSdLifecycle<T>(
+export async function runWithImageBackendLifecycle<T>(
   settings: EngineSettings,
-  models: LocalModel[],
   task: () => Promise<T>,
   options?: {
     onStatus?: (msg: string) => void;
-    onProgress?: (progress: ImageGenerationProgress) => void;
-    keepLoaded?: boolean;
     signal?: AbortSignal;
   }
 ): Promise<T> {
-  if (settings.imageBackend !== 'sd_native' || !isNativeAndroidApp()) {
-    return await task();
-  }
-
-  const allLocalFiles = models.filter((m) => Boolean(m.filePath));
-  const primaryImageModels = allLocalFiles.filter((m) => m.category === 'image');
-  const fallbackImageModels = allLocalFiles.filter(
-    (m) =>
-      m.category !== 'vae' &&
-      m.category !== 'encoder' &&
-      m.category !== 'lora' &&
-      m.category !== 'llm' &&
-      /\.(safetensors|ckpt|gguf)$/i.test(m.fileName)
-  );
-  const chosen =
-    allLocalFiles.find((m) => m.id === settings.activeLocalImageModelId) ||
-    primaryImageModels[0] ||
-    fallbackImageModels[0];
-
-  if (!chosen?.filePath) {
-    throw new Error(
-      '실행할 로컬 이미지 모델(.safetensors / .gguf)을 먼저 선택해 주세요.'
-    );
-  }
-
-  const vaeFile = allLocalFiles.find(
-    (m) => m.id === settings.sdNativeVaeModelId
-  )?.filePath;
-  const llmEncFile = allLocalFiles.find(
-    (m) => m.id === settings.sdNativeLlmEncoderId
-  )?.filePath;
-  const t5File = allLocalFiles.find(
-    (m) => m.id === settings.sdNativeT5xxlId
-  )?.filePath;
-  const clipLFile = allLocalFiles.find(
-    (m) => m.id === settings.sdNativeClipLId
-  )?.filePath;
-  const clipGFile = allLocalFiles.find(
-    (m) => m.id === settings.sdNativeClipGId
-  )?.filePath;
-  const firstLoraPath =
-    (settings.activeLoras || []).find((l) => l.filePath)?.filePath ||
-    allLocalFiles.find((m) => m.category === 'lora')?.filePath;
-  const loraDir =
-    firstLoraPath && firstLoraPath.includes('/')
-      ? firstLoraPath.slice(0, firstLoraPath.lastIndexOf('/'))
-      : undefined;
-
-  const autoStandalone =
-    settings.sdNativeUseStandaloneDiffusion ||
-    isStandaloneDitModelName(chosen.fileName) ||
-    Boolean(llmEncFile || t5File);
-
-  const onAbortKillSd = () => {
-    void unloadLocalSdServer();
-  };
-  if (options?.signal) {
-    options.signal.addEventListener('abort', onAbortKillSd, { once: true });
-  }
-
-  // Step 1: Unload any resident LLM first to avoid OOM during image generation
-  options?.onStatus?.('메모리 확보 및 이미지 모델 자동 로드 중...');
-  await unloadAllLocalLlm();
-
-  if (options?.signal?.aborted) {
-    const err = new Error('이미지 생성이 취소되었습니다.');
-    err.name = 'AbortError';
-    throw err;
-  }
-
-  // Step 2: Boot sd-server fresh with the exact current model / VAE / Encoder / LoRA selection
-  // Poll native sd-server boot logs so the user immediately sees model loading & detected GPU/NPU backend
-  let bootPollActive = true;
-  const bootPollTimer = window.setInterval(() => {
-    if (!bootPollActive || options?.signal?.aborted) return;
-    void KoraOnDevice.getSdProgress()
-      .then((prog) => {
-        if (!bootPollActive) return;
-        const tailLines = prog.logTail
-          ? prog.logTail
-              .split(/\r?\n/)
-              .map((l) => l.trim())
-              .filter(Boolean)
-              .slice(-4)
-              .join('\n')
-          : undefined;
-        options?.onProgress?.({
-          accelerator: prog.backend || undefined,
-          phase: prog.phase || '모델 가중치 로드 중...',
-          lastLog: prog.lastLog || undefined,
-          logTail: tailLines || undefined,
-        });
-        if (prog.phase) {
-          options?.onStatus?.(
-            prog.backend ? `${prog.phase} (${prog.backend})` : prog.phase
-          );
-        }
-      })
-      .catch(() => {});
-  }, 1000);
-
-  const baseStartParams = {
-    modelPath: chosen.filePath,
-    port: 8081,
-    useDiffusionModelFlag: autoStandalone,
-    vaePath: vaeFile,
-    taesdPath: settings.sdNativeTaesdPath?.trim() || undefined,
-    llmPath: llmEncFile,
-    t5xxlPath: t5File,
-    clipLPath: clipLFile,
-    clipGPath: clipGFile,
-    tokenizerPath: settings.sdNativeTokenizerPath?.trim() || undefined,
-    controlNetPath: settings.sdNativeControlNetPath?.trim() || undefined,
-    embdDir: settings.sdNativeEmbdDir?.trim() || undefined,
-    flowShift:
-      settings.sdNativeFlowShift > 0 ? settings.sdNativeFlowShift : undefined,
-    clipSkip:
-      typeof settings.sdNativeClipSkip === 'number' && settings.sdNativeClipSkip >= 0
-        ? settings.sdNativeClipSkip
-        : undefined,
-    eta:
-      typeof settings.sdNativeEta === 'number' && settings.sdNativeEta >= 0
-        ? settings.sdNativeEta
-        : undefined,
-    customSigmas: settings.sdNativeCustomSigmas?.trim() || undefined,
-    loraDir,
-    threads: settings.sdNativeThreads,
-    flashAttn: settings.sdNativeFlashAttn,
-    diffusionFlashAttn: settings.sdNativeDiffusionFa,
-    diffusionConvDirect: settings.sdNativeDiffusionConvDirect,
-    vaeConvDirect: settings.sdNativeVaeConvDirect,
-    vaeTiling: settings.sdNativeVaeTiling,
-    vaeTileOverlap: settings.sdNativeVaeTileOverlap,
-    offloadToCpu: settings.sdNativeOffloadCpu,
-    clipOnCpu: settings.sdNativeClipOnCpu,
-    vaeOnCpu: settings.sdNativeVaeOnCpu,
-    weightType: settings.sdNativeWeightType,
-    tensorTypeRules: settings.sdNativeTensorTypeRules?.trim() || undefined,
-    prediction: settings.sdNativePrediction,
-    rng: settings.sdNativeRng,
-    samplerRng: settings.sdNativeSamplerRng,
-    stepCacheMode: settings.sdNativeStepCacheMode,
-    stepCacheThreshold: settings.sdNativeStepCacheThreshold,
-    stepCacheStart: settings.sdNativeStepCacheStart,
-    stepCacheEnd: settings.sdNativeStepCacheEnd,
-    slgLayers: settings.sdNativeSlgLayers?.trim() || undefined,
-    slgScale: settings.sdNativeSlgScale > 0 ? settings.sdNativeSlgScale : undefined,
-    slgStart: settings.sdNativeSlgStart,
-    slgEnd: settings.sdNativeSlgEnd,
-    extraModelArgs: settings.sdNativeExtraModelArgs?.trim() || undefined,
-    loraApplyMode: settings.sdNativeLoraApplyMode,
-    useMmap: settings.sdNativeAccelerator === 'cpu' ? settings.useMmap : false,
-    accelerator: settings.sdNativeAccelerator || 'auto',
-  };
-
-  let startedBackend = '';
-  try {
-    const startRes = await KoraOnDevice.startSdServer(baseStartParams);
-    startedBackend = startRes.backend || '';
-  } finally {
-    bootPollActive = false;
-    window.clearInterval(bootPollTimer);
-  }
-
-  try {
-    options?.onProgress?.({
-      accelerator: startedBackend || undefined,
-      phase: '프롬프트 인코딩 및 디노이징 준비 중...',
-      step: 0,
-      totalSteps: settings.imgSteps,
-      percent: 0,
-    });
-    options?.onStatus?.(
-      startedBackend ? `이미지 생성 중 (${startedBackend})...` : '이미지 생성 중...'
-    );
-    try {
-      return await task();
-    } catch (firstErr) {
-      const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-      const isAbort = firstErr instanceof Error && firstErr.name === 'AbortError';
-      const isNativeGpuSignalCrash =
-        !isAbort &&
-        settings.sdNativeAccelerator !== 'cpu' &&
-        /(exit (139|134|135|132)|SIGSEGV|KORA-CRASH)/i.test(msg);
-
-      if (isNativeGpuSignalCrash && !options?.signal?.aborted) {
-        options?.onStatus?.('GPU 호환 안전 모드로 전환하여 자동 재시도 중...');
-        options?.onProgress?.({
-          accelerator: 'Vulkan GPU (안전 호환 모드)',
-          phase: 'GPU 셰이더 안전 모드로 자동 재시작 중...',
-          step: 0,
-          totalSteps: settings.imgSteps,
-          percent: 0,
-        });
-        await unloadLocalSdServer();
-        const safeRes = await KoraOnDevice.startSdServer({
-          ...baseStartParams,
-          accelerator: 'vulkan',
-          vulkanSafeMode: true,
-        });
-        const safeBackend = safeRes.backend || 'Vulkan GPU (안전 호환 모드)';
-        options?.onStatus?.(`이미지 생성 중 (${safeBackend})...`);
-        return await task();
+  if (settings.imageBackend === 'nightmare' && isNativeAndroidApp()) {
+    const rawUrl = (settings.nightmareBaseUrl || 'http://127.0.0.1:8820').trim().toLowerCase();
+    const isLocalNightmare =
+      !rawUrl || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(rawUrl);
+    if (isLocalNightmare) {
+      options?.onStatus?.('나이트메어 NPU 메모리 확보 중...');
+      await unloadAllLocalLlm();
+      if (options?.signal?.aborted) {
+        const err = new Error('이미지 생성이 취소되었습니다.');
+        err.name = 'AbortError';
+        throw err;
       }
-      throw firstErr;
-    }
-  } finally {
-    if (options?.signal) {
-      options.signal.removeEventListener('abort', onAbortKillSd);
-    }
-    if (!options?.keepLoaded) {
-      options?.onStatus?.('생성 완료 — 이미지 모델 메모리 자동 해제 중...');
-      await unloadLocalSdServer();
     }
   }
+  return await task();
 }

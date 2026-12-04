@@ -179,8 +179,6 @@ export function normalizeMetricsFromRaw(
     llamaLoadedModel: raw.llamaLoadedModel || '',
     liteRtLoaded: Boolean(raw.liteRtLoaded),
     liteRtLoadedModel: raw.liteRtLoadedModel || '',
-    sdRunning: Boolean(raw.sdRunning),
-    sdLoadedModel: raw.sdLoadedModel || '',
   };
 }
 
@@ -223,8 +221,6 @@ function buildWebPreviewSnapshot(): HardwareMonitorSnapshot {
     llamaLoadedModel: '',
     liteRtLoaded: false,
     liteRtLoadedModel: '',
-    sdRunning: false,
-    sdLoadedModel: '',
   };
 }
 
@@ -327,11 +323,9 @@ export async function cleanDeviceMemoryNow(): Promise<MemoryCleanupSummary> {
       const stoppedEngines: string[] = [];
       if (before?.llamaRunning) stoppedEngines.push(before.llamaLoadedModel || 'llama.cpp');
       if (before?.liteRtLoaded) stoppedEngines.push(before.liteRtLoadedModel || 'LiteRT-LM');
-      if (before?.sdRunning) stoppedEngines.push(before.sdLoadedModel || 'SD.cpp');
 
       await Promise.all([
         unloadAllLocalLlm(),
-        KoraOnDevice.stopSdServer().catch(() => null),
         KoraOnDevice.clearAppCache().catch(() => null),
       ]);
       await new Promise((r) => window.setTimeout(r, 250));

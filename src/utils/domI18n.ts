@@ -57,11 +57,11 @@ const PHRASES: PhraseMap = {
     '3D 星图长期记忆与交互可视化',
     'Graphe 3D de mémoire à long terme',
   ],
-  '로컬 SD.cpp · ComfyUI · Forge · OpenRouter · NovelAI': [
-    'Local SD.cpp · ComfyUI · Forge · OpenRouter · NovelAI',
-    'ローカル SD.cpp・ComfyUI・Forge・OpenRouter・NovelAI',
-    '本地 SD.cpp · ComfyUI · Forge · OpenRouter · NovelAI',
-    'SD.cpp local · ComfyUI · Forge · OpenRouter · NovelAI',
+  '나이트메어 NPU · ComfyUI · Forge · OpenRouter · NovelAI': [
+    'Nightmare NPU · ComfyUI · Forge · OpenRouter · NovelAI',
+    'Nightmare NPU・ComfyUI・Forge・OpenRouter・NovelAI',
+    'Nightmare NPU · ComfyUI · Forge · OpenRouter · NovelAI',
+    'Nightmare NPU · ComfyUI · Forge · OpenRouter · NovelAI',
   ],
   '캐릭터 카드(.charx) · 로어북 · 그룹 세계관 제작': [
     'Create .charx cards, lorebooks & group worldviews',

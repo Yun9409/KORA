@@ -82,7 +82,6 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
     const list: string[] = [];
     if (metrics?.llamaRunning) list.push(metrics.llamaLoadedModel || 'llama.cpp');
     if (metrics?.liteRtLoaded) list.push(metrics.liteRtLoadedModel || 'LiteRT-LM');
-    if (metrics?.sdRunning) list.push(metrics.sdLoadedModel || 'SD.cpp');
     return list;
   }, [metrics]);
 

@@ -2,18 +2,22 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  BookmarkPlus,
   Check,
   Download,
   FileJson,
+  History,
   Play,
   RefreshCw,
   RotateCw,
   Server,
   Sparkles,
   Square,
+  Trash2,
   Wrench,
 } from 'lucide-react';
-import type { EngineSettings, GeneratedImageItem } from '../types/studio';
+import type { EngineSettings, GeneratedImageItem, SavedComfyWorkflow } from '../types/studio';
+import { fetchLastUsedComfyWorkflow } from '../utils/imageBackends';
 import {
   buildComfyWorkflowTemplate,
   fetchComfyPcCatalog,
@@ -57,6 +61,8 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
   const [installingAll, setInstallingAll] = useState(false);
   const [rebooting, setRebooting] = useState(false);
   const [running, setRunning] = useState(false);
+  const [loadingLastWf, setLoadingLastWf] = useState(false);
+  const [saveWfName, setSaveWfName] = useState('');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -246,13 +252,97 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
     try {
       const text = await file.text();
       onUpdateSettings({ comfyCustomWorkflowJson: text });
+      setSaveWfName(file.name.replace(/\.json$/i, ''));
       setInspection(null);
       setFieldOverrides({});
-      setNotice(`워크플로우 파일(${file.name})을 불러왔습니다. [PC 검사]를 눌러주세요.`);
+      setNotice(`워크플로우 파일(${file.name})을 불러왔습니다. 아래에서 이름으로 저장하거나 바로 실행할 수 있습니다.`);
       setError(null);
     } catch {
       setError('JSON 파일을 읽지 못했습니다.');
     }
+  };
+
+  const handleLoadLastUsedWorkflow = async () => {
+    setLoadingLastWf(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const last = await fetchLastUsedComfyWorkflow(settings);
+      if (!last) {
+        setError(
+          'PC ComfyUI 최근 실행 기록(/history)에서 워크플로우를 찾지 못했습니다. PC ComfyUI에서 워크플로우를 한 번 실행한 뒤 다시 눌러주세요.'
+        );
+        return;
+      }
+      onUpdateSettings({
+        comfyCustomWorkflowJson: last.workflowJson,
+        comfySelectedWorkflowId: '__last__',
+      });
+      setInspection(null);
+      setFieldOverrides({});
+      setNotice(
+        `PC 마지막 실행 워크플로우를 불러왔습니다 (${last.summary}). 채팅·스튜디오에서 모델/LoRA를 그대로 유지하고 프롬프트만 전달합니다.`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'PC 마지막 실행 워크플로우를 불러오지 못했습니다.'
+      );
+    } finally {
+      setLoadingLastWf(false);
+    }
+  };
+
+  const handleSaveCurrentWorkflow = () => {
+    const raw = (settings.comfyCustomWorkflowJson || '').trim();
+    if (!raw || !parsedLocal.apiGraph) {
+      setError(
+        '저장할 API 형식 워크플로우 JSON이 필요합니다. [PC 마지막 실행 불러오기] 또는 [JSON 불러오기] 후 저장해 주세요.'
+      );
+      return;
+    }
+    const existing = settings.comfySavedWorkflows || [];
+    const label = saveWfName.trim() || `워크플로우 #${existing.length + 1}`;
+    const item: SavedComfyWorkflow = {
+      id: `comfy-wf-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: label,
+      workflowJson: raw,
+      updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    };
+    onUpdateSettings({
+      comfySavedWorkflows: [item, ...existing],
+      comfySelectedWorkflowId: item.id,
+    });
+    setSaveWfName('');
+    setError(null);
+    setNotice(
+      `'${label}' 워크플로우를 저장하고 기본 실행 대상으로 선택했습니다. 모델·LoRA 설정을 유지하고 프롬프트만 전달합니다.`
+    );
+  };
+
+  const handleSelectSavedWorkflow = (id: string) => {
+    setError(null);
+    if (id === '__last__') {
+      onUpdateSettings({ comfySelectedWorkflowId: '__last__' });
+      setNotice('PC ComfyUI 마지막 실행 워크플로우 자동 연결 모드로 전환했습니다.');
+      return;
+    }
+    const found = (settings.comfySavedWorkflows || []).find((w) => w.id === id);
+    if (!found) return;
+    onUpdateSettings({
+      comfySelectedWorkflowId: found.id,
+      comfyCustomWorkflowJson: found.workflowJson,
+    });
+    setInspection(null);
+    setFieldOverrides({});
+    setNotice(`'${found.name}' 워크플로우를 선택했습니다.`);
+  };
+
+  const handleDeleteSavedWorkflow = (id: string) => {
+    const remaining = (settings.comfySavedWorkflows || []).filter((w) => w.id !== id);
+    onUpdateSettings({
+      comfySavedWorkflows: remaining,
+      ...(settings.comfySelectedWorkflowId === id ? { comfySelectedWorkflowId: '__last__' } : {}),
+    });
   };
 
   const handleInspectOnPc = async () => {
@@ -499,7 +589,16 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
             spellCheck={false}
             className="kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none"
           />
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <button
+              type="button"
+              disabled={loadingLastWf}
+              onClick={() => void handleLoadLastUsedWorkflow()}
+              className="w-full min-h-[40px] px-3 rounded-xl border border-emerald-500/50 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+            >
+              <History className={`w-4 h-4 shrink-0 ${loadingLastWf ? 'animate-spin' : ''}`} />
+              {loadingLastWf ? '최근 기록 조회 중...' : 'PC 마지막 실행 불러오기'}
+            </button>
             <button
               type="button"
               disabled={loadingCatalog}
@@ -516,6 +615,94 @@ export const ComfyChairPanel: React.FC<ComfyChairPanelProps> = ({
             >
               <FileJson className="w-4 h-4 text-[#3B9EFF] shrink-0" />
               JSON 불러오기
+            </button>
+          </div>
+        </div>
+
+        {/* Saved Workflows Switcher (Prompt-only dispatch, preserves Model & LoRA) */}
+        <div className="kora-glass-tile p-3.5 rounded-xl space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+              워크플로우 선택 · 저장 목록 (모델·LoRA 설정 유지, 프롬프트만 전달)
+            </p>
+            <span className="text-[11px] font-mono text-slate-500">
+              저장됨 {(settings.comfySavedWorkflows || []).length}개
+            </span>
+          </div>
+
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              onClick={() => handleSelectSavedWorkflow('__last__')}
+              className={`w-full min-h-[38px] px-3 py-2 rounded-xl border text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                (settings.comfySelectedWorkflowId || '__last__') === '__last__'
+                  ? 'border-[#3B9EFF]/70 bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF] font-semibold'
+                  : 'kora-btn-glass text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0 truncate">
+                <History className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">마지막 실행 워크플로우 자동 연결 (기본)</span>
+              </span>
+              {(settings.comfySelectedWorkflowId || '__last__') === '__last__' && (
+                <Check className="w-3.5 h-3.5 shrink-0" />
+              )}
+            </button>
+
+            {(settings.comfySavedWorkflows || []).map((wf) => {
+              const active = settings.comfySelectedWorkflowId === wf.id;
+              return (
+                <div
+                  key={wf.id}
+                  className={`w-full min-h-[38px] px-3 py-1.5 rounded-xl border flex items-center justify-between gap-2 transition-colors ${
+                    active
+                      ? 'border-[#3B9EFF]/70 bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                      : 'kora-btn-glass text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleSelectSavedWorkflow(wf.id)}
+                    className="flex-1 min-w-0 text-left text-xs font-medium flex items-center gap-2 truncate"
+                  >
+                    <FileJson className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{wf.name}</span>
+                    <span className="text-[10px] font-mono opacity-60 shrink-0 hidden sm:inline">
+                      {wf.updatedAt}
+                    </span>
+                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {active && <Check className="w-3.5 h-3.5" />}
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSavedWorkflow(wf.id)}
+                      className="w-7 h-7 rounded-lg text-slate-400 hover:text-rose-500 flex items-center justify-center"
+                      aria-label="워크플로우 삭제"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2 pt-1">
+            <input
+              type="text"
+              value={saveWfName}
+              onChange={(e) => setSaveWfName(e.target.value)}
+              placeholder="현재 JSON을 저장할 이름 (예: 실사 LoRA, 애니 고화질)"
+              className={inputClass}
+            />
+            <button
+              type="button"
+              disabled={!parsedLocal.apiGraph}
+              onClick={handleSaveCurrentWorkflow}
+              className="kora-btn-primary min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-45"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5 shrink-0" />
+              저장
             </button>
           </div>
         </div>

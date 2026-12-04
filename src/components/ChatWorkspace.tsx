@@ -3,6 +3,7 @@ import {
   AlertCircle,
   BookOpen,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -63,12 +64,13 @@ import {
   buildScenePromptFromChat,
   combineImagePrompt,
   generateStudioImage,
+  testImageBackendConnection,
   type ImageGenerationProgress,
 } from '../utils/imageBackends';
 import { saveGalleryImageToIdb } from '../utils/imageGalleryIdb';
 import {
+  runWithImageBackendLifecycle,
   runWithLocalLlmLifecycle,
-  runWithOnDeviceSdLifecycle,
   unloadAllLocalLlm,
 } from '../utils/onDeviceLifecycle';
 import {
@@ -307,12 +309,41 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [sceneGenStatus, setSceneGenStatus] = useState<string | null>(null);
   const [sceneProgress, setSceneProgress] = useState<ImageGenerationProgress | null>(null);
   const [sceneElapsedSec, setSceneElapsedSec] = useState(0);
+  const [sceneToolMenuOpen, setSceneToolMenuOpen] = useState(false);
+  const [nightmareFlowList, setNightmareFlowList] = useState<string[]>([]);
+  const [probingSceneTool, setProbingSceneTool] = useState(false);
   const [previewChatImage, setPreviewChatImage] = useState<{
     msgId: string;
     dataUrl: string;
     prompt?: string;
   } | null>(null);
   const sceneAbortRef = useRef<AbortController | null>(null);
+  const sceneToolMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!sceneToolMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (sceneToolMenuRef.current && !sceneToolMenuRef.current.contains(e.target as Node)) {
+        setSceneToolMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [sceneToolMenuOpen]);
+
+  const handleRefreshSceneWorkflows = async () => {
+    setProbingSceneTool(true);
+    try {
+      const res = await testImageBackendConnection(settings);
+      if (res.flows && res.flows.length > 0) {
+        setNightmareFlowList(res.flows);
+      }
+      setImportNotice(res.message);
+      setTimeout(() => setImportNotice(null), 3500);
+    } finally {
+      setProbingSceneTool(false);
+    }
+  };
 
   useEffect(() => {
     if (!generatingSceneMsgId) {
@@ -1347,7 +1378,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       const toolLabelMap: Record<EngineSettings['imageBackend'], string> = {
         nightmare: '나이트메어',
-        sd_native: 'SD.cpp',
         comfyui: 'ComfyUI',
         forge: 'WebUI Forge Neo',
         openrouter: 'OpenRouter',
@@ -1356,27 +1386,21 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       };
       const activeToolLabel = toolLabelMap[settings.imageBackend] || settings.imageBackend;
 
-      setSceneGenStatus(
-        settings.imageBackend === 'sd_native' && isNative
-          ? `${activeToolLabel} 자동 로드 중...`
-          : `${activeToolLabel}로 장면 이미지 생성 중...`
-      );
+      setSceneGenStatus(`${activeToolLabel}로 장면 이미지 생성 중...`);
 
-      // For sd_native, runWithOnDeviceSdLifecycle automatically unloads local LLM -> loads SD.cpp -> generates -> unloads SD.cpp
-      const res = await runWithOnDeviceSdLifecycle(
+      // Preserve external tool/workflow Model & LoRA settings; pass prompt + seed only
+      const res = await runWithImageBackendLifecycle(
         settings,
-        models,
         () =>
           generateStudioImage(settings, {
             prompt: finalPrompt,
             negativePrompt: settings.imgNegativePrompt,
+            promptOnly: true,
             signal: controller.signal,
             onProgress: handleSceneProgress,
           }),
         {
           onStatus: (msg) => setSceneGenStatus(`${activeToolLabel} · ${msg}`),
-          onProgress: handleSceneProgress,
-          keepLoaded: false,
           signal: controller.signal,
         }
       );
@@ -2748,23 +2772,159 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         {/* Bottom Composer */}
         <div className="kora-glass-bar border-t border-slate-200/60 dark:border-white/[0.08] px-3 pt-3 sm:px-4 sm:pt-3.5 pb-[max(0.75rem,var(--safe-bottom))]">
           <div className="max-w-3xl mx-auto flex items-end gap-2">
-            <button
-              type="button"
-              disabled={isSending || Boolean(generatingSceneMsgId) || messages.length === 0}
-              onClick={() => void handleGenerateSceneImage()}
-              className="kora-btn-glass h-11 px-3 rounded-xl text-slate-700 dark:text-slate-200 disabled:opacity-45 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-              aria-label="현재 대화 이미지 생성"
-              title={`기본 이미지 툴(${settings.imageBackend})로 현재 대화 장면 이미지 자동 생성`}
-            >
-              <ImageIcon
-                className={`w-4 h-4 shrink-0 ${
-                  generatingSceneMsgId ? 'animate-pulse text-[#3B9EFF]' : 'text-[#3B9EFF]'
-                }`}
-              />
-              <span className="hidden sm:inline text-xs font-semibold whitespace-nowrap">
-                장면 생성
-              </span>
-            </button>
+            <div ref={sceneToolMenuRef} className="relative flex items-center shrink-0">
+              <button
+                type="button"
+                disabled={isSending || Boolean(generatingSceneMsgId) || messages.length === 0}
+                onClick={() => void handleGenerateSceneImage()}
+                className="kora-btn-glass h-11 pl-3 pr-2.5 rounded-l-xl rounded-r-none border-r-0 text-slate-700 dark:text-slate-200 disabled:opacity-45 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                aria-label="현재 대화 이미지 생성"
+                title={`선택한 이미지 툴(${settings.imageBackend})로 현재 대화 장면 이미지 자동 생성`}
+              >
+                <ImageIcon
+                  className={`w-4 h-4 shrink-0 ${
+                    generatingSceneMsgId ? 'animate-pulse text-[#3B9EFF]' : 'text-[#3B9EFF]'
+                  }`}
+                />
+                <span className="hidden sm:inline text-xs font-semibold whitespace-nowrap">
+                  장면 생성
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSceneToolMenuOpen((v) => !v)}
+                className="kora-btn-glass h-11 w-7 rounded-r-xl rounded-l-none text-slate-500 dark:text-slate-300 hover:text-[#3B9EFF] flex items-center justify-center shrink-0"
+                aria-label="장면 생성 툴 및 워크플로우 선택"
+                title="장면 생성 툴 · 워크플로우 빠른 선택"
+              >
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${
+                    sceneToolMenuOpen ? 'rotate-180 text-[#3B9EFF]' : ''
+                  }`}
+                />
+              </button>
+
+              {sceneToolMenuOpen && (
+                <div className="kora-glass-modal absolute bottom-full left-0 mb-2 w-72 sm:w-80 rounded-2xl p-3.5 shadow-2xl z-40 space-y-3 border border-white/50 dark:border-white/[0.12]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                      장면 생성 툴 · 워크플로우
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSceneToolMenuOpen(false);
+                        onOpenImageStudio?.();
+                      }}
+                      className="text-[11px] font-semibold text-[#3B9EFF] hover:underline whitespace-nowrap"
+                    >
+                      스튜디오 열기
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'nightmare', label: '나이트메어' },
+                        { id: 'comfyui', label: 'ComfyUI' },
+                        { id: 'forge', label: 'Forge Neo' },
+                        { id: 'openrouter', label: 'OpenRouter' },
+                        { id: 'novelai', label: 'NovelAI' },
+                        { id: 'custom_api', label: '커스텀 API' },
+                      ] as const
+                    ).map((tool) => {
+                      const active = settings.imageBackend === tool.id;
+                      return (
+                        <button
+                          key={tool.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ imageBackend: tool.id })}
+                          className={`min-h-[34px] px-2 rounded-xl border text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                            active
+                              ? 'border-[#3B9EFF]/70 bg-[#3B9EFF]/18 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                              : 'kora-btn-glass text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          {tool.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {settings.imageBackend === 'nightmare' && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          나이트메어 워크플로우
+                        </label>
+                        <button
+                          type="button"
+                          disabled={probingSceneTool}
+                          onClick={() => void handleRefreshSceneWorkflows()}
+                          className="text-[11px] font-medium text-[#3B9EFF] hover:underline flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${probingSceneTool ? 'animate-spin' : ''}`}
+                          />
+                          목록 갱신
+                        </button>
+                      </div>
+                      <select
+                        value={settings.nightmareFlow || 'current'}
+                        onChange={(e) => onUpdateSettings({ nightmareFlow: e.target.value })}
+                        className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none"
+                      >
+                        {Array.from(
+                          new Set(['current', ...nightmareFlowList, 'txt2img'])
+                        ).map((f) => (
+                          <option key={f} value={f}>
+                            {f === 'current'
+                              ? '마지막 사용 워크플로우 (현재 캔버스)'
+                              : f.startsWith('saved:')
+                                ? `저장됨: ${f.slice(6)}`
+                                : f === 'txt2img'
+                                  ? '기본 txt2img'
+                                  : f}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {settings.imageBackend === 'comfyui' && (
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                        ComfyUI 워크플로우
+                      </label>
+                      <select
+                        value={settings.comfySelectedWorkflowId || '__last__'}
+                        onChange={(e) =>
+                          onUpdateSettings({ comfySelectedWorkflowId: e.target.value })
+                        }
+                        className="kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none"
+                      >
+                        <option value="__last__">
+                          마지막 실행 워크플로우 자동 연결
+                        </option>
+                        {(settings.comfySavedWorkflows || []).map((wf) => (
+                          <option key={wf.id} value={wf.id}>
+                            저장됨: {wf.name}
+                          </option>
+                        ))}
+                        {settings.comfyCustomWorkflowJson.trim() && (
+                          <option value="">ComfyChair 현재 편집 JSON</option>
+                        )}
+                      </select>
+                    </div>
+                  )}
+
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    모델·LoRA·해상도는 선택한 툴/워크플로우의 세팅값을 그대로 따르며, 프롬프트만 전달해 결과물을 받습니다.
+                  </p>
+                </div>
+              )}
+            </div>
             <textarea
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
