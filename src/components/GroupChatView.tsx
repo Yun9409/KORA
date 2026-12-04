@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
+  ChevronDown,
   Edit3,
   Globe2,
   Plus,
@@ -30,7 +31,10 @@ import type {
   UserPersona,
 } from '../types/studio';
 import { retrieveLocalContext } from '../utils/localRag';
-import { sendLocalLlmChat } from '../utils/localBackends';
+import {
+  extractThinkingAndContent,
+  sendLocalLlmChat,
+} from '../utils/localBackends';
 import {
   runWithLocalLlmLifecycle,
   unloadAllLocalLlm,
@@ -119,10 +123,29 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [speakingCharName, setSpeakingCharName] = useState<string | null>(null);
+  const [streamingSpeakerId, setStreamingSpeakerId] = useState<string | null>(null);
+  const [streamingContent, setStreamingContent] = useState('');
+  const [streamingThinking, setStreamingThinking] = useState('');
+  const [streamingIsThinking, setStreamingIsThinking] = useState(false);
+  const [streamingThinkingOpen, setStreamingThinkingOpen] = useState(false);
+  const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});
+  const [genElapsedSec, setGenElapsedSec] = useState(0);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [ltmBusy, setLtmBusy] = useState(false);
   const [ltmNotice, setLtmNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isSending) {
+      setGenElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setGenElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isSending]);
 
   // Drawers / Panels
   const [createPanelOpen, setCreatePanelOpen] = useState(groupSessions.length === 0);
@@ -183,8 +206,9 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   );
 
   useEffect(() => {
+    if (settings.autoScrollOnStream === false) return;
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [activeGroup?.messages.length, isSending]);
+  }, [activeGroup?.messages.length, isSending, streamingContent, streamingThinking, settings.autoScrollOnStream]);
 
   useEffect(() => {
     return () => {
@@ -501,25 +525,46 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       content: `(지금 "${speaker.name}"의 차례입니다. 직전 흐름에 이어 ${speaker.name}답게 자연스럽게 반응해 주세요.)`,
     });
 
+    setStreamingSpeakerId(speaker.id);
+    setStreamingContent('');
+    setStreamingThinking('');
+    setStreamingIsThinking(false);
+    setStreamingThinkingOpen(Boolean(settings.autoExpandThinking));
+
     const effectiveSettings = applyPresetSampling(settings, activePreset || undefined);
     const res = await sendLocalLlmChat(
       effectiveSettings,
       systemPrompt,
       apiMessages,
-      controller.signal
+      controller.signal,
+      userName,
+      (upd) => {
+        if (controller.signal.aborted) return;
+        setStreamingContent(upd.content);
+        setStreamingThinking(upd.thinking);
+        setStreamingIsThinking(upd.isThinking);
+      }
     );
 
     // Strip accidental leading speaker prefix if model emitted "Name: "
     const cleaned = res.text
       .trim()
       .replace(new RegExp(`^\\[?${speaker.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]?\\s*[:：]\\s*`), '');
+    const thinkingOnly = !cleaned && !res.text.trim() && Boolean(res.thinking);
+    const msgId = `gmsg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    if (res.thinking && (thinkingOnly || settings.autoExpandThinking)) {
+      setExpandedThinkingIds((prev) => ({ ...prev, [msgId]: true }));
+    }
 
     return {
-      id: `gmsg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      id: msgId,
       role: 'assistant',
       speakerCharId: speaker.id,
       speakerName: speaker.name,
-      content: cleaned || res.text.trim(),
+      content: thinkingOnly
+        ? '(추론 과정만 생성되었습니다. 위의 [추론 과정 보기]를 눌러 확인해 주세요.)'
+        : cleaned || res.text.trim(),
+      ...(res.thinking ? { thinking: res.thinking } : {}),
       createdAt: nowTimeLabel(),
       modelUsed: res.model,
     };
@@ -600,6 +645,11 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       abortRef.current = null;
       setIsSending(false);
       setSpeakingCharName(null);
+      setStreamingSpeakerId(null);
+      setStreamingContent('');
+      setStreamingThinking('');
+      setStreamingIsThinking(false);
+      setStreamingThinkingOpen(false);
       setStatusMsg(null);
     }
   };
@@ -631,10 +681,17 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
   const handleStop = () => {
     abortRef.current?.abort();
+    setStreamingContent('');
+    setStreamingThinking('');
+    setStreamingIsThinking(false);
+    setStreamingThinkingOpen(false);
   };
 
   const handleDeleteMsg = (msgId: string) => {
     if (!activeGroup) return;
+    if (settings.confirmBeforeDelete && !window.confirm('이 메시지를 삭제할까요?')) {
+      return;
+    }
     onUpdateGroup({
       ...activeGroup,
       messages: activeGroup.messages.filter((m) => m.id !== msgId),
@@ -675,18 +732,18 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                   ))}
                 </select>
               ) : (
-                <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-                  <Users className="w-4 h-4 text-teal-500" />
-                  그룹 채팅
+                <div className="flex-1 min-w-0 flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                  <Users className="w-4 h-4 text-teal-500 shrink-0" />
+                  <span className="truncate">그룹 채팅</span>
                 </div>
               )}
 
               <button
                 type="button"
                 onClick={() => setCreatePanelOpen((v) => !v)}
-                className="kora-btn-primary h-10 px-3 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                className="kora-btn-primary h-10 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-3.5 h-3.5 shrink-0" />
                 새 방
               </button>
             </div>
@@ -1051,7 +1108,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 <button
                   type="button"
                   onClick={handleCreateRoom}
-                  className="kora-btn-primary min-h-[40px] px-4 rounded-xl text-xs font-semibold"
+                  className="kora-btn-primary w-full sm:w-auto min-h-[40px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center"
                 >
                   그룹 채팅 시작
                 </button>
@@ -1094,20 +1151,20 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                 여러 캐릭터를 초대해 공유 세계관으로 대화해 보세요.
               </p>
-              <div className="flex items-center justify-center gap-2 pt-1">
+              <div className="grid grid-cols-2 gap-2 max-w-sm mx-auto w-full pt-1">
                 <button
                   type="button"
                   onClick={() => setCreatePanelOpen(true)}
-                  className="kora-btn-primary min-h-[40px] px-4 rounded-xl text-xs font-semibold"
+                  className="kora-btn-primary min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center whitespace-nowrap"
                 >
                   첫 그룹방 만들기
                 </button>
                 <button
                   type="button"
                   onClick={onOpenWorldviewEditor}
-                  className="kora-btn-glass min-h-[40px] px-4 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1.5"
+                  className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
-                  <BookOpen className="w-3.5 h-3.5 text-amber-500" />
+                  <BookOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                   그룹 세계관 설정
                 </button>
               </div>
@@ -1154,18 +1211,33 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     )}
 
                     <div
-                      className={`max-w-[85%] sm:max-w-[74%] kora-surface rounded-2xl px-3.5 py-2.5 space-y-1.5 ${
+                      className={`${
+                        settings.chatBubbleWidth === 'compact'
+                          ? 'max-w-[74%] sm:max-w-[66%]'
+                          : settings.chatBubbleWidth === 'wide'
+                            ? 'max-w-[94%] sm:max-w-[88%]'
+                            : 'max-w-[85%] sm:max-w-[74%]'
+                      } kora-surface rounded-2xl px-3.5 py-2.5 space-y-1.5 ${
                         isUser
                           ? '!border-[#3B9EFF]/40 bg-[#3B9EFF]/10'
                           : ''
                       }`}
                     >
                       <div className="flex items-center justify-between gap-3 text-[11px]">
-                        <span className="font-bold text-slate-900 dark:text-white">
-                          {msg.speakerName}
-                        </span>
-                        <div className="flex items-center gap-1.5 text-slate-400">
-                          <span className="tabular-nums">{msg.createdAt}</span>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-bold text-slate-900 dark:text-white truncate">
+                            {msg.speakerName}
+                          </span>
+                          {!isUser && settings.showModelBadge !== false && msg.modelUsed && (
+                            <span className="text-[10px] font-mono text-slate-400 truncate max-w-[120px]">
+                              · {msg.modelUsed}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 text-slate-400 shrink-0">
+                          {settings.showMessageTimestamps !== false && (
+                            <span className="tabular-nums">{msg.createdAt}</span>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -1187,6 +1259,43 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                           </button>
                         </div>
                       </div>
+
+                      {!isUser && (() => {
+                        const msgThinking =
+                          msg.thinking || extractThinkingAndContent(msg.content).thinking;
+                        if (!msgThinking) return null;
+                        const isOpen = Boolean(expandedThinkingIds[msg.id]);
+                        return (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedThinkingIds((prev) => ({
+                                  ...prev,
+                                  [msg.id]: !prev[msg.id],
+                                }))
+                              }
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.06] hover:bg-slate-900/[0.10] dark:hover:bg-white/[0.11] border border-slate-300/40 dark:border-white/[0.1] text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors"
+                            >
+                              <Sparkles className="w-3 h-3 text-[#3B9EFF]" />
+                              <span>{isOpen ? '추론 과정 숨기기' : '추론 과정 보기'}</span>
+                              <ChevronDown
+                                className={`w-3 h-3 transition-transform ${
+                                  isOpen ? 'rotate-180' : ''
+                                }`}
+                              />
+                            </button>
+                            {isOpen && (
+                              <div
+                                data-no-i18n="true"
+                                className="mt-2 p-2.5 rounded-xl bg-slate-900/[0.04] dark:bg-black/30 border border-slate-200/60 dark:border-white/[0.08] text-xs text-slate-600 dark:text-slate-300/90 whitespace-pre-wrap break-words leading-relaxed max-h-56 overflow-y-auto"
+                              >
+                                {msgThinking}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {editingMsgId === msg.id ? (
                         <div className="space-y-2">
@@ -1214,31 +1323,128 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                           </div>
                         </div>
                       ) : (
-                        <p data-no-i18n="true" className="text-xs sm:text-sm text-slate-800 dark:text-slate-100 leading-relaxed whitespace-pre-wrap break-words">
+                        <div
+                          data-no-i18n="true"
+                          style={{
+                            fontSize: `${settings.chatFontSize ?? 15}px`,
+                            lineHeight: settings.chatLineHeight ?? 1.65,
+                          }}
+                          className="text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words"
+                        >
                           <ChatFormattedText
-                            text={msg.content}
+                            text={
+                              isUser
+                                ? msg.content
+                                : extractThinkingAndContent(msg.content).content
+                            }
                             colors={settings.chatTextColors}
                             theme={settings.theme}
                             isUser={isUser}
                           />
-                        </p>
+                        </div>
                       )}
                     </div>
                   </div>
                 );
               })}
 
-              {isSending && (
-                <div className="flex items-center gap-2 px-2 text-xs text-teal-600 dark:text-teal-300">
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  <span>
-                    {statusMsg ||
-                      (speakingCharName
-                        ? `${speakingCharName}이(가) 응답을 작성하고 있습니다...`
-                        : '응답 생성 중...')}
-                  </span>
-                </div>
-              )}
+              {isSending && (() => {
+                const liveSpeaker = streamingSpeakerId
+                  ? charById.get(streamingSpeakerId)
+                  : undefined;
+                const speakerLabel = liveSpeaker?.name || speakingCharName || '캐릭터';
+                return (
+                  <div className="flex gap-2.5 justify-start">
+                    <div className="shrink-0 mt-0.5">
+                      {liveSpeaker?.avatar ? (
+                        <img
+                          src={liveSpeaker.avatar}
+                          alt={speakerLabel}
+                          referrerPolicy="no-referrer"
+                          className="w-9 h-9 rounded-xl object-cover border border-white/40 dark:border-white/15"
+                        />
+                      ) : (
+                        <div className="w-9 h-9 rounded-xl bg-teal-500/18 border border-teal-400/35 text-teal-700 dark:text-teal-200 text-xs font-bold flex items-center justify-center">
+                          {speakerLabel.slice(0, 2)}
+                        </div>
+                      )}
+                    </div>
+
+                    <div
+                      className={`${
+                        settings.chatBubbleWidth === 'compact'
+                          ? 'max-w-[74%] sm:max-w-[66%]'
+                          : settings.chatBubbleWidth === 'wide'
+                            ? 'max-w-[94%] sm:max-w-[88%]'
+                            : 'max-w-[85%] sm:max-w-[74%]'
+                      } kora-surface rounded-2xl px-3.5 py-2.5 space-y-2`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {speakerLabel}
+                        </span>
+                        {settings.showModelBadge !== false && settings.llmModelName && (
+                          <span className="text-[10px] font-mono text-slate-400 truncate max-w-[140px]">
+                            · {settings.llmModelName}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {(!streamingContent || streamingIsThinking) && (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#3B9EFF]">
+                            <Sparkles className="w-3.5 h-3.5 animate-pulse shrink-0" />
+                            <span>Thinking...</span>
+                          </span>
+                        )}
+                        {streamingThinking && (
+                          <button
+                            type="button"
+                            onClick={() => setStreamingThinkingOpen((v) => !v)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.06] hover:bg-slate-900/[0.10] dark:hover:bg-white/[0.11] border border-slate-300/40 dark:border-white/[0.1] text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors"
+                          >
+                            <span>
+                              {streamingThinkingOpen ? '추론 과정 숨기기' : '추론 과정 보기'}
+                            </span>
+                            <ChevronDown
+                              className={`w-3 h-3 transition-transform ${
+                                streamingThinkingOpen ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+                        )}
+                      </div>
+
+                      {streamingThinking && streamingThinkingOpen && (
+                        <div
+                          data-no-i18n="true"
+                          className="p-2.5 rounded-xl bg-slate-900/[0.04] dark:bg-black/30 border border-slate-200/60 dark:border-white/[0.08] text-xs text-slate-600 dark:text-slate-300/90 whitespace-pre-wrap break-words leading-relaxed max-h-56 overflow-y-auto"
+                        >
+                          {streamingThinking}
+                        </div>
+                      )}
+
+                      {streamingContent && (
+                        <div
+                          data-no-i18n="true"
+                          style={{
+                            fontSize: `${settings.chatFontSize ?? 15}px`,
+                            lineHeight: settings.chatLineHeight ?? 1.65,
+                          }}
+                          className="text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words"
+                        >
+                          <ChatFormattedText
+                            text={streamingContent}
+                            colors={settings.chatTextColors}
+                            theme={settings.theme}
+                            isUser={false}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
               <div ref={scrollEndRef} />
             </>
           )}
@@ -1247,6 +1453,27 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
         {/* Bottom Composer */}
         {activeGroup && (
           <section className="kora-surface rounded-2xl p-2.5 shrink-0 space-y-2">
+            {isSending && (
+              <div className="px-3 py-1.5 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.05] border border-slate-200/60 dark:border-white/[0.08] flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <RefreshCw className="w-3.5 h-3.5 text-[#3B9EFF] animate-spin shrink-0" />
+                  <span className="truncate font-medium">
+                    {statusMsg ||
+                      (streamingIsThinking
+                        ? '추론 중...'
+                        : streamingContent
+                          ? '응답 입력 중...'
+                          : speakingCharName
+                            ? `${speakingCharName} 응답 준비 중...`
+                            : '응답 준비 중...')}
+                  </span>
+                </div>
+                <span className="text-[11px] tabular-nums text-slate-400 shrink-0">
+                  {String(Math.floor(genElapsedSec / 60)).padStart(2, '0')}:
+                  {String(genElapsedSec % 60).padStart(2, '0')}
+                </span>
+              </div>
+            )}
             {!hasLlmReady && (
               <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-amber-600 dark:text-amber-300">
                 <span>연결된 LLM 모델이 없습니다. API 또는 로컬 모델을 연결해 주세요.</span>
@@ -1274,12 +1501,20 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  const enterSends = settings.enterToSend !== false;
+                  if (enterSends && e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSendUserMessage();
+                  } else if (!enterSends && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                     e.preventDefault();
                     void handleSendUserMessage();
                   }
                 }}
-                placeholder={`${activeGroup.name}에 메시지 입력 (Enter 전송 · Shift+Enter 줄바꿈)...`}
+                placeholder={
+                  settings.enterToSend !== false
+                    ? `${activeGroup.name}에 메시지 입력 (Enter 전송 · Shift+Enter 줄바꿈)...`
+                    : `${activeGroup.name}에 메시지 입력 (Ctrl+Enter 또는 버튼 전송)...`
+                }
                 className="kora-input flex-1 min-h-[44px] max-h-32 px-3.5 py-2.5 rounded-xl text-sm text-slate-900 dark:text-white resize-none"
               />
               {isSending ? (

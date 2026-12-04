@@ -1272,7 +1272,7 @@ export async function inspectLocalModelFile(
 
   if (!/\.(gguf|litertlm|task)$/i.test(lower)) {
     throw new Error(
-      '로컬 모델 로더는 언어 모델(.gguf, .litertlm, .task)만 지원합니다. 이미지 모델은 나이트메어 또는 ComfyUI/Forge에서 관리해 주세요.'
+      '로컬 모델 로더는 언어 모델(.gguf, .litertlm, .task)만 지원합니다. 이미지 모델은 Nightmare 또는 ComfyUI/Forge에서 관리해 주세요.'
     );
   }
 

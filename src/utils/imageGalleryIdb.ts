@@ -29,90 +29,113 @@ export function getGallerySourceCategory(item: GeneratedImageItem): GallerySourc
   return 'chat';
 }
 
+let inFlightNativeSync: Promise<{
+  addedCount: number;
+  hasMore: boolean;
+  items: GeneratedImageItem[];
+}> | null = null;
+
 export async function syncUnifiedGalleryFromNative(
   currentItems?: GeneratedImageItem[],
 ): Promise<{ addedCount: number; hasMore: boolean; items: GeneratedImageItem[] }> {
-  const base = currentItems ? [...currentItems] : await loadGalleryImagesFromIdb();
-  if (!isNativeAndroidApp()) {
-    return { addedCount: 0, hasMore: false, items: base };
+  if (inFlightNativeSync) {
+    return inFlightNativeSync;
   }
 
-  const seenIds = new Set(base.map((item) => item.id));
-  const newItems: GeneratedImageItem[] = [];
-  let hasMore = false;
-
-  // 1. Drain newly auto-captured WebUI Browser queue images
-  try {
-    const drained = await KoraOnDevice.drainCapturedWebUiImages();
-    for (const img of drained.images || []) {
-      if (!img?.dataUrl || seenIds.has(img.id)) continue;
-      seenIds.add(img.id);
-      const item: GeneratedImageItem = {
-        id: img.id || `webui-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        dataUrl: img.dataUrl,
-        prompt: img.prompt || '웹UI 브라우저 저장 이미지',
-        negativePrompt: '',
-        width: img.width || 1024,
-        height: img.height || 1024,
-        steps: 0,
-        cfgScale: 0,
-        sampler: 'webui-browser',
-        seed: 0,
-        model: img.model || '웹UI 브라우저',
-        backend: 'comfyui',
-        source: 'webui',
-        sourceUrl: img.sourceUrl || '',
-        createdAt: img.createdAt || new Date().toISOString(),
-      };
-      await saveGalleryImageToIdb(item);
-      newItems.push(item);
+  inFlightNativeSync = (async () => {
+    const base = currentItems ? [...currentItems] : await loadGalleryImagesFromIdb();
+    if (!isNativeAndroidApp()) {
+      return { addedCount: 0, hasMore: false, items: base };
     }
-  } catch {
-    // Ignore bridge errors gracefully
-  }
 
-  // 2. Scan Nightmare & WebUI output folders / MediaStore
-  try {
-    const scanned = await KoraOnDevice.scanExternalGalleryImages({
-      existingIds: Array.from(seenIds),
-      limit: 24,
-    });
-    hasMore = Boolean(scanned.hasMore);
-    for (const img of scanned.images || []) {
-      if (!img?.dataUrl || seenIds.has(img.id)) continue;
-      seenIds.add(img.id);
-      const isNightmare = img.source === 'nightmare';
-      const item: GeneratedImageItem = {
-        id: img.id,
-        dataUrl: img.dataUrl,
-        prompt: img.prompt || (isNightmare ? '나이트메어 생성 이미지' : '웹UI 생성 이미지'),
-        negativePrompt: '',
-        width: img.width || 1024,
-        height: img.height || 1024,
-        steps: 0,
-        cfgScale: 0,
-        sampler: isNightmare ? 'nightmare' : 'webui-browser',
-        seed: 0,
-        model: img.model || (isNightmare ? '나이트메어' : '웹UI 브라우저'),
-        backend: isNightmare ? 'nightmare' : 'comfyui',
-        source: isNightmare ? 'nightmare' : 'webui',
-        fileName: img.fileName || '',
-        createdAt: img.createdAt || new Date().toISOString(),
-      };
-      await saveGalleryImageToIdb(item);
-      newItems.push(item);
+    const seenIds = new Set(base.map((item) => item.id));
+    const newItems: GeneratedImageItem[] = [];
+    let hasMore = false;
+
+    // 1. Drain newly auto-captured WebUI Browser queue images
+    try {
+      const drained = await KoraOnDevice.drainCapturedWebUiImages();
+      for (const img of drained.images || []) {
+        if (!img?.dataUrl || seenIds.has(img.id)) continue;
+        seenIds.add(img.id);
+        const item: GeneratedImageItem = {
+          id: img.id || `webui-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          dataUrl: img.dataUrl,
+          prompt: img.prompt || 'WebUI 저장 이미지',
+          negativePrompt: '',
+          width: img.width || 1024,
+          height: img.height || 1024,
+          steps: 0,
+          cfgScale: 0,
+          sampler: 'webui-browser',
+          seed: 0,
+          model: img.model || 'WebUI 브라우저',
+          backend: 'comfyui',
+          source: 'webui',
+          sourceUrl: img.sourceUrl || '',
+          createdAt: img.createdAt || new Date().toISOString(),
+        };
+        await saveGalleryImageToIdb(item);
+        newItems.push(item);
+      }
+    } catch {
+      // Ignore bridge errors gracefully
     }
-  } catch {
-    // Ignore scan errors gracefully
-  }
 
-  if (newItems.length === 0) {
-    return { addedCount: 0, hasMore, items: base };
-  }
-  const merged = [...newItems, ...base].sort((a, b) =>
-    (b.createdAt || '').localeCompare(a.createdAt || ''),
-  );
-  return { addedCount: newItems.length, hasMore, items: merged };
+    // 2. Scan Nightmare & WebUI output folders / MediaStore
+    try {
+      const scanned = await KoraOnDevice.scanExternalGalleryImages({
+        existingIds: Array.from(seenIds),
+        limit: 24,
+      });
+      hasMore = Boolean(scanned.hasMore);
+      for (const img of scanned.images || []) {
+        if (!img?.dataUrl || seenIds.has(img.id)) continue;
+        seenIds.add(img.id);
+        const isNightmare = img.source === 'nightmare';
+        const item: GeneratedImageItem = {
+          id: img.id,
+          dataUrl: img.dataUrl,
+          prompt: img.prompt || (isNightmare ? 'Nightmare 생성 이미지' : 'WebUI 생성 이미지'),
+          negativePrompt: '',
+          width: img.width || 1024,
+          height: img.height || 1024,
+          steps: 0,
+          cfgScale: 0,
+          sampler: isNightmare ? 'nightmare' : 'webui-browser',
+          seed: 0,
+          model: img.model || (isNightmare ? 'Nightmare' : 'WebUI 브라우저'),
+          backend: isNightmare ? 'nightmare' : 'comfyui',
+          source: isNightmare ? 'nightmare' : 'webui',
+          fileName: img.fileName || '',
+          createdAt: img.createdAt || new Date().toISOString(),
+        };
+        await saveGalleryImageToIdb(item);
+        newItems.push(item);
+      }
+    } catch {
+      // Ignore scan errors gracefully
+    }
+
+    if (newItems.length === 0) {
+      return { addedCount: 0, hasMore, items: base };
+    }
+    const merged = [...newItems, ...base].sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || ''),
+    );
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('kora:gallery-updated', {
+          detail: { addedCount: newItems.length },
+        }),
+      );
+    }
+    return { addedCount: newItems.length, hasMore, items: merged };
+  })().finally(() => {
+    inFlightNativeSync = null;
+  });
+
+  return inFlightNativeSync;
 }
 
 function openGalleryDb(): Promise<IDBDatabase> {

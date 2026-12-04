@@ -354,8 +354,8 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             Toast.makeText(
                 this,
                 autoDownloadEnabled
-                    ? "생성 완료된 원본 결과물을 코라 통합 갤러리로 자동 다운로드합니다."
-                    : "자동 다운로드 꺼짐 (웹UI 다운로드 버튼이나 [원본 저장] 클릭 시 저장)",
+                    ? "생성 완료된 원본 결과물을 통합 갤러리로 자동 다운로드합니다."
+                    : "자동 다운로드 꺼짐 (WebUI 다운로드 버튼이나 [원본 저장] 클릭 시 저장)",
                 Toast.LENGTH_SHORT
             ).show();
         });
@@ -391,7 +391,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         savedCountBadge.setOnClickListener(v -> {
             Toast.makeText(
                 this,
-                "원본 결과물 " + savedCount + "장이 코라 통합 갤러리와 Download/KoraStudio에 저장되었습니다.",
+                "원본 결과물 " + savedCount + "장이 통합 갤러리와 Download/KoraStudio에 저장되었습니다.",
                 Toast.LENGTH_SHORT
             ).show();
         });
@@ -548,7 +548,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 extra != null && !extra.trim().isEmpty()) {
                 new AlertDialog.Builder(this)
                     .setTitle("원본 결과물 다운로드")
-                    .setMessage("이 원본 이미지를 다운로드해 코라 통합 갤러리와 기기 앨범에 저장할까요?")
+                    .setMessage("이 원본 이미지를 다운로드해 통합 갤러리와 기기 앨범에 저장할까요?")
                     .setPositiveButton("원본 다운로드 · 갤러리 저장", (d, w) -> downloadOriginalImageUrl(extra, "", true))
                     .setNegativeButton("취소", null)
                     .show();
@@ -1178,7 +1178,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 tv.setPadding(dp(16), dp(12), dp(16), dp(12));
                 sv.addView(tv);
                 new AlertDialog.Builder(this)
-                    .setTitle("웹UI 연결 진단 로그")
+                    .setTitle("WebUI 연결 진단 로그")
                     .setView(sv)
                     .setPositiveButton("로그 복사", (d, w) -> {
                         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -1655,8 +1655,8 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 Toast.makeText(
                     this,
                     manual
-                        ? "원본 다운로드 완료 · 코라 통합 갤러리 저장 (" + totalNow + "장)"
-                        : "결과물 자동 다운로드 · 코라 통합 갤러리 +" + totalNow,
+                        ? "원본 다운로드 완료 · 통합 갤러리 저장 (" + totalNow + "장)"
+                        : "결과물 자동 다운로드 · 통합 갤러리 +" + totalNow,
                     Toast.LENGTH_SHORT
                 ).show();
             });
@@ -1796,11 +1796,11 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         "cinematic_lighting,영화 같은 조명\n";
 
     private String guessSourceLabel(String url) {
-        if (url == null) return "웹UI 브라우저";
+        if (url == null) return "WebUI 브라우저";
         String lower = url.toLowerCase(Locale.ROOT);
-        if (lower.contains(":8188") || lower.contains("comfy")) return "ComfyUI 웹UI";
-        if (lower.contains(":7860") || lower.contains("forge") || lower.contains("webui")) return "Forge Neo 웹UI";
-        return "웹UI 브라우저";
+        if (lower.contains(":8188") || lower.contains("comfy")) return "ComfyUI WebUI";
+        if (lower.contains(":7860") || lower.contains("forge") || lower.contains("webui")) return "Forge Neo WebUI";
+        return "WebUI 브라우저";
     }
 
     private String detectImageMime(byte[] bytes, String hint) {

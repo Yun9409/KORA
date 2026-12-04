@@ -643,7 +643,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const handleSelectFromUnifiedGallery = (item: GeneratedImageItem) => {
     if (galleryPickerMode === 'ai_draft') {
       setAiDraftAvatar(item.dataUrl);
-      setNotice('코라 통합 갤러리 이미지를 생성 초안 아바타로 선택했습니다.');
+      setNotice('통합 갤러리 이미지를 생성 초안 아바타로 선택했습니다.');
       return;
     }
     if (!activeChar) return;
@@ -657,11 +657,11 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         dataUrl: item.dataUrl,
       };
       updateCharField({ assets: [...activeChar.assets, newAsset] });
-      setNotice('코라 통합 갤러리 이미지를 캐릭터 에셋에 추가했습니다.');
+      setNotice('통합 갤러리 이미지를 캐릭터 에셋에 추가했습니다.');
       return;
     }
     updateCharField({ avatar: item.dataUrl });
-    setNotice('코라 통합 갤러리 이미지를 캐릭터 아바타로 적용했습니다.');
+    setNotice('통합 갤러리 이미지를 캐릭터 아바타로 적용했습니다.');
   };
 
   const handleExportPng = async () => {
@@ -1703,23 +1703,49 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <button
-                type="button"
-                onClick={() => cardImportRef.current?.click()}
-                className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <Upload className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                카드 열기
-              </button>
+            <div className="space-y-2 w-full">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <button
+                  type="button"
+                  onClick={() => cardImportRef.current?.click()}
+                  className="kora-btn-glass h-10 px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                  카드 열기
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExportPng()}
+                  className="kora-btn-glass h-10 px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                  PNG
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportCharacterCardJson(activeChar)}
+                  className="kora-btn-glass h-10 px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenChat}
+                  className="kora-btn-primary h-10 px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                  채팅 열기
+                </button>
+              </div>
 
               {/* Full Card Translate Button + Target Language */}
-              <div className="flex items-center">
+              <div className="grid grid-cols-[120px_1fr] sm:inline-flex items-center w-full sm:w-auto">
                 <select
                   value={translateTargetLang}
                   onChange={(e) => setTranslateTargetLang(e.target.value as CardTranslateLang)}
                   aria-label="번역 대상 언어"
-                  className="kora-input h-[40px] pl-2.5 pr-1.5 rounded-l-xl rounded-r-none border-r-0 text-[11px] font-semibold text-slate-800 dark:text-slate-100"
+                  className="kora-input h-10 pl-2.5 pr-1.5 rounded-l-xl rounded-r-none border-r-0 text-[11px] font-semibold text-slate-800 dark:text-slate-100"
                 >
                   <option value="한국어">한국어</option>
                   <option value="English">English</option>
@@ -1730,7 +1756,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   type="button"
                   disabled={Boolean(aiBusyKey)}
                   onClick={() => void handleTranslateFullCard()}
-                  className="h-[40px] px-3 rounded-r-xl rounded-l-none border border-[#3B9EFF]/50 bg-[#3B9EFF]/14 hover:bg-[#3B9EFF]/24 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-45 transition-colors"
+                  className="h-10 px-3.5 rounded-r-xl rounded-l-none border border-[#3B9EFF]/50 bg-[#3B9EFF]/14 hover:bg-[#3B9EFF]/24 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-45 transition-colors"
                   title="불러온 카드 본문과 로어북 전체를 선택한 언어로 번역"
                 >
                   <Languages
@@ -1739,31 +1765,6 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   카드 번역
                 </button>
               </div>
-
-              <button
-                type="button"
-                onClick={() => void handleExportPng()}
-                className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                PNG
-              </button>
-              <button
-                type="button"
-                onClick={() => exportCharacterCardJson(activeChar)}
-                className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5 text-slate-400" />
-                JSON
-              </button>
-              <button
-                type="button"
-                onClick={onOpenChat}
-                className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <MessageSquare className="w-3.5 h-3.5" />
-                채팅 열기
-              </button>
             </div>
           </div>
 
@@ -1860,8 +1861,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           )}
         </section>
 
-        {/* Single-line Liquid Glass Tab Strip */}
-        <div className="kora-surface inline-flex items-center gap-1 p-1 rounded-2xl overflow-x-auto max-w-full">
+        {/* Responsive 2x2 (Mobile) / 1x4 (Landscape) Liquid Glass Tab Strip */}
+        <div className="kora-surface grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-2xl w-full">
           {(
             [
               { id: 'character', label: '캐릭터 편집', icon: Wand2 },
@@ -1885,7 +1886,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`relative z-0 min-h-[38px] px-3.5 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                className={`relative z-0 min-h-[38px] px-3 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                   selected
                     ? 'text-slate-900 dark:text-white'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -1996,7 +1997,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     type="button"
                     onClick={() => setGalleryPickerMode('avatar')}
                     className="kora-glass-tile w-24 h-24 sm:w-28 sm:h-28 rounded-2xl overflow-hidden flex items-center justify-center hover:border-[#3B9EFF]/60 transition-colors shrink-0"
-                    title="코라 통합 갤러리에서 아바타 선택"
+                    title="통합 갤러리에서 아바타 선택"
                   >
                     {activeChar.avatar ? (
                       <img
@@ -2015,16 +2016,16 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setGalleryPickerMode('avatar')}
-                      className="h-8 px-2.5 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
+                      className="h-9 px-2.5 rounded-xl border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
                     >
                       <Images className="w-3.5 h-3.5 shrink-0" />
                       통합 갤러리
                     </button>
-                    <div className="flex items-center gap-1.5">
+                    <div className={`grid ${activeChar.avatar ? 'grid-cols-2' : 'grid-cols-1'} gap-1.5`}>
                       <button
                         type="button"
                         onClick={() => avatarInputRef.current?.click()}
-                        className="kora-btn-glass flex-1 h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap"
+                        className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap"
                       >
                         <Upload className="w-3 h-3 shrink-0" />
                         기기 파일
@@ -2033,7 +2034,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                         <button
                           type="button"
                           onClick={() => updateCharField({ avatar: '' })}
-                          className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-500 hover:text-rose-500 whitespace-nowrap"
+                          className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] text-slate-500 hover:text-rose-500 flex items-center justify-center whitespace-nowrap"
                         >
                           제거
                         </button>
@@ -2732,7 +2733,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                       type="button"
                       onClick={() => setGalleryPickerMode('ai_draft')}
                       className="kora-glass-tile w-14 h-14 rounded-xl overflow-hidden flex items-center justify-center shrink-0 hover:border-[#3B9EFF]/60 transition-colors"
-                      title="코라 통합 갤러리에서 이미지 선택"
+                      title="통합 갤러리에서 이미지 선택"
                     >
                       {aiDraftAvatar ? (
                         <img
@@ -3165,8 +3166,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         onSelect={handleSelectFromUnifiedGallery}
         title={
           galleryPickerMode === 'asset'
-            ? '코라 통합 갤러리에서 캐릭터 에셋 추가'
-            : '코라 통합 갤러리에서 캐릭터 아바타 선택'
+            ? '통합 갤러리에서 캐릭터 에셋 추가'
+            : '통합 갤러리에서 캐릭터 아바타 선택'
         }
         currentImageUrl={
           galleryPickerMode === 'ai_draft'

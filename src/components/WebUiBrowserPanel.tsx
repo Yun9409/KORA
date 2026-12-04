@@ -274,10 +274,10 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
         url: normalized,
         title:
           preset === 'comfyui'
-            ? 'ComfyUI 웹UI'
+            ? 'ComfyUI WebUI'
             : preset === 'forge'
-              ? 'Forge Neo 웹UI'
-              : 'AI 엔드포인트 웹UI',
+              ? 'Forge Neo WebUI'
+              : 'AI 엔드포인트 WebUI',
         desktopMode,
         autoCapture: autoDownloadGallery,
         comfyUrl: settings.comfyBaseUrl || 'http://127.0.0.1:8188',
@@ -339,8 +339,8 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
       {/* AI-Specialized Browser Control Card */}
       <section className="kora-surface rounded-2xl p-3.5 space-y-3">
         {/* Preset + AI Mode Toggles */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 overflow-x-auto">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
+          <div className="grid grid-cols-3 lg:inline-grid items-center gap-1.5 w-full lg:w-auto">
             {(
               [
                 { id: 'comfyui', label: 'ComfyUI' },
@@ -354,7 +354,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                   key={p.id}
                   type="button"
                   onClick={() => handleSelectPreset(p.id)}
-                  className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap ${
+                  className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center whitespace-nowrap ${
                     selected
                       ? 'kora-btn-primary'
                       : 'kora-btn-glass text-slate-600 dark:text-slate-200'
@@ -366,44 +366,44 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
             })}
           </div>
 
-          <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="grid grid-cols-[1fr_1fr_1fr_auto] lg:flex items-center gap-1.5 w-full lg:w-auto">
             <button
               type="button"
               onClick={() => setAutoDownloadGallery((v) => !v)}
-              className={`min-h-[36px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+              className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
                 autoDownloadGallery
                   ? 'border-emerald-500/50 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
                   : 'kora-btn-glass text-slate-500 dark:text-slate-400'
               }`}
               title="생성 이미지를 통합 갤러리로 자동 저장"
             >
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-3.5 h-3.5 shrink-0" />
               {autoDownloadGallery ? '자동저장 ON' : '자동저장 OFF'}
             </button>
 
             <button
               type="button"
               onClick={() => setShowTagHelper((v) => !v)}
-              className={`min-h-[36px] px-2.5 rounded-xl border text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+              className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-medium flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
                 showTagHelper
                   ? 'border-[#3B9EFF]/60 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
                   : 'kora-btn-glass text-slate-600 dark:text-slate-300'
               }`}
             >
-              <Search className="w-3.5 h-3.5" />
+              <Search className="w-3.5 h-3.5 shrink-0" />
               한국어 태그
             </button>
 
             <button
               type="button"
               onClick={() => setDesktopMode((v) => !v)}
-              className="kora-btn-glass min-h-[36px] px-2.5 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1 whitespace-nowrap shrink-0"
+              className="kora-btn-glass min-h-[38px] px-2.5 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center justify-center gap-1 whitespace-nowrap"
               title="네이티브 AI 브라우저 PC/모바일 화면 비율 전환"
             >
               {desktopMode ? (
-                <Monitor className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                <Monitor className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
               ) : (
-                <Smartphone className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                <Smartphone className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
               )}
               {desktopMode ? 'PC 화면' : '모바일'}
             </button>
@@ -411,7 +411,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
             <button
               type="button"
               onClick={() => setFullscreen((v) => !v)}
-              className="kora-btn-glass min-h-[36px] min-w-[36px] rounded-xl text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0"
+              className="kora-btn-glass min-h-[38px] min-w-[38px] rounded-xl text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0"
               aria-label={fullscreen ? '전체화면 종료' : '전체화면'}
             >
               {fullscreen ? (
@@ -637,7 +637,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
             <iframe
               key={`${activeUrl}::${iframeKey}`}
               src={activeUrl}
-              title="웹UI 브라우저"
+              title="WebUI 브라우저"
               className="w-full flex-1 border-0 bg-[#0B0C0F]"
               allow="clipboard-read; clipboard-write; fullscreen"
             />

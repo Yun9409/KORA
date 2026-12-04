@@ -410,9 +410,23 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const sendingLockRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const generationRunIdRef = useRef(0);
+  const messageFeedRef = useRef<HTMLDivElement>(null);
+  const shouldAutoScrollRef = useRef(true);
+  const streamingContentRef = useRef('');
+  const streamingThinkingRef = useRef('');
+  const pendingHistoryRef = useRef<ChatMessage[] | null>(null);
+  const pendingAppendRef = useRef(false);
   const charFileInputRef = useRef<HTMLInputElement>(null);
   const presetFileInputRef = useRef<HTMLInputElement>(null);
   const charxFileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (settings.autoScrollOnStream === false) return;
+    if (!shouldAutoScrollRef.current) return;
+    const el = messageFeedRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages.length, streamingContent, streamingThinking, isSending, settings.autoScrollOnStream]);
 
   const allRegexScripts = useMemo(() => {
     const presetRx = activePreset?.regexScripts || [];
@@ -958,6 +972,54 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
+
+    const partialContent = streamingContentRef.current.trim();
+    const partialThinking = streamingThinkingRef.current.trim();
+    const historySnap = pendingHistoryRef.current;
+    const appendMode = pendingAppendRef.current;
+
+    if ((partialContent || partialThinking) && historySnap && activeChar) {
+      const displayContent =
+        partialContent || '(생성이 중단되었습니다. 위의 [추론 과정 보기]를 확인해 주세요.)';
+      if (appendMode && historySnap.length > 0 && historySnap[historySnap.length - 1].role === 'assistant') {
+        const lastIdx = historySnap.length - 1;
+        const lastMsg = historySnap[lastIdx];
+        const glue =
+          lastMsg.content.endsWith('\n') || displayContent.startsWith('\n') ? '' : '\n';
+        const updated = [...historySnap];
+        updated[lastIdx] = {
+          ...lastMsg,
+          content: `${lastMsg.content}${glue}${displayContent}`,
+          thinking: partialThinking
+            ? [lastMsg.thinking, partialThinking].filter(Boolean).join('\n\n---\n\n')
+            : lastMsg.thinking,
+          modelUsed: settings.llmModelName || lastMsg.modelUsed || '중단됨',
+        };
+        updateMessagesInActiveSession(updated);
+      } else {
+        const partialId = `msg-${Date.now()}-a`;
+        const partialMsg: ChatMessage = {
+          id: partialId,
+          role: 'assistant',
+          content: displayContent,
+          ...(partialThinking ? { thinking: partialThinking } : {}),
+          createdAt: new Date().toLocaleTimeString('ko-KR', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          modelUsed: settings.llmModelName || '중단됨',
+        };
+        updateMessagesInActiveSession([...historySnap, partialMsg]);
+        if (partialThinking && (!partialContent || settings.autoExpandThinking)) {
+          setExpandedThinkingIds((prev) => ({ ...prev, [partialId]: true }));
+        }
+      }
+    }
+
+    pendingHistoryRef.current = null;
+    pendingAppendRef.current = false;
+    streamingContentRef.current = '';
+    streamingThinkingRef.current = '';
     sendingLockRef.current = false;
     setIsSending(false);
     setLlmStatusMsg(null);
@@ -965,7 +1027,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setStreamingThinking('');
     setStreamingIsThinking(false);
     setStreamingThinkingOpen(false);
-    setImportNotice('생성을 중단했습니다.');
+    setImportNotice(
+      partialContent || partialThinking
+        ? '생성을 중단하고 지금까지 출력된 내용을 저장했습니다.'
+        : '생성을 중단했습니다.'
+    );
     setTimeout(() => setImportNotice(null), 2500);
   };
 
@@ -978,11 +1044,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const runId = ++generationRunIdRef.current;
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    pendingHistoryRef.current = historyToSend;
+    pendingAppendRef.current = Boolean(options?.appendToLastAssistant);
+    streamingContentRef.current = '';
+    streamingThinkingRef.current = '';
+    shouldAutoScrollRef.current = true;
     setChatError(null);
     setStreamingContent('');
     setStreamingThinking('');
     setStreamingIsThinking(false);
-    setStreamingThinkingOpen(false);
+    setStreamingThinkingOpen(Boolean(settings.autoExpandThinking));
     setIsSending(true);
 
     try {
@@ -1015,6 +1086,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             effectiveUserName,
             (upd) => {
               if (runId !== generationRunIdRef.current || controller.signal.aborted) return;
+              streamingContentRef.current = upd.content;
+              streamingThinkingRef.current = upd.thinking;
               setStreamingContent(upd.content);
               setStreamingThinking(upd.thinking);
               setStreamingIsThinking(upd.isThinking);
@@ -1033,6 +1106,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         allRegexScripts,
         'editoutput'
       );
+      const thinkingOnly = !postProcessed.trim() && Boolean(localRes.thinking);
+      const finalAssistantContent = thinkingOnly
+        ? '(추론 과정만 생성되었습니다. 위의 [추론 과정 보기]를 눌러 확인해 주세요.)'
+        : postProcessed;
 
       // Capture any CBS {{setvar::k::v}} / {{addvar::k::n}} side-effects emitted in the response
       const varProbe: Record<string, string> = {
@@ -1077,10 +1154,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         }
       }
 
+      const assistantId = `msg-${Date.now()}-a`;
       const assistantMsg: ChatMessage = {
-        id: `msg-${Date.now()}-a`,
+        id: assistantId,
         role: 'assistant',
-        content: postProcessed,
+        content: finalAssistantContent,
         ...(localRes.thinking ? { thinking: localRes.thinking } : {}),
         createdAt: new Date().toLocaleTimeString('ko-KR', {
           hour: '2-digit',
@@ -1088,6 +1166,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         }),
         modelUsed: localRes.model,
       };
+      if (localRes.thinking && (thinkingOnly || settings.autoExpandThinking)) {
+        setExpandedThinkingIds((prev) => ({ ...prev, [assistantId]: true }));
+      }
 
       const nextMessages = [...historyToSend, assistantMsg];
       updateMessagesInActiveSession(nextMessages, cleanMutatedVars);
@@ -1170,6 +1251,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     } finally {
       if (runId === generationRunIdRef.current) {
         abortControllerRef.current = null;
+        pendingHistoryRef.current = null;
+        pendingAppendRef.current = false;
+        streamingContentRef.current = '';
+        streamingThinkingRef.current = '';
         sendingLockRef.current = false;
         setLlmStatusMsg(null);
         setStreamingContent('');
@@ -1269,6 +1354,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const handleDeleteMessage = (msgId: string) => {
     if (!activeChar) return;
+    if (settings.confirmBeforeDelete && !window.confirm('이 메시지를 삭제할까요?')) {
+      return;
+    }
     updateMessagesInActiveSession(messages.filter((m) => m.id !== msgId));
   };
 
@@ -1422,7 +1510,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       const finalPrompt = combineImagePrompt(settings.imgPromptPrefix || '', scenePrompt);
 
       const toolLabelMap: Record<EngineSettings['imageBackend'], string> = {
-        nightmare: '나이트메어',
+        nightmare: 'Nightmare',
         comfyui: 'ComfyUI',
         forge: 'WebUI Forge Neo',
         openrouter: 'OpenRouter',
@@ -2342,7 +2430,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         )}
 
         {/* Message Feed */}
-        <div className="flex-1 overflow-y-auto px-3 sm:px-4 py-4 space-y-4">
+        <div
+          ref={messageFeedRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            shouldAutoScrollRef.current =
+              el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+          }}
+          className="flex-1 overflow-y-auto px-3 sm:px-4 py-4 space-y-4"
+        >
           <div className="max-w-4xl mx-auto space-y-4">
             {messages.map((msg, idx) => {
               const isUser = msg.role === 'user';
@@ -2351,8 +2447,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 Boolean(msg.disabled) ||
                 (idx === 0 && Boolean(activeSession?.firstMessageDisabled));
 
+              const cleanContentForDisplay = isUser
+                ? msg.content
+                : extractThinkingAndContent(msg.content).content;
               const processed = processRisuDisplayContent(
-                msg.content,
+                cleanContentForDisplay,
                 activeChar,
                 allRegexScripts,
                 effectiveUserName,
@@ -2401,7 +2500,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     className={`${
                       useRisuFrame || isEditingThis
                         ? 'w-full max-w-[96%] sm:max-w-[92%]'
-                        : 'max-w-[86%] sm:max-w-[78%]'
+                        : settings.chatBubbleWidth === 'compact'
+                          ? 'max-w-[74%] sm:max-w-[66%]'
+                          : settings.chatBubbleWidth === 'wide'
+                            ? 'max-w-[96%] sm:max-w-[92%]'
+                            : 'max-w-[86%] sm:max-w-[78%]'
                     } space-y-1.5 ${isUser ? 'items-end' : 'items-start'}`}
                   >
                     {!isUser && activeChar && (
@@ -2409,9 +2512,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         <span className="font-semibold text-slate-800 dark:text-slate-200">
                           {effectiveCharName}
                         </span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono text-[11px]">{msg.createdAt}</span>
-                        {msg.modelUsed && (
+                        {settings.showMessageTimestamps !== false && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono text-[11px]">{msg.createdAt}</span>
+                          </>
+                        )}
+                        {settings.showModelBadge !== false && msg.modelUsed && (
                           <>
                             <span aria-hidden="true">·</span>
                             <span className="font-mono text-[11px] truncate max-w-[160px]">
@@ -2476,7 +2583,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       </div>
                     ) : (
                       <div
-                        className={`rounded-2xl text-[15px] leading-relaxed overflow-hidden ${
+                        style={
+                          useRisuFrame
+                            ? undefined
+                            : {
+                                fontSize: `${settings.chatFontSize ?? 15}px`,
+                                lineHeight: settings.chatLineHeight ?? 1.65,
+                              }
+                        }
+                        className={`rounded-2xl overflow-hidden ${
                           isUser
                             ? settings.chatTextColors?.enabled &&
                               settings.chatTextColors?.applyToUserMessages
@@ -2758,12 +2873,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   </div>
                 )}
 
-                <div className="max-w-[86%] sm:max-w-[78%] space-y-1.5 items-start">
+                <div
+                  className={`${
+                    settings.chatBubbleWidth === 'compact'
+                      ? 'max-w-[74%] sm:max-w-[66%]'
+                      : settings.chatBubbleWidth === 'wide'
+                        ? 'max-w-[96%] sm:max-w-[92%]'
+                        : 'max-w-[86%] sm:max-w-[78%]'
+                  } space-y-1.5 items-start`}
+                >
                   <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                     <span className="font-semibold text-slate-800 dark:text-slate-200">
                       {effectiveCharName}
                     </span>
-                    {settings.llmModelName && (
+                    {settings.showModelBadge !== false && settings.llmModelName && (
                       <>
                         <span aria-hidden="true">·</span>
                         <span className="text-[11px] truncate max-w-[180px]">
@@ -2773,7 +2896,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     )}
                   </div>
 
-                  <div className="kora-surface px-4 py-3 rounded-2xl text-[15px] leading-relaxed text-slate-800 dark:text-slate-100 space-y-2.5">
+                  <div
+                    style={{
+                      fontSize: `${settings.chatFontSize ?? 15}px`,
+                      lineHeight: settings.chatLineHeight ?? 1.65,
+                    }}
+                    className="kora-surface px-4 py-3 rounded-2xl text-slate-800 dark:text-slate-100 space-y-2.5"
+                  >
                     {/* Thinking Header + Collapsible Reasoning Viewer */}
                     <div className="flex flex-wrap items-center gap-2">
                       {(!streamingContent || streamingIsThinking) && (
@@ -2927,7 +3056,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   <div className="grid grid-cols-3 gap-1.5">
                     {(
                       [
-                        { id: 'nightmare', label: '나이트메어' },
+                        { id: 'nightmare', label: 'Nightmare' },
                         { id: 'comfyui', label: 'ComfyUI' },
                         { id: 'forge', label: 'Forge Neo' },
                         { id: 'openrouter', label: 'OpenRouter' },
@@ -2957,7 +3086,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between">
                         <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                          나이트메어 워크플로우
+                          Nightmare 워크플로우
                         </label>
                         <button
                           type="button"
@@ -3030,13 +3159,21 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                const enterSends = settings.enterToSend !== false;
+                if (enterSends && e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void handleSend();
+                } else if (!enterSends && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                   e.preventDefault();
                   void handleSend();
                 }
               }}
               rows={1}
-              placeholder={`${effectiveCharName}에게 메시지 입력... (Shift+Enter 줄바꿈)`}
+              placeholder={
+                settings.enterToSend !== false
+                  ? `${effectiveCharName}에게 메시지 입력... (Shift+Enter 줄바꿈)`
+                  : `${effectiveCharName}에게 메시지 입력... (Ctrl+Enter 또는 버튼 전송)`
+              }
               className="kora-input flex-1 min-h-[44px] max-h-32 resize-none rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
             />
             {isSending ? (

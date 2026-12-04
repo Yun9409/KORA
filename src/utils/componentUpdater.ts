@@ -299,7 +299,7 @@ export async function runOneClickComponentUpdate(options: {
       Boolean(remoteWebSha) &&
       remoteWebSha.toLowerCase() !== currentWebSha.toLowerCase();
     if (isNewerWeb) {
-      report('코라 스튜디오 웹 코어 최신 OTA 적용 중...');
+      report('Kora Studio 웹 코어 최신 OTA 적용 중...');
       try {
         const res = await KoraOnDevice.installWebOtaFromUrl({
           manifestUrl,
@@ -309,7 +309,7 @@ export async function runOneClickComponentUpdate(options: {
         if (res.updated) {
           hasWebOtaApplied = true;
           appliedWebShort = res.shortSha || res.sha.slice(0, 7);
-          actionsDone.push(`코라 웹 코어 (${appliedWebShort}) OTA 적용`);
+          actionsDone.push(`Kora 웹 코어 (${appliedWebShort}) OTA 적용`);
         }
       } catch {
         // Non-fatal
@@ -426,7 +426,7 @@ export async function runOneClickComponentUpdate(options: {
     : remoteWebShort || rpgCurrentLabel;
   rows.push({
     id: 'rpgmaker',
-    name: 'RPG 메이커(쯔꾸르) 플레이어 · 브릿지',
+    name: 'RPG Maker 플레이어 · 브릿지',
     category: 'ota',
     currentVersion: rpgCurrentLabel,
     latestVersion: rpgLatestLabel,
@@ -438,11 +438,11 @@ export async function runOneClickComponentUpdate(options: {
           ? 'apk_ready'
           : 'unknown',
     detail: hasWebOtaApplied
-      ? '웹 OTA로 쯔꾸르 플레이어·브릿지 자동 업데이트 완료 (APK 재설치 불필요)'
+      ? '웹 OTA로 RPG Maker 플레이어·브릿지 자동 업데이트 완료 (APK 재설치 불필요)'
       : webShaMatches
-        ? '웹 OTA에 자동 포함 · 현재 최신 쯔꾸르 브릿지 적용 중 (APK 재설치 불필요)'
+        ? '웹 OTA에 자동 포함 · 현재 최신 RPG Maker 브릿지 적용 중 (APK 재설치 불필요)'
         : remoteWebSha
-          ? '웹 OTA 실행 시 쯔꾸르 브릿지가 자동 반영됩니다 (APK 재설치 불필요)'
+          ? '웹 OTA 실행 시 RPG Maker 브릿지가 자동 반영됩니다 (APK 재설치 불필요)'
           : '웹 코어 OTA에 포함되어 자동 갱신됩니다',
   });
 
@@ -560,14 +560,14 @@ export async function runOneClickComponentUpdate(options: {
   if (actionsDone.length > 0) {
     notice = `${actionsDone.join(' · ')} 완료`;
   } else if (apkUpdateAvailable && isNative) {
-    notice = `웹·쯔꾸르 OTA는 최신입니다. 네이티브 변경사항이 포함된 통합 APK (v${remoteVersionName})도 필요 시 설치할 수 있습니다.`;
+    notice = `웹·RPG Maker OTA는 최신입니다. 네이티브 변경사항이 포함된 통합 APK (v${remoteVersionName})도 필요 시 설치할 수 있습니다.`;
   } else if (apkUpdateAvailable && !isNative) {
     notice = `최신 Android APK (v${remoteVersionName})가 준비되어 있습니다. Android 앱에서 바로 설치할 수 있습니다.`;
   } else if (!remoteManifest && isNative) {
     notice =
       '업스트림 최신 버전을 확인했습니다. 저장소가 비공개(Private)인 경우 공개(Public) 전환 또는 커스텀 매니페스트 URL 설정 시 자동 다운로드됩니다.';
   } else {
-    notice = '웹 UI · 쯔꾸르 브릿지 · RisuAI가 모두 최신 상태입니다.';
+    notice = '웹 UI · RPG Maker 브릿지 · RisuAI가 모두 최신 상태입니다.';
   }
 
   return {

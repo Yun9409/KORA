@@ -38,6 +38,7 @@ export const PERSIST_KEYS = {
   RPGMAKER_TR_CACHE: 'rpgmaker_tr_cache',
   LOCALE_EMULATOR: 'locale_emulator',
   WALLPAPER: 'wallpaper',
+  CUSTOM_FONT: 'custom_font',
 } as const;
 
 let dbPromise: Promise<IDBDatabase> | null = null;

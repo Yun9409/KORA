@@ -246,20 +246,20 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
             <div className="space-y-1 min-w-0">
               <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2.5">
                 <Languages className="w-5 h-5 text-orange-500 shrink-0" />
-                <span>로케일 설정</span>
+                <span>로케일</span>
               </h1>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300/90">
-                게임 로케일·인코딩 변환 및 깨진 파일명 복구
+                게임 로케일 · 인코딩 변환 및 깨진 파일명 복구
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className={`grid ${onOpenRpgMaker ? 'grid-cols-2' : 'grid-cols-1'} sm:flex items-center gap-2 w-full sm:w-auto shrink-0`}>
               <button
                 type="button"
                 onClick={() =>
                   updateConfig((prev) => ({ ...prev, enabled: !prev.enabled }))
                 }
-                className={`kora-press min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+                className={`kora-press min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors ${
                   config.enabled
                     ? 'kora-btn-primary'
                     : 'kora-btn-glass text-slate-700 dark:text-slate-200'
@@ -273,7 +273,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenRpgMaker}
-                  className="kora-btn-glass kora-press min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2 whitespace-nowrap shrink-0"
+                  className="kora-btn-glass kora-press min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 whitespace-nowrap"
                 >
                   <Gamepad2 className="w-4 h-4 text-emerald-500 shrink-0" />
                   <span>플레이어 열기</span>
@@ -687,7 +687,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
           <div className="kora-glass-tile rounded-xl px-4 py-3 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300/90 leading-relaxed">
             <ShieldCheck className="w-4 h-4 text-orange-500 shrink-0 mt-0.5" />
             <span>
-              안내: 이 모듈은 코라 스튜디오에서 실행되는 RPG Maker MV/MZ · TyranoScript · Electron/NW.js HTML5 게임의 로케일·시간대·문자 인코딩·CJK 폰트 에뮬레이션과 저장소 내 깨진 일본어/중국어 파일명 복구를 담당합니다. 순수 Windows 네이티브 <code className="font-mono">.exe</code> 바이너리 게임은 별도의 Windows 에뮬레이터(Winlator 등)가 필요합니다.
+              안내: 이 모듈은 Kora Studio에서 실행되는 RPG Maker MV/MZ · TyranoScript · Electron/NW.js HTML5 게임의 로케일·시간대·문자 인코딩·CJK 폰트 에뮬레이션과 저장소 내 깨진 일본어/중국어 파일명 복구를 담당합니다. 순수 Windows 네이티브 <code className="font-mono">.exe</code> 바이너리 게임은 별도의 Windows 에뮬레이터(Winlator 등)가 필요합니다.
             </span>
           </div>
         </section>

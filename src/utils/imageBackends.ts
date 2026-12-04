@@ -2332,14 +2332,14 @@ async function generateViaNightmare(
   params: GenerateImageParams
 ): Promise<GenerateImageResult> {
   params.onProgress?.({
-    phase: '내장 나이트메어 NPU 엔진 준비 중...',
-    accelerator: '나이트메어 NPU',
+    phase: '내장 Nightmare NPU 엔진 준비 중...',
+    accelerator: 'Nightmare NPU',
   });
 
   const conn = await resolveEmbeddedNightmareConnection(settings);
   if (conn.embedded && (conn.installedCount ?? 0) === 0 && !settings.nightmareModelName.trim()) {
     throw new Error(
-      '내장 나이트메어 스튜디오에 다운로드된 NPU 모델이 아직 없습니다. [나이트메어 스튜디오 열기] 버튼을 눌러 모델을 먼저 받아주세요.'
+      '내장 Nightmare에 다운로드된 NPU 모델이 아직 없습니다. 먼저 [Nightmare] 앱을 열어 모델을 받아주세요.'
     );
   }
 
@@ -2376,9 +2376,9 @@ async function generateViaNightmare(
 
   params.onProgress?.({
     phase: conn.embedded
-      ? `내장 나이트메어 (${runFlow === 'current' ? '마지막 워크플로우' : runFlow}) 요청 중...`
-      : `나이트메어 (${runFlow === 'current' ? '마지막 워크플로우' : runFlow}) 요청 중...`,
-    accelerator: '나이트메어 NPU',
+      ? `내장 Nightmare (${runFlow === 'current' ? '마지막 워크플로우' : runFlow}) 요청 중...`
+      : `Nightmare (${runFlow === 'current' ? '마지막 워크플로우' : runFlow}) 요청 중...`,
+    accelerator: 'Nightmare NPU',
   });
 
   const progressInterval = params.onProgress
@@ -2440,11 +2440,11 @@ async function generateViaNightmare(
               etaSeconds,
               phase:
                 step !== undefined && totalSteps
-                  ? `나이트메어 NPU 샘플링 중 (${step}/${totalSteps})`
+                  ? `Nightmare NPU 샘플링 중 (${step}/${totalSteps})`
                   : pct !== undefined
-                    ? `나이트메어 NPU 렌더링 중 (${pct}%)`
-                    : pData?.state?.job || '나이트메어 NPU 이미지 생성 중...',
-              accelerator: '나이트메어 NPU',
+                    ? `Nightmare NPU 렌더링 중 (${pct}%)`
+                    : pData?.state?.job || 'Nightmare NPU 이미지 생성 중...',
+              accelerator: 'Nightmare NPU',
               previewDataUrl,
             });
           })
@@ -2654,21 +2654,21 @@ async function generateViaNightmare(
     const msg = err instanceof Error ? err.message : String(err);
     if (/409/.test(msg)) {
       throw new Error(
-        '나이트메어 엔진이 현재 다른 이미지를 생성 중입니다. 잠시 후 다시 시도해 주세요.'
+        'Nightmare 엔진이 현재 다른 이미지를 생성 중입니다. 잠시 후 다시 시도해 주세요.'
       );
     }
     if (/401|403/.test(msg)) {
       throw new Error(
         conn.embedded
-          ? '내장 나이트메어 API 토큰 동기화에 실패했습니다. [모델 설정 → 연결 확인]을 한 번 눌러 다시 동기화해 주세요.'
-          : '외부 나이트메어 API 토큰 인증에 실패했습니다. 원격 나이트메어 설정의 API 토큰을 확인해 주세요.'
+          ? '내장 Nightmare API 토큰 동기화에 실패했습니다. [모델 · API → 연결 확인]을 눌러 다시 동기화해 주세요.'
+          : '외부 Nightmare API 토큰 인증에 실패했습니다. 원격 Nightmare 설정의 API 토큰을 확인해 주세요.'
       );
     }
     if (/failed to fetch|network|econnrefused|load failed|connection refused/i.test(msg)) {
       throw new Error(
         conn.embedded
-          ? '내장 나이트메어 NPU 서버가 아직 준비되지 않았습니다. [나이트메어 스튜디오 열기]를 한 번 실행한 뒤 다시 시도해 주세요.'
-          : `나이트메어 API(${base})에 연결할 수 없습니다. 주소와 네트워크 상태를 확인해 주세요.`
+          ? '내장 Nightmare NPU 서버가 아직 준비되지 않았습니다. 먼저 [Nightmare] 앱을 한 번 실행한 뒤 다시 시도해 주세요.'
+          : `Nightmare API(${base})에 연결할 수 없습니다. 주소와 네트워크 상태를 확인해 주세요.`
       );
     }
     throw err;
@@ -2868,13 +2868,13 @@ export async function testImageBackendConnection(
 
       const ok = Boolean(sdModelsRes || info.app || (conn.embedded && conn.running));
       const versionTag = info.version || conn.version || '';
-      const modeLabel = conn.embedded ? '내장 나이트메어 NPU' : '나이트메어 API';
+      const modeLabel = conn.embedded ? '내장 Nightmare NPU' : 'Nightmare API';
       if (!ok) {
         return {
           ok: false,
           latencyMs: Math.round(performance.now() - start),
           message: conn.embedded
-            ? `${modeLabel}${versionTag ? ` v${versionTag}` : ''} 서버(8820)가 아직 응답하지 않습니다. [나이트메어 스튜디오 열기]를 실행한 뒤 다시 확인해 주세요.`
+            ? `${modeLabel}${versionTag ? ` v${versionTag}` : ''} 서버(8820)가 아직 응답하지 않습니다. [Nightmare] 앱을 먼저 실행한 뒤 다시 확인해 주세요.`
             : `${modeLabel}(${base})에 연결할 수 없습니다. 주소와 실행 상태를 확인해 주세요.`,
           models,
           flows: Array.from(flowSet),
@@ -2883,7 +2883,7 @@ export async function testImageBackendConnection(
       }
       const emptyModelTip =
         models.length === 0
-          ? ' · 설치된 모델 없음 (나이트메어 스튜디오에서 NPU 모델을 받아주세요)'
+          ? ' · 설치된 모델 없음 (Nightmare에서 NPU 모델을 받아주세요)'
           : ` · 설치 모델 ${models.length}개`;
       const authWarning =
         !conn.embedded && !sdModelsRes && !token

@@ -242,7 +242,7 @@ export async function unloadAllLocalLlm(options?: {
  */
 export async function openEmbeddedNightmareWithLifecycle(): Promise<void> {
   if (!isNativeAndroidApp()) {
-    throw new Error('네이티브 나이트메어 스튜디오는 Android APK에서 바로 실행됩니다.');
+    throw new Error('내장 Nightmare는 Android APK에서 바로 실행됩니다.');
   }
   await unloadAllLocalLlm({ includeNightmare: false });
   await KoraOnDevice.openNightmareStudio();
@@ -587,7 +587,7 @@ export async function runWithImageBackendLifecycle<T>(
   }
 ): Promise<T> {
   if (isOnDeviceLocalImageBackend(settings)) {
-    options?.onStatus?.('나이트메어 실행 전 로컬 LLM 메모리 해제 중...');
+    options?.onStatus?.('Nightmare 실행 전 로컬 LLM 메모리 해제 중...');
     await unloadAllLocalLlm({ includeNightmare: false });
     if (options?.signal?.aborted) {
       const err = new Error('이미지 생성이 취소되었습니다.');

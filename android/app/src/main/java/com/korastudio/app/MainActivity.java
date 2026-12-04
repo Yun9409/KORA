@@ -1,10 +1,13 @@
 package com.korastudio.app;
 
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.fonts.Font;
+import android.graphics.fonts.SystemFonts;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -332,6 +335,26 @@ public class MainActivity extends BridgeActivity {
         return fallback;
     }
 
+    private byte[] readFontBytesFromFile(File f) {
+        if (f == null) return null;
+        if (f.isDirectory()) {
+            f = findFontFileInDir(f);
+        }
+        if (f == null || !f.isFile() || !f.canRead()) return null;
+        try (InputStream is = new FileInputStream(f)) {
+            byte[] data = readAllBytesLimited(is, 28 * 1024 * 1024);
+            if (data != null && data.length > 1024) {
+                cachedSystemFontMime = f.getName().toLowerCase(Locale.ROOT).endsWith(".otf")
+                    ? "font/otf"
+                    : "font/ttf";
+                return data;
+            }
+        } catch (Throwable ignored) {
+            // Unreadable or out-of-limits font
+        }
+        return null;
+    }
+
     private byte[] readFontFromFlipFontPackage(String pkgOrName) {
         if (pkgOrName == null || pkgOrName.trim().isEmpty()) return null;
         String clean = pkgOrName.trim();
@@ -343,6 +366,30 @@ public class MainActivity extends BridgeActivity {
                 candidatePkgs.add(clean);
             } else {
                 candidatePkgs.add("com.monotype.android.font." + clean.toLowerCase(Locale.ROOT));
+            }
+            try {
+                List<ApplicationInfo> apps = pm.getInstalledApplications(0);
+                String cleanLower = clean.toLowerCase(Locale.ROOT);
+                for (ApplicationInfo app : apps) {
+                    if (app == null || app.packageName == null) continue;
+                    if (!app.packageName.startsWith("com.monotype.android.font.")) continue;
+                    String pkgLower = app.packageName.toLowerCase(Locale.ROOT);
+                    String labelLower = "";
+                    try {
+                        CharSequence lbl = pm.getApplicationLabel(app);
+                        if (lbl != null) labelLower = lbl.toString().toLowerCase(Locale.ROOT);
+                    } catch (Throwable ignored) {}
+                    if (pkgLower.equals(cleanLower)
+                            || pkgLower.endsWith("." + cleanLower)
+                            || labelLower.equals(cleanLower)
+                            || (!cleanLower.isEmpty() && (pkgLower.contains(cleanLower) || labelLower.contains(cleanLower)))) {
+                        if (!candidatePkgs.contains(app.packageName)) {
+                            candidatePkgs.add(app.packageName);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Package visibility may be limited on Android 11+
             }
             for (String pkg : candidatePkgs) {
                 try {
@@ -378,6 +425,30 @@ public class MainActivity extends BridgeActivity {
         cachedSystemFontBytes = null;
         cachedSystemFontMime = "font/ttf";
 
+        // 0. Samsung One UI FlipFont active pointer (/data/app_fonts/0/sans.loc -> "<path>#<name>")
+        try {
+            File sansLoc = new File("/data/app_fonts/0/sans.loc");
+            if (sansLoc.isFile() && sansLoc.canRead()) {
+                try (InputStream is = new FileInputStream(sansLoc)) {
+                    byte[] raw = readAllBytesLimited(is, 4096);
+                    if (raw != null && raw.length > 0) {
+                        String line = new String(raw, StandardCharsets.UTF_8).trim();
+                        int hashIdx = line.indexOf('#');
+                        String targetPath = (hashIdx >= 0 ? line.substring(0, hashIdx) : line).trim();
+                        if (!targetPath.isEmpty() && !"default".equalsIgnoreCase(targetPath)) {
+                            byte[] locFont = readFontBytesFromFile(new File(targetPath));
+                            if (locFont != null) {
+                                cachedSystemFontBytes = locFont;
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // SELinux usually denies /data/app_fonts on stock non-root builds
+        }
+
         // 1. Samsung One UI / Galaxy custom FlipFont via Typeface reflection
         String[] reflectMethods = new String[] { "getFontPathFlipFont", "semGetFontPathFlipFont" };
         for (String mName : reflectMethods) {
@@ -388,21 +459,10 @@ public class MainActivity extends BridgeActivity {
                     if (res instanceof String) {
                         String path = ((String) res).trim();
                         if (!path.isEmpty() && !"default".equalsIgnoreCase(path)) {
-                            File f = new File(path);
-                            if (f.isDirectory()) {
-                                f = findFontFileInDir(f);
-                            }
-                            if (f != null && f.isFile() && f.canRead()) {
-                                try (InputStream is = new FileInputStream(f)) {
-                                    byte[] data = readAllBytesLimited(is, 28 * 1024 * 1024);
-                                    if (data != null && data.length > 1024) {
-                                        cachedSystemFontMime = f.getName().toLowerCase(Locale.ROOT).endsWith(".otf")
-                                            ? "font/otf"
-                                            : "font/ttf";
-                                        cachedSystemFontBytes = data;
-                                        return;
-                                    }
-                                }
+                            byte[] fData = readFontBytesFromFile(new File(path));
+                            if (fData != null) {
+                                cachedSystemFontBytes = fData;
+                                return;
                             }
                         }
                     }
@@ -414,7 +474,7 @@ public class MainActivity extends BridgeActivity {
 
         // 2. Samsung Settings FlipFont package / name lookup
         try {
-            String[] settingKeys = new String[] { "flip_font_style", "Font_Type" };
+            String[] settingKeys = new String[] { "flip_font_style", "Font_Type", "font_style" };
             for (String key : settingKeys) {
                 String val = null;
                 try {
@@ -437,11 +497,76 @@ public class MainActivity extends BridgeActivity {
             // Ignore
         }
 
-        // 3. Device OEM UI sans-serif font files (Samsung One UI Sans / SamsungOne / Xiaomi MiSans / Pixel GoogleSans)
+        // 3. Android 10+ (API 29+) SystemFonts: prefer Korean-capable OEM UI font (skip tiny Latin-only stubs)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                Set<Font> availFonts = SystemFonts.getAvailableFonts();
+                File bestKoreanOem = null;
+                int bestKoreanScore = -1;
+                File bestLargeOem = null;
+                int bestLargeScore = -1;
+
+                for (Font font : availFonts) {
+                    if (font == null) continue;
+                    File f = font.getFile();
+                    if (f == null || !f.isFile() || !f.canRead()) continue;
+                    String nameLower = f.getName().toLowerCase(Locale.ROOT);
+                    if (!nameLower.endsWith(".ttf") && !nameLower.endsWith(".otf")) continue;
+                    // Prefer regular upright weight
+                    int weight = font.getStyle().getWeight();
+                    if (weight != 400 || font.getStyle().getSlant() != android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT) {
+                        continue;
+                    }
+                    long fLen = f.length();
+                    boolean isKoreanCapable = nameLower.contains("kr")
+                        || nameLower.contains("korean")
+                        || nameLower.contains("cjk")
+                        || nameLower.contains("hangul")
+                        || nameLower.contains("sec")
+                        || fLen >= 800_000L;
+                    int score = 0;
+                    if (nameLower.contains("oneuisans") && nameLower.contains("kr")) score = 100;
+                    else if (nameLower.contains("samsungone") && nameLower.contains("korean")) score = 95;
+                    else if (nameLower.contains("secroboto") || nameLower.contains("secsans")) score = 90;
+                    else if (nameLower.contains("oneuisansappvf")) score = 85;
+                    else if (nameLower.contains("oneuisans")) score = 80;
+                    else if (nameLower.contains("samsungone")) score = 75;
+                    else if (nameLower.contains("misans")) score = 70;
+                    else if (nameLower.contains("googlesans")) score = 65;
+                    else if (nameLower.contains("notosanskorean") || nameLower.contains("notosanscjk")) score = 60;
+
+                    if (score <= 0) continue;
+                    if (isKoreanCapable && fLen >= 150_000L) {
+                        if (score > bestKoreanScore) {
+                            bestKoreanScore = score;
+                            bestKoreanOem = f;
+                        }
+                    } else if (fLen >= 150_000L && score > bestLargeScore) {
+                        bestLargeScore = score;
+                        bestLargeOem = f;
+                    }
+                }
+                File picked = bestKoreanOem != null ? bestKoreanOem : bestLargeOem;
+                if (picked != null) {
+                    byte[] sysData = readFontBytesFromFile(picked);
+                    if (sysData != null) {
+                        cachedSystemFontBytes = sysData;
+                        return;
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Fall back to static OEM font file list
+            }
+        }
+
+        // 4. Device OEM UI sans-serif font files (Korean-capable OEM fonts prioritized)
         String[] oemFontCandidates = new String[] {
-            "/system/fonts/OneUISans-Regular.ttf",
-            "/system/fonts/OneUISansVF.ttf",
+            "/system/fonts/OneUISansKR-Regular.ttf",
+            "/system/fonts/SamsungOneKorean-400.ttf",
+            "/system/fonts/SamsungOneUIVF.ttf",
             "/system/fonts/OneUISansAPPVF.ttf",
+            "/system/fonts/OneUISansVF.ttf",
+            "/system/fonts/OneUISans-Regular.ttf",
             "/system/fonts/SamsungOne-400.ttf",
             "/system/fonts/SamsungOneUI-Regular.ttf",
             "/system/fonts/SamsungSans-Regular.ttf",
@@ -451,17 +576,11 @@ public class MainActivity extends BridgeActivity {
         };
         for (String p : oemFontCandidates) {
             File f = new File(p);
-            if (f.isFile() && f.canRead()) {
-                try (InputStream is = new FileInputStream(f)) {
-                    byte[] data = readAllBytesLimited(is, 28 * 1024 * 1024);
-                    if (data != null && data.length > 1024) {
-                        cachedSystemFontMime = "font/ttf";
-                        cachedSystemFontBytes = data;
-                        return;
-                    }
-                } catch (Throwable ignored) {
-                    // Try next
-                }
+            if (!f.isFile() || !f.canRead() || f.length() < 150_000L) continue;
+            byte[] fData = readFontBytesFromFile(f);
+            if (fData != null) {
+                cachedSystemFontBytes = fData;
+                return;
             }
         }
     }

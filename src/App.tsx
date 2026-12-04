@@ -243,16 +243,16 @@ function buildInitialSessionsMap(
 }
 
 const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
-  home: '코라 스튜디오',
+  home: 'Kora Studio',
   risu: 'RisuAI',
-  chat: '라이트 채팅',
+  chat: 'Lite Chat',
   group: '그룹 채팅',
   ltm: '장기기억',
   image: '통합 갤러리',
-  webui: '웹UI 브라우저',
+  webui: 'WebUI 브라우저',
   workshop: '캐릭터 공방',
   rpgmaker: '게임 플레이어',
-  locale: '로케일 설정',
+  locale: '로케일',
   models: '설정',
   settings: '설정',
 };
@@ -270,6 +270,14 @@ export default function App() {
     dataUrl: '',
     dim: 45,
   });
+  const [customFont, setCustomFont] = useState<{ name: string; dataUrl: string }>({
+    name: '',
+    dataUrl: '',
+  });
+  const loadedCustomFontFaceRef = useRef<FontFace | null>(null);
+  const loadedSystemFontFaceRef = useRef<FontFace | null>(null);
+  const customFontDataUrlRef = useRef('');
+  customFontDataUrlRef.current = customFont.dataUrl;
   const [dropletEvent, setDropletEvent] = useState<DropletLaunchEvent | null>(null);
   const [homeLaunching, setHomeLaunching] = useState(false);
 
@@ -291,15 +299,78 @@ export default function App() {
     }
   }, []);
 
-  // Auto-sync newly generated Nightmare / WebUI images whenever returning from native Activity
+  // Auto-sync newly generated Nightmare / WebUI images & refresh system font whenever returning from native Activity
   useEffect(() => {
     if (!isNativeAndroidApp()) return;
     const onNativeResume = () => {
       void syncUnifiedGalleryFromNative().catch(() => undefined);
+      if (!customFontDataUrlRef.current && typeof FontFace !== 'undefined' && document.fonts) {
+        const prevFace = loadedSystemFontFaceRef.current;
+        const freshFace = new FontFace(
+          'KoraSystemFont',
+          `url("/_kora_system_font?v=${Date.now()}")`,
+          { weight: '100 900', style: 'normal', display: 'swap' }
+        );
+        void freshFace
+          .load()
+          .then((loaded) => {
+            if (prevFace) {
+              try {
+                document.fonts.delete(prevFace);
+              } catch {
+                // Ignore
+              }
+            }
+            document.fonts.add(loaded);
+            loadedSystemFontFaceRef.current = loaded;
+          })
+          .catch(() => undefined);
+      }
     };
     window.addEventListener('kora:native-resume', onNativeResume);
     return () => window.removeEventListener('kora:native-resume', onNativeResume);
   }, []);
+
+  // Dynamically load/unload user custom font file via FontFace API
+  useEffect(() => {
+    if (typeof FontFace === 'undefined' || !document.fonts) return;
+    const prevFace = loadedCustomFontFaceRef.current;
+    if (!customFont.dataUrl) {
+      if (prevFace) {
+        try {
+          document.fonts.delete(prevFace);
+        } catch {
+          // Ignore
+        }
+        loadedCustomFontFaceRef.current = null;
+      }
+      return;
+    }
+    let cancelled = false;
+    const face = new FontFace(
+      'KoraCustomFont',
+      `url("${customFont.dataUrl}")`,
+      { weight: '100 900', style: 'normal', display: 'swap' }
+    );
+    void face
+      .load()
+      .then((loaded) => {
+        if (cancelled) return;
+        if (prevFace) {
+          try {
+            document.fonts.delete(prevFace);
+          } catch {
+            // Ignore
+          }
+        }
+        document.fonts.add(loaded);
+        loadedCustomFontFaceRef.current = loaded;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [customFont.dataUrl]);
 
   useEffect(() => {
     if (activeTab === 'risu') {
@@ -634,6 +705,7 @@ export default function App() {
             PERSIST_KEYS.LTM_SETTINGS,
             PERSIST_KEYS.UI_SELECTION,
             PERSIST_KEYS.WALLPAPER,
+            PERSIST_KEYS.CUSTOM_FONT,
           ]),
           loadCharAvatarsOnlyFromIdb(),
           loadCartridgesAsync(),
@@ -677,6 +749,19 @@ export default function App() {
             setWallpaper({
               dataUrl: wp.dataUrl,
               dim: typeof wp.dim === 'number' ? wp.dim : 45,
+            });
+          }
+        }
+
+        if (idbValues[PERSIST_KEYS.CUSTOM_FONT]) {
+          const cf = idbValues[PERSIST_KEYS.CUSTOM_FONT] as Partial<{
+            name: string;
+            dataUrl: string;
+          }>;
+          if (typeof cf.dataUrl === 'string') {
+            setCustomFont({
+              name: typeof cf.name === 'string' ? cf.name : '',
+              dataUrl: cf.dataUrl,
             });
           }
         }
@@ -1053,6 +1138,16 @@ export default function App() {
     });
   }, []);
 
+  const handleChangeCustomFont = useCallback((name: string, dataUrl: string) => {
+    const next = { name, dataUrl };
+    setCustomFont(next);
+    schedulePersistedWrite(PERSIST_KEYS.CUSTOM_FONT, next);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.glassMode = settings.uiGlassOpacity || 'crystal';
+  }, [settings.uiGlassOpacity]);
+
   const updateSettings = useCallback((patch: Partial<EngineSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
@@ -1397,7 +1492,7 @@ export default function App() {
             className="w-full h-full object-cover select-none"
           />
           <div
-            className="absolute inset-0 bg-[#DCEAF9] dark:bg-[#020409]"
+            className="absolute inset-0 bg-black dark:bg-[#020409]"
             style={{ opacity: Math.min(0.85, Math.max(0, wallpaper.dim / 100)) }}
           />
         </div>
@@ -2022,6 +2117,8 @@ export default function App() {
                 wallpaperDataUrl={wallpaper.dataUrl}
                 wallpaperDim={wallpaper.dim}
                 onChangeWallpaper={handleChangeWallpaper}
+                customFontName={customFont.name}
+                onChangeCustomFont={handleChangeCustomFont}
                 initialSection={settingsInitialSection}
                 messageCount={totalMessages}
                 modelCount={models.length}

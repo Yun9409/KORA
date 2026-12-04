@@ -189,7 +189,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
               {(
                 [
                   { id: 'shelf', label: '보유 모듈' },
-                  { id: 'create', label: '웹UI 추가' },
+                  { id: 'create', label: 'WebUI 추가' },
                   { id: 'import', label: '파일 가져오기' },
                 ] as const
               ).map((item) => {
@@ -316,7 +316,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
               {tab === 'create' && (
                 <form onSubmit={handleCreateEndpointPack} className="space-y-4">
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    외부 웹UI 주소를 모듈로 등록합니다. 프로토콜 없이 IP:포트만 입력해도 연결됩니다.
+                    외부 WebUI 주소를 모듈로 등록합니다. 프로토콜 없이 IP:포트만 입력해도 연결됩니다.
                   </p>
 
                   <div className="space-y-1.5">

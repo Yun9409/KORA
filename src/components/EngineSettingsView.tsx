@@ -114,6 +114,8 @@ interface EngineSettingsViewProps {
   wallpaperDataUrl?: string;
   wallpaperDim?: number;
   onChangeWallpaper?: (dataUrl: string, dim?: number) => void;
+  customFontName?: string;
+  onChangeCustomFont?: (name: string, dataUrl: string) => void;
   initialSection?: SettingsSectionTab;
   messageCount: number;
   modelCount: number;
@@ -187,6 +189,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   wallpaperDataUrl = '',
   wallpaperDim = 45,
   onChangeWallpaper,
+  customFontName = '',
+  onChangeCustomFont,
   initialSection,
   messageCount,
   modelCount,
@@ -206,11 +210,13 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     imageApi: true,
     updates: true,
     systemPrefs: true,
+    chatDisplay: true,
     personas: true,
     chatColors: true,
     risuPreset: true,
     backup: true,
     loader: true,
+    streamDiag: true,
     template: false,
     samplingBasic: true,
     samplingAdv: false,
@@ -219,6 +225,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [showImageTokens, setShowImageTokens] = useState(false);
   const [wallpaperPickerOpen, setWallpaperPickerOpen] = useState(false);
   const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
+  const customFontInputRef = useRef<HTMLInputElement | null>(null);
+  const [fontNotice, setFontNotice] = useState<string | null>(null);
   const [testingApi, setTestingApi] = useState(false);
   const [testingImageApi, setTestingImageApi] = useState(false);
   const [imageApiNotice, setImageApiNotice] = useState<string | null>(null);
@@ -385,7 +393,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           info.localManifest?.risu?.shortSha ||
           '내장';
         setInstalledOverview(
-          `앱 v${appVer} · 쯔꾸르 ${rpgVer} · RisuAI ${risuVer}`
+          `앱 v${appVer} · RPG Maker ${rpgVer} · RisuAI ${risuVer}`
         );
       })
       .catch(() => {});
@@ -397,8 +405,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
 
   const sectionBlockKeys: Record<SettingsSectionTab, Array<keyof typeof openBlocks>> = {
     inference: ['localModels', 'api', 'imageApi'],
-    system: ['updates', 'systemPrefs', 'personas', 'chatColors', 'risuPreset', 'backup'],
-    advanced: ['samplingBasic', 'loader', 'template', 'samplingAdv'],
+    system: ['updates', 'systemPrefs', 'chatDisplay', 'personas', 'chatColors', 'risuPreset', 'backup'],
+    advanced: ['samplingBasic', 'loader', 'streamDiag', 'template', 'samplingAdv'],
   };
 
   const currentKeys = sectionBlockKeys[activeSection];
@@ -610,7 +618,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       const risuRow = summary.rows.find((r) => r.id === 'risu');
       if (appRow && rpgRow && risuRow) {
         setInstalledOverview(
-          `${appRow.currentVersion} · 쯔꾸르 ${rpgRow.currentVersion} · RisuAI ${risuRow.currentVersion}`
+          `${appRow.currentVersion} · RPG Maker ${rpgRow.currentVersion} · RisuAI ${risuRow.currentVersion}`
         );
       }
     } catch (err) {
@@ -771,8 +779,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           </button>
         </div>
 
-        {/* 3-Tab Liquid Glass Switcher: 추론 설정 / 시스템 설정 / 고급 설정 */}
-        <div className="kora-surface inline-flex items-center gap-1 p-1 rounded-2xl overflow-x-auto max-w-full">
+        {/* 3-Tab Liquid Glass Switcher */}
+        <div className="kora-surface grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-2xl w-full sm:w-auto">
           {(
             [
               { id: 'inference', label: t('settings.tab.inference'), icon: Cpu },
@@ -1197,28 +1205,28 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                    <div className="grid grid-cols-2 sm:flex flex-wrap items-center justify-end gap-1.5 w-full sm:w-auto shrink-0">
                       <button
                         type="button"
                         onClick={() => setWallpaperPickerOpen(true)}
-                        className="kora-btn-glass h-9 px-2.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1"
+                        className="kora-btn-glass h-9 px-2.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap"
                       >
-                        <Images className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                        <Images className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
                         통합 갤러리
                       </button>
                       <button
                         type="button"
                         onClick={() => wallpaperInputRef.current?.click()}
-                        className="kora-btn-glass h-9 px-2.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1"
+                        className="kora-btn-glass h-9 px-2.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap"
                       >
-                        <Upload className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                        <Upload className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
                         기기 갤러리
                       </button>
                       {wallpaperDataUrl && (
                         <button
                           type="button"
                           onClick={() => onChangeWallpaper('')}
-                          className="h-9 px-2.5 rounded-xl border border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300 text-xs font-semibold"
+                          className="col-span-2 sm:col-span-1 h-9 px-2.5 rounded-xl border border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-center justify-center whitespace-nowrap"
                         >
                           초기화
                         </button>
@@ -1248,6 +1256,111 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 </div>
               )}
 
+              {/* App Font Selector (Device System Font Auto or Custom .ttf/.otf/.woff2) */}
+              {onChangeCustomFont && (
+                <div className="kora-glass-tile rounded-xl p-3 space-y-2">
+                  <input
+                    ref={customFontInputRef}
+                    type="file"
+                    accept=".ttf,.otf,.woff,.woff2,font/*,application/x-font-ttf,application/x-font-otf,application/octet-stream"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      if (!/\.(ttf|otf|woff|woff2)$/i.test(file.name)) {
+                        setFontNotice('지원하지 않는 형식입니다. (.ttf, .otf, .woff, .woff2 파일만 선택해 주세요)');
+                        return;
+                      }
+                      if (file.size > 25 * 1024 * 1024) {
+                        setFontNotice('서체 파일 크기는 25MB 이하만 지원합니다.');
+                        return;
+                      }
+                      setFontNotice(null);
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        const raw = String(reader.result || '');
+                        if (!raw) return;
+                        onChangeCustomFont(file.name, raw);
+                        setFontNotice(`"${file.name}" 서체를 적용했습니다.`);
+                      };
+                      reader.readAsDataURL(file);
+                    }}
+                  />
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        앱 서체 (글꼴)
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        {customFontName
+                          ? `사용자 서체: ${customFontName}`
+                          : '기기 시스템 서체 (자동)'}
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-2 sm:flex items-center gap-1.5 w-full sm:w-auto shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => customFontInputRef.current?.click()}
+                        className={`kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap ${
+                          customFontName ? '' : 'col-span-2 sm:col-span-1'
+                        }`}
+                      >
+                        <Upload className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                        서체 파일 선택
+                      </button>
+                      {customFontName && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onChangeCustomFont('', '');
+                            setFontNotice('기기 기본 시스템 서체로 되돌렸습니다.');
+                          }}
+                          className="h-9 px-3 rounded-xl border border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-center justify-center whitespace-nowrap"
+                        >
+                          초기화
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {fontNotice && (
+                    <p className="text-[11px] text-[#3B9EFF]">{fontNotice}</p>
+                  )}
+                </div>
+              )}
+
+              {/* Liquid Glass Surface Opacity Mode */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  UI 글래스 투명도
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { v: 'crystal', l: '투명 글래스' },
+                      { v: 'balanced', l: '균형' },
+                      { v: 'solid', l: '선명하게' },
+                    ] as const
+                  ).map((mode) => {
+                    const active = (settings.uiGlassOpacity || 'crystal') === mode.v;
+                    return (
+                      <button
+                        key={mode.v}
+                        type="button"
+                        onClick={() => onUpdateSettings({ uiGlassOpacity: mode.v })}
+                        className={`min-h-[38px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center whitespace-nowrap transition-colors ${
+                          active
+                            ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                            : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {mode.l}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
@@ -1266,6 +1379,213 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   className="accent-[#3B9EFF] w-4 h-4 shrink-0"
                 />
               </label>
+            </div>
+          </CollapsibleBlock>
+        )}
+
+        {/* SYSTEM TAB — Granular Chat Display & Input Behavior */}
+        {activeSection === 'system' && (
+          <CollapsibleBlock
+            title="채팅 화면 · 입력"
+            subtitle={`글자 ${settings.chatFontSize ?? 15}px · 줄간격 ${settings.chatLineHeight ?? 1.65} · ${
+              settings.enterToSend !== false ? 'Enter 전송' : '버튼 전송'
+            }`}
+            open={openBlocks.chatDisplay}
+            onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, chatDisplay: v }))}
+          >
+            <div className="space-y-4 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      대화 글자 크기
+                    </span>
+                    <span className="font-mono font-semibold text-[#3B9EFF] tabular-nums">
+                      {settings.chatFontSize ?? 15}px
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={12}
+                    max={22}
+                    step={1}
+                    value={settings.chatFontSize ?? 15}
+                    onChange={(e) =>
+                      onUpdateSettings({ chatFontSize: Number(e.target.value) })
+                    }
+                    className="studio-slider w-full"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      대화 줄 간격
+                    </span>
+                    <span className="font-mono font-semibold text-[#3B9EFF] tabular-nums">
+                      {(settings.chatLineHeight ?? 1.65).toFixed(2)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1.3}
+                    max={2.1}
+                    step={0.05}
+                    value={settings.chatLineHeight ?? 1.65}
+                    onChange={(e) =>
+                      onUpdateSettings({ chatLineHeight: Number(e.target.value) })
+                    }
+                    className="studio-slider w-full"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  말풍선 너비
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { v: 'compact', l: '좁게' },
+                      { v: 'normal', l: '보통' },
+                      { v: 'wide', l: '넓게' },
+                    ] as const
+                  ).map((w) => {
+                    const active = (settings.chatBubbleWidth || 'normal') === w.v;
+                    return (
+                      <button
+                        key={w.v}
+                        type="button"
+                        onClick={() => onUpdateSettings({ chatBubbleWidth: w.v })}
+                        className={`min-h-[38px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center whitespace-nowrap transition-colors ${
+                          active
+                            ? 'kora-btn-primary'
+                            : 'kora-btn-glass text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {w.l}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      Enter 키로 바로 전송
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      끄면 Enter는 줄바꿈, 전송 버튼 사용
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.enterToSend !== false}
+                    onChange={(e) =>
+                      onUpdateSettings({ enterToSend: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-[#3B9EFF] shrink-0"
+                  />
+                </label>
+
+                <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      스트리밍 중 자동 스크롤
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      실시간 답변 출력에 맞춰 화면 따라가기
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.autoScrollOnStream !== false}
+                    onChange={(e) =>
+                      onUpdateSettings({ autoScrollOnStream: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-[#3B9EFF] shrink-0"
+                  />
+                </label>
+
+                <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      추론 과정(Thinking) 자동 펼치기
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      응답 시작 시 추론 내용을 바로 펼쳐 표시
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.autoExpandThinking)}
+                    onChange={(e) =>
+                      onUpdateSettings({ autoExpandThinking: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-[#3B9EFF] shrink-0"
+                  />
+                </label>
+
+                <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      메시지 시간 표시
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      각 대사 상단에 생성 시각 표시
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.showMessageTimestamps !== false}
+                    onChange={(e) =>
+                      onUpdateSettings({ showMessageTimestamps: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-[#3B9EFF] shrink-0"
+                  />
+                </label>
+
+                <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      응답 모델명 배지 표시
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      캐릭터 답변 옆에 사용된 모델명 표시
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.showModelBadge !== false}
+                    onChange={(e) =>
+                      onUpdateSettings({ showModelBadge: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-[#3B9EFF] shrink-0"
+                  />
+                </label>
+
+                <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      메시지 삭제 전 확인
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      실수로 대화를 지우지 않도록 확인 창 표시
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.confirmBeforeDelete)}
+                    onChange={(e) =>
+                      onUpdateSettings({ confirmBeforeDelete: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-[#3B9EFF] shrink-0"
+                  />
+                </label>
+              </div>
             </div>
           </CollapsibleBlock>
         )}
@@ -2060,7 +2380,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               className="hidden"
             />
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              라이트 채팅과 캐릭터 공방에 공통 적용되는 <code className="font-mono">.risup</code> 프리셋입니다.
+              Lite Chat과 캐릭터 공방에 공통 적용되는 <code className="font-mono">.risup</code> 프리셋입니다.
             </p>
 
             <div className="flex flex-col sm:flex-row gap-2">
@@ -2356,7 +2676,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           subtitle={
             (
               {
-                nightmare: '기본 툴: 나이트메어',
+                nightmare: '기본 툴: Nightmare',
                 comfyui: '기본 툴: ComfyUI',
                 forge: '기본 툴: WebUI Forge Neo',
                 openrouter: '기본 툴: OpenRouter',
@@ -2390,7 +2710,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   [
                     {
                       id: 'nightmare',
-                      label: '나이트메어',
+                      label: 'Nightmare',
                       desc: '로컬 생성 · 노드 그래프',
                     },
                     {
@@ -2458,14 +2778,14 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             <div className="p-3.5 rounded-xl border border-violet-500/30 bg-violet-500/5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-semibold text-slate-900 dark:text-white">
-                  나이트메어
+                  Nightmare
                 </label>
                 <span className="text-[11px] font-mono text-violet-500 dark:text-violet-400">
                   자동 연결
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                기본 내장 연결 · 외부 LAN 나이트메어 사용 시에만 입력하세요.
+                기본 내장 연결 · 외부 LAN Nightmare 사용 시에만 입력하세요.
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <input
@@ -3802,6 +4122,181 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         </CollapsibleBlock>
         )}
 
+        {activeSection === 'advanced' && (
+        <CollapsibleBlock
+          title="스트리밍 · 연결 · 진단"
+          subtitle={`SSE ${settings.streamEnabled !== false ? 'ON' : 'OFF'} · 대기 ${settings.requestTimeoutSec ?? 180}s · Vulkan 안전모드 ${settings.llamaVulkanSafeMode !== false ? 'ON' : 'OFF'}`}
+          open={openBlocks.streamDiag}
+          onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, streamDiag: v }))}
+        >
+          <div className="space-y-4 pt-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    실시간 SSE 스트리밍 (stream)
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    토큰을 실시간 수신해 대기 시간과 프리징 최소화
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.streamEnabled !== false}
+                  onChange={(e) =>
+                    onUpdateSettings({ streamEnabled: e.target.checked })
+                  }
+                  className="w-4 h-4 accent-[#3B9EFF] shrink-0"
+                />
+              </label>
+
+              <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    Android Vulkan 안전 모드
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Adreno COOPMAT 비활성화 · 1토큰 검증 실패 시 CPU 자동 전환
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.llamaVulkanSafeMode !== false}
+                  onChange={(e) =>
+                    onUpdateSettings({ llamaVulkanSafeMode: e.target.checked })
+                  }
+                  className="w-4 h-4 accent-[#3B9EFF] shrink-0"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  초기 응답 대기 (초)
+                </label>
+                <NumericInput
+                  value={settings.requestTimeoutSec ?? 180}
+                  onCommit={(v) =>
+                    onUpdateSettings({
+                      requestTimeoutSec: Math.max(30, Math.min(600, Math.round(v))),
+                    })
+                  }
+                  min={30}
+                  max={600}
+                  step={15}
+                  fallback={180}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  스트림 무응답 제한 (초)
+                </label>
+                <NumericInput
+                  value={settings.streamIdleTimeoutSec ?? 90}
+                  onCommit={(v) =>
+                    onUpdateSettings({
+                      streamIdleTimeoutSec: Math.max(15, Math.min(300, Math.round(v))),
+                    })
+                  }
+                  min={15}
+                  max={300}
+                  step={10}
+                  fallback={90}
+                  className={numInputClass}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  병렬 슬롯 (--parallel)
+                </label>
+                <NumericInput
+                  value={settings.llamaParallelSlots ?? 1}
+                  onCommit={(v) =>
+                    onUpdateSettings({
+                      llamaParallelSlots: Math.max(1, Math.min(4, Math.round(v))),
+                    })
+                  }
+                  min={1}
+                  max={4}
+                  step={1}
+                  fallback={1}
+                  className={numInputClass}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                llama.cpp 추론 분리 포맷 (--reasoning-format)
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { v: 'deepseek', l: 'DeepSeek 분리 (권장)' },
+                    { v: 'none', l: '원문 <think> 유지' },
+                    { v: 'auto', l: '서버 기본값' },
+                  ] as const
+                ).map((fmt) => {
+                  const active = (settings.llamaReasoningFormat || 'deepseek') === fmt.v;
+                  return (
+                    <button
+                      key={fmt.v}
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({ llamaReasoningFormat: fmt.v })
+                      }
+                      className={`min-h-[38px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center whitespace-nowrap transition-colors ${
+                        active
+                          ? 'kora-btn-primary'
+                          : 'kora-btn-glass text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      {fmt.l}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {isNative && (
+              <div className="kora-glass-tile rounded-xl p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      llama.cpp 실시간 상태 · 출력 로그
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {engineStatus?.llamaRunning
+                        ? `실행 중 (${engineStatus.llamaActiveBackend || 'CPU'}) · ${engineStatus.llamaLoadedModel || 'GGUF'}`
+                        : '현재 실행 중인 llama-server 없음'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void KoraOnDevice.getEngineStatus()
+                        .then((s) => setEngineStatus(s))
+                        .catch(() => {});
+                    }}
+                    className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    상태 · 로그 새로고침
+                  </button>
+                </div>
+                <pre className="p-2.5 rounded-lg bg-slate-900/[0.06] dark:bg-black/40 border border-slate-200/60 dark:border-white/[0.08] text-[10px] font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-all max-h-36 overflow-y-auto">
+                  {engineStatus?.llamaLogTail || '(출력 로그 없음)'}
+                </pre>
+              </div>
+            )}
+          </div>
+        </CollapsibleBlock>
+        )}
+
         {/* Block 6: Backup, Storage & App Data vs. Cache Management (System Tab) */}
         {activeSection === 'system' && (
         <CollapsibleBlock
@@ -3848,7 +4343,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   <span>앱 데이터 (영구 보존 · 캐시 삭제 시 절대 유지)</span>
                 </div>
                 <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                  RisuAI DB · 1:1 및 그룹 채팅 기록 · 장기기억(LTM) · 캐릭터 카드·에셋·로어북 · 세계관 · 프리셋·페르소나 · 통합 갤러리 · 쯔꾸르·티라노 게임·세이브 · 커스텀 CSV · 카트리지 · API 키
+                  RisuAI DB · 1:1 및 그룹 채팅 기록 · 장기기억(LTM) · 캐릭터 카드·에셋·로어북 · 세계관 · 프리셋·페르소나 · 통합 갤러리 · RPG Maker·Tyrano 게임·세이브 · 커스텀 CSV · 모듈 · API 키
                 </p>
               </div>
               <div className="kora-glass-tile p-3 rounded-xl space-y-1">

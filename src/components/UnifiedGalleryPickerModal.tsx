@@ -27,7 +27,7 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
   onClose,
   onSelect,
   title = '통합 갤러리',
-  subtitle = '나이트메어 · 웹UI 브라우저 저장 이미지',
+  subtitle = 'Nightmare · WebUI 저장 이미지',
   currentImageUrl,
 }) => {
   useOverlayBackHandler(isOpen, onClose);
@@ -138,19 +138,19 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
           {loading && images.length === 0 ? (
             <div className="py-16 flex flex-col items-center justify-center gap-2 text-slate-400">
               <RefreshCw className="w-6 h-6 animate-spin text-[#3B9EFF]" />
-              <p className="text-xs">코라 통합 갤러리를 불러오는 중...</p>
+              <p className="text-xs">통합 갤러리를 불러오는 중...</p>
             </div>
           ) : filtered.length === 0 ? (
             <div className="py-14 px-4 text-center rounded-2xl border border-dashed border-slate-300/70 dark:border-white/10 space-y-2">
               <Images className="w-8 h-8 text-slate-400 mx-auto" />
               <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
                 {images.length === 0
-                  ? '코라 통합 갤러리에 저장된 이미지가 아직 없습니다.'
+                  ? '통합 갤러리에 저장된 이미지가 아직 없습니다.'
                   : '검색 조건에 맞는 이미지가 없습니다.'}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {images.length === 0
-                  ? '나이트메어나 웹UI 브라우저에서 이미지를 생성하면 자동으로 표시됩니다.'
+                  ? 'Nightmare나 WebUI 브라우저에서 이미지를 생성하면 자동으로 표시됩니다.'
                   : '다른 검색어를 입력하거나 검색어를 지워보세요.'}
               </p>
             </div>

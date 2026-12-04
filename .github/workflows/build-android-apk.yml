@@ -157,6 +157,8 @@ jobs:
             -DBUILD_SHARED_LIBS=OFF \
             -DGGML_STATIC=ON \
             -DGGML_VULKAN=ON \
+            -DGGML_VULKAN_COOPMAT=OFF \
+            -DGGML_VULKAN_COOPMAT2=OFF \
             -DVulkan_GLSLC_EXECUTABLE="$GLSLC_BIN" \
             -DVulkan_LIBRARY="$VK_NDK_LIB" \
             -DVulkan_INCLUDE_DIR="$VK_INC_DIR" \

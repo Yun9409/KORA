@@ -303,7 +303,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-bold text-white flex items-center gap-2 truncate">
               <Wrench className="w-4 h-4 text-amber-400 shrink-0" />
-              <span className="truncate">{isTyrano ? '티라노 변수 · 플래그 툴' : '쯔꾸르 치트 툴'}</span>
+              <span className="truncate">{isTyrano ? 'Tyrano 변수 · 플래그 툴' : 'RPG Maker 치트 툴'}</span>
             </h2>
             <p className="text-[11px] text-slate-400 truncate">
               {gameTitle}

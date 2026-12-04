@@ -400,7 +400,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                   type="button"
                   onClick={() => setGalleryPickerOpen(true)}
                   className="w-16 h-16 rounded-xl overflow-hidden bg-black/25 border border-slate-200/70 dark:border-white/10 flex items-center justify-center shrink-0 hover:border-[#3B9EFF]/60 transition-colors"
-                  title="코라 통합 갤러리에서 아바타 선택"
+                  title="통합 갤러리에서 아바타 선택"
                 >
                   {card.avatar ? (
                     <img
@@ -1538,7 +1538,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
         isOpen={galleryPickerOpen}
         onClose={() => setGalleryPickerOpen(false)}
         onSelect={(item) => onUpdateCharacter({ ...card, avatar: item.dataUrl })}
-        title="코라 통합 갤러리에서 캐릭터 아바타 선택"
+        title="통합 갤러리에서 캐릭터 아바타 선택"
         currentImageUrl={card.avatar}
       />
     </div>

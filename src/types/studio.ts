@@ -536,6 +536,26 @@ export interface EngineSettings {
   samplersOrder: string;
   autoStopRoleTurns: boolean;
   stopStrings: string;
+
+  // Granular Chat Display & Input Preferences (General Settings)
+  chatFontSize?: number;
+  chatLineHeight?: number;
+  chatBubbleWidth?: 'compact' | 'normal' | 'wide';
+  showMessageTimestamps?: boolean;
+  showModelBadge?: boolean;
+  enterToSend?: boolean;
+  autoScrollOnStream?: boolean;
+  autoExpandThinking?: boolean;
+  confirmBeforeDelete?: boolean;
+  uiGlassOpacity?: 'crystal' | 'balanced' | 'solid';
+
+  // Granular Streaming, Connection & llama.cpp Diagnostics (Advanced Settings)
+  streamEnabled?: boolean;
+  requestTimeoutSec?: number;
+  streamIdleTimeoutSec?: number;
+  llamaReasoningFormat?: 'deepseek' | 'none' | 'auto';
+  llamaParallelSlots?: number;
+  llamaVulkanSafeMode?: boolean;
 }
 
 /**
@@ -558,6 +578,8 @@ export interface GroupChatMessage {
   speakerCharId?: string;
   speakerName: string;
   content: string;
+  /** Optional captured chain-of-thought / reasoning process */
+  thinking?: string;
   createdAt: string;
   modelUsed?: string;
   disabled?: boolean;

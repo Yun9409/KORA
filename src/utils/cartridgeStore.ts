@@ -38,8 +38,8 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
   },
   {
     id: 'pack-nightmare',
-    name: '나이트메어',
-    subtitle: '온디바이스 이미지 생성',
+    name: 'Nightmare',
+    subtitle: '로컬 이미지 생성',
     version: '1.6.358',
     author: 'Nightmare',
     kind: 'builtin_nightmare',
@@ -51,7 +51,7 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
   },
   {
     id: 'pack-webui',
-    name: '웹UI 브라우저',
+    name: 'WebUI 브라우저',
     subtitle: 'ComfyUI · Forge 접속',
     version: 'builtin',
     author: 'Kora',
@@ -65,7 +65,7 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
   {
     id: 'pack-image',
     name: '통합 갤러리',
-    subtitle: '나이트메어 · 웹UI 결과물',
+    subtitle: 'Nightmare · WebUI 결과물',
     version: 'builtin',
     author: 'Kora',
     kind: 'builtin_image',
@@ -104,7 +104,7 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
   {
     id: 'pack-ltm',
     name: '장기기억',
-    subtitle: '대화 기억 그래프',
+    subtitle: 'LTM 기억 그래프',
     version: 'builtin',
     author: 'Kora',
     kind: 'builtin_ltm',
@@ -117,7 +117,7 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
   {
     id: 'pack-rpgmaker',
     name: '게임 플레이어',
-    subtitle: 'MV · MZ · 티라노 · HTML5',
+    subtitle: 'MV · MZ · Tyrano · HTML5',
     version: 'builtin',
     author: 'Kora',
     kind: 'builtin_rpgmaker',
@@ -129,7 +129,7 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
   },
   {
     id: 'pack-locale',
-    name: '로케일 설정',
+    name: '로케일',
     subtitle: '인코딩 · 문자 깨짐 복구',
     version: 'builtin',
     author: 'Kora',
@@ -142,7 +142,7 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
   },
   {
     id: 'pack-chat',
-    name: '라이트 채팅',
+    name: 'Lite Chat',
     subtitle: '1:1 빠른 채팅',
     version: 'builtin',
     author: 'Kora',
@@ -454,7 +454,7 @@ export async function importCartridgeFile(file: File): Promise<ImportedPackResul
       desktopMode: manifest.desktopMode ?? true,
       createdAt: new Date().toISOString().slice(0, 10),
     };
-    return { cartridge, notice: `"${cartridge.name}" 웹UI 팩을 장착했습니다.` };
+    return { cartridge, notice: `"${cartridge.name}" WebUI 팩을 장착했습니다.` };
   }
 
   if (lowerName.endsWith('.zip')) {

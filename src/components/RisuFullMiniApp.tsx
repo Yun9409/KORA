@@ -372,7 +372,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
               RisuAI
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              RisuAI 번들은 Android APK 빌드 시 <span className="font-mono">/risu/</span> 경로에 포함됩니다. 웹 미리보기에서는 라이트 채팅을 바로 사용할 수 있습니다.
+              RisuAI 번들은 Android APK 빌드 시 <span className="font-mono">/risu/</span> 경로에 포함됩니다. 웹 미리보기에서는 Lite Chat을 바로 사용할 수 있습니다.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -382,7 +382,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
               className="kora-btn-primary min-h-[42px] px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5"
             >
               <MessageSquare className="w-3.5 h-3.5" />
-              Kora 라이트 채팅 열기
+              Lite Chat 열기
             </button>
             <button
               type="button"
@@ -500,7 +500,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
                 onClick={onOpenLiteChat}
                 className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 whitespace-nowrap"
               >
-                Kora 라이트 채팅
+                Lite Chat
               </button>
             </div>
 
@@ -516,7 +516,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
               const bridgeLabel =
                 settings.imageBackend === 'forge' && settings.forgeBaseUrl.trim()
                   ? 'Forge WebUI'
-                  : '나이트메어 SDAPI';
+                  : 'Nightmare SDAPI';
               return (
                 <div className="pt-2 border-t border-slate-900/10 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-slate-700 dark:text-slate-300">

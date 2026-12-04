@@ -255,6 +255,9 @@ export function deriveModelsUrl(rawUrl: string): string {
   return `${clean}/v1/models`;
 }
 
+const DEFAULT_SAMPLERS_ORDER =
+  'penalties;dry;top_n_sigma;top_k;typ_p;top_p;min_p;xtc;temperature';
+
 export function isLocalOrLanUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(normalizeUrl(rawUrl));
@@ -788,23 +791,33 @@ export async function sendLocalLlmChat(
       : {}),
   };
 
-  // Max output tokens: -1 (or <= 0) means UNLIMITED!
+  // Max output tokens: -1 (or <= 0) defaults to a generous safe cap on llama.cpp to avoid infinite EOS-miss loops
+  const safeMaxFallback = Math.min(
+    6144,
+    Math.max(1024, Math.floor((settings.contextSize || 4096) * 0.75))
+  );
   if (settings.maxTokens > 0) {
     body.max_tokens = settings.maxTokens;
     if (isLocal) {
       body.n_predict = settings.maxTokens;
     }
   } else if (isLocal) {
-    // llama.cpp treats n_predict: -1 as infinite generation up to context window / EOS
-    body.n_predict = -1;
+    body.n_predict = safeMaxFallback;
   }
 
   // Full llama.cpp / LM Studio / Unsloth local inference & sampler extensions
+  const normalizedSamplers = (settings.samplersOrder || '').trim();
+  const isThinkingCapableModel =
+    /(qwen3|deepseek|qwq|r1|think|reason|glm-?4|kimi|gemma-?4|gpt-oss)/i.test(
+      settings.llmModelName || ''
+    );
   if (isLocal) {
     body.cache_prompt = settings.cachePrompt;
-    body.chat_template_kwargs = {
-      enable_thinking: settings.enableThinking,
-    };
+    if (settings.useJinja !== false && (!settings.enableThinking || isThinkingCapableModel)) {
+      body.chat_template_kwargs = {
+        enable_thinking: settings.enableThinking,
+      };
+    }
     if (settings.topK > 0) body.top_k = settings.topK;
     if (settings.minP > 0) body.min_p = settings.minP;
     if (settings.typicalP > 0 && settings.typicalP < 1) body.typical_p = settings.typicalP;
@@ -831,7 +844,7 @@ export async function sendLocalLlmChat(
       body.mirostat_tau = settings.mirostatTau;
       body.mirostat_eta = settings.mirostatEta;
     }
-    if (samplerSeq.length > 0) {
+    if (samplerSeq.length > 0 && normalizedSamplers !== DEFAULT_SAMPLERS_ORDER) {
       body.samplers = samplerSeq;
     }
   } else if (completionsUrl.toLowerCase().includes('openrouter.ai')) {
@@ -840,6 +853,20 @@ export async function sendLocalLlmChat(
     if (settings.minP > 0) body.min_p = settings.minP;
     if (settings.repeatPenalty !== 1) body.repetition_penalty = settings.repeatPenalty;
   }
+
+  const buildMinimalOpenAiBody = (): Record<string, unknown> => ({
+    model: body.model,
+    messages: body.messages,
+    temperature: settings.temperature,
+    top_p: settings.topP,
+    max_tokens: settings.maxTokens > 0 ? settings.maxTokens : Math.min(4096, safeMaxFallback),
+  });
+
+  const initialTimeoutMs =
+    Math.max(30, Math.min(600, Math.round(settings.requestTimeoutSec ?? 180))) * 1000;
+  const streamIdleMs =
+    Math.max(15, Math.min(300, Math.round(settings.streamIdleTimeoutSec ?? 90))) * 1000;
+  const allowStreaming = settings.streamEnabled !== false;
 
   if (directMode) {
     const cleanToken =
@@ -865,7 +892,7 @@ export async function sendLocalLlmChat(
     );
 
     // Real-time SSE streaming path (eliminates multi-minute frozen wait on Qwen3.5-9B / thinking models!)
-    if (onStream) {
+    if (onStream && allowStreaming) {
       const streamFetch = getNativeWebViewFetch() || fetch;
       const streamUrl = resolveEffectiveHttpUrl(completionsUrl);
       const streamController = new AbortController();
@@ -873,31 +900,42 @@ export async function sendLocalLlmChat(
       if (signal) {
         signal.addEventListener('abort', onExternalAbort, { once: true });
       }
-      // 180s for initial prompt eval -> resets to 90s on every received SSE chunk
       let idleTimer: ReturnType<typeof setTimeout> | null = setTimeout(
         () => streamController.abort(),
-        180000
+        initialTimeoutMs
       );
-      const resetIdleTimer = (ms = 90000) => {
+      const resetIdleTimer = (ms = streamIdleMs) => {
         if (idleTimer !== null) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => streamController.abort(), ms);
       };
 
       let receivedAnyChunk = false;
+      let isHttpErrorStatus = false;
       let rawContentAcc = '';
       let reasoningAcc = '';
       let resolvedModel = '';
       let fellBackToNonStream = false;
 
       try {
-        const res = await streamFetch(streamUrl, {
+        let res = await streamFetch(streamUrl, {
           method: 'POST',
           headers: { ...headers, Accept: 'text/event-stream, application/json' },
           body: JSON.stringify({ ...body, stream: true }),
           signal: streamController.signal,
         });
 
+        if (isLocal && (res.status === 400 || res.status === 500)) {
+          resetIdleTimer(initialTimeoutMs);
+          res = await streamFetch(streamUrl, {
+            method: 'POST',
+            headers: { ...headers, Accept: 'text/event-stream, application/json' },
+            body: JSON.stringify({ ...buildMinimalOpenAiBody(), stream: true }),
+            signal: streamController.signal,
+          });
+        }
+
         if (!res.ok) {
+          isHttpErrorStatus = true;
           const errText = await res.text().catch(() => '');
           if (res.status === 401) {
             throw new Error(
@@ -921,45 +959,58 @@ export async function sendLocalLlmChat(
             onStream(extractThinkingAndContent(rawContentAcc, reasoningAcc));
           };
 
+          const processSseLine = (rawLine: string) => {
+            const line = rawLine.trim();
+            if (!line || line.startsWith(':')) return;
+            if (!line.startsWith('data:')) return;
+            const payloadStr = line.slice(5).trim();
+            if (!payloadStr || payloadStr === '[DONE]') return;
+            try {
+              const evt = JSON.parse(payloadStr) as {
+                model?: string;
+                choices?: Array<{
+                  delta?: {
+                    content?: string | null;
+                    reasoning_content?: string | null;
+                    reasoning?: string | null;
+                  };
+                  text?: string | null;
+                }>;
+              };
+              if (evt.model && !resolvedModel) resolvedModel = evt.model;
+              const ch = evt.choices?.[0];
+              const d = ch?.delta;
+              if (d?.reasoning_content) reasoningAcc += d.reasoning_content;
+              else if (d?.reasoning) reasoningAcc += d.reasoning;
+              if (typeof d?.content === 'string') rawContentAcc += d.content;
+              else if (typeof ch?.text === 'string') rawContentAcc += ch.text;
+            } catch {
+              // Ignore partial/keepalive JSON line
+            }
+          };
+
           while (true) {
             const { value, done } = await reader.read();
             if (done) break;
             receivedAnyChunk = true;
-            resetIdleTimer(90000);
+            resetIdleTimer(streamIdleMs);
             sseBuf += decoder.decode(value, { stream: true });
 
             const lines = sseBuf.split(/\r?\n/);
             sseBuf = lines.pop() ?? '';
             for (const rawLine of lines) {
-              const line = rawLine.trim();
-              if (!line || line.startsWith(':')) continue;
-              if (!line.startsWith('data:')) continue;
-              const payloadStr = line.slice(5).trim();
-              if (!payloadStr || payloadStr === '[DONE]') continue;
-              try {
-                const evt = JSON.parse(payloadStr) as {
-                  model?: string;
-                  choices?: Array<{
-                    delta?: {
-                      content?: string | null;
-                      reasoning_content?: string | null;
-                      reasoning?: string | null;
-                    };
-                    text?: string | null;
-                  }>;
-                };
-                if (evt.model && !resolvedModel) resolvedModel = evt.model;
-                const ch = evt.choices?.[0];
-                const d = ch?.delta;
-                if (d?.reasoning_content) reasoningAcc += d.reasoning_content;
-                else if (d?.reasoning) reasoningAcc += d.reasoning;
-                if (typeof d?.content === 'string') rawContentAcc += d.content;
-                else if (typeof ch?.text === 'string') rawContentAcc += ch.text;
-              } catch {
-                // Ignore partial/keepalive JSON line
-              }
+              processSseLine(rawLine);
             }
             emitNow(false);
+          }
+
+          // Flush trailing UTF-8 bytes and final SSE line at EOF
+          sseBuf += decoder.decode();
+          if (sseBuf.trim()) {
+            for (const tailLine of sseBuf.split(/\r?\n/)) {
+              processSseLine(tailLine);
+            }
+            sseBuf = '';
           }
 
           const finalParsed = extractThinkingAndContent(rawContentAcc, reasoningAcc);
@@ -1002,9 +1053,20 @@ export async function sendLocalLlmChat(
         if (streamController.signal.aborted) {
           throw new Error('응답 생성 시간 초과 (잠시 후 다시 시도해 주세요)');
         }
-        // Only fall back to CapacitorHttp non-streaming if CORS/network failed BEFORE receiving any tokens on remote URL
-        if (!receivedAnyChunk && !isLoopbackHttpUrl(streamUrl) && isNativeAndroidApp()) {
-          fellBackToNonStream = true;
+        if (!receivedAnyChunk && !isHttpErrorStatus && isNativeAndroidApp()) {
+          if (isLoopbackHttpUrl(streamUrl)) {
+            const st = await KoraOnDevice.getEngineStatus().catch(() => null);
+            if (settings.activeLlmRuntime === 'llama_native' && st && !st.llamaRunning) {
+              throw new Error(
+                `내장 llama.cpp 서버가 응답 생성 중 종료되었습니다.${
+                  st.llamaLogTail ? ` (로그: ${st.llamaLogTail.slice(-260)})` : ''
+                }`
+              );
+            }
+            fellBackToNonStream = true;
+          } else {
+            fellBackToNonStream = true;
+          }
         } else {
           throw err;
         }
@@ -1018,16 +1080,28 @@ export async function sendLocalLlmChat(
       }
     }
 
-    const res = await safeFetch(
+    let res = await safeFetch(
       completionsUrl,
       {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
       },
-      180000,
+      initialTimeoutMs,
       signal
     );
+    if (isLocal && (res.status === 400 || res.status === 500)) {
+      res = await safeFetch(
+        completionsUrl,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(buildMinimalOpenAiBody()),
+        },
+        initialTimeoutMs,
+        signal
+      );
+    }
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
       if (res.status === 401) {
@@ -1048,6 +1122,7 @@ export async function sendLocalLlmChat(
     const rawContent = msgObj?.content ?? data.choices?.[0]?.text ?? '';
     const reasoning = (msgObj?.reasoning_content || msgObj?.reasoning || '').trim();
     const parsed = extractThinkingAndContent(rawContent, reasoning);
+    onStream?.({ ...parsed, isThinking: false });
     return {
       text: parsed.content,
       thinking: parsed.thinking || undefined,

@@ -49,12 +49,12 @@ const SOURCE_META: Record<
   { label: string; badgeClass: string }
 > = {
   nightmare: {
-    label: '나이트메어',
+    label: 'Nightmare',
     badgeClass:
       'bg-rose-500/20 text-rose-200 border-rose-400/35',
   },
   webui: {
-    label: '웹UI',
+    label: 'WebUI',
     badgeClass:
       'bg-sky-500/20 text-sky-200 border-sky-400/35',
   },
@@ -206,9 +206,22 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       setSelectedId(null);
       setConfirmClearAll(false);
     };
+    const onGalleryUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ addedCount?: number }>).detail;
+      void loadGalleryImagesFromIdb().then((latest) => {
+        setItems(latest);
+        if (detail?.addedCount && detail.addedCount > 0) {
+          showToast(`새 이미지 ${detail.addedCount}장을 불러왔습니다.`);
+        }
+      });
+    };
     window.addEventListener('kora:memory-cleanup', onMemoryCleanup);
-    return () => window.removeEventListener('kora:memory-cleanup', onMemoryCleanup);
-  }, []);
+    window.addEventListener('kora:gallery-updated', onGalleryUpdated);
+    return () => {
+      window.removeEventListener('kora:memory-cleanup', onMemoryCleanup);
+      window.removeEventListener('kora:gallery-updated', onGalleryUpdated);
+    };
+  }, [showToast]);
 
   const counts = useMemo(() => {
     const map: Record<SourceFilter, number> = {
@@ -247,13 +260,13 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
 
   const handleOpenNightmare = async () => {
     if (!isNative) {
-      showToast('나이트메어는 Android 앱에서 실행할 수 있습니다.');
+      showToast('Nightmare는 Android APK에서 실행할 수 있습니다.');
       return;
     }
     try {
       await openEmbeddedNightmareWithLifecycle();
     } catch (e) {
-      showToast(e instanceof Error ? e.message : '나이트메어를 열 수 없습니다.');
+      showToast(e instanceof Error ? e.message : 'Nightmare를 열 수 없습니다.');
     }
   };
 
@@ -365,8 +378,8 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
 
   const filterChips: Array<{ id: SourceFilter; label: string }> = [
     { id: 'all', label: '전체' },
-    { id: 'nightmare', label: '나이트메어' },
-    { id: 'webui', label: '웹UI' },
+    { id: 'nightmare', label: 'Nightmare' },
+    { id: 'webui', label: 'WebUI' },
     { id: 'chat', label: '채팅' },
     ...(counts.import > 0 ? [{ id: 'import' as const, label: '가져옴' }] : []),
   ];
@@ -399,46 +412,46 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                나이트메어 · 웹UI 브라우저 결과물 자동 수집
+                Nightmare · WebUI 결과물 자동 수집
               </p>
             </div>
           </div>
 
           {/* Quick Actions */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="grid grid-cols-2 sm:flex items-center gap-1.5 w-full sm:w-auto">
             {isNative && (
               <button
                 type="button"
                 onClick={() => void handleOpenNightmare()}
-                className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-300 flex items-center gap-1.5"
+                className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-300 flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                나이트메어
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                Nightmare
               </button>
             )}
             <button
               type="button"
               onClick={onOpenWebUi}
-              className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-sky-600 dark:text-sky-300 flex items-center gap-1.5"
+              className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-sky-600 dark:text-sky-300 flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
-              <Globe className="w-3.5 h-3.5" />
-              웹UI 브라우저
+              <Globe className="w-3.5 h-3.5 shrink-0" />
+              WebUI 브라우저
             </button>
             <button
               type="button"
               onClick={() => void runSync(false)}
               disabled={syncing}
-              className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 disabled:opacity-50"
+              className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${syncing ? 'animate-spin' : ''}`} />
               {hasMoreNative ? '더 불러오기' : '동기화'}
             </button>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+              className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
-              <Upload className="w-3.5 h-3.5" />
+              <Upload className="w-3.5 h-3.5 shrink-0" />
               가져오기
             </button>
           </div>
@@ -527,27 +540,27 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 {items.length === 0 ? '저장된 이미지가 없습니다' : '검색 결과가 없습니다'}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                나이트메어 또는 웹UI 브라우저에서 이미지를 생성하면 이곳에 모입니다.
+                Nightmare 또는 WebUI 브라우저에서 이미지를 생성하면 이곳에 모입니다.
               </p>
             </div>
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <div className="grid grid-cols-2 sm:flex items-center justify-center gap-2 pt-1 w-full sm:w-auto max-w-xs sm:max-w-none">
               {isNative && (
                 <button
                   type="button"
                   onClick={() => void handleOpenNightmare()}
-                  className="h-9 px-4 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-semibold flex items-center gap-1.5"
+                  className="h-9 px-4 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  나이트메어 열기
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  Nightmare 열기
                 </button>
               )}
               <button
                 type="button"
                 onClick={onOpenWebUi}
-                className="h-9 px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2a8ff0] text-white text-xs font-semibold flex items-center gap-1.5"
+                className="h-9 px-4 rounded-xl bg-[#3B9EFF] hover:bg-[#2a8ff0] text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
-                <Globe className="w-3.5 h-3.5" />
-                웹UI 브라우저 열기
+                <Globe className="w-3.5 h-3.5 shrink-0" />
+                WebUI 열기
               </button>
             </div>
           </div>

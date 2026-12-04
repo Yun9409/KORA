@@ -946,7 +946,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   const handlePickFolder = useCallback(async () => {
     setStatusNotice(null);
     if (isAndroid) {
-      setBusyMessage('폴더에서 지원 게임 빌드(MV·MZ·티라노·HTML5) 분석 중...');
+      setBusyMessage('폴더에서 지원 게임 빌드(MV·MZ·Tyrano·HTML5) 분석 중...');
       try {
         const res = await KoraOnDevice.pickRpgMakerFolder();
         const entry = nativeToEntry(res);
@@ -2056,23 +2056,23 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
         {/* Header + Primary Actions */}
         <section className="kora-surface rounded-2xl p-5 sm:p-6 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
             <div className="space-y-1 min-w-0">
               <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2.5">
                 <Gamepad2 className="w-5 h-5 text-emerald-500 shrink-0" />
                 <span>게임 플레이어</span>
               </h1>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300/90">
-                MV · MZ · 티라노 · HTML5 · 치트 · 번역
+                MV · MZ · Tyrano · HTML5 · 치트 · 번역
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className={`grid ${isAndroid ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2'} lg:flex items-center gap-2 w-full lg:w-auto shrink-0`}>
               <button
                 type="button"
                 disabled={Boolean(busyMessage)}
                 onClick={() => void handlePickFolder()}
-                className="kora-btn-primary kora-press min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-50"
+                className="kora-btn-primary kora-press min-h-[42px] px-3.5 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-50"
               >
                 <FolderOpen className="w-4 h-4 shrink-0" />
                 <span>폴더 추가</span>
@@ -2082,7 +2082,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 type="button"
                 disabled={Boolean(busyMessage)}
                 onClick={() => void handlePickZip()}
-                className="kora-btn-glass kora-press min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-50"
+                className="kora-btn-glass kora-press min-h-[42px] px-3.5 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-50"
               >
                 <FileArchive className="w-4 h-4 text-emerald-500 shrink-0" />
                 <span>ZIP 가져오기</span>
@@ -2094,7 +2094,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                     type="button"
                     disabled={Boolean(busyMessage)}
                     onClick={() => void handleAutoScan()}
-                    className="kora-btn-glass kora-press min-h-[42px] px-3.5 rounded-xl text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                    className="kora-btn-glass kora-press min-h-[42px] px-3.5 rounded-xl text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
                   >
                     <FolderSearch className="w-4 h-4 text-sky-500 shrink-0" />
                     <span>자동 스캔</span>
@@ -2102,7 +2102,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setManualPathOpen((v) => !v)}
-                    className="kora-btn-glass kora-press min-h-[42px] px-3.5 rounded-xl text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    className="kora-btn-glass kora-press min-h-[42px] px-3.5 rounded-xl text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     <FolderPlus className="w-4 h-4 shrink-0" />
                     <span>경로 입력</span>
@@ -2113,7 +2113,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           </div>
 
           {/* Locale Emulator Quick Status + Android ZIP Encoding Selector + Build Guide Toggle */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-slate-900/8 dark:border-white/8">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pt-3 border-t border-slate-900/8 dark:border-white/8">
             <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 min-w-0">
               <Globe className="w-4 h-4 text-orange-500 shrink-0" />
               <span className="truncate">
@@ -2126,12 +2126,12 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="grid grid-cols-2 lg:flex items-center gap-2 w-full lg:w-auto shrink-0">
               {isAndroid && (
                 <select
                   value={zipCharset}
                   onChange={(e) => setZipCharset(e.target.value)}
-                  className="kora-input min-h-[38px] rounded-xl px-2.5 text-xs text-slate-800 dark:text-slate-100"
+                  className="col-span-2 lg:col-span-1 kora-input min-h-[38px] w-full lg:w-auto rounded-xl px-2.5 text-xs text-slate-800 dark:text-slate-100"
                   aria-label="ZIP 파일명 인코딩 선택"
                 >
                   {ZIP_CHARSET_OPTIONS.map((opt) => (
@@ -2145,7 +2145,9 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               <button
                 type="button"
                 onClick={() => setGuideOpen(!showBuildGuide)}
-                className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className={`kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                  onOpenLocaleEmulator ? '' : 'col-span-2 lg:col-span-1'
+                }`}
               >
                 <Info className="w-3.5 h-3.5 text-sky-500 shrink-0" />
                 <span>{showBuildGuide ? '지원 빌드 안내 숨기기' : '지원 빌드 · 파일 형식'}</span>
@@ -2155,7 +2157,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenLocaleEmulator}
-                  className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl !border-orange-500/30 text-xs font-semibold text-orange-700 dark:text-orange-300 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl !border-orange-500/30 text-xs font-semibold text-orange-700 dark:text-orange-300 flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
                   <Globe className="w-3.5 h-3.5 shrink-0" />
                   <span>로케일 모듈 열기</span>
@@ -2206,7 +2208,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                     <strong className="text-emerald-700 dark:text-emerald-300">• 실행 가능:</strong>{' '}
                     <strong>RPG Maker MV</strong> (<code className="font-mono text-[11px]">www/index.html</code>),{' '}
                     <strong>RPG Maker MZ</strong> (<code className="font-mono text-[11px]">js/rmmz_core.js</code>),{' '}
-                    <strong>TyranoScript · 티라노빌더</strong> (<code className="font-mono text-[11px]">tyrano/</code> 및 PC <code className="font-mono text-[11px]">.exe</code> 내부{' '}
+                    <strong>TyranoScript · TyranoBuilder</strong> (<code className="font-mono text-[11px]">tyrano/</code> 및 PC <code className="font-mono text-[11px]">.exe</code> 내부{' '}
                     <code className="font-mono text-[11px]">resources/app</code> · <code className="font-mono text-[11px]">app.asar</code> 자동 추출 포함),{' '}
                     <strong>NW.js · Electron HTML5 게임</strong> (<code className="font-mono text-[11px]">index.html + package.json</code>)
                   </li>

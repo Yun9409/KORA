@@ -139,10 +139,16 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String llamaActiveBackend = "";
     private volatile int llamaPort = 8080;
     private final Deque<String> llamaLogRing = new ArrayDeque<>();
-    // Cached runtime capability probe for bundled libllama_server.so (--load-mode, --device)
+    // Cached runtime capability probe for bundled libllama_server.so
     private volatile boolean llamaCapsProbed = false;
     private volatile boolean llamaSupportsLoadModeFlag = false;
     private volatile boolean llamaSupportsDeviceFlag = false;
+    private volatile boolean llamaSupportsContextShiftFlag = true;
+    private volatile boolean llamaSupportsNoJinjaFlag = true;
+    private volatile boolean llamaSupportsNoWebuiFlag = true;
+    private volatile boolean llamaSupportsNoWarmupFlag = true;
+    private volatile boolean llamaSupportsCorsOriginsFlag = false;
+    private volatile boolean llamaSupportsReasoningFormatFlag = false;
 
     // Global mutual-exclusion lock so ONLY ONE on-device AI engine (llama.cpp, LiteRT-LM, or Nightmare) is ever resident in RAM
     private final Object engineSwitchLock = new Object();
@@ -1306,6 +1312,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("llamaLoadedMmprojPath", llamaAlive ? llamaLoadedMmprojPath : "");
                 ret.put("llamaHasVision", llamaAlive && !llamaLoadedMmprojPath.isEmpty());
                 ret.put("llamaActiveBackend", llamaAlive ? llamaActiveBackend : "");
+                ret.put("llamaLogTail", getLlamaLogTail());
                 ret.put("llamaBaseUrl", "http://127.0.0.1:" + llamaPort + "/v1");
                 ret.put("liteRtLoaded", liteRtReady);
                 ret.put("liteRtLoadedModel", liteRtReady ? liteRtLoadedModel : "");
@@ -1353,6 +1360,8 @@ public class KoraOnDevicePlugin extends Plugin {
             env.put("GGML_DISABLE_VULKAN", "1");
             env.put("GGML_VK_VISIBLE_DEVICES", "");
             env.put("GGML_HEXAGON_DEVICES", "none");
+            env.remove("GGML_VK_DISABLE_COOPMAT");
+            env.remove("GGML_VK_DISABLE_COOPMAT2");
             env.remove("GGML_HEXAGON_NDEV");
             env.remove("GGML_HEXAGON_POWER_MODE");
             env.remove("GGML_HEXAGON_NHVX");
@@ -1362,6 +1371,8 @@ public class KoraOnDevicePlugin extends Plugin {
         } else if ("vulkan".equals(acc) || !hasDynamicBackends) {
             env.remove("GGML_DISABLE_VULKAN");
             env.remove("GGML_VK_VISIBLE_DEVICES");
+            env.put("GGML_VK_DISABLE_COOPMAT", "1");
+            env.put("GGML_VK_DISABLE_COOPMAT2", "1");
             env.put("GGML_HEXAGON_DEVICES", "none");
             env.remove("GGML_HEXAGON_NDEV");
             env.remove("GGML_HEXAGON_POWER_MODE");
@@ -1379,10 +1390,14 @@ public class KoraOnDevicePlugin extends Plugin {
             env.put("GGML_HEXAGON_HOSTBUF", "1");
             env.put("GGML_DISABLE_VULKAN", "1");
             env.put("GGML_VK_VISIBLE_DEVICES", "");
+            env.remove("GGML_VK_DISABLE_COOPMAT");
+            env.remove("GGML_VK_DISABLE_COOPMAT2");
             env.remove("GGML_OPENCL_DEVICE");
         } else {
             env.remove("GGML_DISABLE_VULKAN");
             env.remove("GGML_VK_VISIBLE_DEVICES");
+            env.put("GGML_VK_DISABLE_COOPMAT", "1");
+            env.put("GGML_VK_DISABLE_COOPMAT2", "1");
             env.put("GGML_HEXAGON_DEVICES", String.valueOf(htpCount));
             env.remove("GGML_HEXAGON_NDEV");
             env.put("GGML_HEXAGON_POWER_MODE", "burst");
@@ -1655,7 +1670,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 long displaySize = queryDisplaySize(getContext(), uri);
                 String lowerDisplay = displayName != null ? displayName.toLowerCase(Locale.ROOT) : "";
                 if (lowerDisplay.endsWith(".safetensors") || lowerDisplay.endsWith(".ckpt")) {
-                    call.reject("로컬 모델 관리는 언어 모델(.gguf, .litertlm, .task) 전용입니다. 이미지 모델은 나이트메어 또는 ComfyUI/Forge Neo에서 관리해 주세요.");
+                    call.reject("로컬 모델 관리는 언어 모델(.gguf, .litertlm, .task) 전용입니다. 이미지 모델은 Nightmare 또는 ComfyUI/Forge Neo에서 관리해 주세요.");
                     return;
                 }
 
@@ -1872,7 +1887,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
         String kvCacheTypeK = call.getString("kvCacheTypeK", "q8_0");
         String kvCacheTypeV = call.getString("kvCacheTypeV", "q8_0");
-        String flashAttn = call.getString("flashAttn", "on");
+        String flashAttn = call.getString("flashAttn", "auto");
         boolean useMmap = safeBool(call, "useMmap", true);
         boolean useMlock = safeBool(call, "useMlock", false);
         boolean contextShift = safeBool(call, "contextShift", true);
@@ -1883,6 +1898,9 @@ public class KoraOnDevicePlugin extends Plugin {
         double ropeFreqScale = safeDouble(call, "ropeFreqScale", 0.0);
         String accelerator = call.getString("accelerator", "auto");
         boolean maxMemoryMode = safeBool(call, "maxMemoryMode", true);
+        int parallelSlots = Math.max(1, Math.min(4, safeInt(call, "parallelSlots", 1)));
+        String reasoningFormat = call.getString("reasoningFormat", "deepseek");
+        boolean vulkanSafeMode = safeBool(call, "vulkanSafeMode", true);
 
         if (modelPath == null || modelPath.trim().isEmpty()) {
             call.reject("실행할 GGUF 모델 파일 경로를 먼저 선택해 주세요.");
@@ -1947,8 +1965,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     String safeV = (kvCacheTypeV != null && VALID_KV_TYPES.contains(kvCacheTypeV.toLowerCase(Locale.ROOT)))
                         ? kvCacheTypeV.toLowerCase(Locale.ROOT)
                         : "q8_0";
-                    String faMode = "on";
-                    if ("auto".equalsIgnoreCase(flashAttn)) faMode = "auto";
+                    String faMode = "auto";
+                    if ("on".equalsIgnoreCase(flashAttn)) faMode = "on";
                     else if ("off".equalsIgnoreCase(flashAttn)) faMode = "off";
                     // Quantized V cache requires Flash Attention in llama.cpp
                     if (!"f16".equals(safeV) && !"bf16".equals(safeV) && !"f32".equals(safeV) && "off".equals(faMode)) {
@@ -1995,8 +2013,9 @@ public class KoraOnDevicePlugin extends Plugin {
                             }
                             faMode = "on";
                         }
-                        if (pressure > 0.78 && "auto".equalsIgnoreCase(effAcc) && nGpuLayers < 0) {
-                            // Offloading >78% of available unified RAM to Vulkan/HTP duplicates weights into non-evictable
+                        double cpuFallbackThreshold = (vulkanSafeMode && "auto".equalsIgnoreCase(effAcc)) ? 0.68 : 0.78;
+                        if (pressure > cpuFallbackThreshold && "auto".equalsIgnoreCase(effAcc) && nGpuLayers < 0) {
+                            // Offloading >68-78% of available unified RAM to Vulkan/HTP duplicates weights into non-evictable
                             // anonymous/DMA RAM and triggers Android OOM/SIGKILL. Use demand-paged CPU mmap instead.
                             nglArg = "0";
                             effAcc = "cpu";
@@ -2020,12 +2039,22 @@ public class KoraOnDevicePlugin extends Plugin {
                         initialHtpDevices = 2;
                     }
 
+                    // On Adreno Vulkan, quantized KV + Flash Attention triggers multi-minute shader compile hangs or silence.
+                    // In Auto + Vulkan Safe Mode, use F16 KV + FA off for Vulkan and verify with a real 1-token smoke test.
+                    boolean useVulkanSafeTuple = vulkanSafeMode
+                        && "auto".equalsIgnoreCase(effAcc)
+                        && !"0".equals(nglArg);
+                    String stage1K = useVulkanSafeTuple ? "f16" : safeK;
+                    String stage1V = useVulkanSafeTuple ? "f16" : safeV;
+                    String stage1Fa = useVulkanSafeTuple ? "off" : faMode;
+
                     // Stage 1: Requested accelerator (auto / hexagon / vulkan / cpu)
                     String firstErr = launchLlamaAttempt(
                         llamaBin, modelFile, resolvedMmproj, port, effCtx, threads, threadsBatch,
-                        effBatch, effUbatch, nglArg, safeK, safeV, faMode, effMmap, effMlock,
+                        effBatch, effUbatch, nglArg, stage1K, stage1V, stage1Fa, effMmap, effMlock,
                         contextShift, useJinja, chatTemplateMode, customChatTemplate,
-                        ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload, bootTimeoutMs, initialHtpDevices
+                        ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload,
+                        bootTimeoutMs, initialHtpDevices, parallelSlots, reasoningFormat, vulkanSafeMode
                     );
 
                     // If multi-session HTP fails, retry cleanly with 1 HTP session
@@ -2033,9 +2062,10 @@ public class KoraOnDevicePlugin extends Plugin {
                         stopLlamaInternal();
                         firstErr = launchLlamaAttempt(
                             llamaBin, modelFile, resolvedMmproj, port, effCtx, threads, threadsBatch,
-                            effBatch, effUbatch, nglArg, safeK, safeV, faMode, effMmap, effMlock,
+                            effBatch, effUbatch, nglArg, stage1K, stage1V, stage1Fa, effMmap, effMlock,
                             contextShift, useJinja, chatTemplateMode, customChatTemplate,
-                            ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload, bootTimeoutMs, 1
+                            ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload,
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, vulkanSafeMode
                         );
                     }
 
@@ -2051,9 +2081,10 @@ public class KoraOnDevicePlugin extends Plugin {
                         String vkNgl = nGpuLayers < 0 ? "auto" : String.valueOf(nGpuLayers);
                         String vkErr = launchLlamaAttempt(
                             llamaBin, modelFile, resolvedMmproj, port, effCtx, threads, threadsBatch,
-                            effBatch, effUbatch, vkNgl, safeK, safeV, faMode, effMmap, effMlock,
+                            effBatch, effUbatch, vkNgl, stage1K, stage1V, stage1Fa, effMmap, effMlock,
                             contextShift, useJinja, chatTemplateMode, customChatTemplate,
-                            ropeFreqBase, ropeFreqScale, "vulkan", maxMemoryMode, noMmprojOffload, bootTimeoutMs, 1
+                            ropeFreqBase, ropeFreqScale, "vulkan", maxMemoryMode, noMmprojOffload,
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, vulkanSafeMode
                         );
                         if (vkErr == null) {
                             firstErr = null;
@@ -2065,8 +2096,10 @@ public class KoraOnDevicePlugin extends Plugin {
 
                     boolean memoryRescueUsed = appliedAutoTightFit && "0".equals(nglArg);
 
-                    // Stage 3: Safe pure-CPU mmap rescue (--device none, q8_0 KV when headroom allows + flash-attn auto)
-                    if (firstErr != null && maxMemoryMode && (!"0".equals(nglArg) || !"cpu".equalsIgnoreCase(effAcc) || effCtx > 2048 || "q4_0".equals(safeK))) {
+                    // Stage 3: Safe pure-CPU mmap rescue (--device none, q8_0 KV when headroom allows + flash-attn auto).
+                    // Always attempt whenever Stage 1/2 used GPU/NPU and failed or hung the 1-token smoke test!
+                    boolean stageUsedGpuOrNpu = !"0".equals(nglArg) && !"cpu".equalsIgnoreCase(effAcc);
+                    if (firstErr != null && (stageUsedGpuOrNpu || (maxMemoryMode && (effCtx > 2048 || "q4_0".equals(safeK))))) {
                         stopLlamaInternal();
                         System.gc();
                         int rescueCtx = "0".equals(nglArg) ? Math.min(effCtx, 2048) : Math.min(effCtx, 4096);
@@ -2079,7 +2112,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             256, 128, "0", rescueKv, rescueKv, rescueFa, true, false,
                             contextShift, useJinja, chatTemplateMode, customChatTemplate,
                             ropeFreqBase, ropeFreqScale, "cpu", true, resolvedMmproj != null,
-                            Math.max(bootTimeoutMs, 150_000L), 1
+                            Math.max(bootTimeoutMs, 150_000L), 1, parallelSlots, reasoningFormat, false
                         );
                         if (rescueErr == null) {
                             firstErr = null;
@@ -2123,14 +2156,21 @@ public class KoraOnDevicePlugin extends Plugin {
             List<String> helpCmd = new ArrayList<>();
             helpCmd.add(llamaBin.getAbsolutePath());
             helpCmd.add("--help");
-            String helpOut = runQuickProbeCommand(helpCmd, "cpu", 4L);
-            llamaSupportsLoadModeFlag = helpOut.contains("--load-mode");
-            llamaSupportsDeviceFlag = helpOut.contains("--device");
+            String helpOut = runQuickProbeCommand(helpCmd, "cpu", 5L);
+            if (!helpOut.isEmpty()) {
+                llamaSupportsLoadModeFlag = helpOut.contains("--load-mode");
+                llamaSupportsDeviceFlag = helpOut.contains("--device");
+                llamaSupportsContextShiftFlag = helpOut.contains("--context-shift");
+                llamaSupportsNoJinjaFlag = helpOut.contains("--no-jinja");
+                llamaSupportsNoWebuiFlag = helpOut.contains("--no-webui");
+                llamaSupportsNoWarmupFlag = helpOut.contains("--no-warmup");
+                llamaSupportsCorsOriginsFlag = helpOut.contains("--cors-origins");
+                llamaSupportsReasoningFormatFlag = helpOut.contains("--reasoning-format");
+                llamaCapsProbed = true;
+            }
         } catch (Exception ignored) {
             llamaSupportsLoadModeFlag = false;
             llamaSupportsDeviceFlag = false;
-        } finally {
-            llamaCapsProbed = true;
         }
     }
 
@@ -2186,7 +2226,10 @@ public class KoraOnDevicePlugin extends Plugin {
         boolean maxMemoryMode,
         boolean noMmprojOffload,
         long timeoutMs,
-        int hexagonDevices
+        int hexagonDevices,
+        int parallelSlots,
+        String reasoningFormat,
+        boolean runInferenceSmokeTest
     ) throws Exception {
         llamaPort = port;
         llamaLoadedModel = modelFile.getName();
@@ -2223,11 +2266,23 @@ public class KoraOnDevicePlugin extends Plugin {
         cmd.add("-ub");
         cmd.add(String.valueOf(Math.max(32, Math.min(batchSize, ubatchSize))));
         cmd.add("--parallel");
-        cmd.add("1");
+        cmd.add(String.valueOf(Math.max(1, Math.min(4, parallelSlots))));
 
         // Always skip dummy warmup allocation and bundled web UI on mobile to save RAM
-        cmd.add("--no-warmup");
-        cmd.add("--no-webui");
+        if (llamaSupportsNoWarmupFlag) {
+            cmd.add("--no-warmup");
+        }
+        if (llamaSupportsNoWebuiFlag) {
+            cmd.add("--no-webui");
+        }
+        if (llamaSupportsCorsOriginsFlag) {
+            cmd.add("--cors-origins");
+            cmd.add("*");
+        }
+        if (llamaSupportsReasoningFormatFlag && ("deepseek".equalsIgnoreCase(reasoningFormat) || "none".equalsIgnoreCase(reasoningFormat))) {
+            cmd.add("--reasoning-format");
+            cmd.add(reasoningFormat.toLowerCase(Locale.ROOT));
+        }
 
         cmd.add("-ngl");
         cmd.add(nglArg);
@@ -2267,7 +2322,9 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
 
-        cmd.add(contextShift ? "--context-shift" : "--no-context-shift");
+        if (llamaSupportsContextShiftFlag) {
+            cmd.add(contextShift ? "--context-shift" : "--no-context-shift");
+        }
 
         if ("custom".equalsIgnoreCase(chatTemplateMode) && customChatTemplate != null && !customChatTemplate.trim().isEmpty()) {
             cmd.add("--jinja");
@@ -2279,7 +2336,11 @@ public class KoraOnDevicePlugin extends Plugin {
             cmd.add("--chat-template-file");
             cmd.add(tplFile.getAbsolutePath());
         } else {
-            cmd.add(useJinja ? "--jinja" : "--no-jinja");
+            if (useJinja) {
+                cmd.add("--jinja");
+            } else if (llamaSupportsNoJinjaFlag) {
+                cmd.add("--no-jinja");
+            }
             if (chatTemplateMode != null && VALID_BUILTIN_TEMPLATES.contains(chatTemplateMode.toLowerCase(Locale.ROOT))) {
                 cmd.add("--chat-template");
                 cmd.add(chatTemplateMode.toLowerCase(Locale.ROOT));
@@ -2352,6 +2413,14 @@ public class KoraOnDevicePlugin extends Plugin {
                 return "내장 llama.cpp 서버가 종료되었습니다 (exit " + proc.exitValue() + "): " + exitMsg;
             }
             if (checkLocalHttpOk("http://127.0.0.1:" + port + "/health")) {
+                if (runInferenceSmokeTest && !"cpu".equalsIgnoreCase(accelerator) && !"0".equals(nglArg)) {
+                    String smokeErr = probeLlamaInferenceReady(port, proc, 25_000L);
+                    if (smokeErr != null) {
+                        String tail = getLlamaLogTail();
+                        stopLlamaInternal();
+                        return "Vulkan GPU 추론 검증 실패 (" + smokeErr + "): " + tail;
+                    }
+                }
                 return null;
             }
             Thread.sleep(450);
@@ -2531,8 +2600,63 @@ public class KoraOnDevicePlugin extends Plugin {
                 sb.append(s);
             }
             String full = sb.toString();
-            return full.length() > 360 ? full.substring(full.length() - 360) : full;
+            return full.length() > 900 ? full.substring(full.length() - 900) : full;
         }
+    }
+
+    private String probeLlamaInferenceReady(int port, Process proc, long timeoutMs) {
+        String[] endpoints = new String[] {
+            "http://127.0.0.1:" + port + "/completion",
+            "http://127.0.0.1:" + port + "/v1/completions"
+        };
+        String[] bodies = new String[] {
+            "{\"prompt\":\"Hi\",\"n_predict\":1,\"temperature\":0,\"cache_prompt\":false}",
+            "{\"model\":\"local\",\"prompt\":\"Hi\",\"max_tokens\":1,\"temperature\":0}"
+        };
+        for (int i = 0; i < endpoints.length; i++) {
+            if (!proc.isAlive()) {
+                return "프로세스 종료 (exit " + proc.exitValue() + ")";
+            }
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(endpoints[i]).openConnection();
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout((int) Math.max(5000L, timeoutMs));
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setRequestProperty("Connection", "close");
+                byte[] payload = bodies[i].getBytes(StandardCharsets.UTF_8);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(payload);
+                    os.flush();
+                }
+                int code = conn.getResponseCode();
+                InputStream respStream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                if (respStream != null) {
+                    try {
+                        byte[] drain = new byte[1024];
+                        while (respStream.read(drain) != -1) {
+                            // drain body cleanly
+                        }
+                    } finally {
+                        try { respStream.close(); } catch (Throwable ignored) {}
+                    }
+                }
+                if (code == 200) {
+                    return null;
+                }
+                if (code == 404 && i == 0) {
+                    continue;
+                }
+                return "HTTP " + code;
+            } catch (Exception e) {
+                return e.getMessage() != null ? e.getMessage() : "추론 응답 시간 초과";
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        return "추론 엔드포인트 응답 없음";
     }
 
     private boolean checkLocalHttpOk(String urlStr) {
@@ -2565,7 +2689,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 byte[] buf = new byte[4096];
                 int n;
                 while ((n = is.read(buf)) != -1) {
-                    if (out.size() < 65536) {
+                    if (out.size() < 262144) {
                         out.write(buf, 0, n);
                     }
                 }
@@ -3661,7 +3785,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
             updateActive = true;
             updateStage = "downloading";
-            updateComponent = "코라 스튜디오 웹 코어";
+            updateComponent = "Kora Studio 웹 코어";
             updatePercent = 0;
             updateDownloadedBytes = 0L;
             updateTotalBytes = 0L;
@@ -3776,7 +3900,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("sha", remoteSha);
                 ret.put("shortSha", shortSha);
                 ret.put("builtAt", builtAt);
-                ret.put("message", "코라 스튜디오 웹 코어(" + shortSha + ")를 적용했습니다.");
+                ret.put("message", "Kora Studio 웹 코어(" + shortSha + ")를 적용했습니다.");
                 call.resolve(ret);
             } catch (Exception e) {
                 deleteDirRecursive(stagingDir);
@@ -4291,7 +4415,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                 call.resolve(ret);
                             } catch (Throwable t) {
                                 Throwable cause = t.getCause() != null ? t.getCause() : t;
-                                call.reject("내장 나이트메어 스튜디오 실행 실패: " + cause.getMessage());
+                                call.reject("내장 Nightmare 실행 실패: " + cause.getMessage());
                             } finally {
                                 launchLatch.countDown();
                             }
@@ -4308,10 +4432,10 @@ public class KoraOnDevicePlugin extends Plugin {
                         call.resolve(ret);
                     }
                 } catch (ClassNotFoundException e) {
-                    call.reject("이 APK 빌드에는 내장 나이트메어 라이브러리가 포함되어 있지 않습니다.");
+                    call.reject("이 APK 빌드에는 내장 Nightmare 라이브러리가 포함되어 있지 않습니다.");
                 } catch (Throwable t) {
                     Throwable cause = t.getCause() != null ? t.getCause() : t;
-                    call.reject("내장 나이트메어 스튜디오 실행 오류: " + cause.getMessage());
+                    call.reject("내장 Nightmare 실행 오류: " + cause.getMessage());
                 }
             }
         });
@@ -4334,7 +4458,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     call.resolve(buildNightmareUnavailableResult());
                 } catch (Throwable t) {
                     Throwable cause = t.getCause() != null ? t.getCause() : t;
-                    call.reject("내장 나이트메어 API 자동 시작 실패: " + cause.getMessage());
+                    call.reject("내장 Nightmare API 자동 시작 실패: " + cause.getMessage());
                 }
             }
         });
@@ -4353,7 +4477,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.resolve(buildNightmareUnavailableResult());
             } catch (Throwable t) {
                 Throwable cause = t.getCause() != null ? t.getCause() : t;
-                call.reject("내장 나이트메어 상태 조회 실패: " + cause.getMessage());
+                call.reject("내장 Nightmare 상태 조회 실패: " + cause.getMessage());
             }
         });
     }
@@ -4361,7 +4485,7 @@ public class KoraOnDevicePlugin extends Plugin {
     @PluginMethod
     public void openWebUiBrowser(PluginCall call) {
         String url = call.getString("url", "");
-        String title = call.getString("title", "웹UI 브라우저");
+        String title = call.getString("title", "WebUI 브라우저");
         boolean desktopMode = safeBool(call, "desktopMode", true);
         boolean autoCapture = safeBool(call, "autoCapture", true);
         String comfyUrl = call.getString("comfyUrl", "");
@@ -4405,7 +4529,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     ret.put("ok", true);
                     call.resolve(ret);
                 } catch (Exception e) {
-                    call.reject("웹UI 브라우저 실행 실패: " + e.getMessage());
+                    call.reject("WebUI 브라우저 실행 실패: " + e.getMessage());
                 }
             });
         } else {
@@ -4448,10 +4572,10 @@ public class KoraOnDevicePlugin extends Plugin {
                                     JSObject item = new JSObject();
                                     item.put("id", meta.optString("id", "webui-" + System.currentTimeMillis()));
                                     item.put("dataUrl", "data:" + mime + ";base64," + b64);
-                                    item.put("prompt", meta.optString("prompt", "웹UI 브라우저에서 생성됨"));
+                                    item.put("prompt", meta.optString("prompt", "WebUI 브라우저에서 생성됨"));
                                     item.put("width", meta.optInt("width", 1024));
                                     item.put("height", meta.optInt("height", 1024));
-                                    item.put("model", meta.optString("model", "웹UI 브라우저"));
+                                    item.put("model", meta.optString("model", "WebUI 브라우저"));
                                     item.put("sourceUrl", meta.optString("sourceUrl", ""));
                                     item.put("createdAt", meta.optString("createdAt", ""));
                                     imagesArr.put(item);
@@ -4469,7 +4593,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("images", imagesArr);
                 call.resolve(ret);
             } catch (Exception e) {
-                call.reject("웹UI 자동 저장 이미지 동기화 실패: " + e.getMessage());
+                call.reject("WebUI 자동 저장 이미지 동기화 실패: " + e.getMessage());
             }
         });
     }
@@ -4636,13 +4760,14 @@ public class KoraOnDevicePlugin extends Plugin {
                 Map<String, ExternalGalleryCandidate> dedup = new LinkedHashMap<>();
                 Context ctx = getContext();
 
-                // 1. Scan MediaStore (Nightmare & KoraStudio folders)
+                // 1. Scan MediaStore (app-owned images via OWNER_PACKAGE_NAME on API 29+ as well as Nightmare & KoraStudio folders)
                 try {
-                    boolean hasPathCol = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
-                    String pathCol = hasPathCol
+                    boolean hasApi29 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
+                    String pathCol = hasApi29
                         ? MediaStore.Images.Media.RELATIVE_PATH
                         : MediaStore.Images.Media.DATA;
-                    String[] projection = new String[] {
+                    String myPkg = ctx.getPackageName();
+                    List<String> projList = new ArrayList<>(Arrays.asList(
                         MediaStore.Images.Media._ID,
                         MediaStore.Images.Media.DISPLAY_NAME,
                         MediaStore.Images.Media.MIME_TYPE,
@@ -4651,12 +4776,27 @@ public class KoraOnDevicePlugin extends Plugin {
                         MediaStore.Images.Media.WIDTH,
                         MediaStore.Images.Media.HEIGHT,
                         pathCol
-                    };
-                    String selection =
-                        "LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ? " +
-                        "OR LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE ? " +
-                        "OR LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE ?";
-                    String[] selectionArgs = new String[] { "%nightmare%", "%korastudio%", "nightmare%", "nm_%" };
+                    ));
+                    if (hasApi29) {
+                        projList.add(MediaStore.Images.Media.OWNER_PACKAGE_NAME);
+                    }
+                    String[] projection = projList.toArray(new String[0]);
+                    String selection;
+                    String[] selectionArgs;
+                    if (hasApi29) {
+                        selection =
+                            MediaStore.Images.Media.OWNER_PACKAGE_NAME + " = ? " +
+                            "OR LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ? " +
+                            "OR LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE ? " +
+                            "OR LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE ?";
+                        selectionArgs = new String[] { myPkg, "%nightmare%", "%korastudio%", "nightmare%", "nm_%" };
+                    } else {
+                        selection =
+                            "LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ? " +
+                            "OR LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE ? " +
+                            "OR LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE ?";
+                        selectionArgs = new String[] { "%nightmare%", "%korastudio%", "nightmare%", "nm_%" };
+                    }
                     String sortOrder = MediaStore.Images.Media.DATE_MODIFIED + " DESC";
                     try (Cursor c = ctx.getContentResolver().query(
                             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
@@ -4670,6 +4810,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             int idxW = c.getColumnIndex(MediaStore.Images.Media.WIDTH);
                             int idxH = c.getColumnIndex(MediaStore.Images.Media.HEIGHT);
                             int idxPath = c.getColumnIndex(pathCol);
+                            int idxOwner = hasApi29 ? c.getColumnIndex(MediaStore.Images.Media.OWNER_PACKAGE_NAME) : -1;
                             int rows = 0;
                             while (c.moveToNext() && rows < 240) {
                                 rows++;
@@ -4680,10 +4821,16 @@ public class KoraOnDevicePlugin extends Plugin {
                                 String relPath = idxPath >= 0 && c.getString(idxPath) != null
                                     ? c.getString(idxPath).toLowerCase(Locale.ROOT)
                                     : "";
+                                String ownerPkg = idxOwner >= 0 && c.getString(idxOwner) != null
+                                    ? c.getString(idxOwner)
+                                    : "";
                                 String nameLower = name.toLowerCase(Locale.ROOT);
-                                String source = (relPath.contains("nightmare") || nameLower.startsWith("nightmare") || nameLower.startsWith("nm_"))
-                                    ? "nightmare"
-                                    : "webui";
+                                boolean isWebUi = relPath.contains("korastudio") || nameLower.startsWith("webui");
+                                boolean isOwnedOrNightmare = relPath.contains("nightmare")
+                                    || nameLower.startsWith("nightmare")
+                                    || nameLower.startsWith("nm_")
+                                    || myPkg.equals(ownerPkg);
+                                String source = isWebUi ? "webui" : (isOwnedOrNightmare ? "nightmare" : "webui");
                                 String id = buildExternalGalleryId(source, name, size);
                                 if (dedup.containsKey(id)) continue;
                                 long mediaId = idxId >= 0 ? c.getLong(idxId) : -1L;
@@ -4752,10 +4899,10 @@ public class KoraOnDevicePlugin extends Plugin {
                         JSObject item = new JSObject();
                         item.put("id", cand.id);
                         item.put("dataUrl", "data:" + outMime[0] + ";base64," + b64);
-                        item.put("prompt", cand.fileName != null ? cand.fileName : ("nightmare".equals(cand.source) ? "나이트메어 생성 이미지" : "웹UI 생성 이미지"));
+                        item.put("prompt", cand.fileName != null ? cand.fileName : ("nightmare".equals(cand.source) ? "Nightmare 생성 이미지" : "WebUI 생성 이미지"));
                         item.put("width", outDims[0] > 0 ? outDims[0] : 1024);
                         item.put("height", outDims[1] > 0 ? outDims[1] : 1024);
-                        item.put("model", "nightmare".equals(cand.source) ? "나이트메어" : "웹UI 브라우저");
+                        item.put("model", "nightmare".equals(cand.source) ? "Nightmare" : "WebUI 브라우저");
                         item.put("source", cand.source);
                         item.put("fileName", cand.fileName != null ? cand.fileName : "");
                         item.put("createdAt", formatIsoUtc(cand.modifiedMs));

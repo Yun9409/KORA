@@ -345,28 +345,28 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
               </p>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="grid grid-cols-3 sm:flex items-center gap-1.5 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={onOpenGroupChat}
-                className="kora-btn-glass min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap"
+                className="kora-btn-glass min-h-[38px] px-2.5 sm:px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
-                <Users className="w-3.5 h-3.5 text-teal-500" />
+                <Users className="w-3.5 h-3.5 text-teal-500 shrink-0" />
                 그룹 채팅
               </button>
               <button
                 type="button"
                 onClick={onOpenSoloChat}
-                className="kora-btn-glass min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 whitespace-nowrap"
+                className="kora-btn-glass min-h-[38px] px-2.5 sm:px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center whitespace-nowrap"
               >
                 1:1 채팅
               </button>
               <button
                 type="button"
                 onClick={() => setAddModalOpen((v) => !v)}
-                className="kora-btn-primary min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                className="kora-btn-primary min-h-[38px] px-2.5 sm:px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-3.5 h-3.5 shrink-0" />
                 기억 추가
               </button>
             </div>
@@ -420,22 +420,22 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="grid grid-cols-2 sm:flex items-center gap-1.5 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => importInputRef.current?.click()}
-                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
+                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap"
               >
-                <Upload className="w-3 h-3" />
+                <Upload className="w-3 h-3 shrink-0" />
                 불러오기
               </button>
               <button
                 type="button"
                 onClick={handleExportJson}
                 disabled={memories.length === 0}
-                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap disabled:opacity-40"
+                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-40"
               >
-                <Download className="w-3 h-3" />
+                <Download className="w-3 h-3 shrink-0" />
                 내보내기
               </button>
             </div>
@@ -575,8 +575,8 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
         )}
 
         {/* Filter Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="kora-surface inline-flex items-center gap-1 p-1 rounded-2xl overflow-x-auto max-w-full">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="kora-surface grid grid-cols-2 sm:grid-cols-4 items-center gap-1 p-1 rounded-2xl w-full sm:w-auto">
             {(
               [
                 { id: 'all', label: '전체' },
@@ -589,7 +589,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                 key={f.id}
                 type="button"
                 onClick={() => setScopeFilter(f.id)}
-                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
+                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center whitespace-nowrap transition-colors ${
                   scopeFilter === f.id
                     ? 'kora-glass-pill text-slate-900 dark:text-white'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -600,12 +600,12 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
             ))}
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className={`grid ${sessionOptions.length > 0 ? 'grid-cols-2' : 'grid-cols-1'} sm:flex items-center gap-2 w-full sm:w-auto`}>
             <select
               value={entityFilterId}
               onChange={(e) => setEntityFilterId(e.target.value)}
               aria-label="인물 필터"
-              className="kora-input h-9 px-2.5 rounded-xl text-xs text-slate-800 dark:text-slate-100"
+              className="kora-input h-9 px-2.5 rounded-xl text-xs text-slate-800 dark:text-slate-100 w-full sm:w-auto"
             >
               <option value="all">모든 인물</option>
               <option value="user">{userName} (사용자)</option>
@@ -621,7 +621,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                 value={sessionFilterId}
                 onChange={(e) => setSessionFilterId(e.target.value)}
                 aria-label="대화방 필터"
-                className="kora-input h-9 px-2.5 rounded-xl text-xs text-slate-800 dark:text-slate-100 max-w-[180px]"
+                className="kora-input h-9 px-2.5 rounded-xl text-xs text-slate-800 dark:text-slate-100 w-full sm:max-w-[180px]"
               >
                 <option value="all">모든 대화방</option>
                 {sessionOptions.map((s) => (

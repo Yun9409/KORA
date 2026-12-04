@@ -199,7 +199,7 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   llamaAccelerator: 'auto',
   kvCacheTypeK: 'q8_0',
   kvCacheTypeV: 'q8_0',
-  flashAttn: 'on',
+  flashAttn: 'auto',
   useMmap: true,
   useMlock: false,
   contextShift: true,
@@ -245,4 +245,24 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   samplersOrder: 'penalties;dry;top_n_sigma;top_k;typ_p;top_p;min_p;xtc;temperature',
   autoStopRoleTurns: true,
   stopStrings: '',
+
+  // Granular Chat Display & Input Preferences
+  chatFontSize: 15,
+  chatLineHeight: 1.65,
+  chatBubbleWidth: 'normal',
+  showMessageTimestamps: true,
+  showModelBadge: true,
+  enterToSend: true,
+  autoScrollOnStream: true,
+  autoExpandThinking: false,
+  confirmBeforeDelete: false,
+  uiGlassOpacity: 'crystal',
+
+  // Granular Streaming, Connection & llama.cpp Diagnostics
+  streamEnabled: true,
+  requestTimeoutSec: 180,
+  streamIdleTimeoutSec: 90,
+  llamaReasoningFormat: 'deepseek',
+  llamaParallelSlots: 1,
+  llamaVulkanSafeMode: true,
 };

@@ -59,6 +59,7 @@ export interface OnDeviceEngineStatus {
   llamaLoadedMmprojPath?: string;
   llamaHasVision?: boolean;
   llamaActiveBackend?: string;
+  llamaLogTail?: string;
   llamaBaseUrl: string;
   liteRtLoaded: boolean;
   liteRtLoadedModel: string;
@@ -126,6 +127,9 @@ export interface StartLlamaParams {
   accelerator?: 'auto' | 'vulkan' | 'hexagon' | 'cpu';
   mmprojPath?: string;
   maxMemoryMode?: boolean;
+  parallelSlots?: number;
+  reasoningFormat?: string;
+  vulkanSafeMode?: boolean;
 }
 
 export interface StartLlamaResult {
@@ -436,7 +440,7 @@ export function buildStartLlamaParams(
     nGpuLayers: settings.nGpuLayers,
     kvCacheTypeK: settings.kvCacheTypeK,
     kvCacheTypeV: settings.kvCacheTypeV,
-    flashAttn: settings.flashAttn || 'on',
+    flashAttn: settings.flashAttn || 'auto',
     useMmap: maxMem ? true : settings.useMmap !== false,
     useMlock: maxMem ? false : Boolean(settings.useMlock),
     contextShift: settings.contextShift,
@@ -448,5 +452,8 @@ export function buildStartLlamaParams(
     accelerator: settings.llamaAccelerator || 'auto',
     mmprojPath: options?.mmprojPath || undefined,
     maxMemoryMode: maxMem,
+    parallelSlots: settings.llamaParallelSlots ?? 1,
+    reasoningFormat: settings.llamaReasoningFormat ?? 'deepseek',
+    vulkanSafeMode: settings.llamaVulkanSafeMode !== false,
   };
 }

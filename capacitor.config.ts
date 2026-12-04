@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.korastudio.app',
-  appName: '코라 스튜디오',
+  appName: 'Kora Studio',
   webDir: 'dist',
   server: {
     // http://localhost is a W3C Secure Context on Android WebView (keeps WebCrypto AES-GCM & IndexedDB working)
@@ -13,7 +13,7 @@ const config: CapacitorConfig = {
   },
   android: {
     allowMixedContent: true,
-    backgroundColor: '#0B0C0F',
+    backgroundColor: '#020409',
     captureInput: false,
     webContentsDebuggingEnabled: true,
   },
