@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Sliders,
   Sparkles,
@@ -27,12 +28,14 @@ import type {
   EngineSettings,
   GeneratedImageItem,
   GroupWorldview,
+  LocalModel,
   LorebookEntry,
   RisuPreset,
 } from '../types/studio';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { parseCharacterFile, parseRisuPresetFile } from '../utils/fileParsers';
 import { sendLocalLlmChat } from '../utils/localBackends';
+import { runWithLocalLlmLifecycle } from '../utils/onDeviceLifecycle';
 import {
   applyPresetSampling,
   buildPresetGuidanceText,
@@ -46,6 +49,21 @@ import {
 } from '../utils/cardExport';
 
 export type WorkshopTab = 'character' | 'lorebook' | 'group_world' | 'ai_builder';
+
+type EditableCardField =
+  | 'name'
+  | 'subtitle'
+  | 'tags'
+  | 'personality'
+  | 'description'
+  | 'scenario'
+  | 'firstMessage'
+  | 'mesExample'
+  | 'systemPrompt'
+  | 'postHistoryInstructions'
+  | 'creatorNotes';
+
+type CardTranslateLang = '한국어' | 'English' | '日本語' | '简体中文';
 
 interface CharacterWorkshopViewProps {
   characters: CharacterCard[];
@@ -64,6 +82,7 @@ interface CharacterWorkshopViewProps {
   activePresetId: string;
   onSelectPreset: (id: string) => void;
   onAddPreset: (preset: RisuPreset) => void;
+  models?: LocalModel[];
   settings: EngineSettings;
   initialTab?: WorkshopTab;
   onOpenChat: () => void;
@@ -81,6 +100,9 @@ interface GeneratedCharacterDraft {
   firstMessage?: string;
   alternateGreetings?: string[];
   mesExample?: string;
+  systemPrompt?: string;
+  postHistoryInstructions?: string;
+  creatorNotes?: string;
   tags?: string[];
   lorebook?: Array<{
     name?: string;
@@ -96,6 +118,71 @@ interface GeneratedLoreDraft {
   content?: string;
   alwaysActive?: boolean;
 }
+
+function stripThinkAndFences(raw: string): string {
+  let out = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const fenced = out.match(/^```(?:\w+)?\s*([\s\S]*?)```$/);
+  if (fenced) out = fenced[1].trim();
+  return out.trim();
+}
+
+function parseLlmJsonSafe<T>(raw: string): T {
+  const cleaned = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  return extractJsonFromLlm<T>(cleaned);
+}
+
+const CARD_FIELD_META: Record<
+  EditableCardField,
+  { label: string; guide: string; singleLine?: boolean }
+> = {
+  name: {
+    label: '캐릭터 이름',
+    guide: '캐릭터의 이름만 간결하게 한 줄로 출력하세요. 설명이나 따옴표 없이 이름만 출력하세요.',
+    singleLine: true,
+  },
+  subtitle: {
+    label: '한 줄 소개',
+    guide: '캐릭터의 매력을 한 줄로 요약한 짧은 소개문만 출력하세요.',
+    singleLine: true,
+  },
+  tags: {
+    label: '태그',
+    guide: '캐릭터와 세계관을 대표하는 태그 4~8개를 쉼표(,)로 구분한 한 줄 텍스트로만 출력하세요. 예: 판타지, 츤데레, 학원, 한국어',
+    singleLine: true,
+  },
+  personality: {
+    label: '성격 · 말투 요약',
+    guide: '캐릭터의 핵심 성격 키워드, 말투, 말버릇, 대인 태도를 정리한 본문만 출력하세요.',
+  },
+  description: {
+    label: '상세 설정 (외형 · 배경 · 관계)',
+    guide: '캐릭터의 외형, 배경 스토리, 능력, 가치관, 습관, {{user}}와의 관계 등 상세 프로필 본문만 출력하세요.',
+  },
+  scenario: {
+    label: '시나리오 (초기 상황)',
+    guide: '{{user}}와 {{char}}가 처한 현재 상황, 장소, 분위기, 관계 맥락 본문만 출력하세요.',
+  },
+  firstMessage: {
+    label: '첫 메시지',
+    guide: '롤플레잉 시작 시 {{char}}가 {{user}}에게 건네는 몰입감 있는 첫 지문과 대사 본문만 출력하세요. {{char}}, {{user}} 매크로를 자연스럽게 유지/활용하세요.',
+  },
+  mesExample: {
+    label: '예시 대화',
+    guide: '{{user}}와 {{char}}의 말투와 반응이 드러나는 예시 대화({{user}}: ... / {{char}}: ...) 본문만 출력하세요.',
+  },
+  systemPrompt: {
+    label: '캐릭터 전용 시스템 프롬프트',
+    guide: '이 캐릭터 전용 롤플레잉 지침/서술 규칙 프롬프트 본문만 출력하세요.',
+  },
+  postHistoryInstructions: {
+    label: '대화 후 지시사항 (Post-History)',
+    guide: '대화 기록 직후 모델에 전달할 리마인드/연출 지시문 본문만 출력하세요.',
+  },
+  creatorNotes: {
+    label: '제작자 메모',
+    guide: '권장 플레이 방식, 주의사항, 설정 메모 본문만 출력하세요.',
+  },
+};
 
 function createBlankCharacter(): CharacterCard {
   const id = `char-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
@@ -162,6 +249,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   activePresetId,
   onSelectPreset,
   onAddPreset,
+  models = [],
   settings,
   initialTab,
   onOpenChat,
@@ -188,6 +276,12 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   }, [initialTab]);
 
   const [usePresetForAi, setUsePresetForAi] = useState(true);
+  const [aiRequest, setAiRequest] = useState('');
+  const [includeLoreInWholeAi, setIncludeLoreInWholeAi] = useState(true);
+  const [translateTargetLang, setTranslateTargetLang] = useState<CardTranslateLang>('한국어');
+  const [undoSnapshot, setUndoSnapshot] = useState<CharacterCard | null>(null);
+  const [aiStatusText, setAiStatusText] = useState<string | null>(null);
+
   const [loreSearch, setLoreSearch] = useState('');
   const [worldLoreSearch, setWorldLoreSearch] = useState('');
   const [worldAiTopic, setWorldAiTopic] = useState('');
@@ -214,6 +308,11 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const loreImportRef = useRef<HTMLInputElement>(null);
   const worldLoreImportRef = useRef<HTMLInputElement>(null);
   const presetImportRef = useRef<HTMLInputElement>(null);
+
+  // Clear undo snapshot when switching to a different character card
+  useEffect(() => {
+    setUndoSnapshot((prev) => (prev && prev.id === activeChar?.id ? prev : null));
+  }, [activeChar?.id]);
 
   const filteredWorldLorebook = useMemo(() => {
     const list = activeWorldview?.lorebook || [];
@@ -589,12 +688,16 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     }
   };
 
-  const buildEffectiveAiRequest = (taskSystemPrompt: string) => {
-    const effectiveSettings = usePresetForAi
-      ? applyPresetSampling(settings, activePreset)
-      : settings;
+  const buildEffectiveAiRequest = (
+    taskSystemPrompt: string,
+    opts?: { skipPreset?: boolean }
+  ) => {
+    const effectiveSettings =
+      usePresetForAi && !opts?.skipPreset
+        ? applyPresetSampling(settings, activePreset)
+        : settings;
     const presetGuidance =
-      usePresetForAi && activePreset
+      usePresetForAi && !opts?.skipPreset && activePreset
         ? buildPresetGuidanceText(activePreset, {
             charName: activeChar?.name || '캐릭터',
             userName: settings.userPersonaName || '사용자',
@@ -603,18 +706,48 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           })
         : '';
 
+    // Place preset as secondary style reference BEFORE core task rules so user request & output format always win
     const combinedSystem = presetGuidance
-      ? `${taskSystemPrompt}\n\n[참고: 전역 RisuP 프리셋 문체/지침 (${activePreset?.name})]\n${presetGuidance}`
+      ? `[참고용 문체·표현 지침 — 전역 RisuP 프리셋 (${activePreset?.name})]\n아래 문체 참고 사항보다 핵심 작업 규칙과 사용자 요청사항이 항상 최우선이며, 출력 형식(JSON/단일 항목 본문)을 절대 위반하지 마세요.\n${presetGuidance}\n\n[핵심 작업 규칙]\n${taskSystemPrompt}`
       : taskSystemPrompt;
 
     return { effectiveSettings, combinedSystem };
+  };
+
+  const invokeWorkshopLlm = async (
+    taskSystemPrompt: string,
+    userPrompt: string,
+    signal: AbortSignal,
+    opts?: { skipPreset?: boolean; onStatus?: (msg: string) => void }
+  ): Promise<string> => {
+    const { effectiveSettings, combinedSystem } = buildEffectiveAiRequest(
+      taskSystemPrompt,
+      opts
+    );
+    const runCall = () =>
+      sendLocalLlmChat(
+        effectiveSettings,
+        combinedSystem,
+        [{ role: 'user', content: userPrompt }],
+        signal,
+        settings.userPersonaName || '사용자'
+      );
+
+    const res =
+      settings.activeLlmRuntime !== 'api' && models.length > 0
+        ? await runWithLocalLlmLifecycle(effectiveSettings, models, runCall, {
+            onStatus: opts?.onStatus,
+          })
+        : await runCall();
+    return res.text;
   };
 
   const runAiTask = async <T,>(
     busyKey: string,
     taskSystemPrompt: string,
     userPrompt: string,
-    onResult: (text: string) => T
+    onResult: (text: string) => T,
+    opts?: { skipPreset?: boolean; statusLabel?: string }
   ) => {
     if (!hasLlmReady) {
       setErrorMsg('연결된 AI 모델이 없습니다. API · 설정이나 로컬 모델에서 먼저 연결해 주세요.');
@@ -624,31 +757,34 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     const controller = new AbortController();
     abortRef.current = controller;
     setAiBusyKey(busyKey);
+    setAiStatusText(opts?.statusLabel || 'AI가 요청사항을 반영하고 있습니다...');
     setErrorMsg(null);
     setNotice(null);
 
     try {
-      const { effectiveSettings, combinedSystem } =
-        buildEffectiveAiRequest(taskSystemPrompt);
-      const res = await sendLocalLlmChat(
-        effectiveSettings,
-        combinedSystem,
-        [{ role: 'user', content: userPrompt }],
+      const text = await invokeWorkshopLlm(
+        taskSystemPrompt,
+        userPrompt,
         controller.signal,
-        settings.userPersonaName || '사용자'
+        {
+          skipPreset: opts?.skipPreset,
+          onStatus: (m) => setAiStatusText(m),
+        }
       );
-      onResult(res.text);
+      if (controller.signal.aborted) return;
+      onResult(text);
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
-        setNotice('AI 생성을 중단했습니다.');
+        setNotice('AI 작업을 중단했습니다.');
       } else {
-        setErrorMsg(err instanceof Error ? err.message : 'AI 생성 중 오류가 발생했습니다.');
+        setErrorMsg(err instanceof Error ? err.message : 'AI 처리 중 오류가 발생했습니다.');
       }
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
       setAiBusyKey(null);
+      setAiStatusText(null);
     }
   };
 
@@ -656,8 +792,569 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     abortRef.current?.abort();
   };
 
+  const saveUndoSnapshot = (card: CharacterCard) => {
+    setUndoSnapshot({
+      ...card,
+      tags: [...card.tags],
+      alternateGreetings: [...card.alternateGreetings],
+      lorebook: card.lorebook.map((l) => ({
+        ...l,
+        keys: [...l.keys],
+        secondaryKeys: l.secondaryKeys ? [...l.secondaryKeys] : undefined,
+      })),
+    });
+  };
+
+  const handleUndoLastAiChange = () => {
+    if (!undoSnapshot || !activeChar || undoSnapshot.id !== activeChar.id) return;
+    onUpdateCharacter(undoSnapshot);
+    setUndoSnapshot(null);
+    setNotice('직전 AI 수정/번역 전 상태로 되돌렸습니다.');
+    setErrorMsg(null);
+  };
+
+  const getTargetOutputLanguage = (card: CharacterCard): string =>
+    card.responseLang === '자동 (원문 유지)' ? '한국어' : card.responseLang;
+
+  const buildCardContextSummary = (
+    card: CharacterCard,
+    excludeField?: EditableCardField
+  ): string => {
+    const lines: string[] = [];
+    if (excludeField !== 'name' && card.name.trim()) lines.push(`- 캐릭터 이름: ${card.name}`);
+    if (excludeField !== 'subtitle' && card.subtitle.trim()) lines.push(`- 한 줄 소개: ${card.subtitle}`);
+    if (excludeField !== 'tags' && card.tags.length > 0) lines.push(`- 태그: ${card.tags.join(', ')}`);
+    if (excludeField !== 'personality' && card.personality.trim()) {
+      lines.push(`- 성격·말투:\n${card.personality.slice(0, 1200)}`);
+    }
+    if (excludeField !== 'description' && card.description.trim()) {
+      lines.push(`- 상세 설정:\n${card.description.slice(0, 2400)}`);
+    }
+    if (excludeField !== 'scenario' && card.scenario.trim()) {
+      lines.push(`- 시나리오:\n${card.scenario.slice(0, 1200)}`);
+    }
+    if (excludeField !== 'firstMessage' && card.firstMessage.trim()) {
+      lines.push(`- 첫 메시지:\n${card.firstMessage.slice(0, 1400)}`);
+    }
+    if (excludeField !== 'mesExample' && card.mesExample.trim()) {
+      lines.push(`- 예시 대화:\n${card.mesExample.slice(0, 1000)}`);
+    }
+    if (excludeField !== 'systemPrompt' && card.systemPrompt.trim()) {
+      lines.push(`- 캐릭터 시스템 프롬프트:\n${card.systemPrompt.slice(0, 800)}`);
+    }
+    if (excludeField !== 'postHistoryInstructions' && card.postHistoryInstructions.trim()) {
+      lines.push(`- 대화 후 지시사항:\n${card.postHistoryInstructions.slice(0, 800)}`);
+    }
+    if (card.lorebook.length > 0) {
+      lines.push(
+        `- 연결된 로어북(${card.lorebook.length}개): ${card.lorebook
+          .slice(0, 8)
+          .map((l) => `${l.name}(${l.keys.slice(0, 3).join('/')})`)
+          .join(', ')}`
+      );
+    }
+    return lines.join('\n');
+  };
+
+  /**
+   * Top-level Whole-Card AI Actions:
+   * - generate: create full character content from user request / seed
+   * - edit: modify existing card content faithfully according to user request
+   * - regenerate: rewrite all card fields fresh with a new take while honoring user request
+   */
+  const handleAiWholeCard = async (mode: 'generate' | 'edit' | 'regenerate') => {
+    if (!activeChar) return;
+    const req = aiRequest.trim();
+
+    if (mode === 'edit' && !req) {
+      setErrorMsg('전체내용 수정을 하려면 위 [AI 요청사항] 칸에 어떻게 수정할지 먼저 적어 주세요.');
+      return;
+    }
+
+    const hasExistingContent = Boolean(
+      activeChar.description.trim() ||
+        activeChar.personality.trim() ||
+        activeChar.scenario.trim() ||
+        activeChar.firstMessage.trim()
+    );
+
+    if (mode === 'generate' && !req && !activeChar.subtitle.trim() && (!activeChar.name.trim() || activeChar.name === '새 캐릭터')) {
+      setErrorMsg('전체내용 생성을 하려면 [AI 요청사항] 칸에 원하는 캐릭터 컨셉이나 키워드를 입력해 주세요.');
+      return;
+    }
+
+    const targetLang = getTargetOutputLanguage(activeChar);
+    const schemaLine = includeLoreInWholeAi
+      ? '{"name":"이름","subtitle":"한 줄 소개","tags":["태그1","태그2"],"personality":"성격·말투 요약","description":"외형·배경·관계·습관 상세 설정","scenario":"초기 시나리오","firstMessage":"{{user}}에게 건네는 생생한 첫 메시지","alternateGreetings":["대체 첫 상황 1"],"mesExample":"{{user}}: ...\\n{{char}}: ...","systemPrompt":"캐릭터 전용 시스템 프롬프트(불필요 시 빈 문자열)","postHistoryInstructions":"대화 후 지시사항(불필요 시 빈 문자열)","creatorNotes":"제작자 메모(불필요 시 빈 문자열)","lorebook":[{"name":"항목 제목","keys":["키워드1","키워드2"],"content":"상세 설정 본문","alwaysActive":false}]}'
+      : '{"name":"이름","subtitle":"한 줄 소개","tags":["태그1","태그2"],"personality":"성격·말투 요약","description":"외형·배경·관계·습관 상세 설정","scenario":"초기 시나리오","firstMessage":"{{user}}에게 건네는 생생한 첫 메시지","alternateGreetings":["대체 첫 상황 1"],"mesExample":"{{user}}: ...\\n{{char}}: ...","systemPrompt":"캐릭터 전용 시스템 프롬프트(불필요 시 빈 문자열)","postHistoryInstructions":"대화 후 지시사항(불필요 시 빈 문자열)","creatorNotes":"제작자 메모(불필요 시 빈 문자열)"}';
+
+    const modeRules =
+      mode === 'edit'
+        ? [
+            '작업 모드: [전체내용 수정]',
+            '1. <user_request>에 적힌 사용자의 수정 요청사항을 최우선으로 정확하고 철저하게 반영하여 관련 있는 모든 항목을 일관되게 수정하세요.',
+            '2. 사용자가 변경을 요청하지 않은 기존 설정, 고유명사, 관계, 서식, {{char}}/{{user}} 매크로, 분량은 절대 임의로 삭제하거나 축약하지 말고 그대로 유지하세요.',
+            '3. 수정이 반영된 전체 카드 JSON을 출력하세요.',
+          ].join('\n')
+        : mode === 'regenerate'
+          ? [
+              '작업 모드: [전체내용 재생성]',
+              '1. 기존 카드의 핵심 정체성/테마와 <user_request>를 바탕으로 모든 항목을 처음부터 새롭고 더 생생한 표현·전개로 다시 작성하세요.',
+              '2. 기존 문장을 그대로 복사하지 말고 참신한 묘사, 뚜렷한 말투, 몰입감 있는 첫 메시지로 재구성하세요.',
+              '3. <user_request>가 있다면 그 조건을 100% 최우선으로 반영하세요.',
+            ].join('\n')
+          : [
+              '작업 모드: [전체내용 생성]',
+              '1. <user_request>와 기본 정보를 바탕으로 완성도 높은 RisuAI/SillyTavern 캐릭터 카드 전체 항목을 새로 창작하세요.',
+              '2. 모든 설정이 서로 유기적으로 이어지도록 구체적이고 입체적으로 작성하세요.',
+            ].join('\n');
+
+    const sys = [
+      '당신은 RisuAI · SillyTavern 캐릭터 카드 및 로어북 전문 작가이자 정밀 편집자입니다.',
+      modeRules,
+      `출력 언어: ${targetLang} (단, 사용자가 요청사항에서 다른 언어를 지정했다면 사용자 요청을 따르세요.)`,
+      '대사와 지문에서는 {{char}}, {{user}} 매크로를 자연스럽게 유지·활용하세요.',
+      '반드시 유효한 JSON 객체 하나만 출력하세요. JSON 바깥의 해설이나 인사말은 절대 출력하지 마세요.',
+      `JSON 스키마: ${schemaLine}`,
+    ].join('\n\n');
+
+    const currentCardJson = JSON.stringify(
+      {
+        name: activeChar.name,
+        subtitle: activeChar.subtitle,
+        tags: activeChar.tags,
+        personality: activeChar.personality,
+        description: activeChar.description,
+        scenario: activeChar.scenario,
+        firstMessage: activeChar.firstMessage,
+        alternateGreetings: activeChar.alternateGreetings,
+        mesExample: activeChar.mesExample,
+        systemPrompt: activeChar.systemPrompt,
+        postHistoryInstructions: activeChar.postHistoryInstructions,
+        creatorNotes: activeChar.creatorNotes || '',
+        ...(includeLoreInWholeAi
+          ? {
+              lorebook: activeChar.lorebook.map((l) => ({
+                name: l.name,
+                keys: l.keys,
+                content: l.content,
+                alwaysActive: Boolean(l.alwaysActive || l.constant),
+              })),
+            }
+          : {}),
+      },
+      null,
+      2
+    );
+
+    const userMsg = [
+      `<user_request>\n${req || (mode === 'regenerate' ? '기존 테마를 살려 더 입체적이고 매력적인 버전으로 새롭게 재작성해 주세요.' : '입력된 기본 정보를 바탕으로 완성도 높은 캐릭터 카드를 작성해 주세요.')}\n</user_request>`,
+      hasExistingContent || activeChar.name.trim()
+        ? `<current_card>\n${currentCardJson}\n</current_card>`
+        : '',
+      includeLoreInWholeAi && (mode === 'generate' || (mode === 'regenerate' && activeChar.lorebook.length === 0))
+        ? '로어북(lorebook)은 세계관·장소·인물·핵심 규칙 중심으로 3개 내외를 함께 생성해 주세요.'
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const statusLabel =
+      mode === 'edit'
+        ? '요청사항대로 카드 전체를 수정하는 중...'
+        : mode === 'regenerate'
+          ? '카드 전체 내용을 새롭게 재생성하는 중...'
+          : '카드 전체 내용을 생성하는 중...';
+
+    await runAiTask(
+      `whole-${mode}`,
+      sys,
+      userMsg,
+      (raw) => {
+        const parsed = parseLlmJsonSafe<GeneratedCharacterDraft>(raw);
+        saveUndoSnapshot(activeChar);
+
+        const nextLore: LorebookEntry[] =
+          includeLoreInWholeAi && Array.isArray(parsed.lorebook)
+            ? parsed.lorebook
+                .filter((l) => l && (l.name || l.content))
+                .map((l, idx) => {
+                  const prevEntry = activeChar.lorebook[idx];
+                  return {
+                    id: prevEntry?.id || `lore-ai-${Date.now()}-${idx}`,
+                    name: String(l.name || prevEntry?.name || `로어북 ${idx + 1}`).trim(),
+                    keys: Array.isArray(l.keys)
+                      ? l.keys.map((k) => String(k).trim()).filter(Boolean)
+                      : prevEntry?.keys || [],
+                    secondaryKeys: prevEntry?.secondaryKeys || [],
+                    content: String(l.content || '').trim(),
+                    enabled: prevEntry ? prevEntry.enabled : true,
+                    alwaysActive: Boolean(l.alwaysActive),
+                    constant: Boolean(l.alwaysActive),
+                    insertionOrder: prevEntry?.insertionOrder ?? (idx + 1) * 10,
+                  };
+                })
+            : activeChar.lorebook;
+
+        const pickStr = (incoming: unknown, fallback: string) =>
+          typeof incoming === 'string'
+            ? mode === 'edit'
+              ? incoming.trim()
+              : incoming.trim() || fallback
+            : fallback;
+
+        const updated: CharacterCard = {
+          ...activeChar,
+          name: pickStr(parsed.name, activeChar.name),
+          subtitle: pickStr(parsed.subtitle, activeChar.subtitle),
+          tags: Array.isArray(parsed.tags)
+            ? parsed.tags.map((t) => String(t).trim()).filter(Boolean)
+            : activeChar.tags,
+          personality: pickStr(parsed.personality, activeChar.personality),
+          description: pickStr(parsed.description, activeChar.description),
+          scenario: pickStr(parsed.scenario, activeChar.scenario),
+          firstMessage: pickStr(parsed.firstMessage, activeChar.firstMessage),
+          alternateGreetings: Array.isArray(parsed.alternateGreetings)
+            ? parsed.alternateGreetings.map((g) => String(g).trim()).filter(Boolean)
+            : activeChar.alternateGreetings,
+          mesExample: pickStr(parsed.mesExample, activeChar.mesExample),
+          systemPrompt:
+            typeof parsed.systemPrompt === 'string'
+              ? parsed.systemPrompt.trim()
+              : activeChar.systemPrompt,
+          postHistoryInstructions:
+            typeof parsed.postHistoryInstructions === 'string'
+              ? parsed.postHistoryInstructions.trim()
+              : activeChar.postHistoryInstructions,
+          creatorNotes:
+            typeof parsed.creatorNotes === 'string'
+              ? parsed.creatorNotes.trim()
+              : activeChar.creatorNotes,
+          lorebook: nextLore,
+        };
+
+        onUpdateCharacter(updated);
+        setNotice(
+          mode === 'edit'
+            ? '요청사항을 반영해 카드 전체 내용을 수정했습니다. (마음에 들지 않으면 되돌리기 가능)'
+            : mode === 'regenerate'
+              ? '카드 전체 내용을 새롭게 재생성했습니다.'
+              : `"${updated.name}" 캐릭터 카드 전체 내용을 생성했습니다.`
+        );
+      },
+      { statusLabel }
+    );
+  };
+
+  /**
+   * Per-field AI Edit & Regenerate:
+   * - edit: strictly applies aiRequest to the CURRENT value entered in this input box
+   * - regenerate: creates a fresh new value for this field from scratch using card context + aiRequest
+   */
+  const handleAiFieldAction = async (
+    field: EditableCardField,
+    mode: 'edit' | 'regenerate'
+  ) => {
+    if (!activeChar) return;
+    const meta = CARD_FIELD_META[field];
+    const req = aiRequest.trim();
+    const currentVal =
+      field === 'tags'
+        ? activeChar.tags.join(', ')
+        : String(activeChar[field] || '');
+    const targetLang = getTargetOutputLanguage(activeChar);
+
+    if (mode === 'edit' && !currentVal.trim() && !req) {
+      setErrorMsg(
+        `[${meta.label}] 칸이 비어 있습니다. 내용을 입력하거나 [AI 요청사항]을 적은 뒤 누르거나 [재생성]을 사용해 주세요.`
+      );
+      return;
+    }
+
+    const sys = [
+      `당신은 RisuAI 캐릭터 카드 정밀 편집 전문가입니다. 대상 항목: "${meta.label}".`,
+      meta.guide,
+      mode === 'edit'
+        ? [
+            '작업 모드: [AI 수정]',
+            '- <current_value>에 현재 입력된 값을 기반으로 <user_request>의 지시사항을 정확히 반영해 수정하세요.',
+            '- 사용자가 수정하라고 한 부분은 확실하게 고치고, 수정 요청과 무관한 기존 정보·고유명사·서식·{{char}}/{{user}} 매크로는 최대한 유지하세요.',
+            '- <user_request>가 비어 있다면 현재 입력된 값의 의도를 유지하면서 문장을 더 자연스럽고 구체적으로 다듬으세요.',
+          ].join('\n')
+        : [
+            '작업 모드: [재생성]',
+            '- 카드의 전체 설정(<card_context>)과 <user_request>를 바탕으로 이 항목을 처음부터 새롭게 다시 작성하세요.',
+            '- <previous_value>가 있더라도 그대로 베끼지 말고 새로운 구상·표현으로 다시 생성하세요.',
+          ].join('\n'),
+      `기본 언어: ${targetLang} (단, <user_request>나 <current_value>에서 다른 언어를 원하면 그에 맞추세요.)`,
+      '절대 설명, 머리말("수정 결과:" 등), 마크다운 코드블록(```)을 붙이지 말고 해당 항목에 바로 들어갈 최종 텍스트만 출력하세요.',
+    ].join('\n\n');
+
+    const contextSummary = buildCardContextSummary(activeChar, field);
+    const userMsg = [
+      contextSummary ? `<card_context>\n${contextSummary}\n</card_context>` : '',
+      mode === 'edit'
+        ? `<current_value>\n${currentVal || '(비어 있음)'}\n</current_value>`
+        : currentVal.trim()
+          ? `<previous_value>\n${currentVal}\n</previous_value>`
+          : '',
+      `<user_request>\n${req || (mode === 'edit' ? '현재 입력된 내용을 더 자연스럽고 완성도 높게 다듬어 주세요.' : '캐릭터 설정에 잘 어울리게 새롭게 작성해 주세요.')}\n</user_request>`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    await runAiTask(
+      `field-${field}-${mode}`,
+      sys,
+      userMsg,
+      (raw) => {
+        let cleaned = stripThinkAndFences(raw);
+        if (meta.singleLine) {
+          cleaned = cleaned.split('\n').map((s) => s.trim()).filter(Boolean)[0] || cleaned;
+          cleaned = cleaned.replace(/^["'「『]+|["'」』]+$/g, '').trim();
+        }
+        saveUndoSnapshot(activeChar);
+        if (field === 'tags') {
+          const parsedTags = cleaned
+            .split(/[,\n#]+/)
+            .map((t) => t.trim())
+            .filter(Boolean);
+          updateCharField({ tags: parsedTags });
+        } else {
+          updateCharField({ [field]: cleaned } as Partial<CharacterCard>);
+        }
+        setNotice(
+          `[${meta.label}] 항목을 ${mode === 'edit' ? '요청사항에 맞춰 AI 수정' : '새롭게 재생성'}했습니다.`
+        );
+      },
+      {
+        statusLabel: `[${meta.label}] ${mode === 'edit' ? 'AI 수정' : '재생성'} 중...`,
+      }
+    );
+  };
+
+  /**
+   * Per-item AI Edit & Regenerate for Alternate Greetings
+   */
+  const handleAiAltGreetingAction = async (
+    idx: number,
+    mode: 'edit' | 'regenerate'
+  ) => {
+    if (!activeChar) return;
+    const currentVal = activeChar.alternateGreetings[idx] || '';
+    const req = aiRequest.trim();
+    const targetLang = getTargetOutputLanguage(activeChar);
+
+    const sys = [
+      '당신은 RisuAI 캐릭터 카드 첫 메시지 전문 작가입니다.',
+      mode === 'edit'
+        ? '작업 모드: [AI 수정] — <current_value>에 입력된 대체 첫 메시지를 <user_request>대로 정확히 수정하세요. 요청과 무관한 서식과 {{char}}/{{user}} 매크로는 유지하세요.'
+        : '작업 모드: [재생성] — 기본 첫 메시지 및 기존 대체 인사말과 겹치지 않는 새롭고 매력적인 시작 상황의 대체 첫 메시지를 작성하세요.',
+      `언어: ${targetLang}. 설명이나 코드블록 없이 대체 첫 메시지 본문만 출력하세요.`,
+    ].join('\n\n');
+
+    const userMsg = [
+      `<card_context>\n${buildCardContextSummary(activeChar)}\n</card_context>`,
+      mode === 'edit'
+        ? `<current_value>\n${currentVal || '(비어 있음)'}\n</current_value>`
+        : currentVal.trim()
+          ? `<previous_value>\n${currentVal}\n</previous_value>`
+          : '',
+      `<user_request>\n${req || (mode === 'edit' ? '기존 대체 첫 메시지를 더 생생하고 자연스럽게 다듬어 주세요.' : '기존과 다른 새로운 만남/상황의 대체 첫 메시지를 작성해 주세요.')}\n</user_request>`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    await runAiTask(
+      `alt-${idx}-${mode}`,
+      sys,
+      userMsg,
+      (raw) => {
+        const cleaned = stripThinkAndFences(raw);
+        saveUndoSnapshot(activeChar);
+        const next = [...activeChar.alternateGreetings];
+        next[idx] = cleaned;
+        updateCharField({ alternateGreetings: next });
+        setNotice(
+          `대체 인사말 #${idx + 1}을 ${mode === 'edit' ? 'AI 수정' : '재생성'}했습니다.`
+        );
+      },
+      {
+        statusLabel: `대체 인사말 #${idx + 1} ${mode === 'edit' ? 'AI 수정' : '재생성'} 중...`,
+      }
+    );
+  };
+
+  /**
+   * Full Character Card Translator (Core fields + Alternate Greetings + Lorebook)
+   */
+  const handleTranslateFullCard = async () => {
+    if (!activeChar) return;
+    if (!hasLlmReady) {
+      setErrorMsg('연결된 AI 모델이 없습니다. API · 설정이나 로컬 모델에서 먼저 연결해 주세요.');
+      return;
+    }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setAiBusyKey('translate-card');
+    setErrorMsg(null);
+    setNotice(null);
+
+    try {
+      saveUndoSnapshot(activeChar);
+      const targetLang = translateTargetLang;
+
+      const payload: Record<string, unknown> = {};
+      if (activeChar.subtitle.trim()) payload.subtitle = activeChar.subtitle;
+      if (activeChar.personality.trim()) payload.personality = activeChar.personality;
+      if (activeChar.description.trim()) payload.description = activeChar.description;
+      if (activeChar.scenario.trim()) payload.scenario = activeChar.scenario;
+      if (activeChar.firstMessage.trim()) payload.firstMessage = activeChar.firstMessage;
+      if (activeChar.alternateGreetings.some((g) => g.trim())) {
+        payload.alternateGreetings = activeChar.alternateGreetings;
+      }
+      if (activeChar.mesExample.trim()) payload.mesExample = activeChar.mesExample;
+      if (activeChar.systemPrompt.trim()) payload.systemPrompt = activeChar.systemPrompt;
+      if (activeChar.postHistoryInstructions.trim()) {
+        payload.postHistoryInstructions = activeChar.postHistoryInstructions;
+      }
+      if ((activeChar.creatorNotes || '').trim()) {
+        payload.creatorNotes = activeChar.creatorNotes;
+      }
+      if (activeChar.tags.length > 0) payload.tags = activeChar.tags;
+
+      const loreChunks: LorebookEntry[][] = [];
+      const CHUNK_SIZE = 6;
+      for (let i = 0; i < activeChar.lorebook.length; i += CHUNK_SIZE) {
+        loreChunks.push(activeChar.lorebook.slice(i, i + CHUNK_SIZE));
+      }
+      const totalSteps = (Object.keys(payload).length > 0 ? 1 : 0) + loreChunks.length;
+      let stepIdx = 0;
+
+      let translatedCore: Partial<CharacterCard> = {};
+      if (Object.keys(payload).length > 0) {
+        stepIdx += 1;
+        setAiStatusText(
+          `카드 본문 ${targetLang} 번역 중... (${stepIdx}/${Math.max(1, totalSteps)})`
+        );
+        const sys = [
+          `당신은 RisuAI · SillyTavern 캐릭터 카드 전문 번역가입니다.`,
+          `입력된 JSON 객체의 모든 문자열 값을 자연스럽고 문학적인 ${targetLang}(으)로 번역하여 동일한 키 구조의 유효한 JSON 객체 하나로만 반환하세요.`,
+          '필수 규칙:',
+          '1. {{char}}, {{user}}, {{original}}, HTML 태그, CSS, 정규식, 마크다운 기호(*, ", ```, <...>) 등 구조와 매크로는 절대 변형하지 말고 그대로 유지하세요.',
+          '2. 내용을 생략하거나 요약하지 말고 원문의 의미·뉘앙스·말투를 빠짐없이 번역하세요.',
+          '3. JSON 키 이름은 절대 바꾸지 말고, JSON 바깥에 설명을 출력하지 마세요.',
+        ].join('\n');
+
+        const raw = await invokeWorkshopLlm(
+          sys,
+          JSON.stringify(payload, null, 2),
+          controller.signal,
+          { skipPreset: true, onStatus: (m) => setAiStatusText(m) }
+        );
+        if (controller.signal.aborted) return;
+
+        const parsed = parseLlmJsonSafe<GeneratedCharacterDraft>(raw);
+        translatedCore = {
+          ...(typeof parsed.subtitle === 'string' ? { subtitle: parsed.subtitle.trim() } : {}),
+          ...(typeof parsed.personality === 'string' ? { personality: parsed.personality.trim() } : {}),
+          ...(typeof parsed.description === 'string' ? { description: parsed.description.trim() } : {}),
+          ...(typeof parsed.scenario === 'string' ? { scenario: parsed.scenario.trim() } : {}),
+          ...(typeof parsed.firstMessage === 'string' ? { firstMessage: parsed.firstMessage.trim() } : {}),
+          ...(Array.isArray(parsed.alternateGreetings)
+            ? { alternateGreetings: parsed.alternateGreetings.map((g) => String(g)) }
+            : {}),
+          ...(typeof parsed.mesExample === 'string' ? { mesExample: parsed.mesExample.trim() } : {}),
+          ...(typeof parsed.systemPrompt === 'string' ? { systemPrompt: parsed.systemPrompt.trim() } : {}),
+          ...(typeof parsed.postHistoryInstructions === 'string'
+            ? { postHistoryInstructions: parsed.postHistoryInstructions.trim() }
+            : {}),
+          ...(typeof parsed.creatorNotes === 'string' ? { creatorNotes: parsed.creatorNotes.trim() } : {}),
+          ...(Array.isArray(parsed.tags)
+            ? { tags: parsed.tags.map((t) => String(t).trim()).filter(Boolean) }
+            : {}),
+        };
+      }
+
+      const translatedLore: LorebookEntry[] = [];
+      for (const chunk of loreChunks) {
+        if (controller.signal.aborted) return;
+        stepIdx += 1;
+        setAiStatusText(
+          `로어북 ${targetLang} 번역 중... (${stepIdx}/${Math.max(1, totalSteps)})`
+        );
+        const loreInput = chunk.map((entry) => ({
+          id: entry.id,
+          name: entry.name,
+          keys: entry.keys,
+          content: entry.content,
+        }));
+        const loreSys = [
+          `당신은 RisuAI 로어북 전문 번역가입니다.`,
+          `입력된 JSON 배열 각 항목의 name, keys, content를 자연스러운 ${targetLang}(으)로 번역하여 동일한 id와 키 구조의 JSON 배열로만 반환하세요.`,
+          '{{char}}, {{user}}, 매크로, 마크다운/HTML 서식은 유지하고, 트리거 키워드(keys)는 번역어와 핵심 원문 키워드가 잘 매칭되도록 자연스럽게 번역하세요.',
+        ].join('\n');
+
+        const rawLore = await invokeWorkshopLlm(
+          loreSys,
+          JSON.stringify(loreInput, null, 2),
+          controller.signal,
+          { skipPreset: true, onStatus: (m) => setAiStatusText(m) }
+        );
+        if (controller.signal.aborted) return;
+
+        const parsedLore = parseLlmJsonSafe<
+          Array<{ id?: string; name?: string; keys?: string[]; content?: string }>
+        >(rawLore);
+        const byId = new Map(
+          (Array.isArray(parsedLore) ? parsedLore : []).map((item, i) => [
+            item.id || chunk[i]?.id,
+            item,
+          ])
+        );
+        for (let i = 0; i < chunk.length; i++) {
+          const orig = chunk[i];
+          const tr = byId.get(orig.id) || (Array.isArray(parsedLore) ? parsedLore[i] : undefined);
+          translatedLore.push({
+            ...orig,
+            name: typeof tr?.name === 'string' && tr.name.trim() ? tr.name.trim() : orig.name,
+            keys: Array.isArray(tr?.keys) && tr.keys.length > 0
+              ? tr.keys.map((k) => String(k).trim()).filter(Boolean)
+              : orig.keys,
+            content: typeof tr?.content === 'string' ? tr.content.trim() : orig.content,
+          });
+        }
+      }
+
+      const nextCard: CharacterCard = {
+        ...activeChar,
+        ...translatedCore,
+        responseLang: targetLang,
+        lorebook: loreChunks.length > 0 ? translatedLore : activeChar.lorebook,
+      };
+      onUpdateCharacter(nextCard);
+      setNotice(
+        `"${nextCard.name}" 카드${loreChunks.length > 0 ? `와 로어북 ${translatedLore.length}개` : ''}를 ${targetLang}(으)로 번역했습니다. (원본 복원은 되돌리기)`
+      );
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        setNotice('카드 번역을 중단했습니다.');
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : '카드 번역 중 오류가 발생했습니다.');
+      }
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      setAiBusyKey(null);
+      setAiStatusText(null);
+    }
+  };
+
   const handleGenerateFullCharacter = async () => {
-    const concept = aiConcept.trim();
+    const concept = aiConcept.trim() || aiRequest.trim();
     if (!concept) {
       setErrorMsg('생성할 캐릭터 컨셉이나 키워드를 입력해 주세요.');
       return;
@@ -666,19 +1363,19 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       '당신은 RisuAI · SillyTavern 캐릭터 카드 및 로어북 전문 작가입니다.',
       '사용자의 컨셉을 바탕으로 완성도 높은 캐릭터 카드와 로어북 초안을 반드시 유효한 JSON 객체 하나로만 출력하세요.',
       'JSON 외의 설명 문장이나 마크다운 해설은 쓰지 마세요.',
-      '스키는 다음 키를 포함하세요:',
+      '스키마는 다음 키를 포함하세요:',
       '{"name":"이름","subtitle":"한 줄 소개","personality":"성격 키워드 및 말투 요약","description":"외형·배경·관계·행동 습관 등 상세 프로필","scenario":"현재 상황과 만남의 배경","firstMessage":"{{user}}에게 건네는 생생한 첫 대사 및 지문","alternateGreetings":["대체 첫 상황 1"],"mesExample":"{{user}}: ...\\n{{char}}: ...","tags":["태그1","태그2"],"lorebook":[{"name":"항목 제목","keys":["키워드1","키워드2"],"content":"세계관/장소/인물 설정 본문","alwaysActive":false}]}',
     ].join('\n');
 
     const userMsg = [
-      `[캐릭터 컨셉] ${concept}`,
+      `[캐릭터 컨셉 및 요청사항] ${concept}`,
       `[문체/언어] ${aiTone}`,
       `[생성할 로어북 항목 수] ${aiLoreCount}개`,
       '대사와 지문에는 {{char}}, {{user}} 매크로를 자연스럽게 활용해 주세요.',
     ].join('\n');
 
     await runAiTask('full-char', sys, userMsg, (raw) => {
-      const parsed = extractJsonFromLlm<GeneratedCharacterDraft>(raw);
+      const parsed = parseLlmJsonSafe<GeneratedCharacterDraft>(raw);
       setAiDraft(parsed);
       setNotice(`"${parsed.name || '새 캐릭터'}" 초안을 생성했습니다. 아래에서 검토 후 적용하세요.`);
     });
@@ -686,6 +1383,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
   const applyAiDraftToCard = (mode: 'new' | 'overwrite') => {
     if (!aiDraft) return;
+    if (mode === 'overwrite' && activeChar) saveUndoSnapshot(activeChar);
     const base = mode === 'new' || !activeChar ? createBlankCharacter() : activeChar;
     const nextLore: LorebookEntry[] = Array.isArray(aiDraft.lorebook)
       ? aiDraft.lorebook
@@ -736,55 +1434,9 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     setTab('character');
   };
 
-  const handleAiAssistField = async (
-    field: 'description' | 'personality' | 'scenario' | 'firstMessage' | 'mesExample',
-    mode: 'write' | 'translate'
-  ) => {
-    if (!activeChar) return;
-    const labels: Record<typeof field, string> = {
-      description: '캐릭터 상세 설명(외형·배경·성격·습관)',
-      personality: '성격 및 말투 요약',
-      scenario: '초기 시나리오',
-      firstMessage: '첫 메시지(대사 및 지문)',
-      mesExample: '예시 대화({{user}} / {{char}})',
-    };
-    const currentVal = activeChar[field] || '';
-    const sys =
-      mode === 'translate'
-        ? '당신은 롤플레잉 캐릭터 카드 전문 번역가입니다. {{char}}, {{user}} 매크로와 서식을 유지하며 자연스러운 한국어로 번역된 본문만 출력하세요.'
-        : `당신은 RisuAI 캐릭터 카드 전문 작가입니다. 요청한 "${labels[field]}" 항목의 본문 텍스트만 깔끔하게 출력하세요. 설명이나 따옴표 래핑은 넣지 마세요.`;
-
-    const userMsg =
-      mode === 'translate'
-        ? `다음 [${labels[field]}] 내용을 자연스러운 한국어로 번역하세요:\n\n${currentVal}`
-        : [
-            `캐릭터 이름: ${activeChar.name}`,
-            activeChar.subtitle ? `한 줄 소개: ${activeChar.subtitle}` : '',
-            activeChar.personality ? `성격: ${activeChar.personality}` : '',
-            activeChar.description && field !== 'description'
-              ? `캐릭터 설명:\n${activeChar.description.slice(0, 1200)}`
-              : '',
-            activeChar.scenario && field !== 'scenario'
-              ? `시나리오: ${activeChar.scenario.slice(0, 600)}`
-              : '',
-            currentVal.trim()
-              ? `\n기존 내용(이를 바탕으로 더 구체적이고 몰입감 있게 다듬고 확장해 주세요):\n${currentVal}`
-              : `\n위 캐릭터 설정에 어울리는 [${labels[field]}]을 ${activeChar.responseLang === '자동 (원문 유지)' ? '한국어' : activeChar.responseLang}로 새로 작성해 주세요.`,
-          ]
-            .filter(Boolean)
-            .join('\n');
-
-    await runAiTask(`${field}-${mode}`, sys, userMsg, (text) => {
-      updateCharField({ [field]: text.trim() });
-      setNotice(
-        `${labels[field]}을 ${mode === 'translate' ? '번역' : 'AI로 작성'}했습니다.`
-      );
-    });
-  };
-
   const handleAiGenerateLoreEntries = async () => {
     if (!activeChar) return;
-    const topic = aiLoreTopic.trim();
+    const topic = aiLoreTopic.trim() || aiRequest.trim();
     if (!topic) {
       setErrorMsg('생성할 로어북 주제(지역, 세력, 인물, 규칙 등)를 입력해 주세요.');
       return;
@@ -800,7 +1452,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       activeChar.description ? `배경 설정: ${activeChar.description.slice(0, 900)}` : '',
       activeChar.scenario ? `시나리오: ${activeChar.scenario.slice(0, 500)}` : '',
       `기존 로어북 제목들: ${activeChar.lorebook.map((l) => l.name).join(', ') || '없음'}`,
-      `[추가할 로어북 주제] ${topic}`,
+      `[추가할 로어북 주제/요청사항] ${topic}`,
       `[항목 수] ${aiLoreBatchCount}개`,
       '기존 로어북과 겹치지 않으면서 대화에서 키워드로 잘 발동되도록 작성해 주세요.',
     ]
@@ -808,7 +1460,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       .join('\n');
 
     await runAiTask('lore-gen', sys, userMsg, (raw) => {
-      const parsed = extractJsonFromLlm<GeneratedLoreDraft[] | { entries?: GeneratedLoreDraft[]; lorebook?: GeneratedLoreDraft[] }>(raw);
+      const parsed = parseLlmJsonSafe<GeneratedLoreDraft[] | { entries?: GeneratedLoreDraft[]; lorebook?: GeneratedLoreDraft[] }>(raw);
       const list = Array.isArray(parsed)
         ? parsed
         : parsed.entries || parsed.lorebook || [];
@@ -832,29 +1484,89 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         setErrorMsg('생성된 로어북 항목이 비어 있습니다.');
         return;
       }
+      saveUndoSnapshot(activeChar);
       updateCharField({ lorebook: [...activeChar.lorebook, ...newEntries] });
       setAiLoreTopic('');
       setNotice(`AI가 로어북 항목 ${newEntries.length}개를 추가했습니다.`);
     });
   };
 
-  const handleAiExpandLoreEntry = async (entry: LorebookEntry) => {
+  const handleAiLoreEntryAction = async (
+    entry: LorebookEntry,
+    mode: 'edit' | 'regenerate'
+  ) => {
     if (!activeChar) return;
-    const sys =
-      '당신은 롤플레잉 로어북 작가입니다. 기존 로어북 항목의 세계관 설정을 더 구체적이고 입체적으로 다듬은 본문 텍스트만 출력하세요.';
+    const req = aiRequest.trim() || aiLoreTopic.trim();
+    const sys = [
+      '당신은 롤플레잉 로어북 전문 작가이자 편집자입니다.',
+      mode === 'edit'
+        ? '작업 모드: [AI 수정] — <current_value>의 기존 로어북 본문을 <user_request>에 맞춰 정확히 수정하고, 무관한 설정은 유지하세요.'
+        : '작업 모드: [재생성] — 항목 제목, 트리거 키워드, <user_request>를 바탕으로 새롭고 입체적인 로어북 본문을 처음부터 다시 작성하세요.',
+      '설명이나 코드블록 없이 로어북 본문 텍스트만 출력하세요.',
+    ].join('\n\n');
+
     const userMsg = [
       `캐릭터: ${activeChar.name}`,
       `항목 제목: ${entry.name}`,
       `트리거 키워드: ${entry.keys.join(', ') || '없음'}`,
-      entry.content.trim()
-        ? `기존 본문:\n${entry.content}\n\n위 내용을 유지하면서 디테일과 설정을 보강해 주세요.`
-        : '위 제목과 키워드에 맞는 상세한 로어북 설정 본문을 작성해 주세요.',
-    ].join('\n');
+      mode === 'edit'
+        ? `<current_value>\n${entry.content || '(비어 있음)'}\n</current_value>`
+        : entry.content.trim()
+          ? `<previous_value>\n${entry.content}\n</previous_value>`
+          : '',
+      `<user_request>\n${req || (mode === 'edit' ? '기존 설정을 유지하면서 디테일과 표현을 더 구체적으로 다듬어 주세요.' : '이 제목과 키워드에 어울리는 새로운 로어북 설정 본문을 작성해 주세요.')}\n</user_request>`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
 
-    await runAiTask(`lore-expand-${entry.id}`, sys, userMsg, (text) => {
-      updateLoreEntry(entry.id, { content: text.trim() });
-      setNotice(`"${entry.name}" 로어북 내용을 AI로 보강했습니다.`);
-    });
+    await runAiTask(
+      `lore-${entry.id}-${mode}`,
+      sys,
+      userMsg,
+      (raw) => {
+        saveUndoSnapshot(activeChar);
+        updateLoreEntry(entry.id, { content: stripThinkAndFences(raw) });
+        setNotice(
+          `"${entry.name}" 로어북 내용을 ${mode === 'edit' ? 'AI 수정' : '재생성'}했습니다.`
+        );
+      },
+      {
+        statusLabel: `"${entry.name}" 로어북 ${mode === 'edit' ? 'AI 수정' : '재생성'} 중...`,
+      }
+    );
+  };
+
+  const renderFieldAiButtons = (field: EditableCardField, compact = false) => {
+    const editKey = `field-${field}-edit`;
+    const regenKey = `field-${field}-regenerate`;
+    const editBusy = aiBusyKey === editKey;
+    const regenBusy = aiBusyKey === regenKey;
+    const btnHeight = compact ? 'min-h-[28px] px-2 text-[10px]' : 'min-h-[32px] px-2.5 text-[11px]';
+
+    return (
+      <div className="flex items-center gap-1 shrink-0">
+        <button
+          type="button"
+          disabled={Boolean(aiBusyKey)}
+          onClick={() => void handleAiFieldAction(field, 'edit')}
+          className={`${btnHeight} rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 font-semibold flex items-center gap-1 disabled:opacity-45 whitespace-nowrap transition-colors`}
+          title="상단 AI 요청사항을 반영해 현재 입력된 값을 수정"
+        >
+          <Wand2 className={`w-3 h-3 shrink-0 ${editBusy ? 'animate-spin' : ''}`} />
+          AI 수정
+        </button>
+        <button
+          type="button"
+          disabled={Boolean(aiBusyKey)}
+          onClick={() => void handleAiFieldAction(field, 'regenerate')}
+          className={`kora-btn-glass ${btnHeight} rounded-lg text-slate-700 dark:text-slate-200 hover:text-[#3B9EFF] font-medium flex items-center gap-1 disabled:opacity-45 whitespace-nowrap transition-colors`}
+          title="카드 설정과 요청사항을 바탕으로 이 항목을 새로 생성"
+        >
+          <RefreshCw className={`w-3 h-3 shrink-0 ${regenBusy ? 'animate-spin' : ''}`} />
+          재생성
+        </button>
+      </div>
+    );
   };
 
   const updateLoreEntry = (entryId: string, patch: Partial<LorebookEntry>) => {
@@ -909,10 +1621,10 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
   return (
     <div className="kora-studio-canvas flex-1 overflow-y-auto overscroll-contain">
+      {/* No restrictive accept attribute on custom Risu extensions (.risup/.charx/.risum) so Android Files picker never greys them out */}
       <input
         ref={cardImportRef}
         type="file"
-        accept=".png,.charx,.json,.risum"
         onChange={(e) => void handleImportCardFile(e)}
         className="hidden"
       />
@@ -934,20 +1646,18 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       <input
         ref={loreImportRef}
         type="file"
-        accept=".json"
         onChange={(e) => void handleImportLorebookFile(e)}
         className="hidden"
       />
       <input
         ref={presetImportRef}
         type="file"
-        accept=".risup,.risupreset,.json"
         onChange={(e) => void handleImportPresetFile(e)}
         className="hidden"
       />
 
       <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-4 pb-[max(2rem,var(--safe-bottom))] space-y-4">
-        {/* Top Bar: Character Switcher & Card Import/Export */}
+        {/* Top Bar: Character Switcher, Card Import/Translate/Export */}
         <section className="kora-surface rounded-2xl p-3.5 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center gap-2">
             <div className="flex items-center gap-2 flex-1 min-w-0">
@@ -993,6 +1703,34 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 <Upload className="w-3.5 h-3.5 text-[#3B9EFF]" />
                 카드 열기
               </button>
+
+              {/* Full Card Translate Button + Target Language */}
+              <div className="flex items-center">
+                <select
+                  value={translateTargetLang}
+                  onChange={(e) => setTranslateTargetLang(e.target.value as CardTranslateLang)}
+                  aria-label="번역 대상 언어"
+                  className="kora-input h-[40px] pl-2.5 pr-1.5 rounded-l-xl rounded-r-none border-r-0 text-[11px] font-semibold text-slate-800 dark:text-slate-100"
+                >
+                  <option value="한국어">한국어</option>
+                  <option value="English">English</option>
+                  <option value="日本語">日本語</option>
+                  <option value="简体中文">简体中文</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={Boolean(aiBusyKey)}
+                  onClick={() => void handleTranslateFullCard()}
+                  className="h-[40px] px-3 rounded-r-xl rounded-l-none border border-[#3B9EFF]/50 bg-[#3B9EFF]/14 hover:bg-[#3B9EFF]/24 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-45 transition-colors"
+                  title="불러온 카드 본문과 로어북 전체를 선택한 언어로 번역"
+                >
+                  <Languages
+                    className={`w-3.5 h-3.5 shrink-0 ${aiBusyKey === 'translate-card' ? 'animate-pulse' : ''}`}
+                  />
+                  카드 번역
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={() => void handleExportPng()}
@@ -1069,13 +1807,15 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             </div>
           </div>
 
-          {(notice || errorMsg || aiBusyKey) && (
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <div className="min-w-0">
+          {(notice || errorMsg || aiBusyKey || undoSnapshot) && (
+            <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
+              <div className="min-w-0 flex-1">
                 {aiBusyKey && (
                   <p className="text-xs text-[#3B9EFF] flex items-center gap-1.5">
                     <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-                    AI가 내용을 작성하고 있습니다...
+                    <span className="truncate">
+                      {aiStatusText || 'AI가 내용을 작성하고 있습니다...'}
+                    </span>
                   </p>
                 )}
                 {!aiBusyKey && notice && (
@@ -1085,16 +1825,28 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   <p className="text-xs text-rose-600 dark:text-rose-400">{errorMsg}</p>
                 )}
               </div>
-              {aiBusyKey && (
-                <button
-                  type="button"
-                  onClick={handleCancelAi}
-                  className="h-8 px-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-500 text-xs font-semibold flex items-center gap-1 shrink-0"
-                >
-                  <Square className="w-3 h-3" />
-                  중단
-                </button>
-              )}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!aiBusyKey && undoSnapshot && undoSnapshot.id === activeChar.id && (
+                  <button
+                    type="button"
+                    onClick={handleUndoLastAiChange}
+                    className="kora-btn-glass h-8 px-2.5 rounded-lg text-slate-700 dark:text-slate-200 hover:text-[#3B9EFF] text-xs font-semibold flex items-center gap-1 shrink-0"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    되돌리기
+                  </button>
+                )}
+                {aiBusyKey && (
+                  <button
+                    type="button"
+                    onClick={handleCancelAi}
+                    className="h-8 px-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-500 text-xs font-semibold flex items-center gap-1 shrink-0"
+                  >
+                    <Square className="w-3 h-3" />
+                    중단
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </section>
@@ -1144,9 +1896,88 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           })}
         </div>
 
-        {/* TAB 1: Direct Character Editing + Inline Field-level AI Assist */}
+        {/* TAB 1: Direct Character Editing + Top Whole-Card AI Bar + Per-Field AI Edit & Regenerate */}
         {tab === 'character' && (
           <div className="space-y-4">
+            {/* TOP AI COMMAND BAR: Request Input + Whole-Card Generate / Edit / Regenerate */}
+            <section className="kora-surface rounded-2xl !border-[#3B9EFF]/35 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h2 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                    AI 요청사항 · 전체 생성 · 수정 · 재생성
+                  </h2>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    여기에 적은 요청사항이 아래 [전체내용] 3개 버튼과 각 입력창의 [AI 수정 / 재생성] 모두에 그대로 반영됩니다.
+                  </p>
+                </div>
+                <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap">
+                  <input
+                    type="checkbox"
+                    checked={includeLoreInWholeAi}
+                    onChange={(e) => setIncludeLoreInWholeAi(e.target.checked)}
+                    className="accent-[#3B9EFF]"
+                  />
+                  로어북도 함께 반영
+                </label>
+              </div>
+
+              <div className="relative">
+                <textarea
+                  rows={2}
+                  value={aiRequest}
+                  onChange={(e) => setAiRequest(e.target.value)}
+                  placeholder="예: 말투를 더 차갑고 츤데레하게 수정해줘 / 현대 판타지 학원물로 배경 변경 / 첫 메시지를 비 오는 밤 골목 만남으로 바꿔줘..."
+                  className="kora-input w-full rounded-xl p-3 pr-14 text-xs sm:text-sm text-slate-900 dark:text-white leading-relaxed"
+                />
+                {aiRequest.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setAiRequest('')}
+                    className="absolute top-2 right-2 px-2 py-1 rounded-md text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  >
+                    지우기
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  disabled={Boolean(aiBusyKey)}
+                  onClick={() => void handleAiWholeCard('generate')}
+                  className="kora-btn-primary min-h-[42px] px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 whitespace-nowrap"
+                >
+                  <Sparkles
+                    className={`w-3.5 h-3.5 shrink-0 ${aiBusyKey === 'whole-generate' ? 'animate-spin' : ''}`}
+                  />
+                  <span>전체내용 생성</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(aiBusyKey)}
+                  onClick={() => void handleAiWholeCard('edit')}
+                  className="min-h-[42px] px-2.5 rounded-xl border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 hover:bg-[#3B9EFF]/24 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 whitespace-nowrap transition-colors"
+                >
+                  <Wand2
+                    className={`w-3.5 h-3.5 shrink-0 ${aiBusyKey === 'whole-edit' ? 'animate-spin' : ''}`}
+                  />
+                  <span>전체내용 수정</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(aiBusyKey)}
+                  onClick={() => void handleAiWholeCard('regenerate')}
+                  className="kora-btn-glass min-h-[42px] px-2.5 rounded-xl text-slate-800 dark:text-slate-100 hover:text-[#3B9EFF] text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 whitespace-nowrap transition-colors"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 shrink-0 ${aiBusyKey === 'whole-regenerate' ? 'animate-spin' : ''}`}
+                  />
+                  <span>전체내용 재생성</span>
+                </button>
+              </div>
+            </section>
+
             {/* Avatar + Basic Metadata */}
             <section className="kora-surface rounded-2xl p-4 space-y-4">
               <div className="flex flex-col sm:flex-row gap-4">
@@ -1202,12 +2033,15 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   </div>
                 </div>
 
-                {/* Basic Fields */}
+                {/* Basic Fields — each text input has AI 수정 & 재생성 */}
                 <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
                   <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      캐릭터 이름
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                        캐릭터 이름
+                      </label>
+                      {renderFieldAiButtons('name', true)}
+                    </div>
                     <input
                       type="text"
                       value={activeChar.name}
@@ -1216,9 +2050,12 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      한 줄 소개
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                        한 줄 소개
+                      </label>
+                      {renderFieldAiButtons('subtitle', true)}
+                    </div>
                     <input
                       type="text"
                       value={activeChar.subtitle}
@@ -1248,9 +2085,12 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     </select>
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      태그 (쉼표 구분)
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                        태그 (쉼표 구분)
+                      </label>
+                      {renderFieldAiButtons('tags', true)}
+                    </div>
                     <input
                       type="text"
                       value={activeChar.tags.join(', ')}
@@ -1270,14 +2110,14 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               </div>
             </section>
 
-            {/* Editable Sections with Inline AI Write/Expand & Translate */}
+            {/* Editable Sections — every field has AI 수정 + 재생성 */}
             {(
               [
                 {
                   key: 'personality',
                   label: '성격 · 말투 요약',
                   rows: 3,
-                  placeholder: '성격 키워드, 말버릇, 태도 등을 직접 적거나 AI로 작성하세요.',
+                  placeholder: '성격 키워드, 말버릇, 태도 등을 직접 적거나 AI 수정/재생성하세요.',
                 },
                 {
                   key: 'description',
@@ -1313,28 +2153,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   <label className="text-xs font-bold text-slate-800 dark:text-slate-100">
                     {sec.label}
                   </label>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={Boolean(aiBusyKey)}
-                      onClick={() => void handleAiAssistField(sec.key, 'write')}
-                      className="min-h-[34px] px-2.5 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-[11px] font-semibold flex items-center gap-1 disabled:opacity-45 whitespace-nowrap shrink-0 transition-colors"
-                    >
-                      <Sparkles className="w-3 h-3" />
-                      {activeChar[sec.key]?.trim() ? 'AI 보강' : 'AI 작성'}
-                    </button>
-                    {Boolean(activeChar[sec.key]?.trim()) && (
-                      <button
-                        type="button"
-                        disabled={Boolean(aiBusyKey)}
-                        onClick={() => void handleAiAssistField(sec.key, 'translate')}
-                        className="kora-btn-glass min-h-[34px] px-2.5 rounded-lg text-slate-700 dark:text-slate-200 text-[11px] font-medium flex items-center gap-1 disabled:opacity-45 whitespace-nowrap shrink-0"
-                      >
-                        <Languages className="w-3 h-3" />
-                        한국어 번역
-                      </button>
-                    )}
-                  </div>
+                  {renderFieldAiButtons(sec.key)}
                 </div>
                 <textarea
                   rows={sec.rows}
@@ -1346,7 +2165,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               </section>
             ))}
 
-            {/* Alternate Greetings */}
+            {/* Alternate Greetings — each item has AI 수정 + 재생성 */}
             <section className="kora-surface rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
@@ -1370,24 +2189,50 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   다른 시작 상황을 추가하면 채팅 시작 시 좌우로 스와이프해 선택할 수 있습니다.
                 </p>
               ) : (
-                <div className="space-y-2.5">
+                <div className="space-y-3">
                   {activeChar.alternateGreetings.map((greet, idx) => (
-                    <div key={idx} className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px] text-slate-500">
-                        <span>대체 인사말 #{idx + 1}</span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateCharField({
-                              alternateGreetings: activeChar.alternateGreetings.filter(
-                                (_, i) => i !== idx
-                              ),
-                            })
-                          }
-                          className="text-rose-500 hover:underline"
-                        >
-                          삭제
-                        </button>
+                    <div key={idx} className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-[11px] font-medium text-slate-500">
+                          대체 인사말 #{idx + 1}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={Boolean(aiBusyKey)}
+                            onClick={() => void handleAiAltGreetingAction(idx, 'edit')}
+                            className="min-h-[28px] px-2 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-[10px] font-semibold flex items-center gap-1 disabled:opacity-45 whitespace-nowrap"
+                          >
+                            <Wand2
+                              className={`w-3 h-3 ${aiBusyKey === `alt-${idx}-edit` ? 'animate-spin' : ''}`}
+                            />
+                            AI 수정
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(aiBusyKey)}
+                            onClick={() => void handleAiAltGreetingAction(idx, 'regenerate')}
+                            className="kora-btn-glass min-h-[28px] px-2 rounded-lg text-slate-700 dark:text-slate-200 text-[10px] font-medium flex items-center gap-1 disabled:opacity-45 whitespace-nowrap"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 ${aiBusyKey === `alt-${idx}-regenerate` ? 'animate-spin' : ''}`}
+                            />
+                            재생성
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateCharField({
+                                alternateGreetings: activeChar.alternateGreetings.filter(
+                                  (_, i) => i !== idx
+                                ),
+                              })
+                            }
+                            className="min-h-[28px] px-2 rounded-lg text-[11px] text-rose-500 hover:bg-rose-500/10"
+                          >
+                            삭제
+                          </button>
+                        </div>
                       </div>
                       <textarea
                         rows={3}
@@ -1503,12 +2348,15 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               )}
             </section>
 
-            {/* System Prompt & Creator Notes */}
-            <section className="kora-surface rounded-2xl p-4 space-y-3">
+            {/* System Prompt, Post-History & Creator Notes — each with AI 수정 + 재생성 */}
+            <section className="kora-surface rounded-2xl p-4 space-y-4">
               <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-slate-800 dark:text-slate-100">
-                  캐릭터 전용 시스템 프롬프트 (선택)
-                </label>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    캐릭터 전용 시스템 프롬프트 (선택)
+                  </label>
+                  {renderFieldAiButtons('systemPrompt')}
+                </div>
                 <textarea
                   rows={3}
                   value={activeChar.systemPrompt}
@@ -1518,9 +2366,27 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-slate-800 dark:text-slate-100">
-                  제작자 메모 (대화 전송 안 됨)
-                </label>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    대화 후 지시사항 (Post-History · 선택)
+                  </label>
+                  {renderFieldAiButtons('postHistoryInstructions')}
+                </div>
+                <textarea
+                  rows={2}
+                  value={activeChar.postHistoryInstructions || ''}
+                  onChange={(e) => updateCharField({ postHistoryInstructions: e.target.value })}
+                  placeholder="대화 기록 바로 뒤에 덧붙일 연출/말투 리마인드 지침"
+                  className="kora-input w-full rounded-xl p-3 text-xs font-mono text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    제작자 메모 (대화 전송 안 됨)
+                  </label>
+                  {renderFieldAiButtons('creatorNotes')}
+                </div>
                 <textarea
                   rows={2}
                   value={activeChar.creatorNotes || ''}
@@ -1684,11 +2550,26 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                         <button
                           type="button"
                           disabled={Boolean(aiBusyKey)}
-                          onClick={() => void handleAiExpandLoreEntry(entry)}
+                          onClick={() => void handleAiLoreEntryAction(entry, 'edit')}
                           className="h-9 px-2.5 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-xs font-semibold flex items-center gap-1 disabled:opacity-45 whitespace-nowrap shrink-0 transition-colors"
+                          title="요청사항에 맞춰 현재 로어북 본문을 수정"
                         >
-                          <Sparkles className="w-3 h-3" />
-                          AI 보강
+                          <Wand2
+                            className={`w-3 h-3 ${aiBusyKey === `lore-${entry.id}-edit` ? 'animate-spin' : ''}`}
+                          />
+                          AI 수정
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(aiBusyKey)}
+                          onClick={() => void handleAiLoreEntryAction(entry, 'regenerate')}
+                          className="kora-btn-glass h-9 px-2.5 rounded-lg text-slate-700 dark:text-slate-200 hover:text-[#3B9EFF] text-xs font-medium flex items-center gap-1 disabled:opacity-45 whitespace-nowrap shrink-0 transition-colors"
+                          title="이 로어북 항목 본문을 새로 생성"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${aiBusyKey === `lore-${entry.id}-regenerate` ? 'animate-spin' : ''}`}
+                          />
+                          재생성
                         </button>
                         <button
                           type="button"
@@ -1962,7 +2843,6 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             <input
               ref={worldLoreImportRef}
               type="file"
-              accept=".json"
               className="hidden"
               onChange={(e) => void handleImportWorldLoreJson(e)}
             />

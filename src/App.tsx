@@ -1837,6 +1837,7 @@ export default function App() {
                 activePresetId={activePresetId}
                 onSelectPreset={setActivePresetId}
                 onAddPreset={(p) => setPresets((prev) => [p, ...prev])}
+                models={models}
                 settings={settings}
                 initialTab={workshopInitialTab}
                 onOpenChat={() => navigateToTab('chat')}
