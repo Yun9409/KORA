@@ -1592,35 +1592,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
             String cleanOrigName = sanitizeOutputFileName(suggestedFileName, itemId, ext);
 
-            // 1. Save lossless original file into Kora Studio Unified Gallery queue
-            File queueDir = new File(getFilesDir(), GALLERY_QUEUE_DIR);
-            if (!queueDir.exists()) queueDir.mkdirs();
-            File imgFile = new File(queueDir, itemId + "." + ext);
-            try (FileOutputStream fos = new FileOutputStream(imgFile)) {
-                fos.write(bytes);
-                fos.flush();
-            }
-
-            String modelLabel = guessSourceLabel(pageUrl);
-            String createdAt = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(new Date(now));
-            JSONObject meta = new JSONObject();
-            meta.put("id", itemId);
-            meta.put("fileName", imgFile.getName());
-            meta.put("mime", mime);
-            meta.put("prompt", prompt != null && !prompt.trim().isEmpty() ? prompt.trim() : modelLabel + " 원본 다운로드 (" + cleanOrigName + ")");
-            meta.put("width", finalW);
-            meta.put("height", finalH);
-            meta.put("model", modelLabel);
-            meta.put("sourceUrl", pageUrl != null ? pageUrl : "");
-            meta.put("createdAt", createdAt);
-
-            File metaFile = new File(queueDir, itemId + ".json");
-            try (FileOutputStream fos = new FileOutputStream(metaFile)) {
-                fos.write(meta.toString().getBytes(StandardCharsets.UTF_8));
-                fos.flush();
-            }
-
-            // 2. Also save lossless original file to Download/KoraStudio/ + register with Android MediaScanner
+            // 1. Save lossless original file to Download/KoraStudio/ + register with Android MediaScanner
+            String savedPublicName = "";
+            String savedPublicPath = "";
             try {
                 File pubDir = new File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
@@ -1635,14 +1609,48 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     fos.write(bytes);
                     fos.flush();
                 }
+                savedPublicName = pubFile.getName();
+                savedPublicPath = pubFile.getAbsolutePath();
                 MediaScannerConnection.scanFile(
                     getApplicationContext(),
-                    new String[] { pubFile.getAbsolutePath() },
+                    new String[] { savedPublicPath },
                     new String[] { mime },
                     null
                 );
             } catch (Exception ignored) {
-                // Best-effort public download copy; Kora Unified Gallery copy is already saved
+                // Best-effort public download copy; Kora Unified Gallery copy is saved below
+            }
+
+            // 2. Save lossless original file into Kora Studio Unified Gallery queue
+            File queueDir = new File(getFilesDir(), GALLERY_QUEUE_DIR);
+            if (!queueDir.exists()) queueDir.mkdirs();
+            File imgFile = new File(queueDir, itemId + "." + ext);
+            try (FileOutputStream fos = new FileOutputStream(imgFile)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+
+            String modelLabel = guessSourceLabel(pageUrl);
+            String createdAt = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(new Date(now));
+            JSONObject meta = new JSONObject();
+            meta.put("id", itemId);
+            meta.put("fileName", imgFile.getName());
+            if (!savedPublicName.isEmpty()) {
+                meta.put("publicFileName", savedPublicName);
+                meta.put("publicFilePath", savedPublicPath);
+            }
+            meta.put("mime", mime);
+            meta.put("prompt", prompt != null && !prompt.trim().isEmpty() ? prompt.trim() : modelLabel + " 원본 다운로드 (" + cleanOrigName + ")");
+            meta.put("width", finalW);
+            meta.put("height", finalH);
+            meta.put("model", modelLabel);
+            meta.put("sourceUrl", pageUrl != null ? pageUrl : "");
+            meta.put("createdAt", createdAt);
+
+            File metaFile = new File(queueDir, itemId + ".json");
+            try (FileOutputStream fos = new FileOutputStream(metaFile)) {
+                fos.write(meta.toString().getBytes(StandardCharsets.UTF_8));
+                fos.flush();
             }
 
             savedCount++;

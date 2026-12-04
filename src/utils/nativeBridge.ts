@@ -346,6 +346,8 @@ export interface KoraOnDevicePlugin {
       width: number;
       height: number;
       model: string;
+      fileName?: string;
+      nativePath?: string;
       sourceUrl?: string;
       createdAt?: string;
     }>;
@@ -363,10 +365,34 @@ export interface KoraOnDevicePlugin {
       model: string;
       source: 'nightmare' | 'webui';
       fileName?: string;
+      nativePath?: string;
+      mediaUri?: string;
       createdAt?: string;
     }>;
     scannedCount: number;
     hasMore: boolean;
+  }>;
+  deleteExternalGalleryImages(options: {
+    items: Array<{
+      id: string;
+      source?: string;
+      fileName?: string;
+      nativePath?: string;
+      mediaUri?: string;
+    }>;
+  }): Promise<{
+    ok: boolean;
+    deletedFiles: number;
+    deletedMediaRows: number;
+  }>;
+  saveGalleryImagesToDevice(options: {
+    items: Array<{
+      dataUrl: string;
+      fileName: string;
+    }>;
+  }): Promise<{
+    ok: boolean;
+    savedCount: number;
   }>;
   pickRpgMakerFolder(): Promise<RpgMakerNativeGame>;
   importRpgMakerZip(options?: { charset?: string }): Promise<RpgMakerNativeGame>;

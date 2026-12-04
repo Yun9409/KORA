@@ -22,14 +22,14 @@ import type {
   GeneratedImageItem,
 } from '../types/studio';
 import {
-  clearGalleryImagesInIdb,
-  deleteGalleryImageFromIdb,
+  clearAllGalleryItemsCompletely,
+  deleteGalleryItemsCompletely,
   getGallerySourceCategory,
   loadGalleryImagesFromIdb,
   saveGalleryImageToIdb,
   syncUnifiedGalleryFromNative,
 } from '../utils/imageGalleryIdb';
-import { isNativeAndroidApp } from '../utils/nativeBridge';
+import { KoraOnDevice, isNativeAndroidApp } from '../utils/nativeBridge';
 import { openEmbeddedNightmareWithLifecycle } from '../utils/onDeviceLifecycle';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 
@@ -114,9 +114,17 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
 
+  // Multi-select state (entered by long-pressing any gallery item)
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const syncInFlightRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressFiredRef = useRef(false);
 
   const showToast = useCallback((msg: string) => {
     setStatusToast(msg);
@@ -134,7 +142,33 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+      }
     };
+  }, []);
+
+  const clearLongPressTimer = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  }, []);
+
+  const exitSelectionMode = useCallback(() => {
+    clearLongPressTimer();
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+  }, [clearLongPressTimer]);
+
+  const toggleSelectItem = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   }, []);
 
   useEffect(() => {
@@ -144,6 +178,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   }, [characters, targetCharId]);
 
   useOverlayBackHandler(selectedId !== null, () => setSelectedId(null));
+  useOverlayBackHandler(selectionMode, exitSelectionMode);
 
   const runSync = useCallback(
     async (silent = false) => {
@@ -205,6 +240,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     const onMemoryCleanup = () => {
       setSelectedId(null);
       setConfirmClearAll(false);
+      exitSelectionMode();
     };
     const onGalleryUpdated = (ev: Event) => {
       const detail = (ev as CustomEvent<{ addedCount?: number }>).detail;
@@ -221,7 +257,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       window.removeEventListener('kora:memory-cleanup', onMemoryCleanup);
       window.removeEventListener('kora:gallery-updated', onGalleryUpdated);
     };
-  }, [showToast]);
+  }, [exitSelectionMode, showToast]);
 
   const counts = useMemo(() => {
     const map: Record<SourceFilter, number> = {
@@ -312,32 +348,108 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     }
   };
 
-  const handleDelete = async (id: string) => {
-    await deleteGalleryImageFromIdb(id);
-    setItems((prev) => prev.filter((item) => item.id !== id));
-    if (selectedId === id) {
-      setSelectedId(null);
-    }
-    showToast('이미지를 삭제했습니다.');
-  };
-
-  const handleClearAll = async () => {
-    await clearGalleryImagesInIdb();
-    setItems([]);
-    setSelectedId(null);
-    setConfirmClearAll(false);
-    showToast('갤러리를 비웠습니다.');
-  };
-
-  const handleDownload = (item: GeneratedImageItem) => {
-    const a = document.createElement('a');
-    a.href = item.dataUrl;
+  const getExportFileName = (item: GeneratedImageItem) => {
     const ext = item.dataUrl.startsWith('data:image/jpeg')
       ? 'jpg'
       : item.dataUrl.startsWith('data:image/webp')
         ? 'webp'
         : 'png';
-    a.download = item.fileName || `kora-${item.id}.${ext}`;
+    return item.fileName || `kora-${item.id}.${ext}`;
+  };
+
+  const handleDelete = async (id: string) => {
+    const target = items.find((item) => item.id === id);
+    setItems((prev) => prev.filter((item) => item.id !== id));
+    if (selectedId === id) {
+      setSelectedId(null);
+    }
+    setSelectedIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+    if (target) {
+      await deleteGalleryItemsCompletely([target]);
+    }
+    showToast('이미지와 원본 파일을 삭제했습니다.');
+  };
+
+  const handleClearAll = async () => {
+    const snapshot = [...items];
+    setItems([]);
+    setSelectedId(null);
+    setConfirmClearAll(false);
+    exitSelectionMode();
+    await clearAllGalleryItemsCompletely(snapshot);
+    showToast('갤러리와 연결된 원본 이미지를 비웠습니다.');
+  };
+
+  const handleBatchDelete = async () => {
+    if (batchBusy || selectedIds.size === 0) return;
+    const targets = items.filter((it) => selectedIds.has(it.id));
+    if (targets.length === 0) return;
+    setBatchBusy(true);
+    try {
+      const targetIdSet = new Set(targets.map((t) => t.id));
+      setItems((prev) => prev.filter((it) => !targetIdSet.has(it.id)));
+      if (selectedId && targetIdSet.has(selectedId)) {
+        setSelectedId(null);
+      }
+      exitSelectionMode();
+      await deleteGalleryItemsCompletely(targets);
+      showToast(`${targets.length}장을 원본 소스와 함께 삭제했습니다.`);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchSave = async () => {
+    if (batchBusy || selectedIds.size === 0) return;
+    const targets = items.filter((it) => selectedIds.has(it.id));
+    if (targets.length === 0) return;
+    setBatchBusy(true);
+    try {
+      if (isNative) {
+        const res = await KoraOnDevice.saveGalleryImagesToDevice({
+          items: targets.map((item) => ({
+            dataUrl: item.dataUrl,
+            fileName: getExportFileName(item),
+          })),
+        });
+        showToast(`${res.savedCount || targets.length}장을 기기 갤러리(Pictures/KoraSaved)에 저장했습니다.`);
+      } else {
+        for (const item of targets) {
+          const a = document.createElement('a');
+          a.href = item.dataUrl;
+          a.download = getExportFileName(item);
+          a.click();
+        }
+        showToast(`${targets.length}장을 저장했습니다.`);
+      }
+      exitSelectionMode();
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '일괄 저장에 실패했습니다.');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleDownload = async (item: GeneratedImageItem) => {
+    if (isNative) {
+      try {
+        await KoraOnDevice.saveGalleryImagesToDevice({
+          items: [{ dataUrl: item.dataUrl, fileName: getExportFileName(item) }],
+        });
+        showToast('기기 갤러리(Pictures/KoraSaved)에 저장했습니다.');
+        return;
+      } catch {
+        // Fall through to anchor download
+      }
+    }
+    const a = document.createElement('a');
+    a.href = item.dataUrl;
+    a.download = getExportFileName(item);
     a.click();
   };
 
@@ -517,6 +629,63 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
           </div>
         </div>
 
+        {selectionMode && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#3B9EFF]/40 bg-[#3B9EFF]/10 px-3 py-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold text-[#1A7FE8] dark:text-[#7CC4FF] tabular-nums">
+                {selectedIds.size}장 선택
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const allFilteredSelected =
+                    filteredItems.length > 0 &&
+                    filteredItems.every((it) => selectedIds.has(it.id));
+                  if (allFilteredSelected) {
+                    setSelectedIds(new Set());
+                  } else {
+                    setSelectedIds(new Set(filteredItems.map((it) => it.id)));
+                  }
+                }}
+                className="kora-btn-glass h-8 px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-100 whitespace-nowrap"
+              >
+                {filteredItems.length > 0 &&
+                filteredItems.every((it) => selectedIds.has(it.id))
+                  ? '선택 해제'
+                  : '전체 선택'}
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={batchBusy || selectedIds.size === 0}
+                onClick={() => void handleBatchSave()}
+                className="kora-btn-primary h-8 px-3 rounded-xl text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap disabled:opacity-45"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                일괄 저장
+              </button>
+              <button
+                type="button"
+                disabled={batchBusy || selectedIds.size === 0}
+                onClick={() => void handleBatchDelete()}
+                className="h-8 px-3 rounded-xl border border-rose-500/45 bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap disabled:opacity-45 transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                일괄 삭제
+              </button>
+              <button
+                type="button"
+                onClick={exitSelectionMode}
+                className="kora-btn-glass h-8 w-8 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300"
+                aria-label="선택 모드 종료"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {statusToast && (
           <div className="text-[11px] font-medium text-[#3B9EFF] bg-[#3B9EFF]/10 border border-[#3B9EFF]/25 rounded-xl px-3 py-1.5">
             {statusToast}
@@ -569,17 +738,65 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
             {filteredItems.map((item) => {
               const cat = getGallerySourceCategory(item);
               const meta = SOURCE_META[cat];
+              const isSelected = selectionMode && selectedIds.has(item.id);
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setSelectedId(item.id)}
-                  className="group relative aspect-square rounded-2xl overflow-hidden bg-slate-900/20 border border-slate-200/70 dark:border-white/[0.08] hover:border-[#3B9EFF]/60 transition-all text-left"
+                  onPointerDown={(e) => {
+                    if (e.button !== 0 && e.pointerType === 'mouse') return;
+                    longPressFiredRef.current = false;
+                    clearLongPressTimer();
+                    longPressStartRef.current = { x: e.clientX, y: e.clientY };
+                    longPressTimerRef.current = window.setTimeout(() => {
+                      longPressFiredRef.current = true;
+                      longPressTimerRef.current = null;
+                      setSelectionMode(true);
+                      setSelectedIds((prev) => {
+                        const next = new Set(prev);
+                        next.add(item.id);
+                        return next;
+                      });
+                      try {
+                        navigator.vibrate?.(20);
+                      } catch {
+                        // Ignore
+                      }
+                    }, 450);
+                  }}
+                  onPointerMove={(e) => {
+                    const start = longPressStartRef.current;
+                    if (!start) return;
+                    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) {
+                      clearLongPressTimer();
+                    }
+                  }}
+                  onPointerUp={clearLongPressTimer}
+                  onPointerCancel={clearLongPressTimer}
+                  onPointerLeave={clearLongPressTimer}
+                  onContextMenu={(e) => e.preventDefault()}
+                  onClick={() => {
+                    if (longPressFiredRef.current) {
+                      longPressFiredRef.current = false;
+                      return;
+                    }
+                    if (selectionMode) {
+                      toggleSelectItem(item.id);
+                      return;
+                    }
+                    setSelectedId(item.id);
+                  }}
+                  className={`group relative aspect-square rounded-2xl overflow-hidden bg-slate-900/20 border transition-all text-left select-none ${
+                    isSelected
+                      ? 'border-[#3B9EFF] ring-2 ring-[#3B9EFF] scale-[0.97]'
+                      : 'border-slate-200/70 dark:border-white/[0.08] hover:border-[#3B9EFF]/60'
+                  }`}
                 >
                   <img
                     src={item.dataUrl}
                     alt={item.prompt || '생성 이미지'}
                     loading="lazy"
+                    draggable={false}
                     className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
                   />
                   <div className="absolute inset-x-0 top-0 p-2 flex items-center justify-between gap-1 bg-gradient-to-b from-black/60 via-black/20 to-transparent">
@@ -588,10 +805,23 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                     >
                       {meta.label}
                     </span>
-                    {item.width > 0 && item.height > 0 && (
-                      <span className="text-[10px] text-white/80 font-mono">
-                        {item.width}×{item.height}
+                    {selectionMode ? (
+                      <span
+                        className={`w-5 h-5 rounded-full border flex items-center justify-center transition-colors ${
+                          isSelected
+                            ? 'bg-[#3B9EFF] border-white text-white shadow-sm'
+                            : 'bg-black/45 border-white/75 text-transparent'
+                        }`}
+                      >
+                        <Check className="w-3 h-3" />
                       </span>
+                    ) : (
+                      item.width > 0 &&
+                      item.height > 0 && (
+                        <span className="text-[10px] text-white/80 font-mono">
+                          {item.width}×{item.height}
+                        </span>
+                      )
                     )}
                   </div>
                   <div className="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-black/75 via-black/30 to-transparent">

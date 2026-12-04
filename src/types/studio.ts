@@ -144,6 +144,8 @@ export interface GeneratedImageItem {
   backend: ImageBackendMode;
   source?: GallerySourceType;
   fileName?: string;
+  nativePath?: string;
+  mediaUri?: string;
   sourceUrl?: string;
   createdAt: string;
 }
