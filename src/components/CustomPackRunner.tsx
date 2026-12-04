@@ -44,7 +44,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       .then((bundle) => {
         if (!active) return;
         if (!bundle?.entryHtml) {
-          setErrorMsg('팩 번들 데이터를 찾을 수 없습니다. 팩 보관함에서 다시 불러와 주세요.');
+          setErrorMsg('모듈 데이터를 찾을 수 없습니다. 모듈 관리에서 다시 불러와 주세요.');
         } else {
           setHtmlDoc(bundle.entryHtml);
         }

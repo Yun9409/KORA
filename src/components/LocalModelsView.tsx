@@ -462,10 +462,10 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                내 기기 로컬 LLM 모델
+                로컬 모델
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                지원 포맷: .gguf (llama.cpp · mmproj) · .litertlm / .task (LiteRT-LM) · 언어 모델 전용
+                .gguf (llama.cpp) · .litertlm / .task (LiteRT-LM)
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -486,7 +486,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                   className="kora-btn-glass min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 text-slate-800 dark:text-slate-100"
                 >
                   <ImagePlus className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                  이미지 스튜디오
+                  통합 갤러리
                 </button>
               )}
             </div>

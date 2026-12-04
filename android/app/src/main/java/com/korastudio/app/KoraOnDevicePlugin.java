@@ -139,9 +139,10 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String llamaActiveBackend = "";
     private volatile int llamaPort = 8080;
     private final Deque<String> llamaLogRing = new ArrayDeque<>();
-    // Cached runtime capability probe for bundled libllama_server.so (--load-mode vs legacy --no-mmap/--mlock)
+    // Cached runtime capability probe for bundled libllama_server.so (--load-mode, --device)
     private volatile boolean llamaCapsProbed = false;
     private volatile boolean llamaSupportsLoadModeFlag = false;
+    private volatile boolean llamaSupportsDeviceFlag = false;
 
     // Global mutual-exclusion lock so ONLY ONE on-device AI engine (llama.cpp, LiteRT-LM, or Nightmare) is ever resident in RAM
     private final Object engineSwitchLock = new Object();
@@ -1984,17 +1985,23 @@ public class KoraOnDevicePlugin extends Plugin {
                     boolean noMmprojOffload = false;
                     boolean appliedAutoTightFit = false;
 
-                    // Mobile RAM-aware sizing: prevents E4B/7B/12B Vulkan/HTP anonymous buffer OOM & Android lmkd SIGKILL
+                    // Mobile RAM-aware sizing: prevents 7B/9B/12B Vulkan/HTP anonymous buffer OOM & Android lmkd SIGKILL
+                    // without prematurely crippling 9B models on 12GB-16GB devices.
                     if (maxMemoryMode && totalWeightBytes >= 1500L * 1024L * 1024L) {
                         effBatch = Math.min(effBatch, 512);
                         effUbatch = Math.min(effUbatch, 256);
                     }
                     if (maxMemoryMode && availRamBytes > 0L) {
                         double pressure = (double) totalWeightBytes / (double) availRamBytes;
-                        if (pressure > 0.45) {
+                        if (pressure > 0.65) {
                             appliedAutoTightFit = true;
                             effBatch = Math.min(effBatch, 512);
                             effUbatch = Math.min(effUbatch, 256);
+                            if (resolvedMmproj != null) {
+                                noMmprojOffload = true;
+                            }
+                        }
+                        if (pressure > 0.72) {
                             if ("f16".equals(safeK) || "bf16".equals(safeK) || "f32".equals(safeK) || "q8_0".equals(safeK)) {
                                 safeK = "q4_0";
                             }
@@ -2002,17 +2009,14 @@ public class KoraOnDevicePlugin extends Plugin {
                                 safeV = "q4_0";
                             }
                             faMode = "on";
-                            if (resolvedMmproj != null) {
-                                noMmprojOffload = true;
-                            }
                         }
-                        if (pressure > 0.55 && "auto".equalsIgnoreCase(effAcc) && nGpuLayers < 0) {
-                            // Offloading >55% of available unified RAM to Vulkan/HTP duplicates weights into non-evictable
-                            // anonymous/DMA RAM and triggers Android OOM/SIGKILL. Use demand-paged CPU mmap instead!
+                        if (pressure > 0.78 && "auto".equalsIgnoreCase(effAcc) && nGpuLayers < 0) {
+                            // Offloading >78% of available unified RAM to Vulkan/HTP duplicates weights into non-evictable
+                            // anonymous/DMA RAM and triggers Android OOM/SIGKILL. Use demand-paged CPU mmap instead.
                             nglArg = "0";
                             effAcc = "cpu";
                         }
-                        if (pressure > 0.65) {
+                        if (pressure > 0.85) {
                             effCtx = Math.min(effCtx, 4096);
                             effBatch = Math.min(effBatch, 256);
                             effUbatch = Math.min(effUbatch, 128);
@@ -2023,7 +2027,6 @@ public class KoraOnDevicePlugin extends Plugin {
 
                     long bootTimeoutMs = totalWeightBytes > 5L * 1024L * 1024L * 1024L ? 180_000L : 90_000L;
                     // Conservative HTP session count: 1 session by default (2 only when >2.5x free RAM headroom)
-                    // Opening 4 concurrent HTP sessions allocates gigabytes of DMA/ION RAM and causes immediate OOM on E4B!
                     int initialHtpDevices = 1;
                     if (("hexagon".equalsIgnoreCase(effAcc) || "auto".equalsIgnoreCase(effAcc))
                             && availRamBytes > 0L
@@ -2032,6 +2035,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         initialHtpDevices = 2;
                     }
 
+                    // Stage 1: Requested accelerator (auto / hexagon / vulkan / cpu)
                     String firstErr = launchLlamaAttempt(
                         llamaBin, modelFile, resolvedMmproj, port, effCtx, threads, threadsBatch,
                         effBatch, effUbatch, nglArg, safeK, safeV, faMode, effMmap, effMlock,
@@ -2050,16 +2054,40 @@ public class KoraOnDevicePlugin extends Plugin {
                         );
                     }
 
+                    // Stage 2: If auto/hexagon crashed (e.g. hybrid attention models like Qwen3.5 on Hexagon HTP),
+                    // isolate Vulkan GPU with Hexagon disabled before dropping all the way to CPU.
+                    if (firstErr != null && ("auto".equalsIgnoreCase(effAcc) || "hexagon".equalsIgnoreCase(effAcc))) {
+                        stopLlamaInternal();
+                        System.gc();
+                        String vkNgl = nGpuLayers < 0 ? "auto" : String.valueOf(nGpuLayers);
+                        String vkErr = launchLlamaAttempt(
+                            llamaBin, modelFile, resolvedMmproj, port, effCtx, threads, threadsBatch,
+                            effBatch, effUbatch, vkNgl, safeK, safeV, faMode, effMmap, effMlock,
+                            contextShift, useJinja, chatTemplateMode, customChatTemplate,
+                            ropeFreqBase, ropeFreqScale, "vulkan", maxMemoryMode, noMmprojOffload, bootTimeoutMs, 1
+                        );
+                        if (vkErr == null) {
+                            firstErr = null;
+                            effAcc = "vulkan";
+                        } else {
+                            firstErr = vkErr;
+                        }
+                    }
+
                     boolean memoryRescueUsed = appliedAutoTightFit && "0".equals(nglArg);
 
-                    // Automatic Ultra-Low-RAM CPU mmap rescue retry if GPU/NPU offload hit OOM / LMK SIGKILL
-                    if (firstErr != null && maxMemoryMode && (!"0".equals(nglArg) || effCtx > 2048) && looksLikeLlamaOomError(firstErr)) {
+                    // Stage 3: Safe pure-CPU mmap rescue (--device none, q8_0 KV when headroom allows + flash-attn auto)
+                    if (firstErr != null && maxMemoryMode && (!"0".equals(nglArg) || !"cpu".equalsIgnoreCase(effAcc) || effCtx > 2048 || "q4_0".equals(safeK))) {
                         stopLlamaInternal();
                         System.gc();
                         int rescueCtx = "0".equals(nglArg) ? Math.min(effCtx, 2048) : Math.min(effCtx, 4096);
+                        boolean enoughHeadroomForQ8 = availRamBytes <= 0L
+                            || availRamBytes > totalWeightBytes + (1536L * 1024L * 1024L);
+                        String rescueKv = enoughHeadroomForQ8 ? "q8_0" : "q4_0";
+                        String rescueFa = enoughHeadroomForQ8 ? "auto" : "on";
                         String rescueErr = launchLlamaAttempt(
                             llamaBin, modelFile, resolvedMmproj, port, rescueCtx, threads, threadsBatch,
-                            256, 128, "0", "q4_0", "q4_0", "on", true, false,
+                            256, 128, "0", rescueKv, rescueKv, rescueFa, true, false,
                             contextShift, useJinja, chatTemplateMode, customChatTemplate,
                             ropeFreqBase, ropeFreqScale, "cpu", true, resolvedMmproj != null,
                             Math.max(bootTimeoutMs, 150_000L), 1
@@ -2108,8 +2136,10 @@ public class KoraOnDevicePlugin extends Plugin {
             helpCmd.add("--help");
             String helpOut = runQuickProbeCommand(helpCmd, "cpu", 4L);
             llamaSupportsLoadModeFlag = helpOut.contains("--load-mode");
+            llamaSupportsDeviceFlag = helpOut.contains("--device");
         } catch (Exception ignored) {
             llamaSupportsLoadModeFlag = false;
+            llamaSupportsDeviceFlag = false;
         } finally {
             llamaCapsProbed = true;
         }
@@ -2212,6 +2242,10 @@ public class KoraOnDevicePlugin extends Plugin {
 
         cmd.add("-ngl");
         cmd.add(nglArg);
+        if (llamaSupportsDeviceFlag && ("cpu".equalsIgnoreCase(accelerator) || "0".equals(nglArg))) {
+            cmd.add("--device");
+            cmd.add("none");
+        }
 
         cmd.add("-ctk");
         cmd.add(safeK);
@@ -2279,13 +2313,14 @@ public class KoraOnDevicePlugin extends Plugin {
         Process proc = pb.start();
         llamaProcess = proc;
 
+        final CountDownLatch logDoneLatch = new CountDownLatch(1);
         IO_EXECUTOR.execute(() -> {
+            StringBuilder lineBuf = new StringBuilder();
             try (InputStream is = proc.getInputStream()) {
                 byte[] buf = new byte[4096];
-                StringBuilder lineBuf = new StringBuilder();
                 int n;
                 while ((n = is.read(buf)) != -1) {
-                    String chunk = new String(buf, 0, n);
+                    String chunk = new String(buf, 0, n, StandardCharsets.UTF_8);
                     for (int i = 0; i < chunk.length(); i++) {
                         char c = chunk.charAt(i);
                         if (c == '\n' || c == '\r') {
@@ -2300,18 +2335,32 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             } catch (Exception ignored) {
                 // stream closed on shutdown
+            } finally {
+                if (lineBuf.length() > 0) {
+                    pushLlamaLog(lineBuf.toString());
+                    lineBuf.setLength(0);
+                }
+                logDoneLatch.countDown();
             }
         });
 
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < deadline) {
             if (!proc.isAlive()) {
+                try {
+                    logDoneLatch.await(1500L, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
                 String tail = getLlamaLogTail();
                 llamaLoadedModel = "";
                 llamaLoadedPath = "";
                 llamaLoadedMmprojPath = "";
                 llamaActiveBackend = "";
-                return "내장 llama.cpp 서버가 종료되었습니다 (exit " + proc.exitValue() + "): " + tail;
+                String exitMsg = tail.isEmpty()
+                    ? ("(출력 로그 없음 — 가속기: " + accelerator + ", ngl=" + nglArg + ", kv=" + safeK + ")")
+                    : tail;
+                return "내장 llama.cpp 서버가 종료되었습니다 (exit " + proc.exitValue() + "): " + exitMsg;
             }
             if (checkLocalHttpOk("http://127.0.0.1:" + port + "/health")) {
                 return null;
@@ -4432,6 +4481,293 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.resolve(ret);
             } catch (Exception e) {
                 call.reject("웹UI 자동 저장 이미지 동기화 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    private static boolean isSupportedGalleryImageName(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase(Locale.ROOT);
+        return (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp"))
+            && !lower.startsWith(".");
+    }
+
+    private static String guessImageMime(String name) {
+        if (name == null) return "image/png";
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".webp")) return "image/webp";
+        return "image/png";
+    }
+
+    private static String buildExternalGalleryId(String source, String fileName, long sizeBytes) {
+        String key = source + ":" + (fileName != null ? fileName.toLowerCase(Locale.ROOT) : "") + ":" + sizeBytes;
+        return "ext-" + source + "-" + Integer.toHexString(key.hashCode()) + "-" + sizeBytes;
+    }
+
+    private static String formatIsoUtc(long epochMs) {
+        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+        fmt.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        return fmt.format(new java.util.Date(epochMs > 0 ? epochMs : System.currentTimeMillis()));
+    }
+
+    private static final class ExternalGalleryCandidate {
+        final String id;
+        final String source; // "nightmare" | "webui"
+        final String fileName;
+        final String mime;
+        final long modifiedMs;
+        final long sizeBytes;
+        int width;
+        int height;
+        final Uri contentUri;
+        final File file;
+
+        ExternalGalleryCandidate(
+            String id, String source, String fileName, String mime,
+            long modifiedMs, long sizeBytes, int width, int height,
+            Uri contentUri, File file
+        ) {
+            this.id = id;
+            this.source = source;
+            this.fileName = fileName;
+            this.mime = mime;
+            this.modifiedMs = modifiedMs;
+            this.sizeBytes = sizeBytes;
+            this.width = width;
+            this.height = height;
+            this.contentUri = contentUri;
+            this.file = file;
+        }
+    }
+
+    private void collectDirectoryGalleryCandidates(
+        File dir,
+        String source,
+        int depth,
+        Map<String, ExternalGalleryCandidate> dedup
+    ) {
+        if (dir == null || !dir.exists() || !dir.isDirectory() || depth > 2) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            if (child.isDirectory()) {
+                String dn = child.getName().toLowerCase(Locale.ROOT);
+                if (!dn.startsWith(".") && !dn.equals("cache") && !dn.equals("temp") && !dn.equals("tmp")) {
+                    collectDirectoryGalleryCandidates(child, source, depth + 1, dedup);
+                }
+            } else if (child.isFile() && isSupportedGalleryImageName(child.getName())) {
+                long size = child.length();
+                if (size < 1024L || size > 25L * 1024L * 1024L) continue;
+                String id = buildExternalGalleryId(source, child.getName(), size);
+                if (!dedup.containsKey(id)) {
+                    dedup.put(id, new ExternalGalleryCandidate(
+                        id, source, child.getName(), guessImageMime(child.getName()),
+                        child.lastModified(), size, 0, 0, null, child
+                    ));
+                }
+            }
+        }
+    }
+
+    private byte[] readGalleryCandidateBytes(ExternalGalleryCandidate cand, String[] outMime, int[] outDims) throws IOException {
+        byte[] raw;
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (InputStream is = cand.contentUri != null
+                ? getContext().getContentResolver().openInputStream(cand.contentUri)
+                : new FileInputStream(cand.file)) {
+            if (is == null) return null;
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                baos.write(buf, 0, n);
+            }
+        }
+        raw = baos.toByteArray();
+        if (raw.length == 0) return null;
+
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(raw, 0, raw.length, bounds);
+        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            outDims[0] = bounds.outWidth;
+            outDims[1] = bounds.outHeight;
+        }
+        // Keep original bytes when <= 4MB; downscale huge PNGs (>4MB) to JPEG 92% to protect WebView bridge RAM
+        if (raw.length <= 4 * 1024 * 1024) {
+            outMime[0] = cand.mime != null && !cand.mime.isEmpty() ? cand.mime : guessImageMime(cand.fileName);
+            return raw;
+        }
+        int maxSide = Math.max(bounds.outWidth, bounds.outHeight);
+        BitmapFactory.Options decOpts = new BitmapFactory.Options();
+        decOpts.inSampleSize = maxSide > 2048 ? Math.max(2, maxSide / 2048) : 1;
+        Bitmap bmp = BitmapFactory.decodeByteArray(raw, 0, raw.length, decOpts);
+        if (bmp == null) {
+            outMime[0] = cand.mime != null ? cand.mime : "image/png";
+            return raw;
+        }
+        try {
+            outDims[0] = bmp.getWidth();
+            outDims[1] = bmp.getHeight();
+            ByteArrayOutputStream jpgOut = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.JPEG, 92, jpgOut);
+            outMime[0] = "image/jpeg";
+            return jpgOut.toByteArray();
+        } finally {
+            bmp.recycle();
+        }
+    }
+
+    @PluginMethod
+    public void scanExternalGalleryImages(PluginCall call) {
+        final Set<String> existingIds = new HashSet<>();
+        JSArray existingArr = call.getArray("existingIds");
+        if (existingArr != null) {
+            for (int i = 0; i < existingArr.length(); i++) {
+                String id = existingArr.optString(i, "");
+                if (!id.isEmpty()) existingIds.add(id);
+            }
+        }
+        final int limit = Math.max(1, Math.min(48, safeInt(call, "limit", 24)));
+
+        IO_EXECUTOR.execute(() -> {
+            try {
+                Map<String, ExternalGalleryCandidate> dedup = new LinkedHashMap<>();
+                Context ctx = getContext();
+
+                // 1. Scan MediaStore (Nightmare & KoraStudio folders)
+                try {
+                    boolean hasPathCol = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
+                    String pathCol = hasPathCol
+                        ? MediaStore.Images.Media.RELATIVE_PATH
+                        : MediaStore.Images.Media.DATA;
+                    String[] projection = new String[] {
+                        MediaStore.Images.Media._ID,
+                        MediaStore.Images.Media.DISPLAY_NAME,
+                        MediaStore.Images.Media.MIME_TYPE,
+                        MediaStore.Images.Media.DATE_MODIFIED,
+                        MediaStore.Images.Media.SIZE,
+                        MediaStore.Images.Media.WIDTH,
+                        MediaStore.Images.Media.HEIGHT,
+                        pathCol
+                    };
+                    String selection = "LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ?";
+                    String[] selectionArgs = new String[] { "%nightmare%", "%korastudio%" };
+                    String sortOrder = MediaStore.Images.Media.DATE_MODIFIED + " DESC";
+                    try (Cursor c = ctx.getContentResolver().query(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                            projection, selection, selectionArgs, sortOrder)) {
+                        if (c != null) {
+                            int idxId = c.getColumnIndex(MediaStore.Images.Media._ID);
+                            int idxName = c.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME);
+                            int idxMime = c.getColumnIndex(MediaStore.Images.Media.MIME_TYPE);
+                            int idxMod = c.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED);
+                            int idxSize = c.getColumnIndex(MediaStore.Images.Media.SIZE);
+                            int idxW = c.getColumnIndex(MediaStore.Images.Media.WIDTH);
+                            int idxH = c.getColumnIndex(MediaStore.Images.Media.HEIGHT);
+                            int idxPath = c.getColumnIndex(pathCol);
+                            int rows = 0;
+                            while (c.moveToNext() && rows < 240) {
+                                rows++;
+                                String name = idxName >= 0 ? c.getString(idxName) : "";
+                                if (!isSupportedGalleryImageName(name)) continue;
+                                long size = idxSize >= 0 ? c.getLong(idxSize) : 0L;
+                                if (size < 1024L || size > 25L * 1024L * 1024L) continue;
+                                String relPath = idxPath >= 0 && c.getString(idxPath) != null
+                                    ? c.getString(idxPath).toLowerCase(Locale.ROOT)
+                                    : "";
+                                String source = relPath.contains("nightmare") ? "nightmare" : "webui";
+                                String id = buildExternalGalleryId(source, name, size);
+                                if (dedup.containsKey(id)) continue;
+                                long mediaId = idxId >= 0 ? c.getLong(idxId) : -1L;
+                                if (mediaId < 0L) continue;
+                                Uri contentUri = Uri.withAppendedPath(
+                                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                                    String.valueOf(mediaId)
+                                );
+                                String mime = idxMime >= 0 ? c.getString(idxMime) : guessImageMime(name);
+                                long modSec = idxMod >= 0 ? c.getLong(idxMod) : 0L;
+                                int w = idxW >= 0 ? c.getInt(idxW) : 0;
+                                int h = idxH >= 0 ? c.getInt(idxH) : 0;
+                                dedup.put(id, new ExternalGalleryCandidate(
+                                    id, source, name, mime, modSec * 1000L, size, w, h, contentUri, null
+                                ));
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // MediaStore permission may not be granted; direct folder scan still runs below
+                }
+
+                // 2. Direct filesystem scan for embedded Nightmare & KoraStudio output folders
+                File picturesPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
+                File dcimPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM);
+                File downloadsPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                File filesDir = ctx.getFilesDir();
+
+                File[] nightmareDirs = new File[] {
+                    new File(picturesPub, "Nightmare"),
+                    new File(dcimPub, "Nightmare"),
+                    new File(downloadsPub, "Nightmare"),
+                    new File(filesDir, "outputs"),
+                    new File(filesDir, "gallery"),
+                    new File(filesDir, "images"),
+                    new File(filesDir, "generated"),
+                    new File(filesDir, "nightmare_outputs"),
+                    ctx.getExternalFilesDir(Environment.DIRECTORY_PICTURES)
+                };
+                for (File d : nightmareDirs) {
+                    collectDirectoryGalleryCandidates(d, "nightmare", 0, dedup);
+                }
+
+                File[] webuiDirs = new File[] {
+                    new File(downloadsPub, "KoraStudio"),
+                    new File(picturesPub, "KoraStudio")
+                };
+                for (File d : webuiDirs) {
+                    collectDirectoryGalleryCandidates(d, "webui", 0, dedup);
+                }
+
+                List<ExternalGalleryCandidate> all = new ArrayList<>(dedup.values());
+                Collections.sort(all, (a, b) -> Long.compare(b.modifiedMs, a.modifiedMs));
+
+                JSArray imagesArr = new JSArray();
+                int remainingNew = 0;
+                for (ExternalGalleryCandidate cand : all) {
+                    if (existingIds.contains(cand.id)) continue;
+                    if (imagesArr.length() >= limit) {
+                        remainingNew++;
+                        continue;
+                    }
+                    try {
+                        String[] outMime = new String[] { cand.mime };
+                        int[] outDims = new int[] { cand.width, cand.height };
+                        byte[] bytes = readGalleryCandidateBytes(cand, outMime, outDims);
+                        if (bytes == null || bytes.length == 0) continue;
+                        String b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP);
+                        JSObject item = new JSObject();
+                        item.put("id", cand.id);
+                        item.put("dataUrl", "data:" + outMime[0] + ";base64," + b64);
+                        item.put("prompt", cand.fileName != null ? cand.fileName : ("nightmare".equals(cand.source) ? "나이트메어 생성 이미지" : "웹UI 생성 이미지"));
+                        item.put("width", outDims[0] > 0 ? outDims[0] : 1024);
+                        item.put("height", outDims[1] > 0 ? outDims[1] : 1024);
+                        item.put("model", "nightmare".equals(cand.source) ? "나이트메어" : "웹UI 브라우저");
+                        item.put("source", cand.source);
+                        item.put("fileName", cand.fileName != null ? cand.fileName : "");
+                        item.put("createdAt", formatIsoUtc(cand.modifiedMs));
+                        imagesArr.put(item);
+                    } catch (Exception ignored) {
+                        // Skip unreadable image cleanly
+                    }
+                }
+
+                JSObject ret = new JSObject();
+                ret.put("images", imagesArr);
+                ret.put("scannedCount", all.size());
+                ret.put("hasMore", remainingNew > 0);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("외부 갤러리 스캔 실패: " + e.getMessage());
             }
         });
     }

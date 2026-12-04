@@ -119,7 +119,7 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <Cpu className="w-4 h-4 text-[#3B9EFF] shrink-0" />
             <span className="text-xs font-bold tracking-tight">
-              실시간 RAM · 기기 온도 모니터
+              시스템 모니터
             </span>
             {activeEngines.length > 0 && (
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-lg bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7AC4FF] truncate max-w-[160px]">
@@ -184,15 +184,10 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
                   className="kora-press px-2 py-1 rounded-lg bg-emerald-600/18 hover:bg-emerald-600/28 border border-emerald-500/35 text-[10px] font-bold text-emerald-800 dark:text-emerald-200 flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
                   <ExternalLink className="w-3 h-3 shrink-0" />
-                  <span>기기 메모리 관리 열기</span>
+                  <span>기기 관리</span>
                 </button>
               )}
             </div>
-            {lastClean.osRestrictedOtherApps && (
-              <p className="text-[10px] opacity-85">
-                Android 14+ 보안 정책상 타 앱 강제 종료는 기기 기본 메모리 관리(디바이스 케어)에서 1탭으로 완료할 수 있습니다.
-              </p>
-            )}
           </div>
         )}
 
@@ -203,7 +198,7 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="font-semibold flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
                 <HardDrive className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                실제 RAM · 사용 가능 메모리
+                메모리
               </span>
               <span className={`font-mono font-bold tabular-nums ${getRamToneClass(ramPercent)}`}>
                 {totalRamGB > 0 ? `${ramPercent}%` : '확인 불가'}
@@ -245,7 +240,7 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
                     onClick={() => void openSystemCleaner()}
                     className="w-full text-[10px] text-slate-500 dark:text-slate-400 hover:text-[#1A7FE8] dark:hover:text-[#7AC4FF] flex items-center justify-between pt-0.5 transition-colors"
                   >
-                    <span>타 앱까지 완전히 비우기 (기기 기본 메모리 관리)</span>
+                    <span>기기 메모리 관리</span>
                     <ExternalLink className="w-3 h-3 shrink-0" />
                   </button>
                 )}
@@ -262,7 +257,7 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="font-semibold flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
                 <Thermometer className="w-3.5 h-3.5 text-sky-500" />
-                {isChipTemp ? '칩(SoC) 온도' : '기기 온도 센서'}
+                {isChipTemp ? '칩 온도' : '기기 온도'}
               </span>
               {primaryTempC > 0 ? (
                 <span
@@ -306,8 +301,7 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
                 className="w-full text-[11px] text-[#1A7FE8] dark:text-[#7AC4FF] hover:underline flex items-center justify-between pt-0.5"
               >
                 <span>
-                  감지된 온도 센서 {sensors.length}개{' '}
-                  {chipSensors.length > 0 ? `(칩 ${chipSensors.length}개)` : '(칩 센서 OS 제한 · 배터리 표시)'}
+                  온도 센서 {sensors.length}개
                 </span>
                 {sensorsOpen ? (
                   <ChevronUp className="w-3.5 h-3.5 shrink-0" />
@@ -325,7 +319,7 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
             {chipSensors.length > 0 && (
               <div className="space-y-1.5">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-sky-600 dark:text-sky-300">
-                  칩 · SoC · CPU · GPU 센서 ({chipSensors.length})
+                  칩 센서 ({chipSensors.length})
                 </p>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                   {chipSensors.map((s) => (
@@ -350,7 +344,7 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
             {otherSensors.length > 0 && (
               <div className="space-y-1.5">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  보드 · 스킨 · 배터리 센서 ({otherSensors.length})
+                  기타 센서 ({otherSensors.length})
                 </p>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                   {otherSensors.map((s) => (

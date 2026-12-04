@@ -1425,10 +1425,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         seed: res.seed,
         model: res.model,
         backend: res.backend,
-        createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+        source: 'chat',
+        createdAt: new Date().toISOString(),
       });
 
-      setImportNotice('현재 대화 장면 이미지를 생성하고 이미지 스튜디오 갤러리에도 저장했습니다.');
+      setImportNotice('장면 이미지를 생성하고 통합 갤러리에 저장했습니다.');
       setTimeout(() => setImportNotice(null), 4000);
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
@@ -2286,7 +2287,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     onClick={onOpenImageStudio}
                     className="text-[#3B9EFF] font-semibold hover:underline whitespace-nowrap"
                   >
-                    이미지 스튜디오
+                    통합 갤러리
                   </button>
                 )}
               <button
@@ -3674,7 +3675,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     }}
                     className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0"
                   >
-                    이미지 스튜디오
+                    통합 갤러리
                   </button>
                 )}
                 <button

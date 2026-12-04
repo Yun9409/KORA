@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, Images, RefreshCw, Search, X } from 'lucide-react';
 import type { GeneratedImageItem, ImageBackendMode } from '../types/studio';
-import { loadGalleryImagesFromIdb } from '../utils/imageGalleryIdb';
+import { loadGalleryImagesFromIdb, syncUnifiedGalleryFromNative } from '../utils/imageGalleryIdb';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 
 interface UnifiedGalleryPickerModalProps {
@@ -26,8 +26,8 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
   isOpen,
   onClose,
   onSelect,
-  title = '코라 통합 갤러리에서 이미지 선택',
-  subtitle = '이미지 스튜디오와 AI 웹UI 브라우저에서 저장된 이미지를 바로 선택할 수 있습니다.',
+  title = '통합 갤러리',
+  subtitle = '나이트메어 · 웹UI 브라우저 저장 이미지',
   currentImageUrl,
 }) => {
   useOverlayBackHandler(isOpen, onClose);
@@ -41,6 +41,8 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
     try {
       const list = await loadGalleryImagesFromIdb();
       setImages(list);
+      const synced = await syncUnifiedGalleryFromNative(list);
+      setImages(synced.items);
     } finally {
       setLoading(false);
     }
@@ -148,7 +150,7 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {images.length === 0
-                  ? '이미지 스튜디오나 웹UI 브라우저에서 이미지를 생성하면 이곳에 자동으로 표시됩니다.'
+                  ? '나이트메어나 웹UI 브라우저에서 이미지를 생성하면 자동으로 표시됩니다.'
                   : '다른 검색어를 입력하거나 검색어를 지워보세요.'}
               </p>
             </div>

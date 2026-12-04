@@ -62,8 +62,11 @@ const GroupChatView = lazy(() =>
 const LtmConstellationView = lazy(() =>
   import('./components/LtmConstellationView').then((m) => ({ default: m.LtmConstellationView }))
 );
-const ImageStudioView = lazy(() =>
-  import('./components/ImageStudioView').then((m) => ({ default: m.ImageStudioView }))
+const UnifiedGalleryView = lazy(() =>
+  import('./components/UnifiedGalleryView').then((m) => ({ default: m.UnifiedGalleryView }))
+);
+const WebUiBrowserPanel = lazy(() =>
+  import('./components/WebUiBrowserPanel').then((m) => ({ default: m.WebUiBrowserPanel }))
 );
 const CharacterWorkshopView = lazy(() =>
   import('./components/CharacterWorkshopView').then((m) => ({ default: m.CharacterWorkshopView }))
@@ -243,11 +246,12 @@ const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
   risu: 'RisuAI',
   chat: '라이트 채팅',
   group: '그룹 채팅',
-  ltm: '장기기억 (LTM)',
-  image: '이미지 스튜디오',
+  ltm: '장기기억',
+  image: '통합 갤러리',
+  webui: '웹UI 브라우저',
   workshop: '캐릭터 공방',
-  rpgmaker: '쯔꾸르 플레이어',
-  locale: '로케일 에뮬레이터',
+  rpgmaker: '게임 플레이어',
+  locale: '로케일 설정',
   models: '설정',
   settings: '설정',
 };
@@ -256,7 +260,6 @@ export default function App() {
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [activePackId, setActivePackId] = useState<string | null>(null);
-  const [imageInitialTab, setImageInitialTab] = useState<'simple' | 'browser'>('simple');
   const [workshopInitialTab, setWorkshopInitialTab] = useState<WorkshopTab>('character');
   const [settingsInitialSection, setSettingsInitialSection] =
     useState<SettingsSectionTab>('inference');
@@ -354,9 +357,6 @@ export default function App() {
       const resolvedTab: AppTab = nextTab === 'models' ? 'settings' : nextTab;
       if (nextTab === 'models') {
         setSettingsInitialSection('inference');
-      }
-      if (resolvedTab !== 'image') {
-        setImageInitialTab('simple');
       }
       if (resolvedTab !== 'ltm') {
         setLtmInitialSessionId(null);
@@ -1027,12 +1027,10 @@ export default function App() {
           navigateToTab('chat');
           return;
         case 'builtin_image':
-          setImageInitialTab('simple');
           navigateToTab('image');
           return;
         case 'builtin_webui':
-          setImageInitialTab('browser');
-          navigateToTab('image');
+          navigateToTab('webui');
           return;
         case 'builtin_workshop':
           setWorkshopInitialTab('character');
@@ -1051,11 +1049,9 @@ export default function App() {
               await openEmbeddedNightmareWithLifecycle();
               return;
             } catch {
-              // Fall back to image studio nightmare mode
+              // Fall back to unified gallery
             }
           }
-          updateSettings({ imageBackend: 'nightmare' });
-          setImageInitialTab('simple');
           navigateToTab('image');
           return;
         case 'builtin_rpgmaker':
@@ -1332,6 +1328,7 @@ export default function App() {
     group: t('app.group'),
     ltm: t('app.ltm'),
     image: t('app.image'),
+    webui: t('app.webui'),
     workshop: t('app.workshop'),
     rpgmaker: t('app.rpgmaker'),
     locale: t('app.locale'),
@@ -1342,16 +1339,12 @@ export default function App() {
   const currentHeaderTitle =
     activeTab === 'pack'
       ? activeCustomPack?.name || t('app.pack')
-      : activeTab === 'image' && imageInitialTab === 'browser'
-        ? t('app.webui')
-        : localizedAppTitles[activeTab] || APP_TITLES[activeTab];
+      : localizedAppTitles[activeTab] || APP_TITLES[activeTab];
 
   const mainViewKey =
     activeTab === 'pack'
       ? `pack-${activePackId || 'none'}`
-      : activeTab === 'image'
-        ? `image-${imageInitialTab}`
-        : activeTab;
+      : activeTab;
 
   return (
     <div className="relative flex flex-col h-[100dvh] w-full overflow-hidden text-[#111318] dark:text-[#ECEFF4]">
@@ -1411,12 +1404,8 @@ export default function App() {
               const isActive =
                 (pack.kind === 'builtin_risu' && activeTab === 'risu') ||
                 (pack.kind === 'builtin_chat' && activeTab === 'chat') ||
-                (pack.kind === 'builtin_image' &&
-                  activeTab === 'image' &&
-                  imageInitialTab !== 'browser') ||
-                (pack.kind === 'builtin_webui' &&
-                  activeTab === 'image' &&
-                  imageInitialTab === 'browser') ||
+                (pack.kind === 'builtin_image' && activeTab === 'image') ||
+                (pack.kind === 'builtin_webui' && activeTab === 'webui') ||
                 (pack.kind === 'builtin_workshop' && activeTab === 'workshop') ||
                 (pack.kind === 'builtin_group' && activeTab === 'group') ||
                 (pack.kind === 'builtin_ltm' && activeTab === 'ltm') ||
@@ -1682,10 +1671,7 @@ export default function App() {
                 onUpdateSettings={updateSettings}
                 onOpenModelsApp={() => navigateToTab('models')}
                 onOpenSettingsApp={() => navigateToTab('settings')}
-                onOpenImageStudio={() => {
-                  setImageInitialTab('simple');
-                  navigateToTab('image');
-                }}
+                onOpenImageStudio={() => navigateToTab('image')}
                 onOpenFullRisu={() => navigateToTab('risu')}
                 ltmMemories={ltmMemories}
                 ltmSettings={ltmSettings}
@@ -1775,14 +1761,9 @@ export default function App() {
             )}
 
             {activeTab === 'image' && (
-              <ImageStudioView
-                key={`img-${imageInitialTab}`}
-                initialWorkspaceTab={imageInitialTab}
-                settings={settings}
-                models={models}
+              <UnifiedGalleryView
                 characters={characters}
                 activeCharId={activeCharId}
-                onUpdateSettings={updateSettings}
                 onSetCharacterAvatar={(charId, dataUrl) => {
                   setCharacters((prev) =>
                     prev.map((c) => {
@@ -1816,9 +1797,15 @@ export default function App() {
                     })
                   );
                 }}
-                onOpenModelsApp={() => navigateToTab('models')}
-                onOpenSettingsApp={() => navigateToTab('settings')}
-                onAddModel={(m) => setModels((prev) => [m, ...prev])}
+                onOpenWebUi={() => navigateToTab('webui')}
+              />
+            )}
+
+            {activeTab === 'webui' && (
+              <WebUiBrowserPanel
+                settings={settings}
+                onUpdateSettings={updateSettings}
+                onOpenGallery={() => navigateToTab('image')}
               />
             )}
 
@@ -1976,10 +1963,7 @@ export default function App() {
                   });
                 }}
                 onOpenChat={() => navigateToTab('chat')}
-                onOpenImageStudio={() => {
-                  setImageInitialTab('simple');
-                  navigateToTab('image');
-                }}
+                onOpenImageStudio={() => navigateToTab('image')}
                 initialSection={settingsInitialSection}
                 messageCount={totalMessages}
                 modelCount={models.length}

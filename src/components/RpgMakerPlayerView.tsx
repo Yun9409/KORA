@@ -2067,10 +2067,10 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             <div className="space-y-1 min-w-0">
               <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2.5">
                 <Gamepad2 className="w-5 h-5 text-emerald-500 shrink-0" />
-                <span>쯔꾸르 · 티라노 플레이어</span>
+                <span>게임 플레이어</span>
               </h1>
-              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300/90 leading-relaxed">
-                RPG Maker MV · MZ · TyranoScript(티라노빌더) · Electron/NW.js HTML5 실행기 · 내장 치트 · AI/화면 번역
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300/90">
+                MV · MZ · 티라노 · HTML5 · 치트 · 번역
               </p>
             </div>
 
@@ -2124,7 +2124,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 min-w-0">
               <Globe className="w-4 h-4 text-orange-500 shrink-0" />
               <span className="truncate">
-                로케일 에뮬레이터:{' '}
+                로케일:{' '}
                 <strong className="text-slate-900 dark:text-white">
                   {defaultLocaleProfile
                     ? `${defaultLocaleProfile.name}`

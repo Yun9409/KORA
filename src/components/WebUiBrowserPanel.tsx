@@ -31,12 +31,15 @@ import {
   schedulePersistedWrite,
 } from '../utils/studioPersistenceIdb';
 
+import {
+  loadGalleryImagesFromIdb,
+  syncUnifiedGalleryFromNative,
+} from '../utils/imageGalleryIdb';
+
 interface WebUiBrowserPanelProps {
   settings: EngineSettings;
-  gallery: GeneratedImageItem[];
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
-  onSyncUnifiedGallery: () => Promise<number>;
-  onSelectGalleryImage: (item: GeneratedImageItem) => void;
+  onOpenGallery: () => void;
 }
 
 type EndpointPreset = 'comfyui' | 'forge' | 'custom';
@@ -62,12 +65,11 @@ function loadBookmarks(): SavedBookmark[] {
 
 export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
   settings,
-  gallery,
   onUpdateSettings,
-  onSyncUnifiedGallery,
-  onSelectGalleryImage,
+  onOpenGallery,
 }) => {
   const isNative = isNativeAndroidApp();
+  const [gallery, setGallery] = useState<GeneratedImageItem[]>([]);
   const initialPreset: EndpointPreset =
     settings.imageBackend === 'forge'
       ? 'forge'
@@ -153,6 +155,27 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
   }, [tagEntries, tagQuery]);
 
   const recentGallery = useMemo(() => gallery.slice(0, 8), [gallery]);
+
+  useEffect(() => {
+    let active = true;
+    const sync = async () => {
+      const stored = await loadGalleryImagesFromIdb();
+      if (!active) return;
+      setGallery(stored);
+      if (isNative) {
+        const res = await syncUnifiedGalleryFromNative(stored);
+        if (active) setGallery(res.items);
+      }
+    };
+    void sync();
+    if (!isNative) return () => { active = false; };
+    const onFocus = () => void sync();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [isNative]);
 
   useEffect(() => {
     if (!notice) return;
@@ -272,11 +295,12 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
   const handleManualSyncGallery = async () => {
     setSyncingGallery(true);
     try {
-      const added = await onSyncUnifiedGallery();
+      const res = await syncUnifiedGalleryFromNative(gallery);
+      setGallery(res.items);
       setNotice(
-        added > 0
-          ? `원본 결과물 ${added}장을 코라 통합 갤러리로 가져왔습니다.`
-          : '모든 웹UI 다운로드 결과물이 이미 코라 통합 갤러리에 동기화되어 있습니다.'
+        res.addedCount > 0
+          ? `새 이미지 ${res.addedCount}장을 통합 갤러리에 저장했습니다.`
+          : '최신 상태입니다.'
       );
     } finally {
       setSyncingGallery(false);
@@ -309,7 +333,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
       className={
         fullscreen
           ? 'kora-studio-canvas fixed inset-0 z-50 flex flex-col pt-[max(0.5rem,var(--safe-top))] pb-[max(0.5rem,var(--safe-bottom))] px-2 sm:px-3 gap-2.5'
-          : 'space-y-3'
+          : 'h-full overflow-y-auto px-3 sm:px-5 py-3 space-y-3'
       }
     >
       {/* AI-Specialized Browser Control Card */}
@@ -351,10 +375,10 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                   ? 'border-emerald-500/50 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
                   : 'kora-btn-glass text-slate-500 dark:text-slate-400'
               }`}
-              title="생성 완료된 원본 이미지를 코라 통합 갤러리로 자동 다운로드"
+              title="생성 이미지를 통합 갤러리로 자동 저장"
             >
               <Download className="w-3.5 h-3.5" />
-              {autoDownloadGallery ? '결과물 자동저장 ON' : '결과물 자동저장 OFF'}
+              {autoDownloadGallery ? '자동저장 ON' : '자동저장 OFF'}
             </button>
 
             <button
@@ -447,7 +471,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
             className="kora-btn-primary h-11 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <ExternalLink className="w-3.5 h-3.5" />
-            AI 전용 브라우저로 열기 (원본 자동저장)
+            전용 브라우저 열기
           </button>
         </form>
 
@@ -482,12 +506,6 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
             ))}
           </div>
         )}
-
-        {/* AI Browser Capability Info Strip */}
-        <div className="kora-glass-tile rounded-xl px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-          생성 완료된 원본 이미지를 <strong>코라 통합 갤러리</strong>와{' '}
-          <span className="font-mono">Download/KoraStudio</span>에 자동 저장합니다. 프로토콜 없이 IP:포트나 도메인만 입력해도 자동 연결됩니다.
-        </div>
 
         {/* Optional Quick Korean CSV Tag Copy Bar */}
         {showTagHelper && (
@@ -553,34 +571,47 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
         {errorMsg && <p className="text-xs text-rose-600 dark:text-rose-400">{errorMsg}</p>}
       </section>
 
-      {/* Live Unified Gallery Quick Strip (shows images auto-saved from AI Browser & all backends) */}
+      {/* Recent Unified Gallery Strip */}
       {!fullscreen && (
-        <section className="kora-surface rounded-2xl p-3.5 space-y-2.5">
+        <section className="kora-surface rounded-2xl p-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+            <button
+              type="button"
+              onClick={onOpenGallery}
+              className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:text-[#3B9EFF]"
+            >
               <Images className="w-4 h-4 text-[#3B9EFF]" />
-              <span>코라 통합 갤러리 ({gallery.length}장)</span>
-            </div>
-            {isNative && (
+              <span>통합 갤러리 ({gallery.length}장)</span>
+            </button>
+            <div className="flex items-center gap-1.5">
+              {isNative && (
+                <button
+                  type="button"
+                  disabled={syncingGallery}
+                  onClick={() => void handleManualSyncGallery()}
+                  className="kora-btn-glass min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`w-3 h-3 text-[#3B9EFF] ${syncingGallery ? 'animate-spin' : ''}`} />
+                  동기화
+                </button>
+              )}
               <button
                 type="button"
-                disabled={syncingGallery}
-                onClick={() => void handleManualSyncGallery()}
-                className="kora-btn-glass min-h-[32px] px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+                onClick={onOpenGallery}
+                className="kora-btn-glass min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold text-[#3B9EFF] whitespace-nowrap shrink-0"
               >
-                <RefreshCw className={`w-3 h-3 text-[#3B9EFF] ${syncingGallery ? 'animate-spin' : ''}`} />
-                결과물 동기화
+                전체 보기
               </button>
-            )}
+            </div>
           </div>
-          {recentGallery.length > 0 ? (
+          {recentGallery.length > 0 && (
             <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
               {recentGallery.map((item) => (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => onSelectGalleryImage(item)}
-                  className="kora-glass-tile w-16 h-16 rounded-xl overflow-hidden hover:border-[#3B9EFF] shrink-0"
+                  onClick={onOpenGallery}
+                  className="kora-glass-tile w-14 h-14 rounded-xl overflow-hidden hover:border-[#3B9EFF] shrink-0"
                   title={`${item.model} · ${item.width}×${item.height}`}
                 >
                   <img
@@ -591,10 +622,6 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                 </button>
               ))}
             </div>
-          ) : (
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              AI 전용 브라우저에서 이미지를 생성하거나 다운로드하면 이곳 코라 통합 갤러리에 자동으로 쌓입니다.
-            </p>
           )}
         </section>
       )}
@@ -602,7 +629,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
       {/* Embedded Live Endpoint Viewport */}
       <section
         className={`kora-surface rounded-2xl overflow-hidden flex flex-col ${
-          fullscreen ? 'flex-1 min-h-0' : 'h-[66dvh] min-h-[340px]'
+          fullscreen ? 'flex-1 min-h-0' : 'h-[64dvh] min-h-[340px]'
         }`}
       >
         {activeUrl ? (
@@ -610,27 +637,20 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
             <iframe
               key={`${activeUrl}::${iframeKey}`}
               src={activeUrl}
-              title="웹UI 직접 연결 브라우저"
+              title="웹UI 브라우저"
               className="w-full flex-1 border-0 bg-[#0B0C0F]"
               allow="clipboard-read; clipboard-write; fullscreen"
             />
-            <div className="kora-glass-bar px-3.5 py-2 border-t border-white/40 dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+            <div className="kora-glass-bar px-3.5 py-2 border-t border-white/40 dark:border-white/[0.08] flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
               <span className="truncate font-mono">{activeUrl}</span>
-              <span>
-                원본 자동 다운로드·파일 업로드가 필요하면{' '}
-                <strong className="text-[#3B9EFF]">AI 전용 브라우저로 열기</strong>를 사용하세요.
-              </span>
+              <span className="shrink-0">Download/KoraStudio</span>
             </div>
           </>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center gap-2">
             <Globe className="w-8 h-8 text-slate-400" />
             <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-              ComfyUI · Forge Neo 엔드포인트 주소를 입력해 바로 접속하세요
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md leading-relaxed">
-              API 연동 없이 PC의 ComfyUI(8188), WebUI Forge Neo(7860), 또는 원격 터널 주소를 앱 안의
-              AI 전용 브라우저에서 그대로 조작하고 원본 결과물을 통합 갤러리에 자동 저장할 수 있습니다.
+              ComfyUI · Forge 주소를 입력해 접속하세요
             </p>
           </div>
         )}

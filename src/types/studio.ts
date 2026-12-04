@@ -5,6 +5,7 @@ export type AppTab =
   | 'group'
   | 'ltm'
   | 'image'
+  | 'webui'
   | 'workshop'
   | 'rpgmaker'
   | 'locale'
@@ -126,6 +127,8 @@ export interface ActiveLoraItem {
   filePath?: string;
 }
 
+export type GallerySourceType = 'nightmare' | 'webui' | 'chat' | 'import';
+
 export interface GeneratedImageItem {
   id: string;
   dataUrl: string;
@@ -139,6 +142,9 @@ export interface GeneratedImageItem {
   seed: number;
   model: string;
   backend: ImageBackendMode;
+  source?: GallerySourceType;
+  fileName?: string;
+  sourceUrl?: string;
   createdAt: string;
 }
 

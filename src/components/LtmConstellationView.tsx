@@ -337,7 +337,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
               <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight">
-                장기기억 별자리 (LTM)
+                장기기억
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                 누적 기억 {memories.length}개 · 캐릭터간 교류 {charToCharCount}개 ·{' '}

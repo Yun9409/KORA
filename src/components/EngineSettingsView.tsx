@@ -800,8 +800,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* INFERENCE TAB — Local Models Management */}
         {activeSection === 'inference' && (
           <CollapsibleBlock
-            title="로컬 LLM 모델 관리 · 허브"
-            subtitle={`등록된 로컬 LLM ${models.length}개`}
+            title="로컬 모델"
+            subtitle={`등록됨 ${models.length}개`}
             open={openBlocks.localModels}
             onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, localModels: v }))}
           >
@@ -824,14 +824,14 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* SYSTEM TAB — One-Button Component Auto-Updater */}
         {activeSection === 'system' && (
           <CollapsibleBlock
-            title="구성요소 자동 업데이트"
+            title="업데이트"
             subtitle={installedOverview}
             open={openBlocks.updates}
             onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, updates: v }))}
           >
             <div className="space-y-3.5 pt-2">
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                버튼 한 번으로 코라 웹 UI, RPG 메이커(쯔꾸르) 플레이어·브릿지, RisuAI 및 한국어 태그 사전을 APK 재설치 없이 OTA로 즉시 업데이트합니다. 네이티브 엔진(llama.cpp · Nightmare) 변경이 포함된 경우에만 통합 APK 설치 버튼이 추가로 표시됩니다.
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                웹 UI · 게임 플레이어 · RisuAI · 태그 사전을 OTA로 즉시 업데이트합니다.
               </p>
 
               <div className="flex flex-col sm:flex-row gap-2">
@@ -1358,7 +1358,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* SYSTEM TAB — RisuAI-Style Chat Output Color Settings */}
         {activeSection === 'system' && (
           <CollapsibleBlock
-            title="채팅 출력 색상 설정 (RisuAI 스타일)"
+            title="채팅 텍스트 색상"
             subtitle={
               chatColors.enabled
                 ? '일반 · *별표* · "큰 따옴표" · \'작은 따옴표\' 색상 구분 활성'
@@ -1580,7 +1580,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Block 1: API Connection (Inference Tab) */}
         {activeSection === 'inference' && (
         <CollapsibleBlock
-          title="API 연결 (OpenRouter · OpenAI 호환)"
+          title="외부 API 연결"
           subtitle={
             settings.llmBaseUrl
               ? `${settings.llmBaseUrl.replace(/^https?:\/\//, '').split('/')[0]} · ${
@@ -1919,7 +1919,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Block 1A: Global RisuP Preset (System Tab) */}
         {activeSection === 'system' && (
         <CollapsibleBlock
-          title="RisuP 프리셋 (전역 · 채팅 · 캐릭터 공방 연동)"
+          title="프롬프트 프리셋"
           subtitle={
             activePreset
               ? `활성: ${activePreset.name} (${activePreset.sourceFormat}) · 보유 ${presets.length}개`
@@ -2232,7 +2232,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Block 1B: Default Image Generation Tool & Centralized API Keys (Inference Tab) */}
         {activeSection === 'inference' && (
         <CollapsibleBlock
-          title="기본 이미지 생성 툴 지정 · API 키 관리"
+          title="이미지 생성 연결"
           subtitle={
             (
               {
@@ -2596,7 +2596,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Block 2: On-Device Loader, Context Size, KV Cache Quantization & Hardware Acceleration (Advanced Tab) */}
         {activeSection === 'advanced' && (
         <CollapsibleBlock
-          title="컨텍스트 · 온디바이스 로더 · KV 캐시 · 가속"
+          title="온디바이스 엔진 · 메모리"
           subtitle={`컨텍스트 ${settings.contextSize} · KV(${settings.kvCacheTypeK}/${settings.kvCacheTypeV}, ~${estimatedKvMB}MB) · FA ${settings.flashAttn.toUpperCase()}`}
           open={openBlocks.loader}
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, loader: v }))}
@@ -3054,7 +3054,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Block 3: Chat Template & Reasoning / Thinking Controls (Advanced Tab) */}
         {activeSection === 'advanced' && (
         <CollapsibleBlock
-          title="챗 템플릿 · 시스템 역할 · 추론(Thinking) 제어"
+          title="챗 템플릿 · 추론"
           subtitle={`템플릿: ${settings.chatTemplateMode} · Jinja ${settings.useJinja ? 'ON' : 'OFF'} · Thinking ${settings.enableThinking ? 'ON' : 'OFF'}`}
           open={openBlocks.template}
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, template: v }))}
@@ -3212,7 +3212,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Block 4: Core Sampling & Max Output Tokens (Advanced Tab) */}
         {activeSection === 'advanced' && (
         <CollapsibleBlock
-          title="온도 · 기본 샘플링 · 최대 출력 토큰"
+          title="기본 샘플링"
           subtitle={`최대 토큰: ${
             settings.maxTokens <= 0 ? '제한없음(-1)' : settings.maxTokens
           } · Temp ${settings.temperature} · Top-P ${settings.topP} · Min-P ${settings.minP}`}
@@ -3452,7 +3452,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Block 5: Advanced Samplers (Advanced Tab) */}
         {activeSection === 'advanced' && (
         <CollapsibleBlock
-          title="고급 샘플링 (DRY · XTC · Dynatemp · Mirostat · 중단어)"
+          title="고급 샘플링"
           subtitle={`DRY ${settings.dryMultiplier} · XTC ${settings.xtcProbability} · Mirostat ${settings.mirostat}`}
           open={openBlocks.samplingAdv}
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, samplingAdv: v }))}
@@ -3685,7 +3685,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Block 6: Backup, Storage & App Data vs. Cache Management (System Tab) */}
         {activeSection === 'system' && (
         <CollapsibleBlock
-          title="백업 · 저장소 · 데이터 관리"
+          title="백업 · 데이터"
           subtitle={`대화 ${messageCount}건 · 등록 모델 ${modelCount}개 · 상한선 없음`}
           open={openBlocks.backup}
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, backup: v }))}

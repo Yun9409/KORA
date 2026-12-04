@@ -346,6 +346,24 @@ export interface KoraOnDevicePlugin {
       createdAt?: string;
     }>;
   }>;
+  scanExternalGalleryImages(options?: {
+    existingIds?: string[];
+    limit?: number;
+  }): Promise<{
+    images: Array<{
+      id: string;
+      dataUrl: string;
+      prompt: string;
+      width: number;
+      height: number;
+      model: string;
+      source: 'nightmare' | 'webui';
+      fileName?: string;
+      createdAt?: string;
+    }>;
+    scannedCount: number;
+    hasMore: boolean;
+  }>;
   pickRpgMakerFolder(): Promise<RpgMakerNativeGame>;
   importRpgMakerZip(options?: { charset?: string }): Promise<RpgMakerNativeGame>;
   registerRpgMakerGamePath(options: { path: string }): Promise<RpgMakerNativeGame>;

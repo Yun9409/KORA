@@ -246,13 +246,10 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
             <div className="space-y-1 min-w-0">
               <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2.5">
                 <Languages className="w-5 h-5 text-orange-500 shrink-0" />
-                <span>로케일 에뮬레이터</span>
+                <span>로케일 설정</span>
               </h1>
-              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300/90 leading-relaxed">
-                일본어·중국어 서브컬쳐 게임(RPG Maker MV·MZ · TyranoScript · Electron/NW.js HTML5)의 로케일·시간대 위장, Shift-JIS/GBK 자동 변환, 안드로이드 깨진 파일명 복구 모듈
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                적용 범위: 코라 플레이어로 실행되는 웹 기반 빌드(MV · MZ · 티라노 · HTML5)와 기기 저장소 파일명 복구 · 순수 Windows 네이티브 .exe(Unity, 키리키리 등) 직접 실행은 미지원
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300/90">
+                게임 로케일·인코딩 변환 및 깨진 파일명 복구
               </p>
             </div>
 

@@ -2,14 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
-  HardDrive,
   PackagePlus,
   RefreshCw,
   Settings,
-  Sliders,
   SlidersHorizontal,
   X,
-  Zap,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { KoraCartridge } from '../types/cartridge';
@@ -24,9 +21,7 @@ import {
   unloadAllLocalLlm,
 } from '../utils/onDeviceLifecycle';
 import { useI18n } from '../utils/i18n';
-import { formatRamGb, useHardwareMetrics } from '../utils/hardwareMonitor';
 import { CartridgeIcon } from './CartridgeIcon';
-import { CollapsibleBlock } from './CollapsibleBlock';
 import { DeviceHardwareBar } from './DeviceHardwareBar';
 
 export interface LaunchOrigin {
@@ -72,9 +67,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
 }) => {
   const { t } = useI18n();
   const isNative = isNativeAndroidApp();
-  const { metrics: hwMetrics, refresh: refreshHwMetrics } = useHardwareMetrics();
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
-  const [loadingStatus, setLoadingStatus] = useState(false);
   const [switchingModel, setSwitchingModel] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -113,14 +106,11 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
 
   const refreshEngineStatus = async () => {
     if (!isNative) return;
-    setLoadingStatus(true);
     try {
       const s = await KoraOnDevice.getEngineStatus();
       setEngineStatus(s);
     } catch {
       // Ignore outside Android
-    } finally {
-      setLoadingStatus(false);
     }
   };
 
@@ -220,9 +210,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
           activeLocalModelId: found.id,
           llmModelName: found.fileName,
         });
-        setStatusNotice(
-          `선택됨: ${found.fileName} (입력 시 자동 로드 · 유휴 시 자동 언로드)`
-        );
+        setStatusNotice(`선택됨: ${found.fileName}`);
         await refreshEngineStatus();
       } catch (err) {
         setStatusError(err instanceof Error ? err.message : '로컬 모델 전환 실패');
@@ -388,10 +376,10 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             >
               <PackagePlus className="w-7 h-7 mx-auto text-slate-400" />
               <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                장착된 팩이 없습니다
+                표시할 모듈이 없습니다
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                팩 보관함에서 RisuAI, 나이트메어 또는 로컬 팩을 장착해 보세요
+                모듈 관리에서 원하는 모듈을 추가하세요
               </p>
             </button>
           ) : (
@@ -496,150 +484,11 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
           )}
         </section>
 
-        {/* Core System Utility — Unified Settings Entry */}
-        <section className="space-y-2.5">
-          <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-0.5">
-            {t('home.system')}
-          </h2>
-          <button
-            type="button"
-            onClick={(e) => onOpenApp('settings', getClickOrigin(e), '#64748B')}
-            style={{ '--pack-accent': '#64748B' } as React.CSSProperties}
-            className="kora-surface-interactive group w-full text-left rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 min-h-[74px]"
-          >
-            <div className="relative z-10 flex items-center gap-3.5 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-slate-400/14 border border-slate-400/30 text-slate-600 dark:text-slate-200 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
-                <Settings className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {t('nav.settings')}
-                </h3>
-                <p className="text-xs text-slate-600 dark:text-slate-300/85 truncate tabular-nums">
-                  추론 설정 (로컬 LLM {realLocalLlms.length} · {apiHostLabel}) · 시스템 · 고급 (온도 {settings.temperature})
-                </p>
-              </div>
-            </div>
-            <ArrowRight className="relative z-10 w-4 h-4 text-slate-400 group-hover:text-slate-600 dark:group-hover:text-slate-200 group-hover:translate-x-0.5 transition-all shrink-0" />
-            <div aria-hidden="true" className="kora-bottom-light-bar" />
-          </button>
-        </section>
-
-        {/* Live Real RAM, Chip Temperature Sensors & 1-Tap Memory Cleanup */}
+        {/* Live RAM, Chip Temperature & 1-Tap Memory Cleanup */}
         <DeviceHardwareBar
           variant="card"
           onAfterClean={() => void refreshEngineStatus()}
         />
-
-        {/* Collapsible Device & Engine Status */}
-        <CollapsibleBlock
-          title={t('home.deviceStatus')}
-          subtitle={
-            isNative && (hwMetrics || engineStatus)
-              ? (() => {
-                  const totalRam = hwMetrics?.totalRamGB || engineStatus?.totalRamGB || 0;
-                  const usedRam =
-                    hwMetrics && totalRam > 0
-                      ? hwMetrics.usedRamGB
-                      : Math.max(0, totalRam - (engineStatus?.freeRamGB || 0));
-                  const pct =
-                    hwMetrics?.ramUsagePercent ??
-                    (totalRam > 0 ? Math.round((usedRam / totalRam) * 100) : 0);
-                  const tempPart =
-                    hwMetrics && hwMetrics.primaryTempC > 0
-                      ? ` · ${hwMetrics.primaryTempSource === 'chip' ? '칩' : '온도'} ${hwMetrics.primaryTempC.toFixed(1)}°C`
-                      : '';
-                  return `RAM 사용 ${formatRamGb(usedRam)} / ${formatRamGb(totalRam)} GB (${pct}%)${tempPart}`;
-                })()
-              : isNative
-                ? '엔진 및 메모리 상태 확인'
-                : '웹 미리보기 모드'
-          }
-          defaultOpen={false}
-          headerRight={
-            isNative ? (
-              <button
-                type="button"
-                onClick={() => {
-                  void refreshEngineStatus();
-                  void refreshHwMetrics();
-                }}
-                disabled={loadingStatus}
-                className="kora-btn-glass min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-300 hover:text-[#3B9EFF]"
-                aria-label="상태 새로고침"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${loadingStatus ? 'animate-spin' : ''}`}
-                />
-              </button>
-            ) : undefined
-          }
-        >
-          {isNative && engineStatus ? (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
-              <div className="kora-glass-tile p-3 rounded-xl space-y-1">
-                <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                  <Zap className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                  <span>추론 엔진</span>
-                </div>
-                <p className="text-xs font-mono text-slate-800 dark:text-slate-100">
-                  llama.cpp: {engineStatus.hasLlamaBinary ? '준비됨' : '미포함'}
-                </p>
-                <p className="text-xs font-mono text-slate-800 dark:text-slate-100">
-                  LiteRT-LM: {engineStatus.hasLiteRtEngine ? '준비됨' : '미포함'}
-                </p>
-                <p className="text-xs font-mono text-violet-600 dark:text-violet-300">
-                  나이트메어: {engineStatus.hasNightmareEmbedded ? '준비됨' : '미포함'}
-                </p>
-              </div>
-
-              <div className="kora-glass-tile p-3 rounded-xl space-y-1">
-                <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                  <Sliders className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                  <span>메모리 · CPU</span>
-                </div>
-                <p className="text-xs font-mono tabular-nums text-slate-800 dark:text-slate-100">
-                  사용 RAM:{' '}
-                  {formatRamGb(
-                    hwMetrics?.usedRamGB ??
-                      Math.max(0, engineStatus.totalRamGB - engineStatus.freeRamGB)
-                  )}{' '}
-                  / {formatRamGb(hwMetrics?.totalRamGB || engineStatus.totalRamGB)} GB (
-                  {hwMetrics?.ramUsagePercent ??
-                    (engineStatus.totalRamGB > 0
-                      ? Math.round(
-                          ((engineStatus.totalRamGB - engineStatus.freeRamGB) /
-                            engineStatus.totalRamGB) *
-                            100
-                        )
-                      : 0)}
-                  %)
-                </p>
-                <p className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                  여유 RAM: {formatRamGb(hwMetrics?.freeRamGB ?? engineStatus.freeRamGB)} GB · CPU:{' '}
-                  {engineStatus.cpuCores}코어
-                </p>
-              </div>
-
-              <div className="kora-glass-tile p-3 rounded-xl space-y-1">
-                <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                  <HardDrive className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                  <span>저장공간 · 권한</span>
-                </div>
-                <p className="text-xs font-mono tabular-nums text-slate-800 dark:text-slate-100">
-                  여유: {engineStatus.freeStorageGB} / {engineStatus.totalStorageGB} GB
-                </p>
-                <p className="text-xs font-mono text-slate-800 dark:text-slate-100">
-                  전체 파일 접근: {engineStatus.hasAllFilesAccess ? '허용' : '미허용'}
-                </p>
-              </div>
-            </div>
-          ) : (
-            <p className="text-xs text-slate-600 dark:text-slate-400 pt-2 leading-relaxed">
-              Android 앱에서 기기 메모리, 저장공간 및 로컬 추론 엔진 상태가 표시됩니다.
-            </p>
-          )}
-        </CollapsibleBlock>
       </div>
     </div>
   );
