@@ -308,10 +308,10 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                로케일 프로필 관리
+                로케일 프로필
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                기본 프로필을 선택하면 코라 스튜디오에서 실행하는 MV · MZ · 티라노 · HTML5 게임에 자동 적용됩니다.
+                게임 플레이어 실행 시 자동 적용되는 기본 프로필입니다.
               </p>
             </div>
             <button
@@ -534,16 +534,16 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
         <section className="kora-surface rounded-2xl p-5 sm:p-6 space-y-4">
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              등록된 게임별 로케일 개별 지정
+              게임별 로케일
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              특정 게임만 다른 국가 로케일을 쓰거나 로케일 에뮬레이터를 끌 수 있습니다.
+              게임마다 다른 로케일을 지정하거나 끌 수 있습니다.
             </p>
           </div>
 
           {games.length === 0 ? (
             <p className="text-sm text-slate-500 dark:text-slate-400 py-2">
-              쯔꾸르 · 티라노 플레이어에 게임을 추가하면 이곳에서 게임별 로케일을 개별 지정할 수 있습니다.
+              게임 플레이어에 게임을 추가하면 여기에 표시됩니다.
             </p>
           ) : (
             <div className="divide-y divide-slate-900/8 dark:divide-white/8">
@@ -596,10 +596,10 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
           <div className="space-y-1">
             <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <Wrench className="w-4 h-4 text-orange-500 shrink-0" />
-              <span>깨진 파일명(文字化け) 복구 도구</span>
+              <span>깨진 파일명 복구</span>
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              일본어·중국어 Windows에서 압축된 게임 폴더를 일반 압축앱으로 풀다가 파일명이 깨져서 이미지/BGM 로딩 오류가 날 때, 원본 코드페이지 기준으로 파일·폴더명을 복구합니다.
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              압축 해제 시 깨진 일본어·중국어 파일명을 원본 인코딩으로 복구합니다.
             </p>
           </div>
 

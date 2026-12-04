@@ -1619,8 +1619,8 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                   ))}
                 </select>
                 {localTranslationModels.length === 0 && (
-                  <p className="text-[10px] text-amber-300/90 leading-relaxed">
-                    설정 → 추론 설정에서 HuggingFace 번역 GGUF(예: TranslateGemma, Sakura, Qwen)를 추가하면 완전 오프라인 무검열 번역이 가능합니다.
+                  <p className="text-[10px] text-amber-300/90">
+                    설정 → 모델 · API에서 로컬 번역 GGUF를 추가하면 오프라인 번역이 가능합니다.
                   </p>
                 )}
               </div>
@@ -1649,8 +1649,8 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                   </option>
                 </select>
                 {localMmprojModels.length === 0 && (
-                  <p className="text-[10px] text-slate-400 leading-relaxed">
-                    로컬 이미지 번역을 쓰려면 비전 GGUF 모델(Qwen2.5-VL · Gemma-3 등)과 짝이 맞는 mmproj-*.gguf 파일을 모델 목록에 추가하세요.
+                  <p className="text-[10px] text-slate-400">
+                    비전 GGUF에 맞는 mmproj-*.gguf 파일을 모델 목록에 추가하세요.
                   </p>
                 )}
               </div>
@@ -1665,9 +1665,9 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                   className="mt-0.5 rounded accent-sky-400"
                 />
                 <span className="text-[11px] text-slate-300 leading-snug">
-                  <strong className="text-white">API 거부·오류 시 로컬 모델 자동 전환</strong>
+                  <strong className="text-white">API 오류 시 로컬 모델 자동 전환</strong>
                   <span className="block text-[10px] text-slate-400 mt-0.5">
-                    폭력·성인 픽션 대사에서 API가 번역을 거부하면 설치된 로컬 GGUF/LiteRT 모델로 즉시 재번역합니다.
+                    API 거부·실패 시 로컬 모델로 즉시 재번역합니다.
                   </span>
                 </span>
               </label>

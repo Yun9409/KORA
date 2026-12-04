@@ -1095,8 +1095,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
               <p className="text-sm font-bold text-slate-900 dark:text-white">
                 아직 생성된 그룹 채팅방이 없습니다
               </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-                여러 캐릭터를 한 공간에 초대하고 공유 세계관 로어북과 별자리 장기기억(LTM)으로 캐릭터 간의 상호작용까지 자연스럽게 이어가 보세요.
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                여러 캐릭터를 초대해 공유 세계관으로 대화해 보세요.
               </p>
               <div className="flex items-center justify-center gap-2 pt-1">
                 <button

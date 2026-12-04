@@ -686,8 +686,8 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                   <p className="text-sm font-semibold text-slate-100">
                     아직 기록된 별자리 기억이 없습니다
                   </p>
-                  <p className="text-xs text-slate-400 max-w-sm leading-relaxed">
-                    1:1 채팅이나 그룹 채팅에서 {ltmSettings.turnInterval}턴 이상 대화하면 자동으로 별자리 기억이 생성됩니다. 상단의 [기억 추가]로 직접 기록할 수도 있습니다.
+                  <p className="text-xs text-slate-400 max-w-sm">
+                    {ltmSettings.turnInterval}턴마다 자동 요약되거나 상단에서 직접 추가할 수 있습니다.
                   </p>
                 </div>
               ) : (
@@ -976,8 +976,8 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                 <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
                   별을 선택해 주세요
                 </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  왼쪽 별자리 그래프나 아래 메모리 리스트에서 항목을 누르면 3~5턴 대화의 요약, 세부 내용, 인물 간 상호작용이 표시됩니다.
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  기억 항목을 선택하면 요약과 관계 정보가 표시됩니다.
                 </p>
               </div>
             ) : editingId === selectedMemory.id ? (

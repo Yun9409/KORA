@@ -2267,7 +2267,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     캐릭터 이미지 에셋 ({activeChar.assets.length})
                   </span>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    표정·장면 일러스트를 코라 통합 갤러리나 기기 파일에서 추가해 카드에 포함합니다.
+                    통합 갤러리나 파일에서 표정·장면 이미지를 추가합니다.
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -2292,7 +2292,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
               {activeChar.assets.length === 0 ? (
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  등록된 에셋이 없습니다. 코라 통합 갤러리에서 생성한 이미지를 바로 추가할 수 있습니다.
+                  등록된 에셋이 없습니다.
                 </p>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -2662,9 +2662,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white">
                   AI 캐릭터 · 로어북 일괄 생성
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  컨셉과 분위기만 적어주면 이름, 상세 프로필, 시나리오, 첫 메시지, 초기 로어북까지 한 번에 생성합니다.
-                  생성 후 원하는 부분만 직접 수정할 수 있습니다.
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  컨셉만 입력하면 프로필·시나리오·첫 메시지·로어북을 한 번에 생성합니다.
                 </p>
               </div>
 

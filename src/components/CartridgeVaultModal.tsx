@@ -315,15 +315,13 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
 
               {tab === 'create' && (
                 <form onSubmit={handleCreateEndpointPack} className="space-y-4">
-                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                    ComfyUI, Forge Neo, SillyTavern 또는 사설 웹앱 주소를 나만의 카트리지 팩으로 등록하세요.
-                    <code className="font-mono mx-1">http://</code>나{' '}
-                    <code className="font-mono">https://</code> 없이 IP·포트나 도메인만 입력해도 자동 연결됩니다.
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    외부 웹UI 주소를 모듈로 등록합니다. 프로토콜 없이 IP:포트만 입력해도 연결됩니다.
                   </p>
 
                   <div className="space-y-1.5">
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      팩 이름
+                      모듈 이름
                     </label>
                     <input
                       type="text"
@@ -451,11 +449,10 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                     </div>
                     <div className="space-y-1">
                       <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                        로컬 팩 파일 불러오기
+                        모듈 파일 가져오기
                       </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                        별도 서버 없이 기기에 저장된 <code className="font-mono">.zip</code> 미니앱 번들이나{' '}
-                        <code className="font-mono">.kpack.json</code> 팩 파일을 바로 장착합니다.
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        로컬 <code className="font-mono">.zip</code> 또는 <code className="font-mono">.kpack.json</code> 파일을 추가합니다.
                       </p>
                     </div>
 
@@ -493,9 +490,8 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
   "entry": "index.html",
   "accent": "#3B9EFF"
 }`}</pre>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      ZIP 안에 <code className="font-mono">index.html</code>만 있어도 자동 인식되며,
-                      내부 CSS/JS/이미지는 오프라인 실행용으로 자동 패키징됩니다.
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      ZIP 내 <code className="font-mono">index.html</code>을 자동 인식합니다.
                     </p>
                   </div>
                 </div>

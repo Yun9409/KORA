@@ -110,8 +110,8 @@ jobs:
                   print("Patched llama.cpp htp-drv.cpp with /vendor/lib64/libcdsprpc.so fallback")
           # Ensure unbuffered stderr + minimal signal crash logger in llama-server so Android never gets empty exit 139 logs
           for srv_cand in [
-              pathlib.Path("/tmp/native-build/llamacpp/tools/server/server.cpp"),
-              pathlib.Path("/tmp/native-build/llamacpp/examples/server/server.cpp"),
+              Path("/tmp/native-build/llamacpp/tools/server/server.cpp"),
+              Path("/tmp/native-build/llamacpp/examples/server/server.cpp"),
           ]:
               if srv_cand.is_file():
                   s = srv_cand.read_text(encoding="utf-8")

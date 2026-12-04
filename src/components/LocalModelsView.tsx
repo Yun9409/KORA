@@ -640,15 +640,15 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
             </div>
           ) : (
             <p className="text-xs text-slate-500 dark:text-slate-400 pt-2">
-              Android 기기에서 실행하면 실시간 RAM·저장공간 및 내장 llama.cpp / LiteRT-LM / 나이트메어 NPU 엔진 상태가 표시됩니다.
+              Android 기기에서 실시간 RAM과 내장 엔진 상태가 표시됩니다.
             </p>
           )}
         </CollapsibleBlock>
 
         {/* LLM-Only Model Hub (Hugging Face Search & Curated GGUF Downloads) */}
         <CollapsibleBlock
-          title="LLM 모델 허브 (Hugging Face)"
-          subtitle="추천 GGUF 및 Hugging Face 언어 모델 검색 · 다운로드 (LLM 전용)"
+          title="모델 허브 (Hugging Face)"
+          subtitle="추천 GGUF · Hugging Face 검색 및 다운로드"
           defaultOpen={false}
         >
           <div className="pt-2">

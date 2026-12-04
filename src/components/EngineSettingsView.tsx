@@ -1936,11 +1936,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               onChange={(e) => void handleImportGlobalRisuPreset(e)}
               className="hidden"
             />
-            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              여기서 선택하거나 불러온 <code className="font-mono">.risup</code> 프리셋은{' '}
-              <strong className="text-slate-700 dark:text-slate-200">기본 채팅</strong>과{' '}
-              <strong className="text-slate-700 dark:text-slate-200">캐릭터 · 로어북 공방</strong>에
-              동시에 적용됩니다.
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              라이트 채팅과 캐릭터 공방에 공통 적용되는 <code className="font-mono">.risup</code> 프리셋입니다.
             </p>
 
             <div className="flex flex-col sm:flex-row gap-2">
@@ -2329,8 +2326,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 })}
               </div>
 
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                채팅방에서 [장면 생성] 버튼을 누르면 위에서 지정한 기본 툴로 생성 명령이 전송되며, 완성된 이미지가 채팅방에 바로 표시됩니다. 모든 API 키는 아래에서 한 번만 저장해 두면 자동 적용됩니다.
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                채팅 장면 생성에 사용할 기본 툴과 API 키를 설정합니다.
               </p>
             </div>
 
@@ -2344,8 +2341,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   자동 연결
                 </span>
               </div>
-              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                기본값으로 자동 연결됩니다. 다른 기기(LAN)의 나이트메어에 연결할 때만 주소와 토큰을 입력하세요.
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                기본 내장 연결 · 외부 LAN 나이트메어 사용 시에만 입력하세요.
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <input
@@ -2653,8 +2650,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   );
                 })}
               </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                스냅드래곤 Hexagon NPU · Vulkan GPU · OpenCL 백엔드가 자동 활성화됩니다. GPU 레이어(-ngl)를 -1(자동)로 두면 전체 레이어를 가속기에 자동 오프로드합니다.
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Hexagon NPU · Vulkan GPU 자동 가속 (GPU 레이어 -1 = 자동)
               </p>
             </div>
 
