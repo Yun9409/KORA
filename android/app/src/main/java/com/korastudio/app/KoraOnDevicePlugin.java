@@ -1328,43 +1328,30 @@ public class KoraOnDevicePlugin extends Plugin {
     private void configureNativeAcceleratorEnv(ProcessBuilder pb, String accelerator, int hexagonDevices) {
         String nativeDir = getContext().getApplicationInfo().nativeLibraryDir;
         java.util.Map<String, String> env = pb.environment();
-        // CRITICAL ORDER (verified on Snapdragon Android 12-16):
-        //   nativeDir -> /system/lib64 -> /vendor/lib64 -> /vendor/lib64/egl
-        // Putting /system/lib64 STRICTLY BEFORE /vendor/lib64 ensures /system/lib64/libvulkan.so
-        // resolves /system/lib64/libc++.so (never /vendor/lib64/libc++.so), while /vendor/lib64
-        // allows ggml-hexagon (htpdrv_init) to dlopen("libcdsprpc.so") and OpenCL to load libOpenCL.so.
-        StringBuilder ld = new StringBuilder();
-        ld.append(nativeDir)
-          .append(":/system/lib64:/vendor/lib64:/vendor/lib64/egl");
-        String existingLd = env.get("LD_LIBRARY_PATH");
-        if (existingLd != null && !existingLd.isEmpty()) {
-            for (String part : existingLd.split(":")) {
-                String p = part.trim();
-                if (!p.isEmpty()
-                        && !p.equals(nativeDir)
-                        && !p.equals("/system/lib64")
-                        && !p.equals("/vendor/lib64")
-                        && !p.equals("/vendor/lib64/egl")
-                        && !p.startsWith("/apex/")) {
-                    ld.append(':').append(p);
-                }
-            }
-        }
-        env.put("LD_LIBRARY_PATH", ld.toString());
+        boolean hasDynamicBackends = new File(nativeDir, "libggml-hexagon.so").exists()
+            || new File(nativeDir, "libggml-vulkan.so").exists()
+            || new File(nativeDir, "libllama.so").exists();
 
-        // Hexagon NPU (Snapdragon HTP) DSP skel lookup (set BOTH ADSP_LIBRARY_PATH and DSP_LIBRARY_PATH)
-        String dspPath = nativeDir + ";/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/system/lib/rfsa/adsp;/dsp";
-        env.put("GGML_HEXAGON_LIBHTP_DIR", nativeDir);
-        env.put("ADSP_LIBRARY_PATH", dspPath);
-        env.put("DSP_LIBRARY_PATH", dspPath);
-        env.put("GGML_OPENCL_KERNEL_CACHE_DIR", getContext().getCacheDir().getAbsolutePath());
+        if (hasDynamicBackends) {
+            StringBuilder ld = new StringBuilder();
+            ld.append(nativeDir);
+            env.put("LD_LIBRARY_PATH", ld.toString());
+            String dspPath = nativeDir + ";/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/system/lib/rfsa/adsp;/dsp";
+            env.put("GGML_HEXAGON_LIBHTP_DIR", nativeDir);
+            env.put("ADSP_LIBRARY_PATH", dspPath);
+            env.put("DSP_LIBRARY_PATH", dspPath);
+        } else {
+            // Static Android NDK Vulkan+CPU binary: NEVER pollute LD_LIBRARY_PATH with /system/lib64:/vendor/lib64!
+            // Android 14-16 linker64 resolves libvulkan.so cleanly through its own default namespace; overriding
+            // LD_LIBRARY_PATH can cross linker namespaces and SIGSEGV (exit 139) before main().
+            env.remove("LD_LIBRARY_PATH");
+        }
 
         int htpCount = Math.max(1, Math.min(4, hexagonDevices));
         String acc = accelerator != null ? accelerator.trim().toLowerCase(Locale.ROOT) : "auto";
         if ("cpu".equals(acc)) {
             env.put("GGML_DISABLE_VULKAN", "1");
             env.put("GGML_VK_VISIBLE_DEVICES", "");
-            // Note: ggml-hexagon clamps numeric "0" back to 1; "none" cleanly sets opt_ndev = 0.
             env.put("GGML_HEXAGON_DEVICES", "none");
             env.remove("GGML_HEXAGON_NDEV");
             env.remove("GGML_HEXAGON_POWER_MODE");
@@ -1372,7 +1359,7 @@ public class KoraOnDevicePlugin extends Plugin {
             env.remove("GGML_HEXAGON_NHMX");
             env.remove("GGML_HEXAGON_OPFUSION");
             env.remove("GGML_OPENCL_DEVICE");
-        } else if ("vulkan".equals(acc)) {
+        } else if ("vulkan".equals(acc) || !hasDynamicBackends) {
             env.remove("GGML_DISABLE_VULKAN");
             env.remove("GGML_VK_VISIBLE_DEVICES");
             env.put("GGML_HEXAGON_DEVICES", "none");
@@ -1383,7 +1370,6 @@ public class KoraOnDevicePlugin extends Plugin {
             env.remove("GGML_HEXAGON_OPFUSION");
             env.remove("GGML_OPENCL_DEVICE");
         } else if ("hexagon".equals(acc)) {
-            // Full-load Hexagon NPU: up to 4 virtual HTP sessions (HTP0~HTP3), burst clock, all HVX + HMX + op fusion
             env.put("GGML_HEXAGON_DEVICES", String.valueOf(htpCount));
             env.remove("GGML_HEXAGON_NDEV");
             env.put("GGML_HEXAGON_POWER_MODE", "burst");
@@ -1395,7 +1381,6 @@ public class KoraOnDevicePlugin extends Plugin {
             env.put("GGML_VK_VISIBLE_DEVICES", "");
             env.remove("GGML_OPENCL_DEVICE");
         } else {
-            // auto: full-load Hexagon NPU (HTP0~HTP3, burst clock, all HVX+HMX) + Vulkan GPU fallback
             env.remove("GGML_DISABLE_VULKAN");
             env.remove("GGML_VK_VISIBLE_DEVICES");
             env.put("GGML_HEXAGON_DEVICES", String.valueOf(htpCount));
@@ -2054,9 +2039,13 @@ public class KoraOnDevicePlugin extends Plugin {
                         );
                     }
 
-                    // Stage 2: If auto/hexagon crashed (e.g. hybrid attention models like Qwen3.5 on Hexagon HTP),
-                    // isolate Vulkan GPU with Hexagon disabled before dropping all the way to CPU.
-                    if (firstErr != null && ("auto".equalsIgnoreCase(effAcc) || "hexagon".equalsIgnoreCase(effAcc))) {
+                    // Stage 2: If dynamic Hexagon backend exists and auto/hexagon crashed,
+                    // isolate Vulkan GPU with Hexagon disabled before dropping to CPU.
+                    boolean hasHexagonPlugin = new File(
+                        getContext().getApplicationInfo().nativeLibraryDir,
+                        "libggml-hexagon.so"
+                    ).exists();
+                    if (firstErr != null && hasHexagonPlugin && ("auto".equalsIgnoreCase(effAcc) || "hexagon".equalsIgnoreCase(effAcc))) {
                         stopLlamaInternal();
                         System.gc();
                         String vkNgl = nGpuLayers < 0 ? "auto" : String.valueOf(nGpuLayers);
@@ -4541,24 +4530,36 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
+    private static final Set<String> GALLERY_SKIP_DIRS = new HashSet<>(Arrays.asList(
+        "rpgmaker_games", "kora_browser_gallery", "risu_ota", "kora_web_ota", "web_ota",
+        "models", "ditlibs", "npu", "onnx", "qnn", "tags", "cache", "code_cache",
+        "temp", "tmp", "thumbnails", "thumbs", "thumb", "preview", "previews",
+        "webview", "app_webview", "no_backup", "databases", "shared_prefs", "files_backup"
+    ));
+
     private void collectDirectoryGalleryCandidates(
         File dir,
         String source,
         int depth,
+        long minSizeBytes,
         Map<String, ExternalGalleryCandidate> dedup
     ) {
-        if (dir == null || !dir.exists() || !dir.isDirectory() || depth > 2) return;
+        if (dir == null || !dir.exists() || !dir.isDirectory() || depth > 4) return;
         File[] children = dir.listFiles();
         if (children == null) return;
         for (File child : children) {
             if (child.isDirectory()) {
                 String dn = child.getName().toLowerCase(Locale.ROOT);
-                if (!dn.startsWith(".") && !dn.equals("cache") && !dn.equals("temp") && !dn.equals("tmp")) {
-                    collectDirectoryGalleryCandidates(child, source, depth + 1, dedup);
+                if (!dn.startsWith(".") && !GALLERY_SKIP_DIRS.contains(dn)) {
+                    collectDirectoryGalleryCandidates(child, source, depth + 1, minSizeBytes, dedup);
                 }
             } else if (child.isFile() && isSupportedGalleryImageName(child.getName())) {
+                String fnLower = child.getName().toLowerCase(Locale.ROOT);
+                if (fnLower.contains("thumb") || fnLower.contains("_icon") || fnLower.startsWith("icon_")) {
+                    continue;
+                }
                 long size = child.length();
-                if (size < 1024L || size > 25L * 1024L * 1024L) continue;
+                if (size < minSizeBytes || size > 25L * 1024L * 1024L) continue;
                 String id = buildExternalGalleryId(source, child.getName(), size);
                 if (!dedup.containsKey(id)) {
                     dedup.put(id, new ExternalGalleryCandidate(
@@ -4651,8 +4652,11 @@ public class KoraOnDevicePlugin extends Plugin {
                         MediaStore.Images.Media.HEIGHT,
                         pathCol
                     };
-                    String selection = "LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ?";
-                    String[] selectionArgs = new String[] { "%nightmare%", "%korastudio%" };
+                    String selection =
+                        "LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ? " +
+                        "OR LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE ? " +
+                        "OR LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE ?";
+                    String[] selectionArgs = new String[] { "%nightmare%", "%korastudio%", "nightmare%", "nm_%" };
                     String sortOrder = MediaStore.Images.Media.DATE_MODIFIED + " DESC";
                     try (Cursor c = ctx.getContentResolver().query(
                             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
@@ -4672,11 +4676,14 @@ public class KoraOnDevicePlugin extends Plugin {
                                 String name = idxName >= 0 ? c.getString(idxName) : "";
                                 if (!isSupportedGalleryImageName(name)) continue;
                                 long size = idxSize >= 0 ? c.getLong(idxSize) : 0L;
-                                if (size < 1024L || size > 25L * 1024L * 1024L) continue;
+                                if (size < 4096L || size > 25L * 1024L * 1024L) continue;
                                 String relPath = idxPath >= 0 && c.getString(idxPath) != null
                                     ? c.getString(idxPath).toLowerCase(Locale.ROOT)
                                     : "";
-                                String source = relPath.contains("nightmare") ? "nightmare" : "webui";
+                                String nameLower = name.toLowerCase(Locale.ROOT);
+                                String source = (relPath.contains("nightmare") || nameLower.startsWith("nightmare") || nameLower.startsWith("nm_"))
+                                    ? "nightmare"
+                                    : "webui";
                                 String id = buildExternalGalleryId(source, name, size);
                                 if (dedup.containsKey(id)) continue;
                                 long mediaId = idxId >= 0 ? c.getLong(idxId) : -1L;
@@ -4699,25 +4706,22 @@ public class KoraOnDevicePlugin extends Plugin {
                     // MediaStore permission may not be granted; direct folder scan still runs below
                 }
 
-                // 2. Direct filesystem scan for embedded Nightmare & KoraStudio output folders
+                // 2. Direct filesystem scan for embedded Nightmare (all app-private dirs excluding Kora internals) & public folders
                 File picturesPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
                 File dcimPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM);
                 File downloadsPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
                 File filesDir = ctx.getFilesDir();
+                File extFilesRoot = ctx.getExternalFilesDir(null);
 
                 File[] nightmareDirs = new File[] {
                     new File(picturesPub, "Nightmare"),
                     new File(dcimPub, "Nightmare"),
                     new File(downloadsPub, "Nightmare"),
-                    new File(filesDir, "outputs"),
-                    new File(filesDir, "gallery"),
-                    new File(filesDir, "images"),
-                    new File(filesDir, "generated"),
-                    new File(filesDir, "nightmare_outputs"),
-                    ctx.getExternalFilesDir(Environment.DIRECTORY_PICTURES)
+                    filesDir,
+                    extFilesRoot
                 };
                 for (File d : nightmareDirs) {
-                    collectDirectoryGalleryCandidates(d, "nightmare", 0, dedup);
+                    collectDirectoryGalleryCandidates(d, "nightmare", 0, 8192L, dedup);
                 }
 
                 File[] webuiDirs = new File[] {
@@ -4725,7 +4729,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     new File(picturesPub, "KoraStudio")
                 };
                 for (File d : webuiDirs) {
-                    collectDirectoryGalleryCandidates(d, "webui", 0, dedup);
+                    collectDirectoryGalleryCandidates(d, "webui", 0, 4096L, dedup);
                 }
 
                 List<ExternalGalleryCandidate> all = new ArrayList<>(dedup.values());

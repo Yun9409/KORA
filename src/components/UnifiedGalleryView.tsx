@@ -7,6 +7,7 @@ import {
   Download,
   Globe,
   Images,
+  Monitor,
   RefreshCw,
   Search,
   Sparkles,
@@ -38,6 +39,7 @@ interface UnifiedGalleryViewProps {
   onSetCharacterAvatar: (charId: string, dataUrl: string) => void;
   onAddCharacterAsset: (charId: string, assetName: string, dataUrl: string) => void;
   onOpenWebUi: () => void;
+  onSetWallpaper?: (dataUrl: string) => void;
 }
 
 type SourceFilter = 'all' | GallerySourceType;
@@ -92,6 +94,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   onSetCharacterAvatar,
   onAddCharacterAsset,
   onOpenWebUi,
+  onSetWallpaper,
 }) => {
   const isNative = isNativeAndroidApp();
   const [items, setItems] = useState<GeneratedImageItem[]>([]);
@@ -189,9 +192,11 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     };
     const onFocus = () => void runSync(true);
     window.addEventListener('focus', onFocus);
+    window.addEventListener('kora:native-resume', onFocus);
     document.addEventListener('visibilitychange', onResume);
     return () => {
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('kora:native-resume', onFocus);
       document.removeEventListener('visibilitychange', onResume);
     };
   }, [isNative, runSync]);
@@ -684,6 +689,23 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                     )}
                   </div>
                 </div>
+
+                {/* Apply as App Wallpaper */}
+                {onSetWallpaper && (
+                  <div className="pt-2 border-t border-slate-200/60 dark:border-white/[0.08]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSetWallpaper(selectedItem.dataUrl);
+                        showToast('앱 배경화면으로 설정했습니다.');
+                      }}
+                      className="w-full h-9 rounded-xl kora-btn-glass text-slate-800 dark:text-slate-100 font-semibold flex items-center justify-center gap-1.5"
+                    >
+                      <Monitor className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                      배경화면으로 설정
+                    </button>
+                  </div>
+                )}
 
                 {/* Apply to Character */}
                 {characters.length > 0 && (

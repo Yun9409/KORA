@@ -67,11 +67,11 @@ public class MainActivity extends BridgeActivity {
         // Prevents Android's default adjustPan from double-shifting the WebView upward while
         // keeping status bar, cutout, navigation bar, and soft keyboard cleanly padded once.
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
-        getWindow().getDecorView().setBackgroundColor(Color.parseColor("#0B0C0F"));
+        getWindow().getDecorView().setBackgroundColor(Color.parseColor("#020409"));
 
         final View contentRoot = findViewById(android.R.id.content);
         if (contentRoot != null) {
-            contentRoot.setBackgroundColor(Color.parseColor("#0B0C0F"));
+            contentRoot.setBackgroundColor(Color.parseColor("#020409"));
             ViewCompat.setOnApplyWindowInsetsListener(contentRoot, (v, windowInsets) -> {
                 Insets sysBars = windowInsets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
@@ -190,6 +190,23 @@ public class MainActivity extends BridgeActivity {
                     "(function(){ try { if (window.__koraFlushAllState) window.__koraFlushAllState(); } catch(e) {} })()",
                     null
                 );
+            }
+        } catch (Throwable ignored) {
+            // Ignore
+        }
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        try {
+            Bridge currentBridge = getBridge();
+            WebView webView = currentBridge != null ? currentBridge.getWebView() : null;
+            if (webView != null) {
+                webView.post(() -> webView.evaluateJavascript(
+                    "(function(){ try { window.dispatchEvent(new Event('kora:native-resume')); } catch(e) {} })()",
+                    null
+                ));
             }
         } catch (Throwable ignored) {
             // Ignore

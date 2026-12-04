@@ -101,6 +101,7 @@ import {
 } from './utils/studioPersistenceIdb';
 import { normalizeUrl } from './utils/localBackends';
 import { isNativeAndroidApp, KoraOnDevice } from './utils/nativeBridge';
+import { syncUnifiedGalleryFromNative } from './utils/imageGalleryIdb';
 import {
   openEmbeddedNightmareWithLifecycle,
   prepareLocalEndpointForExternalClient,
@@ -265,6 +266,10 @@ export default function App() {
     useState<SettingsSectionTab>('inference');
   const [ltmInitialSessionId, setLtmInitialSessionId] = useState<string | null>(null);
   const [vaultOpen, setVaultOpen] = useState(false);
+  const [wallpaper, setWallpaper] = useState<{ dataUrl: string; dim: number }>({
+    dataUrl: '',
+    dim: 45,
+  });
   const [dropletEvent, setDropletEvent] = useState<DropletLaunchEvent | null>(null);
   const [homeLaunching, setHomeLaunching] = useState(false);
 
@@ -284,6 +289,16 @@ export default function App() {
     if (isNativeAndroidApp()) {
       document.documentElement.dataset.nativeAndroid = 'true';
     }
+  }, []);
+
+  // Auto-sync newly generated Nightmare / WebUI images whenever returning from native Activity
+  useEffect(() => {
+    if (!isNativeAndroidApp()) return;
+    const onNativeResume = () => {
+      void syncUnifiedGalleryFromNative().catch(() => undefined);
+    };
+    window.addEventListener('kora:native-resume', onNativeResume);
+    return () => window.removeEventListener('kora:native-resume', onNativeResume);
   }, []);
 
   useEffect(() => {
@@ -618,6 +633,7 @@ export default function App() {
             PERSIST_KEYS.LTM_MEMORIES,
             PERSIST_KEYS.LTM_SETTINGS,
             PERSIST_KEYS.UI_SELECTION,
+            PERSIST_KEYS.WALLPAPER,
           ]),
           loadCharAvatarsOnlyFromIdb(),
           loadCartridgesAsync(),
@@ -651,6 +667,19 @@ export default function App() {
             };
           });
         };
+
+        if (idbValues[PERSIST_KEYS.WALLPAPER]) {
+          const wp = idbValues[PERSIST_KEYS.WALLPAPER] as Partial<{
+            dataUrl: string;
+            dim: number;
+          }>;
+          if (typeof wp.dataUrl === 'string') {
+            setWallpaper({
+              dataUrl: wp.dataUrl,
+              dim: typeof wp.dim === 'number' ? wp.dim : 45,
+            });
+          }
+        }
 
         if (core) {
           if (Array.isArray(core.characters) && core.characters.length > 0) {
@@ -1013,6 +1042,17 @@ export default function App() {
     settings,
   ]);
 
+  const handleChangeWallpaper = useCallback((dataUrl: string, dim?: number) => {
+    setWallpaper((prev) => {
+      const next = {
+        dataUrl,
+        dim: typeof dim === 'number' ? dim : prev.dim,
+      };
+      schedulePersistedWrite(PERSIST_KEYS.WALLPAPER, next);
+      return next;
+    });
+  }, []);
+
   const updateSettings = useCallback((patch: Partial<EngineSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
@@ -1348,8 +1388,22 @@ export default function App() {
 
   return (
     <div className="relative flex flex-col h-[100dvh] w-full overflow-hidden text-[#111318] dark:text-[#ECEFF4]">
-      {/* Fixed Luminous Ambient Light Backdrop (refracts cleanly through all scrolling Liquid Glass layers) */}
-      <div aria-hidden="true" className="kora-ambient-backdrop" />
+      {/* Fixed Ambient Backdrop or Custom Wallpaper Layer */}
+      {wallpaper.dataUrl ? (
+        <div aria-hidden="true" className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-[#DCEAF9] dark:bg-[#020409]">
+          <img
+            src={wallpaper.dataUrl}
+            alt=""
+            className="w-full h-full object-cover select-none"
+          />
+          <div
+            className="absolute inset-0 bg-[#DCEAF9] dark:bg-[#020409]"
+            style={{ opacity: Math.min(0.85, Math.max(0, wallpaper.dim / 100)) }}
+          />
+        </div>
+      ) : (
+        <div aria-hidden="true" className="kora-ambient-backdrop" />
+      )}
 
       {/* Liquid Glass 3-Zone Top Bar with Safe-Area Support (hidden during immersive full-screen gameplay) */}
       {!(immersiveGameActive && activeTab === 'rpgmaker') && (
@@ -1798,6 +1852,7 @@ export default function App() {
                   );
                 }}
                 onOpenWebUi={() => navigateToTab('webui')}
+                onSetWallpaper={(dataUrl) => handleChangeWallpaper(dataUrl)}
               />
             )}
 
@@ -1964,6 +2019,9 @@ export default function App() {
                 }}
                 onOpenChat={() => navigateToTab('chat')}
                 onOpenImageStudio={() => navigateToTab('image')}
+                wallpaperDataUrl={wallpaper.dataUrl}
+                wallpaperDim={wallpaper.dim}
+                onChangeWallpaper={handleChangeWallpaper}
                 initialSection={settingsInitialSection}
                 messageCount={totalMessages}
                 modelCount={models.length}

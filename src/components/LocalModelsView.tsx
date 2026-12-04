@@ -27,9 +27,7 @@ import {
   type OnDeviceEngineStatus,
 } from '../utils/nativeBridge';
 import { unloadAllLocalLlm } from '../utils/onDeviceLifecycle';
-import { formatRamGb } from '../utils/hardwareMonitor';
 import { CollapsibleBlock } from './CollapsibleBlock';
-import { DeviceHardwareBar } from './DeviceHardwareBar';
 import { ModelHubPanel } from './ModelHubPanel';
 
 interface LocalModelsViewProps {
@@ -548,32 +546,15 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           )}
         </section>
 
-        {/* Live Real RAM, Chip Temperature Sensors & 1-Tap Memory Cleanup */}
-        <DeviceHardwareBar
-          variant="card"
-          onAfterClean={() => void refreshStatus()}
-        />
-
-        {/* Collapsible Device Resource & Embedded Engines Status */}
+        {/* Collapsible Embedded Engines Status */}
         <CollapsibleBlock
-          title="기기 리소스 · 내장 엔진 상태"
+          title="내장 엔진 상태"
           subtitle={
             engineStatus
-              ? (() => {
-                  const usedRam = Math.max(
-                    0,
-                    engineStatus.usedRamGB ?? engineStatus.totalRamGB - engineStatus.freeRamGB
-                  );
-                  const pct =
-                    engineStatus.ramUsagePercent ??
-                    (engineStatus.totalRamGB > 0
-                      ? Math.round((usedRam / engineStatus.totalRamGB) * 100)
-                      : 0);
-                  return `RAM 사용 ${formatRamGb(usedRam)}/${formatRamGb(engineStatus.totalRamGB)} GB (${pct}%) · 저장공간 ${engineStatus.freeStorageGB} GB 여유`;
-                })()
+              ? `저장공간 ${engineStatus.freeStorageGB} GB 여유`
               : isNative
                 ? '상태 확인 중...'
-                : 'Android APK 전용 온디바이스 런타임'
+                : 'Android APK 전용'
           }
           defaultOpen={false}
           headerRight={
@@ -594,7 +575,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               <div className="kora-glass-tile p-3 rounded-xl space-y-1">
                 <p className="font-sans font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                   <Cpu className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                  내장 온디바이스 엔진 (단일 실행 상호 배타 관리)
+                  내장 추론 엔진
                 </p>
                 <p className="text-slate-600 dark:text-slate-300">
                   llama.cpp (.gguf):{' '}
@@ -613,25 +594,14 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                     : '미포함'}
                 </p>
                 <p className="text-slate-600 dark:text-slate-300">
-                  나이트메어 NPU (QNN):{' '}
-                  {engineStatus.hasNightmareEmbedded ? '내장 준비됨 (8820)' : '미포함'}
+                  나이트메어:{' '}
+                  {engineStatus.hasNightmareEmbedded ? '준비됨 (8820)' : '미포함'}
                 </p>
               </div>
               <div className="kora-glass-tile p-3 rounded-xl space-y-1 tabular-nums">
                 <p className="font-sans font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                   <HardDrive className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                  메모리 · 저장공간 (MemAvailable 기준)
-                </p>
-                <p className="text-slate-600 dark:text-slate-300">
-                  사용 RAM:{' '}
-                  {formatRamGb(
-                    Math.max(
-                      0,
-                      engineStatus.usedRamGB ?? engineStatus.totalRamGB - engineStatus.freeRamGB
-                    )
-                  )}{' '}
-                  GB / 전체 {formatRamGb(engineStatus.totalRamGB)} GB (가용{' '}
-                  {formatRamGb(engineStatus.freeRamGB)} GB · {engineStatus.cpuCores}코어)
+                  저장공간
                 </p>
                 <p className="text-slate-600 dark:text-slate-300">
                   여유 저장공간: {engineStatus.freeStorageGB} GB / {engineStatus.totalStorageGB} GB
@@ -640,7 +610,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
             </div>
           ) : (
             <p className="text-xs text-slate-500 dark:text-slate-400 pt-2">
-              Android 기기에서 실시간 RAM과 내장 엔진 상태가 표시됩니다.
+              Android 기기에서 내장 엔진 상태가 표시됩니다.
             </p>
           )}
         </CollapsibleBlock>

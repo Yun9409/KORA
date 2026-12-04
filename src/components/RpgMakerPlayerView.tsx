@@ -50,7 +50,6 @@ import {
   KoraOnDevice,
   type RpgMakerNativeGame,
 } from '../utils/nativeBridge';
-import { DeviceHardwareBar } from './DeviceHardwareBar';
 import {
   clearCachedRpgMakerLabels,
   createWebVirtualRunner,
@@ -1569,9 +1568,6 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               </button>
             </div>
 
-            {/* Live RAM · Chip Temp · Memory Cleanup inside in-game drawer */}
-            <DeviceHardwareBar variant="compact" darkSurface />
-
             {/* Hybrid Translation Engine Selector */}
             <div className="space-y-2 pb-2.5 border-b border-white/10">
               <label className="text-[11px] font-semibold text-sky-300 block">
@@ -2057,9 +2053,6 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           className="hidden"
           onChange={handleWebZipSelected}
         />
-
-        {/* Live RAM · Chip Temp · Memory Cleanup Strip */}
-        <DeviceHardwareBar variant="compact" />
 
         {/* Header + Primary Actions */}
         <section className="kora-surface rounded-2xl p-5 sm:p-6 space-y-4">

@@ -22,7 +22,6 @@ import {
 } from '../utils/onDeviceLifecycle';
 import { useI18n } from '../utils/i18n';
 import { CartridgeIcon } from './CartridgeIcon';
-import { DeviceHardwareBar } from './DeviceHardwareBar';
 
 export interface LaunchOrigin {
   x: number;
@@ -483,12 +482,6 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             </div>
           )}
         </section>
-
-        {/* Live RAM, Chip Temperature & 1-Tap Memory Cleanup */}
-        <DeviceHardwareBar
-          variant="card"
-          onAfterClean={() => void refreshEngineStatus()}
-        />
       </div>
     </div>
   );

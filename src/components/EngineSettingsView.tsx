@@ -13,6 +13,7 @@ import {
   EyeOff,
   Globe,
   HardDrive,
+  Images,
   Monitor,
   Moon,
   Palette,
@@ -81,6 +82,7 @@ import {
 import { CollapsibleBlock } from './CollapsibleBlock';
 import { LocalModelsView } from './LocalModelsView';
 import { NumericInput } from './NumericInput';
+import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 
 export type SettingsSectionTab = 'inference' | 'system' | 'advanced';
 
@@ -109,6 +111,9 @@ interface EngineSettingsViewProps {
   onClearSavedTokens: () => void;
   onOpenChat: () => void;
   onOpenImageStudio: () => void;
+  wallpaperDataUrl?: string;
+  wallpaperDim?: number;
+  onChangeWallpaper?: (dataUrl: string, dim?: number) => void;
   initialSection?: SettingsSectionTab;
   messageCount: number;
   modelCount: number;
@@ -179,6 +184,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   onClearSavedTokens,
   onOpenChat,
   onOpenImageStudio,
+  wallpaperDataUrl = '',
+  wallpaperDim = 45,
+  onChangeWallpaper,
   initialSection,
   messageCount,
   modelCount,
@@ -209,6 +217,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   });
   const [showToken, setShowToken] = useState(false);
   const [showImageTokens, setShowImageTokens] = useState(false);
+  const [wallpaperPickerOpen, setWallpaperPickerOpen] = useState(false);
+  const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
   const [testingApi, setTestingApi] = useState(false);
   const [testingImageApi, setTestingImageApi] = useState(false);
   const [imageApiNotice, setImageApiNotice] = useState<string | null>(null);
@@ -1124,6 +1134,119 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   className="kora-input w-full h-[42px] px-3 rounded-xl text-sm text-slate-900 dark:text-slate-100"
                 />
               </div>
+
+              {/* Wallpaper Selector: Unified Gallery or Device Gallery */}
+              {onChangeWallpaper && (
+                <div className="kora-glass-tile rounded-xl p-3 space-y-2.5">
+                  <input
+                    ref={wallpaperInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        const raw = String(reader.result || '');
+                        if (!raw) return;
+                        const img = new Image();
+                        img.onload = () => {
+                          const maxSide = 2160;
+                          if (img.naturalWidth > maxSide || img.naturalHeight > maxSide) {
+                            const scale = maxSide / Math.max(img.naturalWidth, img.naturalHeight);
+                            const canvas = document.createElement('canvas');
+                            canvas.width = Math.round(img.naturalWidth * scale);
+                            canvas.height = Math.round(img.naturalHeight * scale);
+                            const ctx = canvas.getContext('2d');
+                            if (ctx) {
+                              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                              onChangeWallpaper(canvas.toDataURL('image/jpeg', 0.9));
+                              return;
+                            }
+                          }
+                          onChangeWallpaper(raw);
+                        };
+                        img.onerror = () => onChangeWallpaper(raw);
+                        img.src = raw;
+                      };
+                      reader.readAsDataURL(file);
+                    }}
+                  />
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-11 h-11 rounded-xl overflow-hidden border border-slate-300/60 dark:border-white/15 bg-slate-900/15 dark:bg-black/40 flex items-center justify-center shrink-0">
+                        {wallpaperDataUrl ? (
+                          <img
+                            src={wallpaperDataUrl}
+                            alt="배경화면"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Images className="w-4 h-4 text-slate-400" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          배경화면
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {wallpaperDataUrl ? '사용자 지정 배경 적용 중' : '기본 배경'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setWallpaperPickerOpen(true)}
+                        className="kora-btn-glass h-9 px-2.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1"
+                      >
+                        <Images className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                        통합 갤러리
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => wallpaperInputRef.current?.click()}
+                        className="kora-btn-glass h-9 px-2.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                        기기 갤러리
+                      </button>
+                      {wallpaperDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() => onChangeWallpaper('')}
+                          className="h-9 px-2.5 rounded-xl border border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300 text-xs font-semibold"
+                        >
+                          초기화
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {wallpaperDataUrl && (
+                    <div className="space-y-1 pt-1">
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                        <span>배경 어둡기</span>
+                        <span className="tabular-nums font-semibold">{wallpaperDim}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={80}
+                        step={5}
+                        value={wallpaperDim}
+                        onChange={(e) =>
+                          onChangeWallpaper(wallpaperDataUrl, Number(e.target.value))
+                        }
+                        className="studio-slider w-full"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
 
               <label className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl cursor-pointer">
                 <div className="min-w-0">
@@ -3801,6 +3924,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           </div>
         </CollapsibleBlock>
         )}
+        <UnifiedGalleryPickerModal
+          isOpen={wallpaperPickerOpen}
+          onClose={() => setWallpaperPickerOpen(false)}
+          title="배경화면 선택"
+          subtitle="통합 갤러리에서 배경으로 쓸 이미지를 선택하세요"
+          currentImageUrl={wallpaperDataUrl}
+          onSelect={(item) => {
+            onChangeWallpaper?.(item.dataUrl);
+            setWallpaperPickerOpen(false);
+          }}
+        />
       </div>
     </div>
   );

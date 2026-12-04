@@ -43,7 +43,6 @@ import {
   type LtmTurnInput,
 } from '../utils/ltmEngine';
 import { ChatFormattedText } from './ChatFormattedText';
-import { DeviceHardwareBar } from './DeviceHardwareBar';
 
 interface GroupChatViewProps {
   characters: CharacterCard[];
@@ -658,9 +657,6 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   return (
     <div className="kora-studio-canvas flex-1 flex flex-col min-h-0 overflow-hidden">
       <div className="max-w-5xl w-full mx-auto flex-1 flex flex-col min-h-0 px-3 sm:px-6 pt-3 pb-2 gap-2.5">
-        {/* Live RAM · Chip Temp · Memory Cleanup Strip */}
-        <DeviceHardwareBar variant="compact" className="shrink-0" />
-
         {/* Top Room Bar & Quick Actions */}
         <section className="kora-surface rounded-2xl p-3 space-y-2.5 shrink-0">
           <div className="flex flex-wrap items-center justify-between gap-2">

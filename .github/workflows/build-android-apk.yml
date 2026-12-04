@@ -83,32 +83,14 @@ jobs:
           rm -rf /tmp/vulkan-headers-src
           ls -la /tmp/vk-sdk/share/cmake/SPIRV-Headers /tmp/vk-sdk/include/vulkan/vulkan.hpp
 
-      - name: Cross-compile ARM64 llama.cpp with Vulkan GPU + Hexagon NPU (libllama_server.so)
+      - name: Cross-compile ARM64 llama.cpp with Vulkan GPU + CPU (static 16KB-aligned libllama_server.so)
         run: |
           mkdir -p /tmp/native-build android/app/src/main/jniLibs/arm64-v8a
           git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /tmp/native-build/llamacpp
           echo "Latest llama.cpp HEAD: $(git -C /tmp/native-build/llamacpp log -1 --oneline)"
-          # Ensure ggml-hexagon htpdrv_init() also falls back to /vendor/lib64/libcdsprpc.so on Android
-          python3 - << 'PY_LLAMA_HEX_PATCH'
+          # Ensure unbuffered stderr + minimal signal crash logger in llama-server
+          python3 - << 'PY_LLAMA_PATCH'
           from pathlib import Path
-          drv = Path("/tmp/native-build/llamacpp/ggml/src/ggml-hexagon/htp-drv.cpp")
-          if drv.is_file():
-              src = drv.read_text(encoding="utf-8")
-              old = '    fs::path path{ drv_path.c_str() };\n    dl_handle_ptr handle { dl_load_library(path) };'
-              new = (
-                  '    fs::path path{ drv_path.c_str() };\n'
-                  '    dl_handle_ptr handle { dl_load_library(path) };\n'
-                  '    if (!handle) {\n'
-                  '        for (const char * alt : { "/vendor/lib64/libcdsprpc.so", "/system/vendor/lib64/libcdsprpc.so", "/odm/lib64/libcdsprpc.so" }) {\n'
-                  '            handle.reset(dl_load_library(fs::path{ alt }));\n'
-                  '            if (handle) { GGML_LOG_INFO("ggml-hex: Loaded driver via fallback %s\\n", alt); break; }\n'
-                  '        }\n'
-                  '    }'
-              )
-              if old in src:
-                  drv.write_text(src.replace(old, new, 1), encoding="utf-8")
-                  print("Patched llama.cpp htp-drv.cpp with /vendor/lib64/libcdsprpc.so fallback")
-          # Ensure unbuffered stderr + minimal signal crash logger in llama-server so Android never gets empty exit 139 logs
           for srv_cand in [
               Path("/tmp/native-build/llamacpp/tools/server/server.cpp"),
               Path("/tmp/native-build/llamacpp/examples/server/server.cpp"),
@@ -143,7 +125,7 @@ jobs:
                       srv_cand.write_text(s, encoding="utf-8")
                       print(f"Patched {srv_cand} with unbuffered stdio + crash signal logger")
                   break
-          PY_LLAMA_HEX_PATCH
+          PY_LLAMA_PATCH
           {
             echo "LLAMA_SHA=$(git -C /tmp/native-build/llamacpp rev-parse HEAD)"
             echo "LLAMA_SHORT=$(git -C /tmp/native-build/llamacpp rev-parse --short HEAD)"
@@ -158,178 +140,51 @@ jobs:
           SPIRV_DIR="/tmp/vk-sdk/share/cmake/SPIRV-Headers"
           echo "Host glslc: ${GLSLC_BIN:-NOT_FOUND} | NDK Vulkan lib: $VK_NDK_LIB"
 
-          LLAMA_BUILT_HEXAGON=0
-          # Try Snapdragon Hexagon NPU + Vulkan GPU (+ OpenCL when present) using official Snapdragon toolchain container
-          if docker pull ghcr.io/snapdragon-toolchain/arm64-android:v0.8 >/dev/null 2>&1; then
-            echo "Building llama.cpp with Hexagon NPU + Vulkan GPU inside snapdragon-toolchain container..."
-            cat << 'LLAMA_NPU_EOF' > /tmp/native-build/llamacpp/_build_npu.sh
-          set -e
-          NDK="${ANDROID_NDK_ROOT:-${ANDROID_NDK:-$(ls -d /opt/android-ndk* 2>/dev/null | head -n 1)}}"
-          HEX="${HEXAGON_SDK_ROOT:-$(ls -d /opt/hexagon/* /opt/qcom/* 2>/dev/null | head -n 1)}"
-          HEX_TOOLS="${HEXAGON_TOOLS_ROOT:-}"
-          OCL="${OPENCL_SDK_ROOT:-}"
-          GLSLC=$(which glslc || find "$NDK" /opt /usr -name glslc 2>/dev/null | head -n 1 || true)
-          VK_LIB=$(find "$NDK" -path "*/aarch64-linux-android/28/libvulkan.so" 2>/dev/null | head -n 1)
-          HOST_CC=$(which gcc || which cc || which clang)
-          HOST_CXX=$(which g++ || which c++ || which clang++)
-          printf 'set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_C_COMPILER %s)\nset(CMAKE_CXX_COMPILER %s)\n' "$HOST_CC" "$HOST_CXX" > /tmp/host-tc.cmake
-          echo "Container NDK=$NDK HEX=$HEX HEX_TOOLS=$HEX_TOOLS OCL=$OCL GLSLC=$GLSLC VK_LIB=$VK_LIB"
-          VK_FLAGS=""
-          if [ -n "$GLSLC" ] && [ -n "$VK_LIB" ]; then
-            VK_FLAGS="-DGGML_VULKAN=ON -DVulkan_GLSLC_EXECUTABLE=$GLSLC -DVulkan_LIBRARY=$VK_LIB -DVulkan_INCLUDE_DIR=/opt/vk-sdk/include -DSPIRV-Headers_DIR=/opt/vk-sdk/share/cmake/SPIRV-Headers -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH -DGGML_VULKAN_SHADERS_GEN_TOOLCHAIN=/tmp/host-tc.cmake"
-          fi
-          EXTRA_HEX_FLAGS=()
-          if [ -n "$HEX_TOOLS" ] && [ -d "$HEX_TOOLS" ]; then
-            EXTRA_HEX_FLAGS+=(-DHEXAGON_TOOLS_ROOT="$HEX_TOOLS")
-          fi
-          if [ -n "$OCL" ] && [ -d "$OCL" ]; then
-            EXTRA_HEX_FLAGS+=(-DCMAKE_PREFIX_PATH="$OCL")
-          fi
-          COMMON_FLAGS=(
-            -S . -B build-sd-npu -G Ninja
-            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake"
-            -DANDROID_ABI=arm64-v8a
-            -DANDROID_PLATFORM=android-28
-            -DANDROID_STL=c++_shared
-            -DCMAKE_BUILD_TYPE=Release
-            -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod -D_GNU_SOURCE"
-            -DCMAKE_CXX_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod -D_GNU_SOURCE"
-            -DBUILD_SHARED_LIBS=ON
-            -DGGML_BACKEND_DL=ON
-            -DPREBUILT_LIB_DIR=android_aarch64
-            -DGGML_HEXAGON=ON
-            -DGGML_OPENCL=OFF
-            -DHEXAGON_SDK_ROOT="$HEX"
-            "${EXTRA_HEX_FLAGS[@]}"
-            -DGGML_OPENMP=OFF
-            -DGGML_NATIVE=OFF
-            -DGGML_LLAMAFILE=OFF
-            -DLLAMA_OPENSSL=OFF
-            -DLLAMA_CURL=OFF
-            -DLLAMA_BUILD_TESTS=OFF
-            -DLLAMA_BUILD_EXAMPLES=OFF
-            -DLLAMA_BUILD_TOOLS=ON
+          # Clean single-binary Android NDK Static Vulkan GPU + CPU build (Layla / PocketPal / official Android pattern):
+          # - BUILD_SHARED_LIBS=OFF + GGML_STATIC=ON + c++_static -> zero .so/STL version collisions
+          # - ZERO patchelf mutations -> never corrupts Android 14-16 linker64 PT_LOAD/RELRO segments
+          # - 16KB page aligned (-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384) -> Android 15/16 compatible
+          cmake -S /tmp/native-build/llamacpp -B /tmp/native-build/llamacpp/build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
+            -DCMAKE_CXX_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
+            -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DGGML_STATIC=ON \
+            -DGGML_VULKAN=ON \
+            -DVulkan_GLSLC_EXECUTABLE="$GLSLC_BIN" \
+            -DVulkan_LIBRARY="$VK_NDK_LIB" \
+            -DVulkan_INCLUDE_DIR="$VK_INC_DIR" \
+            -DSPIRV-Headers_DIR="$SPIRV_DIR" \
+            -DGGML_VULKAN_SHADERS_GEN_TOOLCHAIN=/tmp/host-toolchain.cmake \
+            -DGGML_OPENMP=OFF \
+            -DGGML_NATIVE=OFF \
+            -DGGML_LLAMAFILE=OFF \
+            -DLLAMA_OPENSSL=OFF \
+            -DLLAMA_CURL=OFF \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=OFF \
+            -DLLAMA_BUILD_TOOLS=ON \
             -DLLAMA_BUILD_SERVER=ON
-          )
-          # Use c++_shared across all shared llama/ggml libraries (fixes cross-.so STL SIGSEGV exit 139)
-          # and disable OpenCL (Adreno OpenCL plugin dlopen crashes on Android 14-16; keep Hexagon NPU + Vulkan GPU + CPU)
-          cmake "${COMMON_FLAGS[@]}" $VK_FLAGS
-          cmake --build build-sd-npu --target llama-server -j"$(nproc)"
-          for T in $(ninja -C build-sd-npu -t targets all 2>/dev/null | cut -d: -f1 | grep -E '^(ggml-(cpu|vulkan|hexagon|htp)|htp-v)' | sort -u); do
-            echo "Building ggml backend target: $T"
-            cmake --build build-sd-npu --target "$T" -j"$(nproc)" || true
-          done
-          LIBCXX_SHARED=$(find "$NDK" -path "*/aarch64-linux-android/libc++_shared.so" 2>/dev/null | head -n 1 || true)
-          if [ -n "$LIBCXX_SHARED" ] && [ -f "$LIBCXX_SHARED" ]; then
-            cp -f "$LIBCXX_SHARED" build-sd-npu/libc++_shared.so
-            echo "Staged matching NDK libc++_shared.so from $LIBCXX_SHARED"
-          fi
-          LLAMA_NPU_EOF
-            if docker run --rm --platform linux/amd64 \
-              -u "$(id -u):$(id -g)" \
-              -e HOME=/tmp \
-              -v /tmp/native-build/llamacpp:/workspace/llamacpp \
-              -v /tmp/vk-sdk:/opt/vk-sdk:ro \
-              -w /workspace/llamacpp \
-              ghcr.io/snapdragon-toolchain/arm64-android:v0.8 bash /workspace/llamacpp/_build_npu.sh; then
-              if find /tmp/native-build/llamacpp/build-sd-npu -type f \( -name "libggml-hexagon*.so*" -o -name "libggml-vulkan*.so*" \) | grep -q .; then
-                LLAMA_BUILT_HEXAGON=1
-                echo "Snapdragon Hexagon NPU + Vulkan GPU llama.cpp build SUCCEEDED!"
-              else
-                echo "Snapdragon container produced no GPU/NPU backend plugin; falling back to NDK Vulkan GPU build..."
-              fi
-            else
-              echo "Snapdragon container build failed; falling back to NDK Vulkan GPU build..."
-            fi
-          fi
-
-          if [ "$LLAMA_BUILT_HEXAGON" -eq 1 ]; then
-            LLAMA_BUILD_DIR="/tmp/native-build/llamacpp/build-sd-npu"
-            LLAMA_BIN=$(find "$LLAMA_BUILD_DIR/bin" -maxdepth 2 -type f -name "llama-server" | head -n 1)
-            cp "$LLAMA_BIN" android/app/src/main/jniLibs/arm64-v8a/libllama_server.so
-            if [ -f "$LLAMA_BUILD_DIR/libc++_shared.so" ]; then
-              cp -f "$LLAMA_BUILD_DIR/libc++_shared.so" android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
-            fi
-            # Copy llama/ggml/mtmd shared libs & Hexagon HTP DSP skels (excluding OpenCL & tests)
-            find "$LLAMA_BUILD_DIR" -type f \
-              \( -name "libllama*.so" -o -name "libllama*.so.*" -o -name "libggml*.so" -o -name "libggml*.so.*" -o -name "libmtmd*.so" -o -name "libmtmd*.so.*" \) \
-              ! -path "*/ship/*" ! -path "*/CMakeFiles/*" ! -name "*test*" ! -name "*opencl*" | while read -r SOFILE; do
-              BASE=$(basename "$SOFILE")
-              CLEAN_NAME=$(echo "$BASE" | sed -E 's/\.so(\.[0-9]+)+$/.so/')
-              cp -f "$SOFILE" "android/app/src/main/jniLibs/arm64-v8a/$CLEAN_NAME"
-            done
-            # Normalize SONAME and DT_NEEDED so Android extracts and links every lib*.so cleanly
-            for F in android/app/src/main/jniLibs/arm64-v8a/lib*.so; do
-              FBASE=$(basename "$F")
-              # Skip Hexagon DSP ELF binaries (arch=Qualcomm Hexagon, not ARM64) and libc++_shared.so
-              if echo "$FBASE" | grep -qE "libggml-htp|libc\+\+_shared\.so"; then
-                continue
-              fi
-              # Do not set DT_SONAME on PIE executable libllama_server.so
-              if [ "$FBASE" != "libllama_server.so" ]; then
-                patchelf --set-soname "$FBASE" "$F" 2>/dev/null || true
-              fi
-              patchelf --set-rpath '$ORIGIN' "$F" 2>/dev/null || true
-              for NEED in $(patchelf --print-needed "$F" 2>/dev/null || true); do
-                NEW_NEED=$(echo "$NEED" | sed -E 's/\.so(\.[0-9]+)+$/.so/')
-                if [ "$NEED" != "$NEW_NEED" ]; then
-                  patchelf --replace-needed "$NEED" "$NEW_NEED" "$F" 2>/dev/null || true
-                fi
-              done
-            done
-          else
-            # Guaranteed Android NDK Vulkan GPU static build
-            cmake -S /tmp/native-build/llamacpp -B /tmp/native-build/llamacpp/build -G Ninja \
-              -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
-              -DANDROID_ABI=arm64-v8a \
-              -DANDROID_PLATFORM=android-28 \
-              -DANDROID_STL=c++_static \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DCMAKE_C_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
-              -DCMAKE_CXX_FLAGS="-O3 -march=armv8.2-a+fp16+dotprod" \
-              -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
-              -DBUILD_SHARED_LIBS=OFF \
-              -DGGML_STATIC=ON \
-              -DGGML_VULKAN=ON \
-              -DVulkan_GLSLC_EXECUTABLE="$GLSLC_BIN" \
-              -DVulkan_LIBRARY="$VK_NDK_LIB" \
-              -DVulkan_INCLUDE_DIR="$VK_INC_DIR" \
-              -DSPIRV-Headers_DIR="$SPIRV_DIR" \
-              -DGGML_VULKAN_SHADERS_GEN_TOOLCHAIN=/tmp/host-toolchain.cmake \
-              -DGGML_OPENMP=OFF \
-              -DGGML_NATIVE=OFF \
-              -DGGML_LLAMAFILE=OFF \
-              -DLLAMA_OPENSSL=OFF \
-              -DLLAMA_CURL=OFF \
-              -DLLAMA_BUILD_TESTS=OFF \
-              -DLLAMA_BUILD_EXAMPLES=OFF \
-              -DLLAMA_BUILD_TOOLS=ON \
-              -DLLAMA_BUILD_SERVER=ON
-            cmake --build /tmp/native-build/llamacpp/build --target llama-server -j"$(nproc)"
-            LLAMA_BIN=$(find /tmp/native-build/llamacpp/build/bin -maxdepth 2 -type f -name "llama-server" | head -n 1)
-            cp "$LLAMA_BIN" android/app/src/main/jniLibs/arm64-v8a/libllama_server.so
-          fi
+          cmake --build /tmp/native-build/llamacpp/build --target llama-server -j"$(nproc)"
+          LLAMA_BIN=$(find /tmp/native-build/llamacpp/build/bin -maxdepth 2 -type f -name "llama-server" | head -n 1)
+          cp "$LLAMA_BIN" android/app/src/main/jniLibs/arm64-v8a/libllama_server.so
 
           STRIP_BIN=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-strip | head -n 1)
           if [ -n "$STRIP_BIN" ]; then
-            for F in android/app/src/main/jniLibs/arm64-v8a/lib*.so; do
-              if ! basename "$F" | grep -q "libggml-htp"; then
-                "$STRIP_BIN" "$F" || true
-              fi
-            done
+            "$STRIP_BIN" android/app/src/main/jniLibs/arm64-v8a/libllama_server.so || true
           fi
-          echo "=== Verifying llama.cpp GPU/NPU dynamic links ==="
+          echo "=== Verifying llama.cpp static ELF dynamic links & 16KB page alignment ==="
           readelf -d android/app/src/main/jniLibs/arm64-v8a/libllama_server.so | grep NEEDED || true
+          readelf -l android/app/src/main/jniLibs/arm64-v8a/libllama_server.so | grep -E "LOAD|GNU_RELRO" || true
           ls -lh android/app/src/main/jniLibs/arm64-v8a/
-          # Hard check: llama-server MUST have Hexagon/Vulkan/OpenCL plugin OR directly link libvulkan.so
-          if [ ! -f android/app/src/main/jniLibs/arm64-v8a/libggml-hexagon.so ] && \
-             [ ! -f android/app/src/main/jniLibs/arm64-v8a/libggml-vulkan.so ] && \
-             [ ! -f android/app/src/main/jniLibs/arm64-v8a/libggml-opencl.so ]; then
-            readelf -d android/app/src/main/jniLibs/arm64-v8a/libllama_server.so | grep -q "libvulkan.so"
-          fi
+          readelf -d android/app/src/main/jniLibs/arm64-v8a/libllama_server.so | grep -q "libvulkan.so"
           sudo rm -rf /tmp/native-build /tmp/vk-sdk || true
-          docker rmi -f ghcr.io/snapdragon-toolchain/arm64-android:v0.8 || true
-          docker system prune -af --volumes || true
           df -h /
 
       - name: Install dependencies

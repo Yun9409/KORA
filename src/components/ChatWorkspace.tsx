@@ -45,7 +45,6 @@ import type {
   RisuPreset,
   UserPersona,
 } from '../types/studio';
-import { DeviceHardwareBar } from './DeviceHardwareBar';
 import {
   applyRegexScripts,
   parseCharacterFile,
@@ -2246,11 +2245,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               RisuP · 모듈
             </button>
           </div>
-        </div>
-
-        {/* Live RAM · Chip Temp · Memory Cleanup Strip */}
-        <div className="px-3 sm:px-4 pt-2 shrink-0">
-          <DeviceHardwareBar variant="compact" />
         </div>
 
         {/* Notices */}
