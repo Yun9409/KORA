@@ -752,8 +752,10 @@ fs.writeFileSync(
   path.join(nmPkgDir, 'KoraBridge.kt'),
   `package com.abrah.nightmare
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.os.Process
 import com.abrah.nightmare.api.ApiService
 import com.abrah.nightmare.api.ApiSettings
 import org.json.JSONArray
@@ -763,8 +765,9 @@ import java.net.URL
 
 /**
  * In-process bridge called from KoraOnDevicePlugin via reflection so Kora Studio can
- * launch Nightmare's native Compose UI directly AND auto-start Nightmare's embedded
- * local API server with its live token — zero external app required.
+ * launch Nightmare's native Compose UI directly, auto-start Nightmare's embedded
+ * local API server, AND cleanly unload all Nightmare native engines/services before
+ * loading any local LLM (mutual exclusion for on-device RAM).
  */
 object KoraBridge {
 
@@ -816,6 +819,144 @@ object KoraBridge {
         val token = ApiSettings.token(appCtx)
         val reachable = pingInfo(baseUrl)
         return buildStatusJson(appCtx, reachable, baseUrl, token)
+    }
+
+    @JvmStatic
+    fun isRunning(context: Context): Boolean {
+        val baseUrl = "http://127.0.0.1:\${ApiSettings.PORT}"
+        if (pingInfo(baseUrl)) return true
+        val appCtx = context.applicationContext
+        return runCatching {
+            val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            @Suppress("DEPRECATION")
+            val services = am?.getRunningServices(64).orEmpty()
+            services.any { svc ->
+                val cls = svc.service.className
+                cls.startsWith("com.abrah.nightmare.") &&
+                    (cls.contains("BackendKeepAliveService") || cls.contains("ApiService"))
+            }
+        }.getOrDefault(false)
+    }
+
+    @JvmStatic
+    fun unloadAll(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        var didUnload = false
+        val baseUrl = "http://127.0.0.1:\${ApiSettings.PORT}"
+        val token = runCatching { ApiSettings.token(appCtx) }.getOrDefault("")
+
+        // 1. If local Nightmare API is up, try graceful HTTP unload endpoints first
+        if (pingInfo(baseUrl)) {
+            didUnload = true
+            for (endpoint in listOf("/unload", "/api/unload", "/sdapi/v1/unload-checkpoint")) {
+                runCatching {
+                    val conn = (URL("$baseUrl$endpoint").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 500
+                        readTimeout = 800
+                        doOutput = true
+                        if (token.isNotBlank()) {
+                            setRequestProperty("Authorization", "Bearer $token")
+                        }
+                    }
+                    try {
+                        conn.outputStream.use { it.write("{}".toByteArray()) }
+                        conn.responseCode
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+            }
+        }
+
+        // 2. Disable API keepalive and stop Nightmare's ApiService + BackendKeepAliveService
+        runCatching {
+            ApiSettings.setEnabled(appCtx, false)
+        }
+        runCatching {
+            if (appCtx.stopService(Intent(appCtx, ApiService::class.java))) {
+                didUnload = true
+            }
+        }
+        val serviceClassNames = listOf(
+            "com.abrah.nightmare.BackendKeepAliveService",
+            "com.abrah.nightmare.backend.BackendKeepAliveService",
+            "com.abrah.nightmare.service.BackendKeepAliveService",
+            "com.abrah.nightmare.VlmService",
+        )
+        for (clsName in serviceClassNames) {
+            runCatching {
+                val cls = Class.forName(clsName)
+                if (appCtx.stopService(Intent(appCtx, cls))) {
+                    didUnload = true
+                }
+            }
+        }
+
+        // 3. Reflectively invoke any unload/release/close/shutdown hooks on Nightmare native backend holders
+        val holderClassNames = listOf(
+            "com.abrah.nightmare.Backend",
+            "com.abrah.nightmare.BackendManager",
+            "com.abrah.nightmare.DiffusionBackend",
+            "com.abrah.nightmare.DiffusionEngine",
+            "com.abrah.nightmare.StableDiffusion",
+            "com.abrah.nightmare.QnnBackend",
+            "com.abrah.nightmare.NativeBridge",
+            "com.abrah.nightmare.SdEngine",
+            "com.abrah.nightmare.EngineManager",
+            "com.abrah.nightmare.GenerationManager",
+            "com.abrah.nightmare.backend.Backend",
+            "com.abrah.nightmare.backend.BackendManager",
+            "com.abrah.nightmare.backend.QnnBackend",
+            "com.abrah.nightmare.engine.EngineManager",
+            "com.abrah.nightmare.api.ApiService",
+        )
+        val releaseMethodNames = listOf(
+            "unloadAll",
+            "unloadModel",
+            "unload",
+            "releaseAll",
+            "release",
+            "shutdown",
+            "destroy",
+            "close",
+            "free",
+            "stopAll",
+        )
+        for (clsName in holderClassNames) {
+            runCatching {
+                val cls = Class.forName(clsName)
+                val targetInstance = runCatching {
+                    cls.getDeclaredField("INSTANCE").apply { isAccessible = true }.get(null)
+                }.getOrNull()
+                for (mName in releaseMethodNames) {
+                    val m = runCatching { cls.getMethod(mName) }.getOrNull() ?: continue
+                    runCatching {
+                        m.invoke(targetInstance)
+                        didUnload = true
+                    }
+                }
+            }
+        }
+
+        // 4. Terminate Nightmare's isolated :vlm child process if it is running
+        runCatching {
+            val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val myPkg = appCtx.packageName
+            val myPid = Process.myPid()
+            am?.runningAppProcesses?.forEach { proc ->
+                if (proc.pid != myPid && proc.processName != null &&
+                    proc.processName.startsWith(myPkg) && proc.processName.endsWith(":vlm")
+                ) {
+                    Process.killProcess(proc.pid)
+                    didUnload = true
+                }
+            }
+        }
+
+        System.runFinalization()
+        System.gc()
+        return didUnload
     }
 
     private fun pingInfo(baseUrl: String): Boolean {

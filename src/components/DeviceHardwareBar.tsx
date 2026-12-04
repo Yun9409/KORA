@@ -235,7 +235,7 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
                   )}
                   {typeof metrics?.kernelAvailGB === 'number' && metrics.kernelAvailGB > 0 && (
                     <span className="text-slate-500 dark:text-slate-400">
-                      커널 즉시 가용 {formatRamGb(metrics.kernelAvailGB)} GB
+                      MemAvailable {formatRamGb(metrics.kernelAvailGB)} GB
                     </span>
                   )}
                 </div>
@@ -524,10 +524,10 @@ export const DeviceHardwareBar: React.FC<DeviceHardwareBarProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                 <span>
                   {typeof metrics.kernelAvailGB === 'number' && metrics.kernelAvailGB > 0
-                    ? `커널 즉시 가용 ${formatRamGb(metrics.kernelAvailGB)} GB`
+                    ? `MemAvailable ${formatRamGb(metrics.kernelAvailGB)} GB`
                     : ''}
-                  {typeof metrics.reclaimableCacheGB === 'number' && metrics.reclaimableCacheGB > 0
-                    ? ` · 회수 가능 캐시 ${formatRamGb(metrics.reclaimableCacheGB)} GB`
+                  {typeof metrics.amAvailGB === 'number' && metrics.amAvailGB > 0
+                    ? ` · OS 가용 ${formatRamGb(metrics.amAvailGB)} GB`
                     : ''}
                 </span>
                 {metrics.isNative && isAndroid14Plus && (

@@ -11,7 +11,6 @@ import type { EngineSettings, LocalModel } from '../types/studio';
 import {
   CURATED_ONDEVICE_PACKAGES,
   fetchHuggingFaceRepoFiles,
-  searchCivitaiModels,
   searchHuggingFaceModels,
   type HubDownloadItem,
   type HuggingFaceRepoFile,
@@ -28,10 +27,10 @@ interface ModelHubPanelProps {
   models: LocalModel[];
   onAddModel: (model: LocalModel) => void;
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
-  onOpenSettingsApp: () => void;
+  onOpenSettingsApp?: () => void;
 }
 
-type HubSubTab = 'curated' | 'civitai' | 'huggingface';
+type HubSubTab = 'curated' | 'huggingface';
 
 export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   settings,
@@ -43,9 +42,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   const isNative = isNativeAndroidApp();
   const [subTab, setSubTab] = useState<HubSubTab>('curated');
   const [searchQuery, setSearchQuery] = useState('');
-  const [civitaiType, setCivitaiType] = useState<'All' | 'Checkpoint' | 'LORA' | 'VAE'>('All');
   const [searching, setSearching] = useState(false);
-  const [civitaiResults, setCivitaiResults] = useState<HubDownloadItem[]>([]);
   const [hfRepos, setHfRepos] = useState<HuggingFaceRepoSearchItem[]>([]);
   const [expandedRepo, setExpandedRepo] = useState<string | null>(null);
   const [hfFilesByRepo, setHfFilesByRepo] = useState<Record<string, HuggingFaceRepoFile[]>>({});
@@ -67,47 +64,46 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   const registerDownloadedFile = (item: HubDownloadItem, filePath: string, sizeBytes: number) => {
     const newId = `hub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const lower = item.fileName.toLowerCase();
-    const format: LocalModel['format'] = lower.endsWith('.gguf')
-      ? 'GGUF'
-      : lower.endsWith('.litertlm') || lower.endsWith('.task')
-        ? 'LITERT'
-        : 'SAFETENSORS';
+    const isLiteRt = lower.endsWith('.litertlm') || lower.endsWith('.task');
+    const isMmproj =
+      lower.includes('mmproj') ||
+      lower.includes('vision-proj') ||
+      lower.includes('vision_proj') ||
+      lower.includes('visual-proj') ||
+      lower.includes('visual_proj');
+    const format: LocalModel['format'] = isLiteRt ? 'LITERT' : 'GGUF';
+    const category: LocalModel['category'] = isMmproj ? 'encoder' : 'llm';
+
     const newModel: LocalModel = {
       id: newId,
-      name: item.fileName.replace(/\.(safetensors|gguf|ckpt|litertlm|task)$/i, ''),
+      name: item.fileName.replace(/\.(gguf|litertlm|task)$/i, ''),
       fileName: item.fileName,
       filePath,
-      category: item.category,
+      category,
       format,
-      engine: format === 'LITERT' ? 'litert' : item.category === 'llm' ? 'llama.cpp' : 'external',
-      baseArch: 'SDXL / Illustrious',
-      quantization: lower.includes('mxfp4')
-        ? 'MXFP4'
-        : lower.includes('q4_0')
-          ? 'Q4_0'
-          : lower.includes('q4_k')
-            ? 'Q4_K_M'
-            : lower.includes('q8')
-              ? 'Q8_0'
-              : lower.includes('fp8') || lower.includes('e4m3')
-                ? 'FP8'
-                : 'FP16',
+      engine: isLiteRt ? 'litert' : 'llama.cpp',
+      baseArch: 'LLM',
+      quantization: lower.includes('q4_k')
+        ? 'Q4_K_M'
+        : lower.includes('q5_k')
+          ? 'Q5_K_M'
+          : lower.includes('q4_0')
+            ? 'Q4_0'
+            : lower.includes('iq4')
+              ? 'IQ4_XS'
+              : lower.includes('q8')
+                ? 'Q8_0'
+                : isLiteRt
+                  ? 'INT4'
+                  : 'Q4_K_M',
       sizeMB: Math.max(1, Math.round(sizeBytes / (1024 * 1024)) || item.sizeMB || 100),
       addedAt: new Date().toISOString().slice(0, 10),
-      source: item.source,
+      source: 'huggingface',
     };
     onAddModel(newModel);
 
-    if (item.autoSlot === 'lora') {
-      const exists = (settings.activeLoras || []).some((l) => l.name === newModel.name);
-      if (!exists) {
-        onUpdateSettings({
-          activeLoras: [
-            ...(settings.activeLoras || []),
-            { id: `lora-${Date.now()}`, name: newModel.name, weight: 0.8, filePath },
-          ],
-        });
-      }
+    if (isMmproj) {
+      onUpdateSettings({ llamaMmprojModelId: newId });
     }
   };
 
@@ -116,30 +112,24 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     setHubNotice(null);
 
     if (!isNative) {
-      // In web preview, trigger direct browser download via anchor
       const a = document.createElement('a');
       a.href = item.downloadUrl;
       a.download = item.fileName;
       a.rel = 'noopener noreferrer';
       a.click();
-      setHubNotice(`${item.fileName} 브라우저 다운로드를 시작했습니다 (Android APK에서는 기기 저장소에 직접 저장·자동 등록됩니다).`);
+      setHubNotice(
+        `${item.fileName} 브라우저 다운로드를 시작했습니다 (Android APK에서는 기기 저장소에 직접 저장·자동 등록됩니다).`
+      );
       return;
     }
 
     try {
-      const authToken =
-        item.source === 'huggingface'
-          ? settings.hfToken
-          : item.source === 'civitai'
-            ? settings.civitaiToken
-            : '';
-
       setActiveDlItem(item);
       await KoraOnDevice.downloadModelFile({
         url: item.downloadUrl,
         fileName: item.fileName,
         subdir: item.subdir,
-        authToken,
+        authToken: settings.hfToken || '',
       });
 
       if (dlPollRef.current) clearInterval(dlPollRef.current);
@@ -154,9 +144,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
             }
             if (st.status === 'completed') {
               registerDownloadedFile(item, st.targetPath, st.totalBytes || st.downloadedBytes);
-              setHubNotice(
-                `다운로드 및 자동 연결 완료: ${st.fileName} (${st.targetPath})`
-              );
+              setHubNotice(`다운로드 및 자동 등록 완료: ${st.fileName} (${st.targetPath})`);
               setActiveDlItem(null);
             } else if (st.status === 'error') {
               setHubError(st.error || '다운로드 중 오류가 발생했습니다.');
@@ -181,38 +169,20 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     await KoraOnDevice.cancelDownload().catch(() => undefined);
   };
 
-  const handleSearchCivitai = async () => {
-    setSearching(true);
-    setHubError(null);
-    try {
-      const res = await searchCivitaiModels(
-        searchQuery,
-        settings.civitaiToken,
-        civitaiType,
-        16
-      );
-      setCivitaiResults(res);
-      if (res.length === 0) {
-        setHubNotice('검색 결과가 없습니다. 다른 영문 키워드(예: illustrious, flux, anime, lora)로 검색해 보세요.');
-      }
-    } catch (err) {
-      setHubError(err instanceof Error ? err.message : 'CivitAI 검색 실패');
-    } finally {
-      setSearching(false);
-    }
-  };
-
   const handleSearchHuggingFace = async () => {
     setSearching(true);
     setHubError(null);
+    setHubNotice(null);
     try {
       const res = await searchHuggingFaceModels(searchQuery, settings.hfToken, 16);
       setHfRepos(res);
       if (res.length === 0) {
-        setHubNotice('Hugging Face 검색 결과가 없습니다.');
+        setHubNotice(
+          '일치하는 언어 모델(LLM) 검색 결과가 없습니다. 다른 키워드(예: qwen3, gemma, llama, exaone, gguf)로 검색해 보세요.'
+        );
       }
     } catch (err) {
-      setHubError(err instanceof Error ? err.message : 'Hugging Face 검색 실패');
+      setHubError(err instanceof Error ? err.message : 'Hugging Face LLM 검색 실패');
     } finally {
       setSearching(false);
     }
@@ -238,14 +208,13 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Sub-navigation */}
+      {/* Sub-navigation (LLM Only) */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="kora-surface flex items-center gap-1 p-1 rounded-2xl overflow-x-auto">
           {(
             [
-              { id: 'curated', label: '추천 모델 · 리소스' },
-              { id: 'civitai', label: 'CivitAI 모델 · LoRA' },
-              { id: 'huggingface', label: 'Hugging Face' },
+              { id: 'curated', label: '추천 LLM 모델' },
+              { id: 'huggingface', label: 'Hugging Face LLM 검색' },
             ] as const
           ).map((tab) => (
             <button
@@ -263,13 +232,15 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenSettingsApp}
-          className="text-xs font-medium text-[#3B9EFF] hover:underline whitespace-nowrap"
-        >
-          HF / CivitAI 토큰 설정
-        </button>
+        {onOpenSettingsApp && (
+          <button
+            type="button"
+            onClick={onOpenSettingsApp}
+            className="text-xs font-medium text-[#3B9EFF] hover:underline whitespace-nowrap"
+          >
+            Hugging Face 토큰 설정
+          </button>
+        )}
       </div>
 
       {/* Active Native Download Progress Banner */}
@@ -321,7 +292,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
         </div>
       )}
 
-      {/* TAB 1: Curated 2026 Companions (MOSS / Z-Image / FLUX.2 / SDXL) */}
+      {/* TAB 1: Curated On-Device LLMs */}
       {subTab === 'curated' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {CURATED_ONDEVICE_PACKAGES.map((item) => {
@@ -346,7 +317,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                     {item.subtitle}
                   </p>
                   <p className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate">
-                    {item.fileName} · {item.baseArch}
+                    {item.fileName} · LLM
                   </p>
                 </div>
                 <button
@@ -360,7 +331,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                   }`}
                 >
                   <Download className="w-3.5 h-3.5" />
-                  {installed ? '이미 보유 중 (다시 다운로드)' : '기기에 바로 다운로드 · 자동 연결'}
+                  {installed ? '이미 보유 중 (다시 다운로드)' : '기기에 바로 다운로드 · 자동 등록'}
                 </button>
               </div>
             );
@@ -368,91 +339,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
         </div>
       )}
 
-      {/* TAB 2: Live CivitAI Search */}
-      {subTab === 'civitai' && (
-        <div className="space-y-3">
-          <div className="kora-surface rounded-2xl p-4 flex flex-wrap items-center gap-2">
-            <select
-              value={civitaiType}
-              onChange={(e) => setCivitaiType(e.target.value as typeof civitaiType)}
-              className="kora-input h-10 px-3 rounded-xl text-xs font-medium text-slate-800 dark:text-slate-200"
-            >
-              <option value="All">전체</option>
-              <option value="Checkpoint">체크포인트</option>
-              <option value="LORA">LoRA</option>
-              <option value="VAE">VAE</option>
-            </select>
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleSearchCivitai();
-              }}
-              placeholder="CivitAI 모델 · LoRA 검색 (예: illustrious, moss, flux, turbo, anime)..."
-              className="kora-input flex-1 min-w-[180px] h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
-            />
-            <button
-              type="button"
-              disabled={searching}
-              onClick={() => void handleSearchCivitai()}
-              className="kora-btn-primary min-h-[40px] px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
-            >
-              <Search className={`w-3.5 h-3.5 ${searching ? 'animate-spin' : ''}`} />
-              검색
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {civitaiResults.map((item) => (
-              <div
-                key={item.id}
-                className="kora-surface rounded-2xl p-3.5 flex gap-3"
-              >
-                {item.thumbnail && (
-                  <img
-                    src={item.thumbnail}
-                    alt={item.name}
-                    referrerPolicy="no-referrer"
-                    className="w-20 h-24 rounded-xl object-cover shrink-0 bg-slate-200 dark:bg-[#1A1E28]"
-                  />
-                )}
-                <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
-                  <div className="space-y-1">
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="text-xs font-bold text-slate-900 dark:text-white line-clamp-1">
-                        {item.name}
-                      </h3>
-                      <span className="text-[11px] font-mono text-[#3B9EFF] shrink-0">
-                        {item.sizeLabel}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {item.subtitle}
-                    </p>
-                    {item.triggerWords && item.triggerWords.length > 0 && (
-                      <p className="text-[10px] font-mono text-slate-400 truncate">
-                        트리거: {item.triggerWords.join(', ')}
-                      </p>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={Boolean(dlStatus?.active)}
-                    onClick={() => void handleStartDownload(item)}
-                    className="kora-btn-primary w-full min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    바로 다운로드
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 3: Live Hugging Face Search */}
+      {/* TAB 2: Live Hugging Face LLM Search */}
       {subTab === 'huggingface' && (
         <div className="space-y-3">
           <div className="kora-surface rounded-2xl p-4 flex flex-wrap items-center gap-2">
@@ -463,7 +350,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void handleSearchHuggingFace();
               }}
-              placeholder="Hugging Face 검색 (예: moss image, qwen3 gguf, z-image, flux2 gguf, litertlm)..."
+              placeholder="언어 모델(LLM) 검색 (예: qwen3 gguf, gemma 3, llama 3.2, exaone, litertlm)..."
               className="kora-input flex-1 min-w-[200px] h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
             />
             <button
@@ -509,49 +396,23 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                       {loadingRepoFiles === repo.repoId ? (
                         <p className="text-xs text-slate-500 flex items-center gap-1.5">
                           <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                          파일 목록 조회 중...
+                          LLM 파일 목록 조회 중...
                         </p>
                       ) : files.length === 0 ? (
                         <p className="text-xs text-slate-500">
-                          다운로드 가능한 .safetensors / .gguf / .json 파일이 없습니다.
+                          다운로드 가능한 로컬 LLM 파일(.gguf / .litertlm / .task)이 없습니다.
                         </p>
                       ) : (
                         files.map((f) => {
                           const baseName = f.path.split('/').pop() || f.path;
                           const lower = baseName.toLowerCase();
-                          const isDedicatedEnc =
-                            lower.includes('t5') ||
-                            lower.includes('clip') ||
+                          const isMmproj =
                             lower.includes('mmproj') ||
-                            lower.includes('text_encoder') ||
-                            lower.endsWith('.json');
-                          const isDiffusionName =
-                            lower.includes('moss') ||
-                            lower.includes('flux') ||
-                            lower.includes('sdxl') ||
-                            lower.includes('sd3') ||
-                            lower.includes('chroma') ||
-                            lower.includes('z-image') ||
-                            lower.includes('z_image') ||
-                            lower.includes('qwen-image') ||
-                            lower.includes('qwen_image') ||
-                            lower.includes('anima') ||
-                            lower.includes('illustrious') ||
-                            lower.includes('noobai') ||
-                            lower.includes('pony') ||
-                            lower.includes('wan2');
-                          const cat: LocalModel['category'] =
-                            lower.endsWith('.litertlm') || lower.endsWith('.task')
-                              ? 'llm'
-                              : lower.includes('vae')
-                                ? 'vae'
-                                : lower.includes('lora')
-                                  ? 'lora'
-                                  : isDedicatedEnc
-                                    ? 'encoder'
-                                    : lower.endsWith('.gguf') && !isDiffusionName
-                                      ? 'llm'
-                                      : 'image';
+                            lower.includes('vision-proj') ||
+                            lower.includes('vision_proj') ||
+                            lower.includes('visual-proj') ||
+                            lower.includes('visual_proj');
+                          const cat: 'llm' | 'encoder' = isMmproj ? 'encoder' : 'llm';
                           const sizeMB = Math.max(1, Math.round(f.size / (1024 * 1024)));
                           const sizeLabel =
                             sizeMB >= 1024
@@ -567,7 +428,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                                   {f.path}
                                 </p>
                                 <p className="text-[11px] font-mono text-slate-500">
-                                  {sizeLabel}
+                                  {sizeLabel} · {isMmproj ? '비전 mmproj' : 'LLM'}
                                 </p>
                               </div>
                               <button
@@ -580,21 +441,13 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                                     subtitle: repo.repoId,
                                     source: 'huggingface',
                                     category: cat,
-                                    subdir:
-                                      cat === 'llm'
-                                        ? 'llm'
-                                        : cat === 'lora'
-                                          ? 'loras'
-                                          : cat === 'vae'
-                                            ? 'vae'
-                                            : cat === 'encoder'
-                                              ? 'encoders'
-                                              : 'checkpoints',
+                                    subdir: isMmproj ? 'encoders' : 'llm',
                                     fileName: baseName,
                                     downloadUrl: f.downloadUrl,
                                     sizeLabel,
                                     sizeMB,
-                                    baseArch: repo.repoId,
+                                    baseArch: 'LLM',
+                                    autoSlot: isMmproj ? 'mmproj' : 'llm',
                                   })
                                 }
                                 className="kora-btn-primary min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 disabled:opacity-50"

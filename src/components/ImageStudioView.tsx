@@ -42,7 +42,10 @@ import {
   type ImageBackendProbeResult,
   type ImageGenerationProgress,
 } from '../utils/imageBackends';
-import { runWithImageBackendLifecycle } from '../utils/onDeviceLifecycle';
+import {
+  openEmbeddedNightmareWithLifecycle,
+  runWithImageBackendLifecycle,
+} from '../utils/onDeviceLifecycle';
 import {
   clearGalleryImagesInIdb,
   deleteGalleryImageFromIdb,
@@ -53,7 +56,6 @@ import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { ComfyChairPanel } from './ComfyChairPanel';
 import { ImageModelSettingsModal } from './ImageModelSettingsModal';
-import { ModelHubPanel } from './ModelHubPanel';
 import { NumericInput } from './NumericInput';
 import { WebUiBrowserPanel } from './WebUiBrowserPanel';
 import { DeviceHardwareBar } from './DeviceHardwareBar';
@@ -85,7 +87,7 @@ interface ImageStudioViewProps {
   onAddModel: (model: LocalModel) => void;
 }
 
-type StudioWorkspaceTab = 'simple' | 'browser' | 'comfychair' | 'hub';
+type StudioWorkspaceTab = 'simple' | 'browser' | 'comfychair';
 
 const BACKEND_MODES: Array<{ id: ImageBackendMode; shortLabel: string; label: string }> = [
   { id: 'nightmare', shortLabel: '나이트메어 (NPU)', label: '나이트메어 (QNN NPU)' },
@@ -127,14 +129,12 @@ function isHardwareAcceleratedLabel(label?: string): boolean {
 export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   initialWorkspaceTab = 'simple',
   settings,
-  models,
   characters,
   activeCharId,
   onUpdateSettings,
   onSetCharacterAvatar,
   onAddCharacterAsset,
   onOpenSettingsApp,
-  onAddModel,
 }) => {
   const isNative = isNativeAndroidApp();
   const [workspaceTab, setWorkspaceTab] = useState<StudioWorkspaceTab>(initialWorkspaceTab);
@@ -307,6 +307,22 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
   useEffect(() => {
     if (activeCharId && !targetCharId) setTargetCharId(activeCharId);
   }, [activeCharId, targetCharId]);
+
+  // Release transient large preview/lightbox base64 buffers on engine switch or memory cleanup
+  useEffect(() => {
+    const onTrimBuffers = () => {
+      setLightboxItem(null);
+      setLiveProgress((prev) =>
+        prev?.previewDataUrl ? { ...prev, previewDataUrl: undefined } : prev
+      );
+    };
+    window.addEventListener('kora:memory-cleanup', onTrimBuffers);
+    window.addEventListener('kora:engine-unloaded', onTrimBuffers);
+    return () => {
+      window.removeEventListener('kora:memory-cleanup', onTrimBuffers);
+      window.removeEventListener('kora:engine-unloaded', onTrimBuffers);
+    };
+  }, []);
 
   const showTempNotice = (msg: string) => {
     setActionNotice(msg);
@@ -538,7 +554,7 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
       return;
     }
     try {
-      await KoraOnDevice.openNightmareStudio();
+      await openEmbeddedNightmareWithLifecycle();
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : '내장 나이트메어 스튜디오를 열 수 없습니다.'
@@ -665,14 +681,13 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
         {/* Live RAM · Chip Temp · Memory Cleanup Strip */}
         <DeviceHardwareBar variant="compact" />
 
-        {/* Clean 4-Tab Liquid Glass Segmented Switcher */}
+        {/* Clean 3-Tab Liquid Glass Segmented Switcher */}
         <div className="kora-surface flex items-center gap-1 p-1 rounded-2xl overflow-x-auto">
           {(
             [
               { id: 'simple', label: '생성' },
               { id: 'browser', label: '웹UI 브라우저' },
               { id: 'comfychair', label: 'ComfyChair' },
-              { id: 'hub', label: '모델 허브' },
             ] as const
           ).map((t) => (
             <button
@@ -713,17 +728,6 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
               appendGeneratedImage(item);
               setWorkspaceTab('simple');
             }}
-            onOpenSettingsApp={onOpenSettingsApp}
-          />
-        )}
-
-        {/* TAB 4: Model Hub */}
-        {workspaceTab === 'hub' && (
-          <ModelHubPanel
-            settings={settings}
-            models={models}
-            onAddModel={onAddModel}
-            onUpdateSettings={onUpdateSettings}
             onOpenSettingsApp={onOpenSettingsApp}
           />
         )}

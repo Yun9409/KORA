@@ -1253,11 +1253,10 @@ export async function parseRisuPresetFile(file: File): Promise<RisuPreset> {
 }
 
 /**
- * Real binary header inspector for .safetensors, .gguf, .litertlm/.tflite, .qnn/.bin
+ * Real binary header inspector for on-device LLM models (.gguf, .litertlm/.task)
  */
 export async function inspectLocalModelFile(
-  file: File,
-  selectedBaseArch?: ImageBaseArch
+  file: File
 ): Promise<{
   format: ModelFormat;
   detectedArch: ImageBaseArch;
@@ -1271,13 +1270,13 @@ export async function inspectLocalModelFile(
   const lower = file.name.toLowerCase();
   const sizeMB = Math.max(1, Math.round(file.size / (1024 * 1024)));
 
-  let format: ModelFormat = 'safetensors';
-  if (lower.endsWith('.gguf')) format = 'gguf';
-  else if (lower.endsWith('.litertlm') || lower.endsWith('.tflite') || lower.endsWith('.task')) {
-    format = 'litert';
-  } else if (lower.endsWith('.qnn') || lower.endsWith('.bin') || lower.endsWith('.dlc')) {
-    format = 'qnn';
+  if (!/\.(gguf|litertlm|task)$/i.test(lower)) {
+    throw new Error(
+      '로컬 모델 로더는 언어 모델(.gguf, .litertlm, .task)만 지원합니다. 이미지 모델은 나이트메어 또는 ComfyUI/Forge에서 관리해 주세요.'
+    );
   }
+
+  const format: ModelFormat = lower.endsWith('.gguf') ? 'gguf' : 'litert';
 
   let tensorCount: number | undefined;
   let ggufVersion: number | undefined;
@@ -1287,20 +1286,7 @@ export async function inspectLocalModelFile(
   const view = new DataView(sliceBuf);
   const bytes = new Uint8Array(sliceBuf);
 
-  if (format === 'safetensors' && sliceBuf.byteLength >= 8) {
-    const headerLenLow = view.getUint32(0, true);
-    const headerLenHigh = view.getUint32(4, true);
-    const headerLen = headerLenLow + headerLenHigh * 4294967296;
-    if (headerLen > 2 && headerLen < 10_000_000) {
-      const readableLen = Math.min(headerLen, sliceBuf.byteLength - 8);
-      const headerStr = new TextDecoder('utf-8').decode(
-        bytes.slice(8, 8 + readableLen)
-      );
-      const tensorMatches = headerStr.match(/"shape"\s*:/g);
-      tensorCount = tensorMatches ? tensorMatches.length : undefined;
-      headerNote = `Safetensors 헤더 ${(headerLen / 1024).toFixed(1)} KB 확인`;
-    }
-  } else if (format === 'gguf' && sliceBuf.byteLength >= 24) {
+  if (format === 'gguf' && sliceBuf.byteLength >= 24) {
     const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
     if (magic === 'GGUF') {
       ggufVersion = view.getUint32(4, true);
@@ -1309,60 +1295,36 @@ export async function inspectLocalModelFile(
       headerNote = `GGUF v${ggufVersion} · 텐서 ${tensorCount}개 · 메타데이터 ${kvCount}키`;
     }
   } else if (format === 'litert') {
-    headerNote = 'LiteRT FlatBuffer 온디바이스 그래프 검증됨';
-  } else if (format === 'qnn') {
-    headerNote = 'Qualcomm QNN HTP NPU 컨텍스트 바이너리';
+    headerNote = 'LiteRT-LM 온디바이스 LLM 패키지 검증됨';
   }
 
-  let detectedArch: ImageBaseArch = selectedBaseArch || 'LLM';
-  if (!selectedBaseArch) {
-    if (lower.includes('flux')) detectedArch = lower.includes('9b') ? 'Flux 2 Klein 9B' : 'Flux 2 Klein 4B';
-    else if (lower.includes('krea')) detectedArch = 'Krea 2';
-    else if (lower.includes('moss')) detectedArch = 'MOSS';
-    else if (lower.includes('qwen') && lower.includes('image')) detectedArch = 'Qwen Image 2.1';
-    else if (lower.includes('z-image') || lower.includes('zimage')) detectedArch = 'Z-Image Turbo';
-    else if (lower.includes('wan')) detectedArch = lower.includes('14b') ? 'Wan 2.2 14B' : 'Wan 2.2 Turbo';
-    else if (lower.includes('minimax')) detectedArch = 'MiniMax H3';
-    else if (lower.includes('ltx')) detectedArch = 'LTX-2';
-    else if (lower.includes('sdxl') || lower.includes('illustrious') || lower.includes('pony')) detectedArch = 'SDXL';
-    else if (lower.includes('sd15') || lower.includes('v1-5')) detectedArch = 'SD1.5';
-    else if (format === 'safetensors' && sizeMB < 650) detectedArch = 'MOSS';
-  }
+  const isMmproj =
+    lower.includes('mmproj') ||
+    lower.includes('vision-proj') ||
+    lower.includes('vision_proj') ||
+    lower.includes('visual-proj') ||
+    lower.includes('visual_proj');
 
-  let category: LocalModel['category'] = 'llm';
-  if (lower.includes('lora') || (format === 'safetensors' && sizeMB <= 600)) {
-    category = 'lora';
-  } else if (
-    detectedArch === 'Wan 2.2 Turbo' ||
-    detectedArch === 'Wan 2.2 14B' ||
-    detectedArch === 'MiniMax H3' ||
-    detectedArch === 'LTX-2' ||
-    detectedArch === 'Neodragon'
-  ) {
-    category = 'video';
-  } else if (detectedArch !== 'LLM') {
-    category = 'image';
-  }
+  const category: LocalModel['category'] = isMmproj ? 'encoder' : 'llm';
 
-  let quantization: QuantType = 'FP16';
+  let quantization: QuantType = format === 'litert' ? 'INT4' : 'Q4_K_M';
   if (lower.includes('q4_k_m')) quantization = 'Q4_K_M';
   else if (lower.includes('q4_0')) quantization = 'Q4_0';
   else if (lower.includes('q5_k_m')) quantization = 'Q5_K_M';
   else if (lower.includes('q8_0')) quantization = 'Q8_0';
   else if (lower.includes('iq4')) quantization = 'IQ4_XS';
-  else if (format === 'litert') quantization = 'INT4';
-  else if (format === 'qnn') quantization = 'W4A16';
   else if (lower.includes('bf16')) quantization = 'BF16';
+  else if (lower.includes('fp16')) quantization = 'FP16';
 
   return {
     format,
-    detectedArch,
+    detectedArch: 'LLM',
     category,
     quantization,
     sizeMB,
     tensorCount,
     ggufVersion,
-    summary: headerNote || `${format.toUpperCase()} 파일 (${sizeMB} MB)`,
+    summary: headerNote || `${format.toUpperCase()} LLM 파일 (${sizeMB} MB)`,
   };
 }
 

@@ -13,7 +13,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { KoraOnDevice } from '../utils/nativeBridge';
+import { openEmbeddedNightmareWithLifecycle } from '../utils/onDeviceLifecycle';
 import type {
   CustomApiEndpointPreset,
   EngineSettings,
@@ -187,7 +187,7 @@ export const ImageModelSettingsModal: React.FC<ImageModelSettingsModalProps> = (
                       return;
                     }
                     try {
-                      await KoraOnDevice.openNightmareStudio();
+                      await openEmbeddedNightmareWithLifecycle();
                     } catch (err) {
                       onNotify(
                         err instanceof Error

@@ -9,95 +9,75 @@ import {
 } from './imageBackends';
 
 // ============================================================================
-// 1. Nightmare-Style In-App Model, Companion (Text Encoder / VAE) & LoRA Hub
+// 1. On-Device LLM Model Hub (Hugging Face · GGUF / LiteRT-LM Only)
 // ============================================================================
 
 export interface HubDownloadItem {
   id: string;
   name: string;
   subtitle: string;
-  source: 'huggingface' | 'civitai';
-  category: LocalModel['category'];
+  source: 'huggingface';
+  category: 'llm' | 'encoder';
   subdir: string;
   fileName: string;
   downloadUrl: string;
   sizeLabel: string;
   sizeMB?: number;
   baseArch: string;
-  thumbnail?: string;
-  triggerWords?: string[];
-  autoSlot?: 'vae' | 'llm' | 't5xxl' | 'clip_l' | 'clip_g' | 'tokenizer' | 'image' | 'lora';
+  autoSlot?: 'llm' | 'mmproj';
+}
+
+const IMAGE_DIFFUSION_TAG_SET = new Set([
+  'text-to-image',
+  'image-to-image',
+  'text-to-video',
+  'image-to-video',
+  'diffusers',
+  'stable-diffusion',
+  'stable-diffusion-xl',
+  'lora',
+  'controlnet',
+  'vae',
+  'flux',
+]);
+
+function isImageDiffusionText(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes('stable-diffusion') ||
+    lower.includes('stable_diffusion') ||
+    lower.includes('diffusers') ||
+    lower.includes('text-to-image') ||
+    lower.includes('text-to-video') ||
+    lower.includes('moss-image') ||
+    lower.includes('moss_image') ||
+    lower.includes('z-image') ||
+    lower.includes('z_image') ||
+    lower.includes('qwen-image') ||
+    lower.includes('qwen_image') ||
+    lower.includes('flux') ||
+    lower.includes('sdxl') ||
+    lower.includes('sd3') ||
+    lower.includes('illustrious') ||
+    lower.includes('noobai') ||
+    lower.includes('pony') ||
+    lower.includes('chroma') ||
+    lower.includes('controlnet') ||
+    lower.includes('wan2') ||
+    lower.includes('t5xxl') ||
+    lower.includes('clip_l') ||
+    lower.includes('clip_g')
+  );
 }
 
 /**
- * Curated 2026 verified Hugging Face direct-download companion files & starter weights
- * (Includes MOSS-Image / Anima / FLUX.2 / Z-Image / Qwen-Image Text Encoders & VAEs)
+ * Curated verified Hugging Face direct-download on-device LLM weights (.gguf)
  */
 export const CURATED_ONDEVICE_PACKAGES: HubDownloadItem[] = [
   {
-    id: 'curated-moss-flux2-vae',
-    name: 'MOSS-Image / FLUX.2 전용 VAE (flux2-vae · 32ch)',
-    subtitle: 'MOSS-Image · FLUX.2 필수 32채널 VAE (--vae) · 기존 FLUX.1 ae.safetensors 대체',
-    source: 'huggingface',
-    category: 'vae',
-    subdir: 'vae',
-    fileName: 'flux2-vae.safetensors',
-    downloadUrl:
-      'https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae.safetensors',
-    sizeLabel: '321 MB',
-    sizeMB: 321,
-    baseArch: 'MOSS-Image / FLUX.2',
-    autoSlot: 'vae',
-  },
-  {
-    id: 'curated-moss-flux2-vae-small',
-    name: 'MOSS-Image / FLUX.2 경량 VAE (flux2-vae_small)',
-    subtitle: '메모리 절약형 MOSS-Image · FLUX.2 32채널 경량 VAE (--vae)',
-    source: 'huggingface',
-    category: 'vae',
-    subdir: 'vae',
-    fileName: 'flux2-vae_small.safetensors',
-    downloadUrl:
-      'https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae_small.safetensors',
-    sizeLabel: '238 MB',
-    sizeMB: 238,
-    baseArch: 'MOSS-Image / FLUX.2',
-    autoSlot: 'vae',
-  },
-  {
-    id: 'curated-moss-tokenizer',
-    name: 'MOSS-Image 전용 Tokenizer (tokenizer.json)',
-    subtitle: 'MOSS-Image + Qwen3.5-9B 필수 외부 토크나이저 (--tokenizer)',
-    source: 'huggingface',
-    category: 'encoder',
-    subdir: 'tokenizers',
-    fileName: 'tokenizer.json',
-    downloadUrl:
-      'https://huggingface.co/OpenMOSS-Team/MOSS-Image-Base/resolve/main/tokenizer/tokenizer.json',
-    sizeLabel: '19 MB',
-    sizeMB: 19,
-    baseArch: 'MOSS-Image',
-    autoSlot: 'tokenizer',
-  },
-  {
-    id: 'curated-qwen35-9b-encoder',
-    name: 'Qwen3.5-9B (Q4_K_M · GGUF · 채팅 & 이미지 인코더 겸용)',
-    subtitle: '로컬 LLM 채팅 및 MOSS-Image 공식 텍스트 인코더(--llm) 겸용',
-    source: 'huggingface',
-    category: 'llm',
-    subdir: 'llm',
-    fileName: 'Qwen3.5-9B-Q4_K_M.gguf',
-    downloadUrl:
-      'https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf',
-    sizeLabel: '5.29 GB',
-    sizeMB: 5417,
-    baseArch: 'LLM / MOSS-Image',
-    autoSlot: 'llm',
-  },
-  {
-    id: 'curated-qwen3-4b-encoder',
-    name: 'Qwen3-4B Instruct (Q4_K_M · GGUF · 채팅 & 이미지 인코더 겸용)',
-    subtitle: '로컬 LLM 채팅 및 Z-Image · Anima · FLUX.2 Klein 경량 텍스트 인코더(--llm) 겸용',
+    id: 'curated-qwen3-4b-gguf',
+    name: 'Qwen3-4B Instruct 2507 (Q4_K_M · GGUF)',
+    subtitle: '빠른 모바일 응답 속도 · 한국어/롤플레이 균형형 경량 LLM (8GB+ RAM 권장)',
     source: 'huggingface',
     category: 'llm',
     subdir: 'llm',
@@ -106,100 +86,108 @@ export const CURATED_ONDEVICE_PACKAGES: HubDownloadItem[] = [
       'https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf',
     sizeLabel: '2.50 GB',
     sizeMB: 2560,
-    baseArch: 'LLM / Z-Image / Anima',
+    baseArch: 'LLM',
     autoSlot: 'llm',
   },
   {
-    id: 'curated-flux-ae-vae',
-    name: 'FLUX.1 / Z-Image / Chroma 전용 AE VAE (16ch)',
-    subtitle: 'FLUX.1 · Z-Image · Chroma 전용 16ch VAE (--vae · MOSS/FLUX.2에는 flux2-vae 사용)',
+    id: 'curated-gemma3-4b-gguf',
+    name: 'Gemma 3 4B Instruct (Q4_K_M · GGUF)',
+    subtitle: '가벼운 메모리 점유 · 안정적인 한국어 대화 및 번역 지원 (8GB+ RAM 권장)',
     source: 'huggingface',
-    category: 'vae',
-    subdir: 'vae',
-    fileName: 'ae.safetensors',
+    category: 'llm',
+    subdir: 'llm',
+    fileName: 'gemma-3-4b-it-Q4_K_M.gguf',
     downloadUrl:
-      'https://huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged/resolve/main/split_files/vae/ae.safetensors',
-    sizeLabel: '335 MB',
-    sizeMB: 335,
-    baseArch: 'FLUX.1 / Z-Image / Chroma',
-    autoSlot: 'vae',
+      'https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf',
+    sizeLabel: '2.49 GB',
+    sizeMB: 2550,
+    baseArch: 'LLM',
+    autoSlot: 'llm',
   },
   {
-    id: 'curated-qwen-image-vae',
-    name: 'Qwen-Image 2.1 전용 VAE (fp16)',
-    subtitle: 'Qwen-Image 2.1 분리 VAE 디코더 (--vae)',
+    id: 'curated-qwen3-8b-gguf',
+    name: 'Qwen3-8B (Q4_K_M · GGUF)',
+    subtitle: '고품질 한국어 서사·추론 겸용 온디바이스 LLM (12GB+ RAM 권장)',
     source: 'huggingface',
-    category: 'vae',
-    subdir: 'vae',
-    fileName: 'qwen_image_vae.safetensors',
+    category: 'llm',
+    subdir: 'llm',
+    fileName: 'Qwen3-8B-Q4_K_M.gguf',
     downloadUrl:
-      'https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/vae/qwen_image_vae.safetensors',
-    sizeLabel: '254 MB',
-    sizeMB: 254,
-    baseArch: 'Qwen-Image',
-    autoSlot: 'vae',
+      'https://huggingface.co/unsloth/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q4_K_M.gguf',
+    sizeLabel: '5.03 GB',
+    sizeMB: 5150,
+    baseArch: 'LLM',
+    autoSlot: 'llm',
   },
   {
-    id: 'curated-t5xxl-q4km',
-    name: 'T5-XXL v1.1 Text Encoder (Q4_K_M · GGUF)',
-    subtitle: 'FLUX.1 · Chroma · SD 3.5용 경량화 T5 텍스트 인코더 (--t5xxl)',
+    id: 'curated-qwen35-9b-gguf',
+    name: 'Qwen3.5-9B (Q4_K_M · GGUF)',
+    subtitle: '긴 컨텍스트 롤플레이 및 한국어 문체 최적화 9B LLM (12GB+ RAM 권장)',
     source: 'huggingface',
-    category: 'encoder',
-    subdir: 'encoders',
-    fileName: 't5-v1_1-xxl-encoder-Q4_K_M.gguf',
+    category: 'llm',
+    subdir: 'llm',
+    fileName: 'Qwen3.5-9B-Q4_K_M.gguf',
     downloadUrl:
-      'https://huggingface.co/city96/t5-v1_1-xxl-encoder-gguf/resolve/main/t5-v1_1-xxl-encoder-Q4_K_M.gguf',
-    sizeLabel: '2.90 GB',
-    sizeMB: 2970,
-    baseArch: 'FLUX.1 / Chroma / SD 3.5',
-    autoSlot: 't5xxl',
+      'https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf',
+    sizeLabel: '5.29 GB',
+    sizeMB: 5417,
+    baseArch: 'LLM',
+    autoSlot: 'llm',
   },
   {
-    id: 'curated-clip-l',
-    name: 'CLIP-L Text Encoder (fp16)',
-    subtitle: 'FLUX.1 · SD 3.5 · SDXL 공용 CLIP-L 인코더 (--clip_l)',
+    id: 'curated-gemma3-12b-gguf',
+    name: 'Gemma 3 12B Instruct (Q4_K_M · GGUF)',
+    subtitle: '고품질 한국어 창작·캐릭터 대화용 중형 LLM (16GB RAM / mmap 권장)',
     source: 'huggingface',
-    category: 'encoder',
-    subdir: 'encoders',
-    fileName: 'clip_l.safetensors',
+    category: 'llm',
+    subdir: 'llm',
+    fileName: 'gemma-3-12b-it-Q4_K_M.gguf',
     downloadUrl:
-      'https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors',
-    sizeLabel: '246 MB',
-    sizeMB: 246,
-    baseArch: 'FLUX.1 / SD 3.5 / SDXL',
-    autoSlot: 'clip_l',
+      'https://huggingface.co/unsloth/gemma-3-12b-it-GGUF/resolve/main/gemma-3-12b-it-Q4_K_M.gguf',
+    sizeLabel: '7.30 GB',
+    sizeMB: 7475,
+    baseArch: 'LLM',
+    autoSlot: 'llm',
   },
   {
-    id: 'curated-sdxl-vae',
-    name: 'SDXL / Illustrious Fix FP16 VAE',
-    subtitle: 'SDXL · Illustrious · NoobAI 색감/선명도 개선 VAE (--vae)',
+    id: 'curated-llama32-3b-gguf',
+    name: 'Llama 3.2 3B Instruct (Q4_K_M · GGUF)',
+    subtitle: '초경량 고속 응답 LLM (저메모리 기기 및 빠른 번역용)',
     source: 'huggingface',
-    category: 'vae',
-    subdir: 'vae',
-    fileName: 'sdxl_vae.safetensors',
+    category: 'llm',
+    subdir: 'llm',
+    fileName: 'Llama-3.2-3B-Instruct-Q4_K_M.gguf',
     downloadUrl:
-      'https://huggingface.co/madebyollin/sdxl-vae-fp16-fix/resolve/main/sdxl_vae.safetensors',
-    sizeLabel: '335 MB',
-    sizeMB: 335,
-    baseArch: 'SDXL / Illustrious',
-    autoSlot: 'vae',
-  },
-  {
-    id: 'curated-z-image-turbo-q4',
-    name: 'Z-Image Turbo (Q4_K_M · GGUF)',
-    subtitle: '모바일 최적화 8스텝 고속 고품질 DiT 모델 (Qwen3-4B + AE VAE 조합)',
-    source: 'huggingface',
-    category: 'image',
-    subdir: 'checkpoints',
-    fileName: 'z_image_turbo-Q4_K_M.gguf',
-    downloadUrl:
-      'https://huggingface.co/leejet/Z-Image-Turbo-GGUF/resolve/main/z_image_turbo-Q4_K_M.gguf',
-    sizeLabel: '3.79 GB',
-    sizeMB: 3880,
-    baseArch: 'Z-Image Turbo',
-    autoSlot: 'image',
+      'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf',
+    sizeLabel: '2.02 GB',
+    sizeMB: 2068,
+    baseArch: 'LLM',
+    autoSlot: 'llm',
   },
 ];
+
+/**
+ * Internal fallback URL map strictly for PC ComfyUI-Manager missing-model inspection (ComfyChair).
+ * Not exposed in on-device model hub or local model downloads.
+ */
+const COMFY_PC_WORKFLOW_FALLBACK_URLS: Record<string, string> = {
+  'flux2-vae.safetensors':
+    'https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae.safetensors',
+  'flux2-vae_small.safetensors':
+    'https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae_small.safetensors',
+  'ae.safetensors':
+    'https://huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged/resolve/main/split_files/vae/ae.safetensors',
+  'qwen_image_vae.safetensors':
+    'https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/vae/qwen_image_vae.safetensors',
+  't5-v1_1-xxl-encoder-q4_k_m.gguf':
+    'https://huggingface.co/city96/t5-v1_1-xxl-encoder-gguf/resolve/main/t5-v1_1-xxl-encoder-Q4_K_M.gguf',
+  'clip_l.safetensors':
+    'https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors',
+  'sdxl_vae.safetensors':
+    'https://huggingface.co/madebyollin/sdxl-vae-fp16-fix/resolve/main/sdxl_vae.safetensors',
+  'z_image_turbo-q4_k_m.gguf':
+    'https://huggingface.co/leejet/Z-Image-Turbo-GGUF/resolve/main/z_image_turbo-Q4_K_M.gguf',
+};
 
 export interface HuggingFaceRepoSearchItem {
   repoId: string;
@@ -220,10 +208,16 @@ export async function searchHuggingFaceModels(
   hfToken?: string,
   limit = 16
 ): Promise<HuggingFaceRepoSearchItem[]> {
-  const q = query.trim() || 'gguf safetensors diffusion';
-  const url = `https://huggingface.co/api/models?search=${encodeURIComponent(
+  const rawQuery = query.trim();
+  const q = rawQuery
+    ? /gguf|litert|task/i.test(rawQuery)
+      ? rawQuery
+      : `${rawQuery} gguf`
+    : 'gguf';
+  const fetchLimit = Math.min(40, Math.max(limit * 2, 24));
+  const url = `https://huggingface.co/api/models?pipeline_tag=text-generation&search=${encodeURIComponent(
     q
-  )}&sort=downloads&direction=-1&limit=${limit}`;
+  )}&sort=downloads&direction=-1&limit=${fetchLimit}`;
   const res = await resolveRemoteOrJsonCall({
     targetUrl: url,
     method: 'GET',
@@ -237,8 +231,25 @@ export async function searchHuggingFaceModels(
     downloads?: number;
     likes?: number;
     tags?: string[];
+    pipeline_tag?: string;
     lastModified?: string;
   }>)
+    .filter((item) => {
+      const repoId = item.id || item.modelId || '';
+      if (!repoId) return false;
+      const tags = (item.tags || []).map((t) => t.toLowerCase());
+      if (tags.some((t) => IMAGE_DIFFUSION_TAG_SET.has(t))) return false;
+      if (isImageDiffusionText(repoId)) return false;
+      if (
+        item.pipeline_tag &&
+        item.pipeline_tag !== 'text-generation' &&
+        item.pipeline_tag !== 'image-text-to-text' &&
+        item.pipeline_tag !== 'conversational'
+      ) {
+        return false;
+      }
+      return true;
+    })
     .map((item) => ({
       repoId: item.id || item.modelId || '',
       downloads: item.downloads || 0,
@@ -246,7 +257,7 @@ export async function searchHuggingFaceModels(
       tags: item.tags || [],
       lastModified: (item.lastModified || '').slice(0, 10),
     }))
-    .filter((x) => Boolean(x.repoId));
+    .slice(0, limit);
 }
 
 export async function fetchHuggingFaceRepoFiles(
@@ -262,12 +273,13 @@ export async function fetchHuggingFaceRepoFiles(
   });
   const list = Array.isArray(res.data) ? res.data : [];
   return (list as Array<{ type?: string; path?: string; size?: number }>)
-    .filter(
-      (f) =>
-        f.type === 'file' &&
-        Boolean(f.path) &&
-        /\.(safetensors|gguf|ckpt|json)$/i.test(f.path || '')
-    )
+    .filter((f) => {
+      if (f.type !== 'file' || !f.path) return false;
+      const lower = f.path.toLowerCase();
+      if (!/\.(gguf|litertlm|task)$/i.test(lower)) return false;
+      if (isImageDiffusionText(lower)) return false;
+      return true;
+    })
     .map((f) => ({
       path: f.path || '',
       size: f.size || 0,
@@ -275,105 +287,6 @@ export async function fetchHuggingFaceRepoFiles(
     }))
     .sort((a, b) => a.size - b.size)
     .slice(0, 40);
-}
-
-export async function searchCivitaiModels(
-  query: string,
-  civitaiToken?: string,
-  modelType: 'All' | 'Checkpoint' | 'LORA' | 'VAE' = 'All',
-  limit = 16
-): Promise<HubDownloadItem[]> {
-  const params = new URLSearchParams({
-    limit: String(limit),
-    sort: 'Highest Rated',
-    nsfw: 'true',
-  });
-  if (query.trim()) {
-    params.set('query', query.trim());
-  }
-  if (modelType !== 'All') {
-    params.set('types', modelType);
-  }
-  const url = `https://civitai.com/api/v1/models?${params.toString()}`;
-  const res = await resolveRemoteOrJsonCall({
-    targetUrl: url,
-    method: 'GET',
-    token: civitaiToken,
-    timeoutMs: 15000,
-  });
-
-  const items =
-    (
-      res.data as {
-        items?: Array<{
-          id?: number;
-          name?: string;
-          type?: string;
-          modelVersions?: Array<{
-            id?: number;
-            name?: string;
-            baseModel?: string;
-            trainedWords?: string[];
-            images?: Array<{ url?: string }>;
-            files?: Array<{
-              name?: string;
-              sizeKB?: number;
-              downloadUrl?: string;
-              primary?: boolean;
-            }>;
-          }>;
-        }>;
-      }
-    )?.items || [];
-
-  const out: HubDownloadItem[] = [];
-  for (const m of items) {
-    const ver = m.modelVersions?.[0];
-    if (!ver) continue;
-    const primaryFile =
-      ver.files?.find((f) => f.primary && f.downloadUrl) ||
-      ver.files?.find((f) => f.downloadUrl);
-    if (!primaryFile?.downloadUrl) continue;
-
-    const rawType = (m.type || '').toUpperCase();
-    const category: LocalModel['category'] =
-      rawType === 'LORA' || rawType === 'LOCON'
-        ? 'lora'
-        : rawType === 'VAE'
-          ? 'vae'
-          : 'image';
-    const subdir =
-      category === 'lora' ? 'loras' : category === 'vae' ? 'vae' : 'checkpoints';
-    const sizeMB = Math.max(1, Math.round((primaryFile.sizeKB || 0) / 1024));
-    const sizeLabel =
-      sizeMB >= 1024 ? `${(sizeMB / 1024).toFixed(2)} GB` : `${sizeMB} MB`;
-
-    let dlUrl = primaryFile.downloadUrl;
-    if (civitaiToken?.trim() && !dlUrl.includes('token=')) {
-      dlUrl += `${dlUrl.includes('?') ? '&' : '?'}token=${encodeURIComponent(
-        civitaiToken.trim()
-      )}`;
-    }
-
-    out.push({
-      id: `civitai-${m.id}-${ver.id}`,
-      name: m.name || primaryFile.name || 'CivitAI Model',
-      subtitle: `${rawType || 'Model'} · ${ver.baseModel || 'Unknown'} · ${ver.name || ''}`,
-      source: 'civitai',
-      category,
-      subdir,
-      fileName: primaryFile.name || `civitai_${ver.id}.safetensors`,
-      downloadUrl: dlUrl,
-      sizeLabel,
-      sizeMB,
-      baseArch: ver.baseModel || 'SDXL / Illustrious',
-      thumbnail: ver.images?.[0]?.url,
-      triggerWords: (ver.trainedWords || []).slice(0, 6),
-      autoSlot: category === 'lora' ? 'lora' : category === 'vae' ? 'vae' : 'image',
-    });
-  }
-
-  return out;
 }
 
 // ============================================================================
@@ -920,7 +833,10 @@ export async function inspectComfyWorkflowOnPc(
           const curatedMatch = CURATED_ONDEVICE_PACKAGES.find(
             (c) => normalizeModelBasename(c.fileName) === wantedBase
           );
-          const downloadUrl = matchedRegistry?.url || curatedMatch?.downloadUrl;
+          const downloadUrl =
+            matchedRegistry?.url ||
+            curatedMatch?.downloadUrl ||
+            COMFY_PC_WORKFLOW_FALLBACK_URLS[wantedBase];
           missingModels.push({
             fileName: val,
             inputKey: key,

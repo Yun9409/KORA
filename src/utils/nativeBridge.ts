@@ -282,6 +282,13 @@ export interface KoraOnDevicePlugin {
   pickModelFile(): Promise<PickedLocalFile>;
   startLlamaServer(options: StartLlamaParams): Promise<StartLlamaResult>;
   stopLlamaServer(): Promise<{ ok: boolean }>;
+  unloadAllLocalEngines(options?: { excludeNightmare?: boolean }): Promise<
+    DeviceHardwareMetrics & {
+      ok: boolean;
+      unloadedEngines: string[];
+    }
+  >;
+  unloadNightmareEngine(): Promise<{ ok: boolean; unloaded: boolean }>;
   downloadModelFile(options: {
     url: string;
     fileName: string;
@@ -399,6 +406,7 @@ export function buildStartLlamaParams(
   settings: EngineSettings,
   options?: { mmprojPath?: string }
 ): StartLlamaParams {
+  const maxMem = settings.llamaMaxMemoryMode !== false;
   return {
     modelPath,
     port: 8080,
@@ -410,9 +418,9 @@ export function buildStartLlamaParams(
     nGpuLayers: settings.nGpuLayers,
     kvCacheTypeK: settings.kvCacheTypeK,
     kvCacheTypeV: settings.kvCacheTypeV,
-    flashAttn: settings.flashAttn,
-    useMmap: settings.useMmap,
-    useMlock: settings.useMlock,
+    flashAttn: settings.flashAttn || 'on',
+    useMmap: maxMem ? true : settings.useMmap !== false,
+    useMlock: maxMem ? false : Boolean(settings.useMlock),
     contextShift: settings.contextShift,
     useJinja: settings.useJinja,
     chatTemplateMode: settings.chatTemplateMode,
@@ -421,6 +429,6 @@ export function buildStartLlamaParams(
     ropeFreqScale: settings.ropeFreqScale,
     accelerator: settings.llamaAccelerator || 'auto',
     mmprojPath: options?.mmprojPath || undefined,
-    maxMemoryMode: settings.llamaMaxMemoryMode !== false,
+    maxMemoryMode: maxMem,
   };
 }

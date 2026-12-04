@@ -98,6 +98,7 @@ import {
 } from './utils/studioPersistenceIdb';
 import { normalizeUrl } from './utils/localBackends';
 import { isNativeAndroidApp, KoraOnDevice } from './utils/nativeBridge';
+import { openEmbeddedNightmareWithLifecycle } from './utils/onDeviceLifecycle';
 import { consumeTopOverlayBackHandler } from './utils/backNavigation';
 import {
   normalizeAppLanguage,
@@ -157,46 +158,35 @@ function loadSavedState<T>(key: string, fallback: T): T {
 }
 
 /**
- * Purges legacy fake/catalog placeholder models (entries with no real filePath or non-LLM types)
+ * Purges legacy fake/catalog placeholder models & removed local image/safetensors entries
+ * so only valid on-device LLM (.gguf, .litertlm, .task) and mmproj entries remain.
  */
 function sanitizeLoadedModels(raw: unknown): LocalModel[] {
   if (!Array.isArray(raw)) return INITIAL_MODELS;
+  const isDiffusionGguf = (lower: string) =>
+    /(moss[-_ ]?image|flux|sdxl|sd3|illustrious|noobai|pony|animagine|chroma|z[-_ ]?image|qwen[-_ ]?image|stable[-_ ]?diffusion|t5xxl|clip_l|clip_g|vae)/i.test(
+      lower
+    );
+  const isMmproj = (lower: string) =>
+    /(mmproj|vision[-_ ]?proj|visual[-_ ]?proj|projector)/i.test(lower);
+
   return (raw as LocalModel[])
-    .filter(
-      (m) =>
-        Boolean(m) &&
-        typeof m.filePath === 'string' &&
-        m.filePath.trim().length > 0 &&
-        ['llm', 'image', 'lora', 'vae', 'encoder'].includes(m.category) &&
-        /\.(gguf|litertlm|task|safetensors|ckpt)$/i.test(m.fileName || '')
-    )
+    .filter((m) => {
+      if (!m || typeof m.filePath !== 'string' || !m.filePath.trim()) return false;
+      const lower = (m.fileName || '').toLowerCase();
+      if (!/\.(gguf|litertlm|task)$/i.test(lower)) return false;
+      if (m.category !== 'llm' && m.category !== 'encoder') return false;
+      if (lower.endsWith('.gguf') && !isMmproj(lower) && isDiffusionGguf(lower)) return false;
+      return true;
+    })
     .map((m) => {
       const lower = (m.fileName || '').toLowerCase();
-      const isDedicatedEncoder =
-        lower.includes('t5xxl') ||
-        lower.includes('umt5') ||
-        lower.includes('clip_l') ||
-        lower.includes('clip-l') ||
-        lower.includes('clip_g') ||
-        lower.includes('clip-g') ||
-        lower.includes('mmproj') ||
-        lower.includes('vision-proj') ||
-        lower.includes('vision_proj') ||
-        lower.includes('visual-proj') ||
-        lower.includes('visual_proj') ||
-        lower.includes('text_encoder');
-      const isGeneralQwenGguf =
-        lower.endsWith('.gguf') &&
-        !isDedicatedEncoder &&
-        (lower.includes('qwen3.5') ||
-          lower.includes('qwen3') ||
-          lower.includes('qwen-3') ||
-          lower.includes('qwen_3'));
-      if (m.category === 'encoder' && isGeneralQwenGguf) {
+      const isLiteRt = lower.endsWith('.litertlm') || lower.endsWith('.task');
+      if (m.category === 'encoder' && !isMmproj(lower)) {
         return {
           ...m,
           category: 'llm' as const,
-          engine: 'llama.cpp' as const,
+          engine: isLiteRt ? ('litert' as const) : ('llama.cpp' as const),
           baseArch: 'LLM',
         };
       }
@@ -899,6 +889,7 @@ export default function App() {
   }, [activeCharId, activeTab, storageHydrated]);
 
   // Memory Cleanup listener: release dormant RisuAI iframe & inactive character assets immediately
+  // on both manual cleanup and local engine unload / engine switch.
   useEffect(() => {
     const onCleanup = () => {
       if (activeTab !== 'risu') {
@@ -912,7 +903,11 @@ export default function App() {
       });
     };
     window.addEventListener('kora:memory-cleanup', onCleanup);
-    return () => window.removeEventListener('kora:memory-cleanup', onCleanup);
+    window.addEventListener('kora:engine-unloaded', onCleanup);
+    return () => {
+      window.removeEventListener('kora:memory-cleanup', onCleanup);
+      window.removeEventListener('kora:engine-unloaded', onCleanup);
+    };
   }, [activeTab, activeCharId]);
 
   // Auto-save FULL unstripped App Data to unlimited IndexedDB + compact fast-boot localStorage mirror
@@ -1018,7 +1013,7 @@ export default function App() {
         case 'builtin_nightmare':
           if (isNativeAndroidApp()) {
             try {
-              await KoraOnDevice.openNightmareStudio();
+              await openEmbeddedNightmareWithLifecycle();
               return;
             } catch {
               // Fall back to image studio nightmare mode

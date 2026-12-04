@@ -41,7 +41,7 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-// Live HuggingFace Model Hub search proxy (avoids browser CORS issues)
+// Live HuggingFace LLM Model Hub search proxy (LLM-only: .gguf / .litertlm / .task)
 app.get('/api/hub/huggingface', async (req, res) => {
   try {
     const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
@@ -49,20 +49,21 @@ app.get('/api/hub/huggingface', async (req, res) => {
     const mirror = typeof req.query.mirror === 'string' ? req.query.mirror : 'huggingface';
     const limit = Math.min(Math.max(Number(req.query.limit) || 18, 1), 30);
 
-    const searchTerms = [query, format && format !== 'all' ? format : '']
+    const allowedFormat =
+      format && /^(gguf|litert|litertlm|task)$/i.test(format) ? format : '';
+    const searchTerms = [query, allowedFormat]
       .filter(Boolean)
       .join(' ')
-      .trim();
+      .trim() || 'gguf';
 
     const params = new URLSearchParams({
+      pipeline_tag: 'text-generation',
       sort: 'downloads',
       direction: '-1',
-      limit: String(limit),
+      limit: String(Math.min(40, limit * 2)),
       full: 'true',
+      search: searchTerms,
     });
-    if (searchTerms) {
-      params.set('search', searchTerms);
-    }
 
     const headerToken =
       typeof req.headers['x-hub-token'] === 'string' ? req.headers['x-hub-token'].trim() : '';
@@ -103,167 +104,76 @@ app.get('/api/hub/huggingface', async (req, res) => {
       siblings?: Array<{ rfilename?: string; size?: number }>;
     }>;
 
-    const items = rawModels.map((m) => {
-      const repoId = m.id || m.modelId || '';
-      const files = (m.siblings || [])
-        .filter((f) => {
-          const name = (f.rfilename || '').toLowerCase();
-          return (
-            name.endsWith('.gguf') ||
-            name.endsWith('.safetensors') ||
-            name.endsWith('.tflite') ||
-            name.endsWith('.litertlm') ||
-            name.endsWith('.task') ||
-            name.endsWith('.bin') ||
-            name.endsWith('.qnn')
-          );
-        })
-        .slice(0, 8)
-        .map((f) => ({
-          filename: f.rfilename || '',
-          sizeBytes: typeof f.size === 'number' ? f.size : null,
-          downloadUrl: `${upstreamBase}/${repoId}/resolve/main/${encodeURIComponent(
-            f.rfilename || ''
-          ).replace(/%2F/g, '/')}`,
-        }));
+    const isDiffusionText = (text: string) =>
+      /(stable[-_ ]?diffusion|diffusers|text-to-image|text-to-video|moss[-_ ]?image|z[-_ ]?image|qwen[-_ ]?image|flux|sdxl|sd3|illustrious|noobai|pony|chroma|controlnet|wan2|t5xxl|clip_l|clip_g)/i.test(
+        text
+      );
 
-      const tags = m.tags || [];
-      const lowerRepo = `${repoId} ${tags.join(' ')}`.toLowerCase();
-      let detectedFormat: 'gguf' | 'safetensors' | 'litert' | 'qnn' = 'safetensors';
-      if (lowerRepo.includes('gguf') || files.some((f) => f.filename.toLowerCase().endsWith('.gguf'))) {
-        detectedFormat = 'gguf';
-      } else if (
-        lowerRepo.includes('litert') ||
-        lowerRepo.includes('tflite') ||
-        files.some((f) => f.filename.toLowerCase().endsWith('.litertlm') || f.filename.toLowerCase().endsWith('.tflite'))
-      ) {
-        detectedFormat = 'litert';
-      } else if (lowerRepo.includes('qnn') || lowerRepo.includes('qualcomm')) {
-        detectedFormat = 'qnn';
-      }
+    const items = rawModels
+      .filter((m) => {
+        const repoId = m.id || m.modelId || '';
+        const tags = (m.tags || []).join(' ');
+        return Boolean(repoId) && !isDiffusionText(`${repoId} ${tags}`);
+      })
+      .map((m) => {
+        const repoId = m.id || m.modelId || '';
+        const files = (m.siblings || [])
+          .filter((f) => {
+            const name = (f.rfilename || '').toLowerCase();
+            return (
+              (name.endsWith('.gguf') ||
+                name.endsWith('.litertlm') ||
+                name.endsWith('.task')) &&
+              !isDiffusionText(name)
+            );
+          })
+          .slice(0, 8)
+          .map((f) => ({
+            filename: f.rfilename || '',
+            sizeBytes: typeof f.size === 'number' ? f.size : null,
+            downloadUrl: `${upstreamBase}/${repoId}/resolve/main/${encodeURIComponent(
+              f.rfilename || ''
+            ).replace(/%2F/g, '/')}`,
+          }));
 
-      return {
-        id: repoId,
-        source: 'huggingface' as const,
-        name: repoId.split('/').pop() || repoId,
-        author: m.author || repoId.split('/')[0] || 'unknown',
-        downloads: m.downloads ?? 0,
-        likes: m.likes ?? 0,
-        pipelineTag: m.pipeline_tag || 'model',
-        detectedFormat,
-        tags: tags.slice(0, 6),
-        updatedAt: m.lastModified || null,
-        repoUrl: `${upstreamBase}/${repoId}`,
-        files,
-      };
-    });
+        const tags = m.tags || [];
+        const lowerRepo = `${repoId} ${tags.join(' ')}`.toLowerCase();
+        const detectedFormat: 'gguf' | 'litert' =
+          lowerRepo.includes('litert') ||
+          files.some((f) => /\.(litertlm|task)$/i.test(f.filename))
+            ? 'litert'
+            : 'gguf';
+
+        return {
+          id: repoId,
+          source: 'huggingface' as const,
+          name: repoId.split('/').pop() || repoId,
+          author: m.author || repoId.split('/')[0] || 'unknown',
+          downloads: m.downloads ?? 0,
+          likes: m.likes ?? 0,
+          pipelineTag: m.pipeline_tag || 'text-generation',
+          detectedFormat,
+          tags: tags.slice(0, 6),
+          updatedAt: m.lastModified || null,
+          repoUrl: `${upstreamBase}/${repoId}`,
+          files,
+        };
+      })
+      .slice(0, limit);
 
     res.json({ items, mirror: upstreamBase });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'HuggingFace 검색에 실패했습니다.';
+    const message = err instanceof Error ? err.message : 'HuggingFace LLM 검색에 실패했습니다.';
     res.status(502).json({ error: message });
   }
 });
 
-// Live Civitai Model Hub search proxy
-app.get('/api/hub/civitai', async (req, res) => {
-  try {
-    const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-    const type = typeof req.query.type === 'string' ? req.query.type.trim() : '';
-    const baseModel = typeof req.query.baseModel === 'string' ? req.query.baseModel.trim() : '';
-    const nsfw = req.query.nsfw === 'true';
-    const limit = Math.min(Math.max(Number(req.query.limit) || 18, 1), 24);
-
-    const params = new URLSearchParams({
-      limit: String(limit),
-      sort: 'Most Downloaded',
-      nsfw: nsfw ? 'true' : 'false',
-    });
-    if (query) params.set('query', query);
-    if (type && type !== 'all') params.set('types', type);
-    if (baseModel && baseModel !== 'all') params.set('baseModels', baseModel);
-
-    const civHeaderToken =
-      typeof req.headers['x-hub-token'] === 'string' ? req.headers['x-hub-token'].trim() : '';
-    const civToken = civHeaderToken || process.env.CIVITAI_TOKEN || '';
-    const civHeaders: Record<string, string> = {
-      Accept: 'application/json',
-      'User-Agent': 'KoraStudio-ModelHub/1.0',
-    };
-    if (civToken) {
-      civHeaders.Authorization = `Bearer ${civToken}`;
-    }
-
-    const response = await fetch(`https://civitai.com/api/v1/models?${params.toString()}`, {
-      headers: civHeaders,
-      signal: AbortSignal.timeout(12000),
-    });
-
-    if (!response.ok) {
-      return res.status(response.status).json({
-        error: `Civitai API 오류 (${response.status})`,
-      });
-    }
-
-    const data = (await response.json()) as {
-      items?: Array<{
-        id: number;
-        name: string;
-        type: string;
-        creator?: { username?: string };
-        stats?: { downloadCount?: number; thumbsUpCount?: number };
-        tags?: string[];
-        modelVersions?: Array<{
-          id: number;
-          name: string;
-          baseModel?: string;
-          trainedWords?: string[];
-          files?: Array<{
-            name: string;
-            sizeKB?: number;
-            downloadUrl?: string;
-            metadata?: { format?: string; fp?: string; size?: string };
-          }>;
-          images?: Array<{ url?: string; nsfwLevel?: number }>;
-        }>;
-      }>;
-    };
-
-    const items = (data.items || []).map((m) => {
-      const latest = m.modelVersions?.[0];
-      const files = (latest?.files || []).slice(0, 4).map((f) => ({
-        filename: f.name,
-        sizeBytes: typeof f.sizeKB === 'number' ? Math.round(f.sizeKB * 1024) : null,
-        downloadUrl: f.downloadUrl || `https://civitai.com/api/download/models/${latest?.id || m.id}`,
-        format: f.metadata?.format || 'SafeTensor',
-        fp: f.metadata?.fp || '',
-      }));
-
-      const safeImage = latest?.images?.find((img) => !img.nsfwLevel || img.nsfwLevel <= (nsfw ? 16 : 2));
-
-      return {
-        id: `civitai-${m.id}`,
-        source: 'civitai' as const,
-        name: m.name,
-        author: m.creator?.username || 'Civitai Creator',
-        modelType: m.type,
-        baseModel: latest?.baseModel || 'Unknown',
-        versionName: latest?.name || '',
-        trainedWords: latest?.trainedWords?.slice(0, 6) || [],
-        downloads: m.stats?.downloadCount ?? 0,
-        likes: m.stats?.thumbsUpCount ?? 0,
-        tags: (m.tags || []).slice(0, 6),
-        previewUrl: safeImage?.url || null,
-        repoUrl: `https://civitai.com/models/${m.id}`,
-        files,
-      };
-    });
-
-    res.json({ items });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Civitai 검색에 실패했습니다.';
-    res.status(502).json({ error: message });
-  }
+// CivitAI image model search removed — on-device hub is strictly LLM-only
+app.get('/api/hub/civitai', (_req, res) => {
+  res.status(410).json({
+    error: '로컬 모델 검색은 언어 모델(LLM) 전용입니다. 이미지 모델은 나이트메어 또는 ComfyUI/Forge에서 관리해 주세요.',
+    items: [],
+  });
 });
 
 // Optional built-in free-tier Gemini chat route (gemini-4-hydrogen only, server-side)

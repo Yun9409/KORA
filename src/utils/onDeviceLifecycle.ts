@@ -175,30 +175,81 @@ export function scheduleLocalLlmIdleUnload(idleUnloadSec: number): void {
   }, delayMs);
 }
 
-/**
- * Unloads all on-device LLM runtimes (llama.cpp & LiteRT-LM) to free RAM.
- * Safe no-op on web or when already unloaded.
- */
-export async function unloadAllLocalLlm(): Promise<void> {
-  cancelLocalLlmIdleUnload();
-  if (!isNativeAndroidApp()) return;
+let engineTransitionQueue: Promise<void> = Promise.resolve();
+
+function withLocalEngineLock<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = engineTransitionQueue;
+  let release!: () => void;
+  engineTransitionQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return prev.then(fn).finally(() => {
+    release();
+  });
+}
+
+function dispatchEngineMemoryTrim(): void {
   try {
-    const status = await KoraOnDevice.getEngineStatus();
-    if (status.llamaRunning) {
-      await KoraOnDevice.stopLlamaServer().catch(() => {});
-    }
-    if (status.liteRtLoaded) {
-      await KoraOnDevice.unloadLiteRtModel().catch(() => {});
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('kora:engine-unloaded'));
     }
   } catch {
-    // Ignore errors when already unloaded
+    // Ignore event dispatch failure
   }
+}
+
+/**
+ * Unloads all on-device LLM runtimes (llama.cpp & LiteRT-LM) — and optionally embedded Nightmare —
+ * waiting until native processes/contexts exit and OS memory is reclaimed.
+ */
+export async function unloadAllLocalLlm(options?: {
+  includeNightmare?: boolean;
+}): Promise<void> {
+  cancelLocalLlmIdleUnload();
+  dispatchEngineMemoryTrim();
+  if (!isNativeAndroidApp()) return;
+  await withLocalEngineLock(async () => {
+    try {
+      await KoraOnDevice.unloadAllLocalEngines({
+        excludeNightmare: !options?.includeNightmare,
+      });
+      return;
+    } catch {
+      // Fallback for older APKs before native reinstall
+    }
+    try {
+      const status = await KoraOnDevice.getEngineStatus();
+      if (status.llamaRunning) {
+        await KoraOnDevice.stopLlamaServer().catch(() => {});
+      }
+      if (status.liteRtLoaded) {
+        await KoraOnDevice.unloadLiteRtModel().catch(() => {});
+      }
+      if (options?.includeNightmare) {
+        await KoraOnDevice.unloadNightmareEngine().catch(() => {});
+      }
+    } catch {
+      // Ignore errors when already unloaded
+    }
+  });
+}
+
+/**
+ * Opens embedded Nightmare Studio ONLY AFTER completely unloading any active local LLM
+ * and releasing native RAM / WebView caches so LLM and Nightmare never coexist in RAM.
+ */
+export async function openEmbeddedNightmareWithLifecycle(): Promise<void> {
+  if (!isNativeAndroidApp()) {
+    throw new Error('네이티브 나이트메어 스튜디오는 Android APK에서 바로 실행됩니다.');
+  }
+  await unloadAllLocalLlm({ includeNightmare: false });
+  await KoraOnDevice.openNightmareStudio();
 }
 
 /**
  * Ensures the currently selected local LLM (.gguf or .litertlm) is loaded on demand
  * without requiring the user to ever press a manual "Load" button.
- * Supports automatic mmproj attachment for local Vision OCR/image translation.
+ * Strictly enforces single-engine mutual exclusion: unloads Nightmare and any previous LLM first.
  */
 export async function ensureLocalLlmLoaded(
   settings: EngineSettings,
@@ -220,97 +271,105 @@ export async function ensureLocalLlmLoaded(
   cancelLocalLlmIdleUnload();
   ensureVisibilityUnloadHook();
 
-  const localLlms = models.filter(
-    (m) =>
-      m.category === 'llm' &&
-      Boolean(m.filePath) &&
-      !isMmprojModelFile(m.fileName) &&
-      (m.format === 'GGUF' ||
-        m.format === 'LITERT' ||
-        /\.(gguf|litertlm|task)$/i.test(m.fileName))
-  );
-
-  const target =
-    localLlms.find((m) => m.id === settings.activeLocalModelId) || localLlms[0];
-  if (!target?.filePath) {
-    throw new Error(
-      '선택된 로컬 LLM 모델 파일이 없습니다. [모델] 화면에서 .gguf 또는 .litertlm 모델을 선택해 주세요.'
+  await withLocalEngineLock(async () => {
+    const localLlms = models.filter(
+      (m) =>
+        m.category === 'llm' &&
+        Boolean(m.filePath) &&
+        !isMmprojModelFile(m.fileName) &&
+        (m.format === 'GGUF' ||
+          m.format === 'LITERT' ||
+          /\.(gguf|litertlm|task)$/i.test(m.fileName))
     );
-  }
 
-  const isLiteRt =
-    target.format === 'LITERT' || /\.(litertlm|task)$/i.test(target.fileName);
+    const target =
+      localLlms.find((m) => m.id === settings.activeLocalModelId) || localLlms[0];
+    if (!target?.filePath) {
+      throw new Error(
+        '선택된 로컬 LLM 모델 파일이 없습니다. [모델] 화면에서 .gguf 또는 .litertlm 모델을 선택해 주세요.'
+      );
+    }
 
-  if (options?.requireVision && isLiteRt) {
-    throw new Error(
-      '로컬 화면 이미지 번역은 GGUF 비전 모델 + mmproj(.gguf) 조합이 필요합니다. LiteRT(.litertlm) 대신 비전 GGUF 모델(예: Qwen2.5-VL / Gemma-3)과 mmproj 파일을 추가해 주세요.'
-    );
-  }
+    const isLiteRt =
+      target.format === 'LITERT' || /\.(litertlm|task)$/i.test(target.fileName);
 
-  const desiredMmprojPath = isLiteRt
-    ? undefined
-    : resolveMmprojPathForModel(settings, models, target, options);
+    if (options?.requireVision && isLiteRt) {
+      throw new Error(
+        '로컬 화면 이미지 번역은 GGUF 비전 모델 + mmproj(.gguf) 조합이 필요합니다. LiteRT(.litertlm) 대신 비전 GGUF 모델(예: Qwen2.5-VL / Gemma-3)과 mmproj 파일을 추가해 주세요.'
+      );
+    }
 
-  if (options?.requireVision && !desiredMmprojPath) {
-    throw new Error(
-      '로컬 이미지 번역에 필요한 비전 프로젝터(mmproj-*.gguf) 파일이 없습니다. [모델] 화면에서 사용 중인 비전 GGUF 모델과 짝이 맞는 mmproj .gguf 파일을 추가한 뒤 다시 시도해 주세요.'
-    );
-  }
+    const desiredMmprojPath = isLiteRt
+      ? undefined
+      : resolveMmprojPathForModel(settings, models, target, options);
 
-  const status = await KoraOnDevice.getEngineStatus();
-  if (
-    isLiteRt &&
-    status.liteRtLoaded &&
-    status.liteRtLoadedPath === target.filePath
-  ) {
-    return;
-  }
-  if (
-    !isLiteRt &&
-    status.llamaRunning &&
-    status.llamaLoadedPath === target.filePath
-  ) {
-    const loadedMmproj = status.llamaLoadedMmprojPath || '';
-    if (desiredMmprojPath) {
-      if (loadedMmproj === desiredMmprojPath && status.llamaHasVision) {
-        return;
-      }
-    } else if (settings.llamaMmprojModelId !== 'off' || !loadedMmproj) {
+    if (options?.requireVision && !desiredMmprojPath) {
+      throw new Error(
+        '로컬 이미지 번역에 필요한 비전 프로젝터(mmproj-*.gguf) 파일이 없습니다. [모델] 화면에서 사용 중인 비전 GGUF 모델과 짝이 맞는 mmproj .gguf 파일을 추가한 뒤 다시 시도해 주세요.'
+      );
+    }
+
+    const status = await KoraOnDevice.getEngineStatus();
+    if (
+      isLiteRt &&
+      status.liteRtLoaded &&
+      status.liteRtLoadedPath === target.filePath
+    ) {
       return;
     }
-  }
-
-  const mmprojName = desiredMmprojPath
-    ? desiredMmprojPath.split('/').pop() || 'mmproj'
-    : '';
-  onStatus?.(
-    desiredMmprojPath
-      ? `로컬 비전 모델 로드 중: ${target.fileName} + ${mmprojName}`
-      : `로컬 모델 자동 로드 중: ${target.fileName}`
-  );
-
-  if (isLiteRt) {
-    if (status.llamaRunning) {
-      await KoraOnDevice.stopLlamaServer().catch(() => {});
+    if (
+      !isLiteRt &&
+      status.llamaRunning &&
+      status.llamaLoadedPath === target.filePath
+    ) {
+      const loadedMmproj = status.llamaLoadedMmprojPath || '';
+      if (desiredMmprojPath) {
+        if (loadedMmproj === desiredMmprojPath && status.llamaHasVision) {
+          return;
+        }
+      } else if (settings.llamaMmprojModelId !== 'off' || !loadedMmproj) {
+        return;
+      }
     }
-    await KoraOnDevice.loadLiteRtModel({
-      modelPath: target.filePath,
-      backend: settings.liteRtBackend || 'gpu',
-      maxTokens: settings.contextSize,
-    });
-  } else {
-    if (status.liteRtLoaded) {
-      await KoraOnDevice.unloadLiteRtModel().catch(() => {});
+
+    // Trim WebView buffers and unload any competing local engine (including embedded Nightmare) first
+    dispatchEngineMemoryTrim();
+    onStatus?.('기존 로컬 엔진 메모리 해제 중...');
+    try {
+      await KoraOnDevice.unloadAllLocalEngines({ excludeNightmare: false });
+    } catch {
+      if (status.llamaRunning) await KoraOnDevice.stopLlamaServer().catch(() => {});
+      if (status.liteRtLoaded) await KoraOnDevice.unloadLiteRtModel().catch(() => {});
+      await KoraOnDevice.unloadNightmareEngine().catch(() => {});
     }
-    const startRes = await KoraOnDevice.startLlamaServer(
-      buildStartLlamaParams(target.filePath, settings, {
-        mmprojPath: desiredMmprojPath,
-      })
+
+    const mmprojName = desiredMmprojPath
+      ? desiredMmprojPath.split('/').pop() || 'mmproj'
+      : '';
+    onStatus?.(
+      desiredMmprojPath
+        ? `로컬 비전 모델 로드 중: ${target.fileName} + ${mmprojName}`
+        : `로컬 모델 자동 로드 중: ${target.fileName}`
     );
-    if (startRes.memoryRescueMode) {
-      onStatus?.('대용량 모델 RAM 최적화(CPU mmap) 모드로 로드되었습니다.');
+
+    if (isLiteRt) {
+      await KoraOnDevice.loadLiteRtModel({
+        modelPath: target.filePath,
+        backend: settings.liteRtBackend || 'gpu',
+        maxTokens: settings.contextSize,
+        threads: settings.nThreads,
+      });
+    } else {
+      const startRes = await KoraOnDevice.startLlamaServer(
+        buildStartLlamaParams(target.filePath, settings, {
+          mmprojPath: desiredMmprojPath,
+        })
+      );
+      if (startRes.memoryRescueMode) {
+        onStatus?.('대용량 모델 RAM 최적화(CPU mmap) 모드로 로드되었습니다.');
+      }
     }
-  }
+  });
 }
 
 /**
@@ -362,10 +421,25 @@ export async function runWithLocalLlmLifecycle<T>(
 }
 
 /**
+ * Returns true ONLY when the selected image backend runs locally on the phone's RAM
+ * (embedded Nightmare Mobile at localhost/127.0.0.1).
+ * External server backends (ComfyUI, Forge Neo, OpenRouter, NovelAI, Custom API, remote Nightmare)
+ * return false so active local LLMs are NEVER unnecessarily unloaded!
+ */
+export function isOnDeviceLocalImageBackend(settings: EngineSettings): boolean {
+  if (settings.imageBackend !== 'nightmare' || !isNativeAndroidApp()) {
+    return false;
+  }
+  const rawUrl = (settings.nightmareBaseUrl || 'http://127.0.0.1:8820').trim().toLowerCase();
+  return !rawUrl || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(rawUrl);
+}
+
+/**
  * Coordinates on-device RAM before running an image generation backend:
- * When running embedded Nightmare Mobile (QNN NPU) on Android, automatically
- * unloads any resident local LLM (llama.cpp / LiteRT-LM) first so QNN NPU has clean RAM
- * (especially important right after local LLM extracted a scene prompt from chat!).
+ * - On-device Nightmare Mobile (NPU/Vulkan/OpenCL): strictly unloads any resident local LLM
+ *   (llama.cpp / LiteRT-LM) and confirms native memory release before Nightmare runs.
+ * - External servers (ComfyUI / Forge Neo / cloud APIs): does NOT consume phone RAM, so
+ *   keeps any active local LLM resident untouched!
  */
 export async function runWithImageBackendLifecycle<T>(
   settings: EngineSettings,
@@ -375,18 +449,13 @@ export async function runWithImageBackendLifecycle<T>(
     signal?: AbortSignal;
   }
 ): Promise<T> {
-  if (settings.imageBackend === 'nightmare' && isNativeAndroidApp()) {
-    const rawUrl = (settings.nightmareBaseUrl || 'http://127.0.0.1:8820').trim().toLowerCase();
-    const isLocalNightmare =
-      !rawUrl || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(rawUrl);
-    if (isLocalNightmare) {
-      options?.onStatus?.('나이트메어 NPU 메모리 확보 중...');
-      await unloadAllLocalLlm();
-      if (options?.signal?.aborted) {
-        const err = new Error('이미지 생성이 취소되었습니다.');
-        err.name = 'AbortError';
-        throw err;
-      }
+  if (isOnDeviceLocalImageBackend(settings)) {
+    options?.onStatus?.('나이트메어 실행 전 로컬 LLM 메모리 해제 중...');
+    await unloadAllLocalLlm({ includeNightmare: false });
+    if (options?.signal?.aborted) {
+      const err = new Error('이미지 생성이 취소되었습니다.');
+      err.name = 'AbortError';
+      throw err;
     }
   }
   return await task();

@@ -105,16 +105,6 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
     [models]
   );
 
-  const realLocalImageModels = useMemo(
-    () =>
-      models.filter(
-        (m) =>
-          m.category !== 'llm' &&
-          Boolean(m.filePath) &&
-          /\.(gguf|safetensors|ckpt)$/i.test(m.fileName)
-      ),
-    [models]
-  );
 
   const activeLocalModel = useMemo(
     () => realLocalLlms.find((m) => m.id === settings.activeLocalModelId) || null,
@@ -526,7 +516,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                   {t('nav.settings')}
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-300/85 truncate tabular-nums">
-                  추론 설정 (로컬 모델 {realLocalLlms.length + realLocalImageModels.length} · {apiHostLabel}) · 시스템 · 고급 (온도 {settings.temperature})
+                  추론 설정 (로컬 LLM {realLocalLlms.length} · {apiHostLabel}) · 시스템 · 고급 (온도 {settings.temperature})
                 </p>
               </div>
             </div>

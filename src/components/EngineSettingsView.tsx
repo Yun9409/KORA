@@ -814,8 +814,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* INFERENCE TAB — Local Models Management */}
         {activeSection === 'inference' && (
           <CollapsibleBlock
-            title="로컬 모델 관리 (LLM · 이미지)"
-            subtitle={`등록된 로컬 모델 ${models.length}개`}
+            title="로컬 LLM 모델 관리 · 허브"
+            subtitle={`등록된 로컬 LLM ${models.length}개`}
             open={openBlocks.localModels}
             onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, localModels: v }))}
           >
@@ -2551,38 +2551,21 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </div>
             </div>
 
-            {/* Hugging Face & CivitAI Download Tokens */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Hugging Face 토큰 (비공개/게이트 모델 다운로드용 · 선택)
-                </label>
-                <input
-                  type={showImageTokens ? 'text' : 'password'}
-                  value={settings.hfToken}
-                  onChange={(e) => onUpdateSettings({ hfToken: e.target.value })}
-                  onInput={(e) => onUpdateSettings({ hfToken: e.currentTarget.value })}
-                  placeholder="hf_..."
-                  autoComplete="off"
-                  spellCheck={false}
-                  className={numInputClass}
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  CivitAI API 토큰 (모델 · LoRA 허브 다운로드용 · 선택)
-                </label>
-                <input
-                  type={showImageTokens ? 'text' : 'password'}
-                  value={settings.civitaiToken}
-                  onChange={(e) => onUpdateSettings({ civitaiToken: e.target.value })}
-                  onInput={(e) => onUpdateSettings({ civitaiToken: e.currentTarget.value })}
-                  placeholder="CivitAI Account Settings → API Keys"
-                  autoComplete="off"
-                  spellCheck={false}
-                  className={numInputClass}
-                />
-              </div>
+            {/* Hugging Face LLM Download Token */}
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Hugging Face 토큰 (비공개/게이트 LLM 다운로드용 · 선택)
+              </label>
+              <input
+                type={showImageTokens ? 'text' : 'password'}
+                value={settings.hfToken}
+                onChange={(e) => onUpdateSettings({ hfToken: e.target.value })}
+                onInput={(e) => onUpdateSettings({ hfToken: e.currentTarget.value })}
+                placeholder="hf_..."
+                autoComplete="off"
+                spellCheck={false}
+                className={numInputClass}
+              />
             </div>
 
             <button
@@ -2750,7 +2733,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 value={settings.contextSize}
                 min={512}
                 max={131072}
-                fallbackOnEmpty={8192}
+                fallbackOnEmpty={4096}
                 onChange={(v) => onUpdateSettings({ contextSize: v })}
                 ariaLabel="컨텍스트 크기 직접 입력"
                 className={numInputClass}

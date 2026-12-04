@@ -21,11 +21,14 @@ import android.os.Build;
 import android.os.Debug;
 import android.os.Environment;
 import android.os.HardwarePropertiesManager;
+import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.os.StatFs;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.system.Os;
 import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebView;
@@ -110,6 +113,9 @@ public class KoraOnDevicePlugin extends Plugin {
     // Cached runtime capability probe for bundled libllama_server.so (--load-mode vs legacy --no-mmap/--mlock)
     private volatile boolean llamaCapsProbed = false;
     private volatile boolean llamaSupportsLoadModeFlag = false;
+
+    // Global mutual-exclusion lock so ONLY ONE on-device AI engine (llama.cpp, LiteRT-LM, or Nightmare) is ever resident in RAM
+    private final Object engineSwitchLock = new Object();
 
     // Embedded Google AI Edge LiteRT-LM state (.litertlm / .task)
     private final Object liteRtLock = new Object();
@@ -282,27 +288,19 @@ public class KoraOnDevicePlugin extends Plugin {
             // Ignore ActivityManager fallback
         }
 
-        // Measure active native child server process (llama-server)
+        // Include active native child server process (llama-server) in Kora app PSS display
         long[] llamaRss = readProcessRssStats(llamaProcess);
         long childVmRssBytes = llamaRss[0];
-        long childFileRssBytes = llamaRss[1];
         stats.appPssBytes += childVmRssBytes;
 
-        // Read /proc/meminfo for accurate available & reclaimable memory breakdown
+        // Read /proc/meminfo using MemAvailable (NEVER MemFree) so available/used RAM matches Android & Samsung Device Care
         long procTotalKb = -1L;
         long procAvailKb = -1L;
-        long procFreeKb = -1L;
         long procBuffersKb = 0L;
         long procCachedKb = 0L;
-        long procSwapCachedKb = 0L;
         long procSReclaimKb = 0L;
         long procKReclaimKb = 0L;
-        long procSUnreclaimKb = 0L;
-        long procKernelStackKb = 0L;
-        long procPageTablesKb = 0L;
         long procShmemKb = 0L;
-        long procUnevictableKb = 0L;
-        long procMlockedKb = 0L;
         File meminfo = new File("/proc/meminfo");
         if (meminfo.canRead()) {
             try (BufferedReader br = new BufferedReader(new FileReader(meminfo))) {
@@ -310,18 +308,11 @@ public class KoraOnDevicePlugin extends Plugin {
                 while ((line = br.readLine()) != null) {
                     if (line.startsWith("MemTotal:")) procTotalKb = parseMeminfoKb(line);
                     else if (line.startsWith("MemAvailable:")) procAvailKb = parseMeminfoKb(line);
-                    else if (line.startsWith("MemFree:")) procFreeKb = parseMeminfoKb(line);
                     else if (line.startsWith("Buffers:")) procBuffersKb = Math.max(0L, parseMeminfoKb(line));
                     else if (line.startsWith("Cached:")) procCachedKb = Math.max(0L, parseMeminfoKb(line));
-                    else if (line.startsWith("SwapCached:")) procSwapCachedKb = Math.max(0L, parseMeminfoKb(line));
                     else if (line.startsWith("SReclaimable:")) procSReclaimKb = Math.max(0L, parseMeminfoKb(line));
                     else if (line.startsWith("KReclaimable:")) procKReclaimKb = Math.max(0L, parseMeminfoKb(line));
-                    else if (line.startsWith("SUnreclaim:")) procSUnreclaimKb = Math.max(0L, parseMeminfoKb(line));
-                    else if (line.startsWith("KernelStack:")) procKernelStackKb = Math.max(0L, parseMeminfoKb(line));
-                    else if (line.startsWith("PageTables:")) procPageTablesKb = Math.max(0L, parseMeminfoKb(line));
                     else if (line.startsWith("Shmem:")) procShmemKb = Math.max(0L, parseMeminfoKb(line));
-                    else if (line.startsWith("Unevictable:")) procUnevictableKb = Math.max(0L, parseMeminfoKb(line));
-                    else if (line.startsWith("Mlocked:")) procMlockedKb = Math.max(0L, parseMeminfoKb(line));
                 }
             } catch (Throwable ignored) {
                 // Keep ActivityManager numbers
@@ -335,40 +326,25 @@ public class KoraOnDevicePlugin extends Plugin {
             stats.kernelAvailBytes = Math.min(stats.totalBytes, procAvailKb * 1024L);
         }
 
-        // Compute true reclaimable available RAM (matching Android/Samsung Device Care accounting):
-        // MemFree + Buffers + (Cached - Shmem - Unevictable/Mlocked - active mmap'd local AI server RssFile)
-        // + max(KReclaimable, SReclaimable) + SwapCached.
-        // Subtracting active childFileRssBytes guarantees an mmap'd GGUF model is NEVER falsely shown as free RAM.
-        long kernelReclaimKb = Math.max(procKReclaimKb, procSReclaimKb);
-        long lockedOrSharedKb = procShmemKb + Math.max(procUnevictableKb, procMlockedKb);
-        long childFileRssKb = childFileRssBytes / 1024L;
-        long reclaimableFileCacheKb = Math.max(0L, procCachedKb - lockedOrSharedKb - childFileRssKb);
-        long reclaimableTotalKb = procBuffersKb + reclaimableFileCacheKb + kernelReclaimKb + procSwapCachedKb;
-        stats.reclaimableBytes = Math.min(stats.totalBytes, Math.max(0L, reclaimableTotalKb * 1024L));
+        // Informational reclaimable page/slab cache metric (never subtracted from MemAvailable)
+        long reclaimableCacheKb = procBuffersKb
+            + Math.max(0L, procCachedKb - procShmemKb)
+            + Math.max(procKReclaimKb, procSReclaimKb);
+        stats.reclaimableBytes = Math.min(stats.totalBytes, Math.max(0L, reclaimableCacheKb * 1024L));
 
-        long freePlusReclaimBytes = procFreeKb >= 0L
-            ? Math.min(stats.totalBytes, (procFreeKb * 1024L) + stats.reclaimableBytes)
-            : 0L;
-
-        // Hard safety ceiling: unreclaimable kernel slabs + stacks + page tables + shmem + active AI server RSS
-        long unreclaimableFloorBytes =
-            ((procSUnreclaimKb + procKernelStackKb + procPageTablesKb + lockedOrSharedKb) * 1024L) + childVmRssBytes;
-        long maxPlausibleAvail = Math.max(0L, stats.totalBytes - unreclaimableFloorBytes);
-
-        // Preserve Android OS ActivityManager.availMem instead of downgrading it to conservative MemAvailable,
-        // while also factoring in true reclaimable page/slab cache (matches Samsung Device Care available RAM).
-        long bestAvail = stats.amAvailBytes;
-        if (stats.kernelAvailBytes > bestAvail) {
-            bestAvail = stats.kernelAvailBytes;
-        }
-        if (freePlusReclaimBytes > bestAvail) {
-            bestAvail = freePlusReclaimBytes;
-        }
-        if (stats.totalBytes > 0L && unreclaimableFloorBytes > 0L && bestAvail > maxPlausibleAvail) {
-            bestAvail = Math.max(stats.amAvailBytes, Math.max(stats.kernelAvailBytes, maxPlausibleAvail));
+        // Use kernel MemAvailable & Android ActivityManager.MemoryInfo.availMem directly (never MemFree).
+        // On Samsung Galaxy / One UI kernels, taking max(MemAvailable, ActivityManager.availMem)
+        // avoids undercounting reclaimable OS cache and aligns closely with Galaxy Device Care.
+        long effectiveAvail;
+        if (stats.kernelAvailBytes > 0L && stats.amAvailBytes > 0L) {
+            effectiveAvail = Math.max(stats.kernelAvailBytes, stats.amAvailBytes);
+        } else if (stats.kernelAvailBytes > 0L) {
+            effectiveAvail = stats.kernelAvailBytes;
+        } else {
+            effectiveAvail = stats.amAvailBytes;
         }
 
-        stats.availBytes = Math.max(0L, Math.min(stats.totalBytes, bestAvail));
+        stats.availBytes = Math.max(0L, Math.min(stats.totalBytes, effectiveAvail));
         stats.usedBytes = Math.max(0L, stats.totalBytes - stats.availBytes);
         return stats;
     }
@@ -1032,13 +1008,10 @@ public class KoraOnDevicePlugin extends Plugin {
                 MemoryStats before = readRealMemoryStats();
                 JSArray stopped = new JSArray();
 
-                if (llamaProcess != null && llamaProcess.isAlive()) {
-                    stopped.put(llamaLoadedModel.isEmpty() ? "llama.cpp" : llamaLoadedModel);
-                    stopLlamaInternal();
-                }
-                if (liteRtEngine != null) {
-                    stopped.put(liteRtLoadedModel.isEmpty() ? "LiteRT-LM" : liteRtLoadedModel);
-                    unloadLiteRtInternal();
+                // Strictly unload ALL active on-device engines (llama.cpp, LiteRT-LM, and embedded Nightmare)
+                List<String> unloadedList = ensureAllLocalEnginesUnloadedInternal("cleanupDeviceMemory", false);
+                for (String engName : unloadedList) {
+                    stopped.put(engName);
                 }
 
                 // Remove only transient scratch files in app cache (never user models, saves, or IndexedDB)
@@ -1228,7 +1201,7 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private void configureNativeAcceleratorEnv(ProcessBuilder pb, String accelerator) {
-        configureNativeAcceleratorEnv(pb, accelerator, 4);
+        configureNativeAcceleratorEnv(pb, accelerator, 1);
     }
 
     private void configureNativeAcceleratorEnv(ProcessBuilder pb, String accelerator, int hexagonDevices) {
@@ -1417,8 +1390,6 @@ public class KoraOnDevicePlugin extends Plugin {
                     roots.add(new File(extRoot, "KoraStudio"));
                     roots.add(new File(extRoot, "Models"));
                     roots.add(new File(extRoot, "models"));
-                    roots.add(new File(extRoot, "StableDiffusion"));
-                    roots.add(new File(extRoot, "SD"));
                 }
                 File appExt = getContext().getExternalFilesDir(null);
                 if (appExt != null && appExt.exists()) {
@@ -1442,41 +1413,29 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("hasAllFilesAccess", hasAllFilesAccess());
                 call.resolve(ret);
             } catch (Exception e) {
-                call.reject("로컬 모델 스캔 중 오류: " + e.getMessage());
+                call.reject("로컬 LLM 모델 스캔 중 오류: " + e.getMessage());
             }
         });
     }
 
-    private String classifyModelCategory(String lowerName) {
-        if (lowerName.endsWith(".litertlm") || lowerName.endsWith(".task")) {
-            return "llm";
-        }
-        if (lowerName.contains("lora")) {
-            return "lora";
-        }
-        if (lowerName.contains("vae") || lowerName.contains("taesd") || lowerName.equals("ae.safetensors") || lowerName.equals("ae.gguf")) {
-            return "vae";
-        }
-        if (lowerName.contains("t5xxl") || lowerName.contains("umt5") || lowerName.contains("clip_l") ||
-            lowerName.contains("clip_g") || lowerName.contains("clip-l") || lowerName.contains("clip-g") ||
-            lowerName.contains("mmproj") || lowerName.contains("text_encoder") ||
-            ((lowerName.endsWith(".safetensors") || lowerName.endsWith(".ckpt")) && lowerName.contains("qwen2vl"))) {
-            return "encoder";
-        }
-        // Safetensors Qwen text encoders cannot run in llama.cpp, so keep them as SD.cpp encoders;
-        // GGUF Qwen3 / Qwen3.5 models are full chat LLMs that also work as SD.cpp --llm text encoders!
-        if ((lowerName.endsWith(".safetensors") || lowerName.endsWith(".ckpt")) &&
-            (lowerName.contains("qwen_3") || lowerName.contains("qwen3_4b") || lowerName.contains("qwen3.5") || lowerName.contains("qwen-3"))) {
-            return "encoder";
-        }
+    private boolean isImageDiffusionModelName(String lowerName) {
+        if (lowerName == null) return false;
         if (lowerName.endsWith(".safetensors") || lowerName.endsWith(".ckpt")) {
-            return "image";
+            return true;
         }
-        if (lowerName.contains("moss") ||
-            lowerName.contains("anima") ||
-            lowerName.contains("krea") ||
-            lowerName.contains("ideogram") ||
-            lowerName.contains("minimax") ||
+        return lowerName.contains("lora") ||
+            lowerName.contains("vae") ||
+            lowerName.contains("taesd") ||
+            lowerName.equals("ae.gguf") ||
+            lowerName.contains("t5xxl") ||
+            lowerName.contains("umt5") ||
+            lowerName.contains("clip_l") ||
+            lowerName.contains("clip_g") ||
+            lowerName.contains("clip-l") ||
+            lowerName.contains("clip-g") ||
+            lowerName.contains("text_encoder") ||
+            lowerName.contains("moss-image") ||
+            lowerName.contains("moss_image") ||
             lowerName.contains("flux") ||
             lowerName.contains("sdxl") ||
             lowerName.contains("illustrious") ||
@@ -1493,8 +1452,23 @@ public class KoraOnDevicePlugin extends Plugin {
             lowerName.contains("wan2") ||
             lowerName.contains("wan_2") ||
             lowerName.contains("ovis-image") ||
-            lowerName.contains("hidream")) {
-            return "image";
+            lowerName.contains("hidream") ||
+            lowerName.contains("controlnet");
+    }
+
+    private String classifyModelCategory(String lowerName) {
+        if (lowerName.endsWith(".litertlm") || lowerName.endsWith(".task")) {
+            return "llm";
+        }
+        if (lowerName.endsWith(".gguf") && (
+            lowerName.contains("mmproj") ||
+            lowerName.contains("vision-proj") ||
+            lowerName.contains("vision_proj") ||
+            lowerName.contains("visual-proj") ||
+            lowerName.contains("visual_proj") ||
+            lowerName.contains("projector")
+        )) {
+            return "encoder";
         }
         return "llm";
     }
@@ -1512,13 +1486,12 @@ public class KoraOnDevicePlugin extends Plugin {
                 scanRecursive(f, depth + 1, maxDepth, seen, out);
             } else if (f.isFile() && f.length() >= 8L * 1024L * 1024L) {
                 String lower = name.toLowerCase(Locale.ROOT);
-                boolean isSupportedModelExt =
+                // Strictly LLM-only (.gguf incl. mmproj, .litertlm, .task) — exclude .safetensors/.ckpt & image diffusion weights
+                boolean isSupportedLlmExt =
                     lower.endsWith(".gguf") ||
                     lower.endsWith(".litertlm") ||
-                    lower.endsWith(".task") ||
-                    lower.endsWith(".safetensors") ||
-                    lower.endsWith(".ckpt");
-                if (isSupportedModelExt) {
+                    lower.endsWith(".task");
+                if (isSupportedLlmExt && !isImageDiffusionModelName(lower)) {
                     String path;
                     try {
                         path = f.getCanonicalPath();
@@ -1563,10 +1536,24 @@ public class KoraOnDevicePlugin extends Plugin {
 
         IO_EXECUTOR.execute(() -> {
             try {
+                try {
+                    getContext().getContentResolver().takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    );
+                } catch (Throwable ignored) {
+                    // Persistable permission optional
+                }
+
                 String displayName = queryDisplayName(getContext(), uri);
                 long displaySize = queryDisplaySize(getContext(), uri);
-                String directPath = resolveRealPathFromUri(getContext(), uri, displayName);
+                String lowerDisplay = displayName != null ? displayName.toLowerCase(Locale.ROOT) : "";
+                if (lowerDisplay.endsWith(".safetensors") || lowerDisplay.endsWith(".ckpt")) {
+                    call.reject("로컬 모델 관리는 언어 모델(.gguf, .litertlm, .task) 전용입니다. 이미지 모델은 나이트메어 또는 ComfyUI/Forge Neo에서 관리해 주세요.");
+                    return;
+                }
 
+                String directPath = resolveRealPathFromUri(getContext(), uri, displayName);
                 if (directPath != null) {
                     File directFile = new File(directPath);
                     if (directFile.exists() && directFile.canRead()) {
@@ -1580,6 +1567,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
 
+                // Fallback only when Android scoped storage blocks direct file path access:
+                // stream-copy directly to disk with a tiny 256 KB buffer (NEVER buffering the model into Java/JS heap).
                 File targetDir = new File(getContext().getExternalFilesDir(null), "imported_models");
                 if (!targetDir.exists()) targetDir.mkdirs();
                 String safeName = (displayName != null && !displayName.isEmpty())
@@ -1595,7 +1584,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         call.reject("파일 스트림을 열 수 없습니다. 모든 파일 접근 권한을 허용해 주세요.");
                         return;
                     }
-                    byte[] buf = new byte[1024 * 1024];
+                    byte[] buf = new byte[256 * 1024];
                     int read;
                     while ((read = in.read(buf)) != -1) {
                         out.write(buf, 0, read);
@@ -1643,10 +1632,50 @@ public class KoraOnDevicePlugin extends Plugin {
         return 0L;
     }
 
+    private String normalizeResolvedFsPath(String rawPath) {
+        if (rawPath == null || rawPath.isEmpty()) return null;
+        String p = rawPath.trim();
+        if (p.startsWith("/mnt/user/0/primary/")) {
+            p = "/storage/emulated/0/" + p.substring("/mnt/user/0/primary/".length());
+        } else if (p.startsWith("/mnt/pass_through/0/emulated/0/")) {
+            p = "/storage/emulated/0/" + p.substring("/mnt/pass_through/0/emulated/0/".length());
+        } else if (p.startsWith("/data/media/0/")) {
+            p = "/storage/emulated/0/" + p.substring("/data/media/0/".length());
+        }
+        File f = new File(p);
+        if (f.exists() && f.isFile() && f.canRead()) {
+            try {
+                return f.getCanonicalPath();
+            } catch (Exception ignored) {
+                return f.getAbsolutePath();
+            }
+        }
+        return null;
+    }
+
     private String resolveRealPathFromUri(Context ctx, Uri uri, String displayName) {
         if ("file".equalsIgnoreCase(uri.getScheme())) {
-            return uri.getPath();
+            String normalized = normalizeResolvedFsPath(uri.getPath());
+            return normalized != null ? normalized : uri.getPath();
         }
+
+        // 1) Zero-copy kernel FD symlink resolution (/proc/self/fd/<fd> -> real storage path)
+        // Resolves SAF content:// URIs (Samsung My Files, Google Files, Downloads msf:) without copying bytes!
+        try (ParcelFileDescriptor pfd = ctx.getContentResolver().openFileDescriptor(uri, "r")) {
+            if (pfd != null) {
+                String fdLink = Os.readlink("/proc/self/fd/" + pfd.getFd());
+                if (fdLink != null && fdLink.startsWith("/") && !fdLink.startsWith("/proc/")) {
+                    String normalized = normalizeResolvedFsPath(fdLink);
+                    if (normalized != null) {
+                        return normalized;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fall through to DocumentsContract / MediaStore resolution
+        }
+
+        // 2) Standard DocumentsContract URI mapping
         if (DocumentsContract.isDocumentUri(ctx, uri)) {
             String authority = uri.getAuthority();
             String docId = DocumentsContract.getDocumentId(uri);
@@ -1654,34 +1683,67 @@ public class KoraOnDevicePlugin extends Plugin {
                 String[] parts = docId.split(":", 2);
                 if (parts.length == 2) {
                     if ("primary".equalsIgnoreCase(parts[0])) {
-                        return Environment.getExternalStorageDirectory() + "/" + parts[1];
+                        String cand = normalizeResolvedFsPath(Environment.getExternalStorageDirectory() + "/" + parts[1]);
+                        if (cand != null) return cand;
                     }
-                    File sdCardPath = new File("/storage/" + parts[0] + "/" + parts[1]);
-                    if (sdCardPath.exists()) return sdCardPath.getAbsolutePath();
+                    String sdCand = normalizeResolvedFsPath("/storage/" + parts[0] + "/" + parts[1]);
+                    if (sdCand != null) return sdCand;
                 }
             } else if ("com.android.providers.downloads.documents".equals(authority) && docId != null) {
                 if (docId.startsWith("raw:")) {
-                    return docId.substring(4);
+                    String cand = normalizeResolvedFsPath(docId.substring(4));
+                    if (cand != null) return cand;
+                }
+                if (docId.startsWith("msf:") || docId.startsWith("msd:")) {
+                    String mediaId = docId.substring(4);
+                    try (Cursor c = ctx.getContentResolver().query(
+                        MediaStore.Files.getContentUri("external"),
+                        new String[]{ MediaStore.MediaColumns.DATA },
+                        MediaStore.MediaColumns._ID + "=?",
+                        new String[]{ mediaId },
+                        null
+                    )) {
+                        if (c != null && c.moveToFirst()) {
+                            String dataPath = c.getString(0);
+                            String cand = normalizeResolvedFsPath(dataPath);
+                            if (cand != null) return cand;
+                        }
+                    } catch (Throwable ignored) {
+                        // Ignore MediaStore fallback failure
+                    }
                 }
                 if (displayName != null && !displayName.isEmpty()) {
-                    File dlCandidate = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), displayName);
-                    if (dlCandidate.exists()) return dlCandidate.getAbsolutePath();
+                    String cand = normalizeResolvedFsPath(
+                        new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), displayName).getAbsolutePath()
+                    );
+                    if (cand != null) return cand;
                 }
             }
         }
+
+        // 3) Direct _data column query fallback
+        try (Cursor c = ctx.getContentResolver().query(uri, new String[]{ MediaStore.MediaColumns.DATA }, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String cand = normalizeResolvedFsPath(c.getString(0));
+                if (cand != null) return cand;
+            }
+        } catch (Throwable ignored) {
+            // Ignore
+        }
+
+        // 4) Common LLM model directories fallback by filename
         if (displayName != null && !displayName.isEmpty()) {
             File[] commonDirs = new File[] {
                 new File(Environment.getExternalStorageDirectory(), "Download"),
                 new File(Environment.getExternalStorageDirectory(), "Download/KoraStudio"),
+                new File(Environment.getExternalStorageDirectory(), "Download/KoraStudio/Models"),
                 new File(Environment.getExternalStorageDirectory(), "KoraStudio"),
                 new File(Environment.getExternalStorageDirectory(), "Models"),
                 new File(Environment.getExternalStorageDirectory(), "Documents"),
             };
             for (File d : commonDirs) {
-                File candidate = new File(d, displayName);
-                if (candidate.exists() && candidate.canRead()) {
-                    return candidate.getAbsolutePath();
-                }
+                String cand = normalizeResolvedFsPath(new File(d, displayName).getAbsolutePath());
+                if (cand != null) return cand;
             }
         }
         return null;
@@ -1694,17 +1756,17 @@ public class KoraOnDevicePlugin extends Plugin {
         String modelPath = call.getString("modelPath", "");
         String mmprojPath = call.getString("mmprojPath", "");
         int port = safeInt(call, "port", 8080);
-        int contextSize = safeInt(call, "contextSize", 8192);
+        int contextSize = safeInt(call, "contextSize", 4096);
         int defaultThreads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() / 2));
         int threads = safeInt(call, "threads", defaultThreads);
         int threadsBatch = safeInt(call, "threadsBatch", threads);
-        int batchSize = safeInt(call, "batchSize", 2048);
-        int ubatchSize = safeInt(call, "ubatchSize", 512);
+        int batchSize = safeInt(call, "batchSize", 512);
+        int ubatchSize = safeInt(call, "ubatchSize", 256);
         int nGpuLayers = safeInt(call, "nGpuLayers", -1);
 
         String kvCacheTypeK = call.getString("kvCacheTypeK", "q8_0");
         String kvCacheTypeV = call.getString("kvCacheTypeV", "q8_0");
-        String flashAttn = call.getString("flashAttn", "auto");
+        String flashAttn = call.getString("flashAttn", "on");
         boolean useMmap = safeBool(call, "useMmap", true);
         boolean useMlock = safeBool(call, "useMlock", false);
         boolean contextShift = safeBool(call, "contextShift", true);
@@ -1720,9 +1782,17 @@ public class KoraOnDevicePlugin extends Plugin {
             call.reject("실행할 GGUF 모델 파일 경로를 먼저 선택해 주세요.");
             return;
         }
-        File modelFile = new File(modelPath);
+        String resolvedModelPath = modelPath.trim();
+        if (resolvedModelPath.startsWith("content://")) {
+            Uri contentUri = Uri.parse(resolvedModelPath);
+            String direct = resolveRealPathFromUri(getContext(), contentUri, queryDisplayName(getContext(), contentUri));
+            if (direct != null) {
+                resolvedModelPath = direct;
+            }
+        }
+        File modelFile = new File(resolvedModelPath);
         if (!modelFile.exists() || !modelFile.canRead()) {
-            call.reject("모델 파일에 접근할 수 없습니다: " + modelPath + " (모든 파일 접근 권한을 확인해 주세요)");
+            call.reject("모델 파일에 접근할 수 없습니다: " + resolvedModelPath + " (모든 파일 접근 권한을 확인해 주세요)");
             return;
         }
         File mmprojFile = null;
@@ -1743,150 +1813,167 @@ public class KoraOnDevicePlugin extends Plugin {
         final File resolvedMmproj = mmprojFile;
 
         IO_EXECUTOR.execute(() -> {
-            try {
-                // Free competing native runtime (LiteRT-LM) before loading a GGUF model
-                unloadLiteRtInternal();
-                stopLlamaInternal();
+            synchronized (engineSwitchLock) {
+                try {
+                    // Strictly unload ALL competing local engines (LiteRT-LM, previous llama.cpp, embedded Nightmare)
+                    // and confirm native memory release BEFORE loading a new GGUF model.
+                    ensureAllLocalEnginesUnloadedInternal("startLlamaServer", false);
 
-                long totalWeightBytes = modelFile.length() + (resolvedMmproj != null ? resolvedMmproj.length() : 0L);
-                if (maxMemoryMode && totalWeightBytes > 2L * 1024L * 1024L * 1024L) {
-                    sweepNonEssentialBackgroundApps();
-                    System.gc();
-                } else if (totalWeightBytes > 3L * 1024L * 1024L * 1024L) {
-                    System.gc();
-                }
-
-                long availRamBytes = readRealMemoryStats().availBytes;
-
-                int effCtx = Math.max(512, contextSize);
-                int effBatch = Math.max(64, batchSize);
-                int effUbatch = Math.max(32, Math.min(effBatch, ubatchSize));
-                boolean effMmap = useMmap;
-                boolean effMlock = useMlock;
-                String safeK = (kvCacheTypeK != null && VALID_KV_TYPES.contains(kvCacheTypeK.toLowerCase(Locale.ROOT)))
-                    ? kvCacheTypeK.toLowerCase(Locale.ROOT)
-                    : "f16";
-                String safeV = (kvCacheTypeV != null && VALID_KV_TYPES.contains(kvCacheTypeV.toLowerCase(Locale.ROOT)))
-                    ? kvCacheTypeV.toLowerCase(Locale.ROOT)
-                    : "f16";
-                String faMode = "auto";
-                if ("on".equalsIgnoreCase(flashAttn)) faMode = "on";
-                else if ("off".equalsIgnoreCase(flashAttn)) faMode = "off";
-
-                String effAcc = accelerator != null ? accelerator : "auto";
-                String nglArg;
-                if ("cpu".equalsIgnoreCase(effAcc)) {
-                    nglArg = "0";
-                } else if ("hexagon".equalsIgnoreCase(effAcc) && nGpuLayers < 0) {
-                    nglArg = "99";
-                } else if (nGpuLayers < 0) {
-                    nglArg = "auto";
-                } else {
-                    nglArg = String.valueOf(nGpuLayers);
-                }
-
-                boolean noMmprojOffload = false;
-                boolean appliedAutoTightFit = false;
-
-                // RAM-aware large-model optimization: prevents Vulkan anonymous allocation OOM / Android LMK SIGKILL
-                if (maxMemoryMode && availRamBytes > 0L) {
-                    double pressure = (double) totalWeightBytes / (double) availRamBytes;
-                    if (pressure > 0.50) {
-                        effMlock = false;
-                        effMmap = true;
+                    long totalWeightBytes = modelFile.length() + (resolvedMmproj != null ? resolvedMmproj.length() : 0L);
+                    if (maxMemoryMode && totalWeightBytes > 2L * 1024L * 1024L * 1024L) {
+                        sweepNonEssentialBackgroundApps();
+                        System.gc();
                     }
-                    if (pressure > 0.60) {
-                        appliedAutoTightFit = true;
+
+                    long availRamBytes = readRealMemoryStats().availBytes;
+
+                    int effCtx = Math.max(512, contextSize);
+                    int effBatch = Math.max(64, batchSize);
+                    int effUbatch = Math.max(32, Math.min(effBatch, ubatchSize));
+                    // Always enforce use_mmap=true & use_mlock=false in maxMemoryMode so OS demand-pages weights safely
+                    boolean effMmap = maxMemoryMode ? true : useMmap;
+                    boolean effMlock = maxMemoryMode ? false : useMlock;
+                    String safeK = (kvCacheTypeK != null && VALID_KV_TYPES.contains(kvCacheTypeK.toLowerCase(Locale.ROOT)))
+                        ? kvCacheTypeK.toLowerCase(Locale.ROOT)
+                        : "q8_0";
+                    String safeV = (kvCacheTypeV != null && VALID_KV_TYPES.contains(kvCacheTypeV.toLowerCase(Locale.ROOT)))
+                        ? kvCacheTypeV.toLowerCase(Locale.ROOT)
+                        : "q8_0";
+                    String faMode = "on";
+                    if ("auto".equalsIgnoreCase(flashAttn)) faMode = "auto";
+                    else if ("off".equalsIgnoreCase(flashAttn)) faMode = "off";
+                    // Quantized V cache requires Flash Attention in llama.cpp
+                    if (!"f16".equals(safeV) && !"bf16".equals(safeV) && !"f32".equals(safeV) && "off".equals(faMode)) {
+                        faMode = "on";
+                    }
+
+                    String effAcc = accelerator != null ? accelerator : "auto";
+                    String nglArg;
+                    if ("cpu".equalsIgnoreCase(effAcc)) {
+                        nglArg = "0";
+                    } else if ("hexagon".equalsIgnoreCase(effAcc) && nGpuLayers < 0) {
+                        nglArg = "99";
+                    } else if (nGpuLayers < 0) {
+                        nglArg = "auto";
+                    } else {
+                        nglArg = String.valueOf(nGpuLayers);
+                    }
+
+                    boolean noMmprojOffload = false;
+                    boolean appliedAutoTightFit = false;
+
+                    // Mobile RAM-aware sizing: prevents E4B/7B/12B Vulkan/HTP anonymous buffer OOM & Android lmkd SIGKILL
+                    if (maxMemoryMode && totalWeightBytes >= 1500L * 1024L * 1024L) {
                         effBatch = Math.min(effBatch, 512);
                         effUbatch = Math.min(effUbatch, 256);
-                        if ("f16".equals(safeK) || "bf16".equals(safeK) || "f32".equals(safeK) || "q8_0".equals(safeK)) {
-                            safeK = "q4_0";
+                    }
+                    if (maxMemoryMode && availRamBytes > 0L) {
+                        double pressure = (double) totalWeightBytes / (double) availRamBytes;
+                        if (pressure > 0.45) {
+                            appliedAutoTightFit = true;
+                            effBatch = Math.min(effBatch, 512);
+                            effUbatch = Math.min(effUbatch, 256);
+                            if ("f16".equals(safeK) || "bf16".equals(safeK) || "f32".equals(safeK) || "q8_0".equals(safeK)) {
+                                safeK = "q4_0";
+                            }
+                            if ("f16".equals(safeV) || "bf16".equals(safeV) || "f32".equals(safeV) || "q8_0".equals(safeV)) {
+                                safeV = "q4_0";
+                            }
+                            faMode = "on";
+                            if (resolvedMmproj != null) {
+                                noMmprojOffload = true;
+                            }
                         }
-                        if ("f16".equals(safeV) || "bf16".equals(safeV) || "f32".equals(safeV) || "q8_0".equals(safeV)) {
-                            safeV = "q4_0";
+                        if (pressure > 0.55 && "auto".equalsIgnoreCase(effAcc) && nGpuLayers < 0) {
+                            // Offloading >55% of available unified RAM to Vulkan/HTP duplicates weights into non-evictable
+                            // anonymous/DMA RAM and triggers Android OOM/SIGKILL. Use demand-paged CPU mmap instead!
+                            nglArg = "0";
+                            effAcc = "cpu";
                         }
-                        faMode = "on";
-                        if (resolvedMmproj != null) {
-                            noMmprojOffload = true;
+                        if (pressure > 0.65) {
+                            effCtx = Math.min(effCtx, 4096);
+                            effBatch = Math.min(effBatch, 256);
+                            effUbatch = Math.min(effUbatch, 128);
                         }
                     }
-                    if (pressure > 0.90 && "auto".equalsIgnoreCase(effAcc) && nGpuLayers < 0) {
-                        // Model exceeds ~90% of free anonymous RAM: use demand-paged CPU mmap so UFS storage backs weights safely
-                        nglArg = "0";
-                        effAcc = "cpu";
-                        effCtx = Math.min(effCtx, 4096);
+
+                    probeLlamaCapabilities(llamaBin);
+
+                    long bootTimeoutMs = totalWeightBytes > 5L * 1024L * 1024L * 1024L ? 180_000L : 90_000L;
+                    // Conservative HTP session count: 1 session by default (2 only when >2.5x free RAM headroom)
+                    // Opening 4 concurrent HTP sessions allocates gigabytes of DMA/ION RAM and causes immediate OOM on E4B!
+                    int initialHtpDevices = 1;
+                    if (("hexagon".equalsIgnoreCase(effAcc) || "auto".equalsIgnoreCase(effAcc))
+                            && availRamBytes > 0L
+                            && totalWeightBytes > 0L
+                            && availRamBytes > totalWeightBytes * 2.5) {
+                        initialHtpDevices = 2;
                     }
-                }
 
-                probeLlamaCapabilities(llamaBin);
-
-                long bootTimeoutMs = totalWeightBytes > 5L * 1024L * 1024L * 1024L ? 180_000L : 90_000L;
-                // Default full-load 4/4 HTP sessions (HTP0~HTP3) on Snapdragon Hexagon NPU
-                int initialHtpDevices = ("hexagon".equalsIgnoreCase(effAcc) || "auto".equalsIgnoreCase(effAcc)) ? 4 : 1;
-
-                String firstErr = launchLlamaAttempt(
-                    llamaBin, modelFile, resolvedMmproj, port, effCtx, threads, threadsBatch,
-                    effBatch, effUbatch, nglArg, safeK, safeV, faMode, effMmap, effMlock,
-                    contextShift, useJinja, chatTemplateMode, customChatTemplate,
-                    ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload, bootTimeoutMs, initialHtpDevices
-                );
-
-                // If 4 concurrent HTP sessions fail on a chipset with lower CDSP session cap, retry cleanly with 1 HTP session
-                if (firstErr != null && initialHtpDevices > 1 && !looksLikeLlamaOomError(firstErr)) {
-                    stopLlamaInternal();
-                    firstErr = launchLlamaAttempt(
+                    String firstErr = launchLlamaAttempt(
                         llamaBin, modelFile, resolvedMmproj, port, effCtx, threads, threadsBatch,
                         effBatch, effUbatch, nglArg, safeK, safeV, faMode, effMmap, effMlock,
                         contextShift, useJinja, chatTemplateMode, customChatTemplate,
-                        ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload, bootTimeoutMs, 1
+                        ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload, bootTimeoutMs, initialHtpDevices
                     );
-                }
 
-                boolean memoryRescueUsed = appliedAutoTightFit && "0".equals(nglArg);
-
-                // Automatic Ultra-Low-RAM CPU mmap rescue retry if GPU offload hit Vulkan OOM / LMK SIGKILL (exit 137)
-                if (firstErr != null && maxMemoryMode && !"0".equals(nglArg) && looksLikeLlamaOomError(firstErr)) {
-                    stopLlamaInternal();
-                    System.gc();
-                    int rescueCtx = Math.min(effCtx, 4096);
-                    String rescueErr = launchLlamaAttempt(
-                        llamaBin, modelFile, resolvedMmproj, port, rescueCtx, threads, threadsBatch,
-                        512, 256, "0", "q4_0", "q4_0", "on", true, false,
-                        contextShift, useJinja, chatTemplateMode, customChatTemplate,
-                        ropeFreqBase, ropeFreqScale, "cpu", true, resolvedMmproj != null,
-                        Math.max(bootTimeoutMs, 150_000L), 1
-                    );
-                    if (rescueErr == null) {
-                        firstErr = null;
-                        memoryRescueUsed = true;
-                    } else {
-                        firstErr = rescueErr;
+                    // If multi-session HTP fails, retry cleanly with 1 HTP session
+                    if (firstErr != null && initialHtpDevices > 1 && !looksLikeLlamaOomError(firstErr)) {
+                        stopLlamaInternal();
+                        firstErr = launchLlamaAttempt(
+                            llamaBin, modelFile, resolvedMmproj, port, effCtx, threads, threadsBatch,
+                            effBatch, effUbatch, nglArg, safeK, safeV, faMode, effMmap, effMlock,
+                            contextShift, useJinja, chatTemplateMode, customChatTemplate,
+                            ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload, bootTimeoutMs, 1
+                        );
                     }
-                }
 
-                if (firstErr != null) {
-                    call.reject(firstErr);
-                    return;
-                }
+                    boolean memoryRescueUsed = appliedAutoTightFit && "0".equals(nglArg);
 
-                String detected = llamaActiveBackend.isEmpty() ? "CPU" : llamaActiveBackend;
-                if (memoryRescueUsed && !detected.contains("메모리 최적화")) {
-                    detected = detected + " (대용량 메모리 최적화)";
+                    // Automatic Ultra-Low-RAM CPU mmap rescue retry if GPU/NPU offload hit OOM / LMK SIGKILL
+                    if (firstErr != null && maxMemoryMode && (!"0".equals(nglArg) || effCtx > 2048) && looksLikeLlamaOomError(firstErr)) {
+                        stopLlamaInternal();
+                        System.gc();
+                        int rescueCtx = "0".equals(nglArg) ? Math.min(effCtx, 2048) : Math.min(effCtx, 4096);
+                        String rescueErr = launchLlamaAttempt(
+                            llamaBin, modelFile, resolvedMmproj, port, rescueCtx, threads, threadsBatch,
+                            256, 128, "0", "q4_0", "q4_0", "on", true, false,
+                            contextShift, useJinja, chatTemplateMode, customChatTemplate,
+                            ropeFreqBase, ropeFreqScale, "cpu", true, resolvedMmproj != null,
+                            Math.max(bootTimeoutMs, 150_000L), 1
+                        );
+                        if (rescueErr == null) {
+                            firstErr = null;
+                            memoryRescueUsed = true;
+                        } else {
+                            firstErr = rescueErr;
+                        }
+                    }
+
+                    if (firstErr != null) {
+                        call.reject(firstErr);
+                        return;
+                    }
+
+                    String detected = llamaActiveBackend.isEmpty() ? "CPU" : llamaActiveBackend;
+                    if (memoryRescueUsed && !detected.contains("메모리 최적화")) {
+                        detected = detected + " (대용량 메모리 최적화)";
+                    }
+                    llamaActiveBackend = detected;
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("baseUrl", "http://127.0.0.1:" + port + "/v1");
+                    ret.put("modelName", modelFile.getName());
+                    ret.put("modelPath", modelFile.getAbsolutePath());
+                    ret.put("mmprojPath", resolvedMmproj != null ? resolvedMmproj.getAbsolutePath() : "");
+                    ret.put("hasVision", resolvedMmproj != null);
+                    ret.put("port", port);
+                    ret.put("backend", detected);
+                    ret.put("memoryRescueMode", memoryRescueUsed);
+                    call.resolve(ret);
+                } catch (Exception e) {
+                    call.reject("내장 llama.cpp 실행 실패: " + e.getMessage());
                 }
-                llamaActiveBackend = detected;
-                JSObject ret = new JSObject();
-                ret.put("ok", true);
-                ret.put("baseUrl", "http://127.0.0.1:" + port + "/v1");
-                ret.put("modelName", modelFile.getName());
-                ret.put("modelPath", modelFile.getAbsolutePath());
-                ret.put("mmprojPath", resolvedMmproj != null ? resolvedMmproj.getAbsolutePath() : "");
-                ret.put("hasVision", resolvedMmproj != null);
-                ret.put("port", port);
-                ret.put("backend", detected);
-                ret.put("memoryRescueMode", memoryRescueUsed);
-                call.resolve(ret);
-            } catch (Exception e) {
-                call.reject("내장 llama.cpp 실행 실패: " + e.getMessage());
             }
         });
     }
@@ -1910,13 +1997,25 @@ public class KoraOnDevicePlugin extends Plugin {
         if (errText == null) return false;
         String lower = errText.toLowerCase(Locale.ROOT);
         return lower.contains("exit 137") ||
+            lower.contains("exit 134") ||
+            lower.contains("exit 139") ||
             lower.contains("exit 9") ||
+            lower.contains("sigkill") ||
+            lower.contains("signal 9") ||
+            lower.contains("killed") ||
+            lower.contains("enomem") ||
             lower.contains("out of memory") ||
             lower.contains("out_of_device_memory") ||
             lower.contains("out_of_host_memory") ||
             lower.contains("failed to allocate") ||
+            lower.contains("cannot allocate") ||
             lower.contains("bad_alloc") ||
             lower.contains("not enough memory") ||
+            lower.contains("memory") ||
+            lower.contains("rpcmem") ||
+            lower.contains("fastrpc") ||
+            lower.contains("cdsp") ||
+            lower.contains("htp") ||
             lower.contains("vulkan");
     }
 
@@ -1985,10 +2084,9 @@ public class KoraOnDevicePlugin extends Plugin {
         cmd.add("--parallel");
         cmd.add("1");
 
-        if (maxMemoryMode) {
-            cmd.add("--no-warmup");
-            cmd.add("--no-webui");
-        }
+        // Always skip dummy warmup allocation and bundled web UI on mobile to save RAM
+        cmd.add("--no-warmup");
+        cmd.add("--no-webui");
 
         cmd.add("-ngl");
         cmd.add(nglArg);
@@ -2002,7 +2100,10 @@ public class KoraOnDevicePlugin extends Plugin {
         cmd.add(faMode);
 
         if (llamaSupportsLoadModeFlag) {
-            if (!useMmap && !useMlock) {
+            if (useMmap && !useMlock) {
+                cmd.add("--load-mode");
+                cmd.add("mmap");
+            } else if (!useMmap && !useMlock) {
                 cmd.add("--load-mode");
                 cmd.add("none");
             } else if (!useMmap && useMlock) {
@@ -2102,28 +2203,155 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @PluginMethod
     public void stopLlamaServer(PluginCall call) {
-        stopLlamaInternal();
-        JSObject ret = new JSObject();
-        ret.put("ok", true);
-        call.resolve(ret);
+        IO_EXECUTOR.execute(() -> {
+            synchronized (engineSwitchLock) {
+                stopLlamaInternal();
+                System.gc();
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        });
     }
 
-    private void stopLlamaInternal() {
+    @PluginMethod
+    public void unloadAllLocalEngines(PluginCall call) {
+        boolean excludeNightmare = safeBool(call, "excludeNightmare", false);
+        IO_EXECUTOR.execute(() -> {
+            List<String> unloaded = ensureAllLocalEnginesUnloadedInternal("plugin.unloadAllLocalEngines", excludeNightmare);
+            MemoryStats after = readRealMemoryStats();
+            JSArray arr = new JSArray();
+            for (String s : unloaded) arr.put(s);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("unloadedEngines", arr);
+            populateHardwareMetrics(ret, after);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void unloadNightmareEngine(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            boolean unloaded;
+            synchronized (engineSwitchLock) {
+                unloaded = unloadNightmareInternal();
+                if (unloaded) {
+                    System.runFinalization();
+                    Runtime.getRuntime().gc();
+                    System.gc();
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("unloaded", unloaded);
+            call.resolve(ret);
+        });
+    }
+
+    private List<String> ensureAllLocalEnginesUnloadedInternal(String reason, boolean excludeNightmare) {
+        List<String> unloaded = new ArrayList<>();
+        synchronized (engineSwitchLock) {
+            String prevLlamaName = llamaLoadedModel;
+            if (stopLlamaInternal()) {
+                unloaded.add(prevLlamaName.isEmpty() ? "llama.cpp" : prevLlamaName);
+            }
+            String prevLiteRtName = liteRtLoadedModel;
+            if (unloadLiteRtInternal()) {
+                unloaded.add(prevLiteRtName.isEmpty() ? "LiteRT-LM" : prevLiteRtName);
+            }
+            if (!excludeNightmare && unloadNightmareInternal()) {
+                unloaded.add("Nightmare");
+            }
+
+            if (!unloaded.isEmpty()) {
+                try {
+                    if (getActivity() instanceof MainActivity) {
+                        ((MainActivity) getActivity()).clearRuntimeCaches();
+                    }
+                    if (getActivity() != null && getBridge() != null && getBridge().getWebView() != null) {
+                        getActivity().runOnUiThread(() -> {
+                            try {
+                                getBridge().getWebView().clearCache(false);
+                            } catch (Throwable ignored) {
+                                // Best-effort WebView decode cache trim
+                            }
+                        });
+                    }
+                } catch (Throwable ignored) {
+                    // Ignore bridge cache trim errors
+                }
+
+                // Trigger native finalizers + GC and confirm memory reclamation window before loading the next engine
+                System.runFinalization();
+                Runtime.getRuntime().gc();
+                System.gc();
+                long deadline = System.currentTimeMillis() + 650L;
+                while (System.currentTimeMillis() < deadline) {
+                    Process p = llamaProcess;
+                    if (p == null || !p.isAlive()) {
+                        try {
+                            Thread.sleep(220L);
+                        } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
+                        }
+                        break;
+                    }
+                    try {
+                        Thread.sleep(80L);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        }
+        return unloaded;
+    }
+
+    private boolean stopLlamaInternal() {
         Process p = llamaProcess;
+        boolean wasRunning = p != null && p.isAlive();
         llamaProcess = null;
         llamaLoadedModel = "";
         llamaLoadedPath = "";
         llamaLoadedMmprojPath = "";
         llamaActiveBackend = "";
+        synchronized (llamaLogRing) {
+            llamaLogRing.clear();
+        }
         if (p != null) {
             try {
+                try { p.getOutputStream().close(); } catch (Throwable ignored) {}
+                try { p.getInputStream().close(); } catch (Throwable ignored) {}
+                try { p.getErrorStream().close(); } catch (Throwable ignored) {}
                 p.destroy();
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && p.isAlive()) {
-                    p.destroyForcibly();
+                boolean exited = p.waitFor(1500L, TimeUnit.MILLISECONDS);
+                if (!exited && p.isAlive()) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        p.destroyForcibly();
+                    } else {
+                        p.destroy();
+                    }
+                    p.waitFor(2000L, TimeUnit.MILLISECONDS);
                 }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
             } catch (Exception ignored) {
                 // ignore
             }
+        }
+        return wasRunning;
+    }
+
+    private boolean unloadNightmareInternal() {
+        try {
+            Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
+            Method unloadMethod = bridge.getMethod("unloadAll", Context.class);
+            Object res = unloadMethod.invoke(null, getContext().getApplicationContext());
+            return Boolean.TRUE.equals(res);
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -2162,7 +2390,7 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
-    // ==================== 1B. Embedded stable-diffusion.cpp Engine (.safetensors / .gguf / .ckpt) ====================
+    // ==================== 1B. Native Probe Helper ====================
 
     private String runQuickProbeCommand(List<String> cmd, String accelerator, long timeoutSec) {
         Process proc = null;
@@ -2213,7 +2441,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
         String safeName = (rawName != null && !rawName.trim().isEmpty())
             ? rawName.trim().replaceAll("[^a-zA-Z0-9._가-힣-]", "_")
-            : ("model_" + System.currentTimeMillis() + ".safetensors");
+            : ("model_" + System.currentTimeMillis() + ".gguf");
         String safeSubdir = (rawSubdir != null && !rawSubdir.trim().isEmpty())
             ? rawSubdir.trim().replaceAll("[^a-zA-Z0-9_-]", "")
             : "Models";
@@ -2261,7 +2489,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     conn.setRequestProperty("User-Agent", "KoraStudio/1.0 (Android)");
                     if (authToken != null && !authToken.trim().isEmpty()) {
                         String tok = authToken.trim();
-                        if (currentUrl.contains("huggingface.co") || currentUrl.contains("civitai.com")) {
+                        if (currentUrl.contains("huggingface.co")) {
                             conn.setRequestProperty("Authorization", "Bearer " + tok);
                         }
                     }
@@ -2280,7 +2508,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         continue;
                     }
                     if (code < 200 || code >= 300) {
-                        throw new IOException("다운로드 실패 (HTTP " + code + ") — 비공개 모델이면 설정에서 HF/CivitAI 토큰을 입력해 주세요.");
+                        throw new IOException("다운로드 실패 (HTTP " + code + ") — 비공개 모델이면 설정에서 Hugging Face 토큰을 입력해 주세요.");
                     }
                     break;
                 }
@@ -2360,7 +2588,7 @@ public class KoraOnDevicePlugin extends Plugin {
     public void loadLiteRtModel(PluginCall call) {
         String modelPath = call.getString("modelPath", "");
         String preferredBackend = call.getString("backend", "gpu");
-        int maxTokens = safeInt(call, "maxTokens", 8192);
+        int maxTokens = safeInt(call, "maxTokens", 4096);
         int defaultThreads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() / 2));
         int threads = safeInt(call, "threads", defaultThreads);
 
@@ -2368,84 +2596,157 @@ public class KoraOnDevicePlugin extends Plugin {
             call.reject("로드할 .litertlm 모델 파일 경로를 먼저 선택해 주세요.");
             return;
         }
-        File modelFile = new File(modelPath.trim());
+        String resolvedModelPath = modelPath.trim();
+        if (resolvedModelPath.startsWith("content://")) {
+            Uri contentUri = Uri.parse(resolvedModelPath);
+            String direct = resolveRealPathFromUri(getContext(), contentUri, queryDisplayName(getContext(), contentUri));
+            if (direct != null) {
+                resolvedModelPath = direct;
+            }
+        }
+        File modelFile = new File(resolvedModelPath);
         if (!modelFile.exists() || !modelFile.canRead()) {
-            call.reject("모델 파일에 접근할 수 없습니다: " + modelPath + " (모든 파일 접근 권한을 확인해 주세요)");
+            call.reject("모델 파일에 접근할 수 없습니다: " + resolvedModelPath + " (모든 파일 접근 권한을 확인해 주세요)");
             return;
         }
 
         IO_EXECUTOR.execute(() -> {
-            synchronized (liteRtLock) {
-                try {
-                    stopLlamaInternal();
-                    unloadLiteRtInternal();
+            synchronized (engineSwitchLock) {
+                synchronized (liteRtLock) {
+                    try {
+                        // Strictly unload ALL competing local engines (llama.cpp, previous LiteRT-LM, embedded Nightmare)
+                        // and wait for native memory reclamation BEFORE initializing LiteRT-LM (prevents E4B OOM!)
+                        ensureAllLocalEnginesUnloadedInternal("loadLiteRtModel", false);
 
-                    File cacheDir = new File(getContext().getCacheDir(), "litert_cache");
-                    if (!cacheDir.exists()) cacheDir.mkdirs();
-
-                    int clampedTokens = Math.max(1024, Math.min(32768, maxTokens));
-                    boolean wantGpu = !"cpu".equalsIgnoreCase(preferredBackend);
-                    Engine loaded = null;
-                    String actualBackend = wantGpu ? "GPU" : "CPU";
-                    String gpuError = null;
-
-                    if (wantGpu) {
-                        try {
-                            EngineConfig gpuCfg = new EngineConfig(
-                                modelFile.getAbsolutePath(),
-                                new Backend.GPU(),
-                                null,
-                                null,
-                                clampedTokens,
-                                null,
-                                cacheDir.getAbsolutePath()
-                            );
-                            Engine gpuEngine = new Engine(gpuCfg);
-                            gpuEngine.initialize();
-                            loaded = gpuEngine;
-                            actualBackend = "GPU";
-                        } catch (Throwable gpuEx) {
-                            gpuError = gpuEx.getMessage();
+                        long modelBytes = modelFile.length();
+                        if (modelBytes > 2L * 1024L * 1024L * 1024L) {
+                            sweepNonEssentialBackgroundApps();
+                            System.gc();
                         }
+
+                        File cacheDir = new File(getContext().getCacheDir(), "litert_cache");
+                        if (!cacheDir.exists()) cacheDir.mkdirs();
+
+                        // RAM-aware maxNumTokens cap: LiteRT-LM pre-allocates the full KV cache tensor upfront.
+                        // Uncapped 8192-32768 on Gemma 3n/4 E4B allocates 2-4 GB of KV RAM on top of weights and OOMs!
+                        long availRamBytes = readRealMemoryStats().availBytes;
+                        int clampedTokens = Math.max(1024, Math.min(16384, maxTokens));
+                        if (availRamBytes > 0L && modelBytes > 0L) {
+                            double pressure = (double) modelBytes / (double) availRamBytes;
+                            if (pressure > 0.50) {
+                                clampedTokens = Math.min(clampedTokens, 2048);
+                            } else if (pressure > 0.35) {
+                                clampedTokens = Math.min(clampedTokens, 4096);
+                            }
+                        }
+
+                        boolean wantGpu = !"cpu".equalsIgnoreCase(preferredBackend);
+                        Engine loaded = null;
+                        String actualBackend = wantGpu ? "GPU" : "CPU";
+                        String gpuError = null;
+
+                        if (wantGpu) {
+                            Engine gpuEngine = null;
+                            try {
+                                EngineConfig gpuCfg = new EngineConfig(
+                                    modelFile.getAbsolutePath(),
+                                    new Backend.GPU(),
+                                    null,
+                                    null,
+                                    clampedTokens,
+                                    null,
+                                    cacheDir.getAbsolutePath()
+                                );
+                                gpuEngine = new Engine(gpuCfg);
+                                gpuEngine.initialize();
+                                loaded = gpuEngine;
+                                actualBackend = "GPU";
+                            } catch (Throwable gpuEx) {
+                                gpuError = gpuEx.getMessage() != null ? gpuEx.getMessage() : gpuEx.getClass().getSimpleName();
+                                // CRITICAL: Always close partially initialized GPU engine to prevent native OpenCL/Vulkan buffer leak!
+                                if (gpuEngine != null) {
+                                    try { gpuEngine.close(); } catch (Throwable ignored) {}
+                                }
+                                System.runFinalization();
+                                System.gc();
+                                try { Thread.sleep(250L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                            }
+                        }
+
+                        if (loaded == null) {
+                            int cpuTokens = clampedTokens;
+                            Engine cpuEngine = null;
+                            try {
+                                EngineConfig cpuCfg = new EngineConfig(
+                                    modelFile.getAbsolutePath(),
+                                    new Backend.CPU(Math.max(1, threads), null),
+                                    null,
+                                    null,
+                                    cpuTokens,
+                                    null,
+                                    cacheDir.getAbsolutePath()
+                                );
+                                cpuEngine = new Engine(cpuCfg);
+                                cpuEngine.initialize();
+                                loaded = cpuEngine;
+                                actualBackend = wantGpu ? "CPU (GPU 폴백)" : "CPU";
+                            } catch (Throwable cpuEx) {
+                                if (cpuEngine != null) {
+                                    try { cpuEngine.close(); } catch (Throwable ignored) {}
+                                }
+                                if (cpuTokens > 1024) {
+                                    System.runFinalization();
+                                    System.gc();
+                                    int rescueTokens = cpuTokens > 2048 ? 2048 : 1024;
+                                    Engine rescueEngine = null;
+                                    try {
+                                        EngineConfig rescueCfg = new EngineConfig(
+                                            modelFile.getAbsolutePath(),
+                                            new Backend.CPU(Math.max(1, Math.min(4, threads)), null),
+                                            null,
+                                            null,
+                                            rescueTokens,
+                                            null,
+                                            cacheDir.getAbsolutePath()
+                                        );
+                                        rescueEngine = new Engine(rescueCfg);
+                                        rescueEngine.initialize();
+                                        loaded = rescueEngine;
+                                        actualBackend = "CPU (저메모리 " + rescueTokens + "ctx)";
+                                    } catch (Throwable rescueEx) {
+                                        if (rescueEngine != null) {
+                                            try { rescueEngine.close(); } catch (Throwable ignored) {}
+                                        }
+                                        throw rescueEx;
+                                    }
+                                } else {
+                                    throw cpuEx;
+                                }
+                            }
+                        }
+
+                        liteRtEngine = loaded;
+                        liteRtLoadedModel = modelFile.getName();
+                        liteRtLoadedPath = modelFile.getAbsolutePath();
+                        liteRtActiveBackend = actualBackend;
+
+                        // Expose OpenAI-compatible local endpoint at 127.0.0.1:8080/v1 so embedded official RisuAI can use LiteRT-LM directly!
+                        startLiteRtHttpBridge(8080);
+
+                        JSObject ret = new JSObject();
+                        ret.put("ok", true);
+                        ret.put("modelName", liteRtLoadedModel);
+                        ret.put("modelPath", liteRtLoadedPath);
+                        ret.put("backend", actualBackend);
+                        ret.put("baseUrl", "http://127.0.0.1:" + liteRtHttpPort + "/v1");
+                        if (gpuError != null) {
+                            ret.put("fallbackNote", gpuError);
+                        }
+                        call.resolve(ret);
+                    } catch (Throwable e) {
+                        unloadLiteRtInternal();
+                        call.reject("LiteRT-LM 모델 로드 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
                     }
-
-                    if (loaded == null) {
-                        EngineConfig cpuCfg = new EngineConfig(
-                            modelFile.getAbsolutePath(),
-                            new Backend.CPU(Math.max(1, threads), null),
-                            null,
-                            null,
-                            clampedTokens,
-                            null,
-                            cacheDir.getAbsolutePath()
-                        );
-                        Engine cpuEngine = new Engine(cpuCfg);
-                        cpuEngine.initialize();
-                        loaded = cpuEngine;
-                        actualBackend = wantGpu ? "CPU (GPU 폴백)" : "CPU";
-                    }
-
-                    liteRtEngine = loaded;
-                    liteRtLoadedModel = modelFile.getName();
-                    liteRtLoadedPath = modelFile.getAbsolutePath();
-                    liteRtActiveBackend = actualBackend;
-
-                    // Expose OpenAI-compatible local endpoint at 127.0.0.1:8080/v1 so embedded official RisuAI can use LiteRT-LM directly!
-                    startLiteRtHttpBridge(8080);
-
-                    JSObject ret = new JSObject();
-                    ret.put("ok", true);
-                    ret.put("modelName", liteRtLoadedModel);
-                    ret.put("modelPath", liteRtLoadedPath);
-                    ret.put("backend", actualBackend);
-                    ret.put("baseUrl", "http://127.0.0.1:" + liteRtHttpPort + "/v1");
-                    if (gpuError != null) {
-                        ret.put("fallbackNote", gpuError);
-                    }
-                    call.resolve(ret);
-                } catch (Throwable e) {
-                    unloadLiteRtInternal();
-                    call.reject("LiteRT-LM 모델 로드 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
                 }
             }
         });
@@ -2454,8 +2755,10 @@ public class KoraOnDevicePlugin extends Plugin {
     @PluginMethod
     public void unloadLiteRtModel(PluginCall call) {
         IO_EXECUTOR.execute(() -> {
-            synchronized (liteRtLock) {
+            synchronized (engineSwitchLock) {
                 unloadLiteRtInternal();
+                System.runFinalization();
+                System.gc();
             }
             JSObject ret = new JSObject();
             ret.put("ok", true);
@@ -2463,19 +2766,37 @@ public class KoraOnDevicePlugin extends Plugin {
         });
     }
 
-    private void unloadLiteRtInternal() {
-        stopLiteRtHttpBridge();
-        Engine eng = liteRtEngine;
-        liteRtEngine = null;
-        liteRtLoadedModel = "";
-        liteRtLoadedPath = "";
-        liteRtActiveBackend = "";
-        if (eng != null) {
-            try {
-                eng.close();
-            } catch (Throwable ignored) {
-                // ignore
+    private boolean unloadLiteRtInternal() {
+        synchronized (liteRtLock) {
+            Conversation conv = activeLiteRtConversation;
+            activeLiteRtConversation = null;
+            Engine eng = liteRtEngine;
+            liteRtEngine = null;
+            boolean wasLoaded = (eng != null || conv != null || liteRtHttpServer != null);
+            stopLiteRtHttpBridge();
+            liteRtLoadedModel = "";
+            liteRtLoadedPath = "";
+            liteRtActiveBackend = "";
+            if (conv != null) {
+                try {
+                    conv.cancelProcess();
+                } catch (Throwable ignored) {
+                    // ignore
+                }
+                try {
+                    conv.close();
+                } catch (Throwable ignored) {
+                    // ignore
+                }
             }
+            if (eng != null) {
+                try {
+                    eng.close();
+                } catch (Throwable ignored) {
+                    // ignore
+                }
+            }
+            return wasLoaded;
         }
     }
 
@@ -3705,49 +4026,60 @@ public class KoraOnDevicePlugin extends Plugin {
             call.reject("안드로이드 컨텍스트를 찾을 수 없습니다.");
             return;
         }
-        try {
-            Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
-            java.lang.reflect.Method openMethod = bridge.getMethod("openStudio", Context.class);
-            if (activity != null) {
-                activity.runOnUiThread(() -> {
-                    try {
-                        openMethod.invoke(null, ctx);
-                        JSObject ret = new JSObject();
-                        ret.put("ok", true);
-                        call.resolve(ret);
-                    } catch (Throwable t) {
-                        Throwable cause = t.getCause() != null ? t.getCause() : t;
-                        call.reject("내장 나이트메어 스튜디오 실행 실패: " + cause.getMessage());
-                    }
-                });
-            } else {
-                openMethod.invoke(null, ctx);
-                JSObject ret = new JSObject();
-                ret.put("ok", true);
-                call.resolve(ret);
+        IO_EXECUTOR.execute(() -> {
+            try {
+                // Strictly unload any active local LLM (llama.cpp / LiteRT-LM) and verify native RAM release
+                // BEFORE opening embedded Nightmare Studio so both engines NEVER coexist in RAM.
+                ensureAllLocalEnginesUnloadedInternal("openNightmareStudio", true);
+
+                Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
+                Method openMethod = bridge.getMethod("openStudio", Context.class);
+                if (activity != null) {
+                    activity.runOnUiThread(() -> {
+                        try {
+                            openMethod.invoke(null, ctx);
+                            JSObject ret = new JSObject();
+                            ret.put("ok", true);
+                            call.resolve(ret);
+                        } catch (Throwable t) {
+                            Throwable cause = t.getCause() != null ? t.getCause() : t;
+                            call.reject("내장 나이트메어 스튜디오 실행 실패: " + cause.getMessage());
+                        }
+                    });
+                } else {
+                    openMethod.invoke(null, ctx);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    call.resolve(ret);
+                }
+            } catch (ClassNotFoundException e) {
+                call.reject("이 APK 빌드에는 내장 나이트메어 라이브러리가 포함되어 있지 않습니다.");
+            } catch (Throwable t) {
+                Throwable cause = t.getCause() != null ? t.getCause() : t;
+                call.reject("내장 나이트메어 스튜디오 실행 오류: " + cause.getMessage());
             }
-        } catch (ClassNotFoundException e) {
-            call.reject("이 APK 빌드에는 내장 나이트메어 라이브러리가 포함되어 있지 않습니다.");
-        } catch (Throwable t) {
-            Throwable cause = t.getCause() != null ? t.getCause() : t;
-            call.reject("내장 나이트메어 스튜디오 실행 오류: " + cause.getMessage());
-        }
+        });
     }
 
     @PluginMethod
     public void ensureNightmareApi(PluginCall call) {
         IO_EXECUTOR.execute(() -> {
-            try {
-                Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
-                java.lang.reflect.Method method = bridge.getMethod("ensureApiRunning", Context.class);
-                Object raw = method.invoke(null, getContext().getApplicationContext());
-                String json = raw != null ? raw.toString() : "{}";
-                call.resolve(new JSObject(json));
-            } catch (ClassNotFoundException e) {
-                call.resolve(buildNightmareUnavailableResult());
-            } catch (Throwable t) {
-                Throwable cause = t.getCause() != null ? t.getCause() : t;
-                call.reject("내장 나이트메어 API 자동 시작 실패: " + cause.getMessage());
+            synchronized (engineSwitchLock) {
+                try {
+                    // Strictly unload any active local LLM (llama.cpp / LiteRT-LM) BEFORE starting embedded Nightmare API
+                    ensureAllLocalEnginesUnloadedInternal("ensureNightmareApi", true);
+
+                    Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
+                    Method method = bridge.getMethod("ensureApiRunning", Context.class);
+                    Object raw = method.invoke(null, getContext().getApplicationContext());
+                    String json = raw != null ? raw.toString() : "{}";
+                    call.resolve(new JSObject(json));
+                } catch (ClassNotFoundException e) {
+                    call.resolve(buildNightmareUnavailableResult());
+                } catch (Throwable t) {
+                    Throwable cause = t.getCause() != null ? t.getCause() : t;
+                    call.reject("내장 나이트메어 API 자동 시작 실패: " + cause.getMessage());
+                }
             }
         });
     }
@@ -5066,10 +5398,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
-        stopLlamaInternal();
-        synchronized (liteRtLock) {
-            unloadLiteRtInternal();
-        }
+        ensureAllLocalEnginesUnloadedInternal("handleOnDestroy", false);
         super.handleOnDestroy();
     }
 }
