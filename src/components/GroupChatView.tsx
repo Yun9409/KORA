@@ -112,6 +112,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     () => groupSessions.find((g) => g.id === activeGroupId) || groupSessions[0] || null,
     [groupSessions, activeGroupId]
   );
+  const groupSessionsRef = useRef(groupSessions);
+  groupSessionsRef.current = groupSessions;
   const activePreset = useMemo(
     () => resolveActivePreset(presets, activePresetId),
     [presets, activePresetId]
@@ -391,21 +393,29 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     setLtmBusy(true);
     setLtmNotice(null);
     try {
-      const node = await summarizeTurnsToLtmNode({
-        turns,
-        scope: 'group',
-        sessionId: groupSnapshot.id,
-        sessionName: groupSnapshot.name,
-        turnRange: [turnStart, turnEnd],
-        participants: [...participantMap.values()],
-        userName,
-        settings,
-        activePreset,
-      });
+      const node = await runWithLocalLlmLifecycle(settings, models, () =>
+        summarizeTurnsToLtmNode({
+          turns,
+          scope: 'group',
+          sessionId: groupSnapshot.id,
+          sessionName: groupSnapshot.name,
+          turnRange: [turnStart, turnEnd],
+          participants: [...participantMap.values()],
+          userName,
+          settings,
+          activePreset,
+        })
+      );
       onAddLtmMemory(node);
+      const latestGroup =
+        groupSessionsRef.current.find((g) => g.id === groupSnapshot.id) ||
+        groupSnapshot;
       onUpdateGroup({
-        ...groupSnapshot,
-        ltmLastSummarizedCount: activeMsgs.length,
+        ...latestGroup,
+        ltmLastSummarizedCount: Math.max(
+          latestGroup.ltmLastSummarizedCount || 0,
+          turnEnd
+        ),
         updatedAt: nowStamp(),
       });
       setLtmNotice(`별자리 기억 저장됨: "${node.title}" (상호작용 ${node.interactions.length}건)`);
@@ -446,7 +456,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       0
     );
 
-    const groupMaxHistory = settings.contextMaxHistoryMessages ?? 10;
+    const groupMaxHistory = settings.contextMaxHistoryMessages ?? 20;
 
     // 2. Relevant Constellation LTM Memories (includes user<->char AND char<->char!)
     const relevantLtm = ltmSettings.enabled

@@ -760,29 +760,27 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
           <CollapsibleBlock
             title="컨텍스트 턴 제한 · 응답 언어 · 표시 옵션"
             subtitle={`히스토리 ${
-              (card.maxHistoryMessages ?? -1) <= 0
-                ? '전역 설정'
-                : `${card.maxHistoryMessages}턴`
+              (settings.contextMaxHistoryMessages ?? 20) <= 0
+                ? '전체'
+                : `최근 ${settings.contextMaxHistoryMessages ?? 20}개`
             } · ${card.responseLang} · 리수 UI ${settings.renderRisuCustomUi ? 'ON' : 'OFF'}`}
             open={blocks.display}
             onOpenChange={(v) => setBlocks((p) => ({ ...p, display: v }))}
           >
             <div className="space-y-4 pt-2">
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  캐릭터별 최대 전송 대화 수 (-1 = 전역 엔진 설정 따름)
-                </label>
-                <NumericInput
-                  value={card.maxHistoryMessages ?? -1}
-                  allowMinusOne
-                  min={2}
-                  max={500}
-                  fallbackOnEmpty={-1}
-                  onChange={(v) =>
-                    onUpdateCharacter({ ...card, maxHistoryMessages: v })
-                  }
-                  className={numInputClass}
-                />
+              <div className="kora-glass-tile rounded-xl px-3 py-2.5 space-y-1">
+                <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                  최근 전송 대화 수 (전역 단일 설정)
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  전역 단일 설정 적용 중:{' '}
+                  <span className="font-semibold text-[#3B9EFF]">
+                    {(settings.contextMaxHistoryMessages ?? 20) <= 0
+                      ? '전체 전송'
+                      : `최근 ${settings.contextMaxHistoryMessages ?? 20}개 (${Math.round((settings.contextMaxHistoryMessages ?? 20) / 2)}왕복)`}
+                  </span>{' '}
+                  · 이전 대화는 LTM 자동 회상 (엔진 설정 &gt; 컨텍스트 크기에서 변경)
+                </p>
               </div>
 
               <div>

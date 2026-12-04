@@ -267,7 +267,7 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   llamaVulkanSafeMode: true,
 
   // Context Overflow Protection & Response Token Reservation
-  contextMaxHistoryMessages: 10,
+  contextMaxHistoryMessages: 20,
   contextReserveTokens: 1024,
   contextOverflowStrategy: 'smart_trim',
   contextKeepFirstMessage: false,

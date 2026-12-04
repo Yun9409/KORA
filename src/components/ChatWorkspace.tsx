@@ -266,9 +266,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const updateMessagesInActiveSession = (
     nextMsgs: ChatMessage[],
-    scriptStatePatch?: Record<string, string>
+    scriptStatePatch?: Record<string, string>,
+    extraSessionPatch?: Partial<ChatSession>
   ) => {
     updateActiveSession({
+      ...(extraSessionPatch || {}),
       messages: nextMsgs,
       ...(scriptStatePatch
         ? {
@@ -489,14 +491,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const ltmBusyRef = useRef(false);
   const [ltmSummarizing, setLtmSummarizing] = useState(false);
 
-  const effectiveMaxHistoryTurns = useMemo(() => {
-    const globalMax = settings.contextMaxHistoryMessages ?? 10;
-    const cardMax = activeChar?.maxHistoryMessages ?? -1;
-    if (globalMax > 0) {
-      return cardMax > 0 && cardMax < globalMax ? cardMax : globalMax;
-    }
-    return cardMax;
-  }, [settings.contextMaxHistoryMessages, activeChar?.maxHistoryMessages]);
+  const effectiveMaxHistoryTurns = settings.contextMaxHistoryMessages ?? 20;
 
   const relevantLtmNodes = useMemo(() => {
     if (!activeChar || !ltmSettings?.enabled || ltmMemories.length === 0) return [];
@@ -506,7 +501,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     ]
       .filter(Boolean)
       .join(' ');
-    const activeTurnCount = messages.filter((m) => m.role !== 'system').length;
+    const activeTurnCount = messages.filter((m) => !m.disabled && m.role !== 'system').length;
     return retrieveRelevantLtmNodes({
       memories: ltmMemories,
       query: recentText,
@@ -1118,6 +1113,42 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         });
       }
 
+      const staleLtmBlock = formatLtmPromptBlock(relevantLtmNodes);
+      const freshLtmNodes =
+        ltmSettings?.enabled && ltmMemories.length > 0
+          ? retrieveRelevantLtmNodes({
+              memories: ltmMemories,
+              query: historyToSend
+                .filter((m) => !m.disabled)
+                .slice(-6)
+                .map((m) => m.content)
+                .join(' '),
+              sessionId: activeSession?.id,
+              participantCharIds: [activeChar.id],
+              maxHits: ltmSettings.maxInjectedMemories,
+              includeCharToCharInSolo: ltmSettings.includeCharToCharInSolo,
+              scope: 'solo',
+              activeTurnCount: historyToSend.filter(
+                (m) => !m.disabled && m.role !== 'system'
+              ).length,
+              sentHistoryWindow: effectiveMaxHistoryTurns,
+            })
+          : [];
+      const freshLtmBlock = formatLtmPromptBlock(freshLtmNodes);
+      let systemPromptForRun = compiledSystemPrompt;
+      if (freshLtmBlock !== staleLtmBlock) {
+        if (staleLtmBlock && systemPromptForRun.includes(staleLtmBlock)) {
+          systemPromptForRun = systemPromptForRun
+            .replace(staleLtmBlock, freshLtmBlock)
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+        } else if (freshLtmBlock) {
+          systemPromptForRun = [systemPromptForRun, freshLtmBlock]
+            .filter(Boolean)
+            .join('\n\n');
+        }
+      }
+
       const effectiveChatSettings = applyPresetSampling(settings, activePreset);
       const localRes = await runWithLocalLlmLifecycle(
         effectiveChatSettings,
@@ -1131,7 +1162,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           setLlmStatusMsg(null);
           return sendLocalLlmChat(
             effectiveChatSettings,
-            compiledSystemPrompt,
+            systemPromptForRun,
             apiMessages,
             controller.signal,
             effectiveUserName,
@@ -1222,9 +1253,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       }
 
       const nextMessages = [...historyToSend, assistantMsg];
-      updateMessagesInActiveSession(nextMessages, cleanMutatedVars);
 
-      // Auto-crystallize LTM every 3-5 turns in the background
+      // Auto-crystallize LTM every 3-5 turns in the background (atomic session patch prevents stale overwrite!)
+      let ltmPendingChunk: ChatMessage[] | null = null;
+      let ltmTurnStart = 0;
+      let ltmTurnEnd = 0;
       if (
         onAddLtmMemory &&
         ltmSettings?.enabled &&
@@ -1232,7 +1265,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         activeSession &&
         !ltmBusyRef.current
       ) {
-        const dialogMsgs = nextMessages.filter((m) => m.role !== 'system');
+        const dialogMsgs = nextMessages.filter((m) => !m.disabled && m.role !== 'system');
         const prevCount = Math.max(
           activeSession.ltmLastSummarizedCount ?? 0,
           ltmSummarizedCountRef.current[activeSession.id] ?? 0,
@@ -1245,27 +1278,39 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         );
         const interval = ltmSettings.turnInterval || 4;
         if (dialogMsgs.length - prevCount >= interval) {
-          const chunk = dialogMsgs.slice(prevCount);
-          const turnStart = prevCount + 1;
-          const turnEnd = dialogMsgs.length;
-          ltmSummarizedCountRef.current[activeSession.id] = turnEnd;
-          updateActiveSession({ ltmLastSummarizedCount: turnEnd });
-          ltmBusyRef.current = true;
-          setLtmSummarizing(true);
-          const turns: LtmTurnInput[] = chunk.map((m) => ({
-            speakerId: m.role === 'user' ? 'user' : activeChar.id,
-            speakerName: m.role === 'user' ? effectiveUserName : effectiveCharName,
-            speakerKind: m.role === 'user' ? 'user' : 'char',
-            content: m.content,
-          }));
-          void summarizeTurnsToLtmNode({
+          ltmPendingChunk = dialogMsgs.slice(prevCount);
+          ltmTurnStart = prevCount + 1;
+          ltmTurnEnd = dialogMsgs.length;
+          ltmSummarizedCountRef.current[activeSession.id] = ltmTurnEnd;
+        }
+      }
+
+      updateMessagesInActiveSession(
+        nextMessages,
+        cleanMutatedVars,
+        ltmPendingChunk ? { ltmLastSummarizedCount: ltmTurnEnd } : undefined
+      );
+
+      if (ltmPendingChunk && activeSession) {
+        const sessionIdSnap = activeSession.id;
+        const sessionNameSnap = activeSession.name;
+        ltmBusyRef.current = true;
+        setLtmSummarizing(true);
+        const turns: LtmTurnInput[] = ltmPendingChunk.map((m) => ({
+          speakerId: m.role === 'user' ? 'user' : activeChar.id,
+          speakerName: m.role === 'user' ? effectiveUserName : effectiveCharName,
+          speakerKind: m.role === 'user' ? 'user' : 'char',
+          content: m.content,
+        }));
+        void runWithLocalLlmLifecycle(effectiveChatSettings, models, () =>
+          summarizeTurnsToLtmNode({
             settings: effectiveChatSettings,
             activePreset,
             scope: 'solo',
-            sessionId: activeSession.id,
-            sessionName: `${effectiveCharName} · ${activeSession.name}`,
+            sessionId: sessionIdSnap,
+            sessionName: `${effectiveCharName} · ${sessionNameSnap}`,
             primaryCharId: activeChar.id,
-            turnRange: [turnStart, turnEnd],
+            turnRange: [ltmTurnStart, ltmTurnEnd],
             turns,
             participants: [
               { id: 'user', name: effectiveUserName, kind: 'user' },
@@ -1277,17 +1322,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             ],
             userName: effectiveUserName,
           })
-            .then((node) => {
-              onAddLtmMemory(node);
-            })
-            .catch(() => {
-              // Ignore silent background errors
-            })
-            .finally(() => {
-              ltmBusyRef.current = false;
-              setLtmSummarizing(false);
-            });
-        }
+        )
+          .then((node) => {
+            onAddLtmMemory?.(node);
+          })
+          .catch(() => {
+            // Ignore silent background errors
+          })
+          .finally(() => {
+            ltmBusyRef.current = false;
+            setLtmSummarizing(false);
+          });
       }
     } catch (err) {
       if (
@@ -1319,7 +1364,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const handleManualSoloLtmSummarize = async () => {
     if (!activeChar || !activeSession || !onAddLtmMemory || ltmBusyRef.current) return;
-    const dialogMsgs = messages.filter((m) => m.role !== 'system');
+    const dialogMsgs = messages.filter((m) => !m.disabled && m.role !== 'system');
     if (dialogMsgs.length < 2) {
       setImportNotice('최소 2개 이상의 대화가 있어야 장기기억으로 요약할 수 있습니다.');
       setTimeout(() => setImportNotice(null), 3000);
@@ -1350,25 +1395,32 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         speakerKind: m.role === 'user' ? 'user' : 'char',
         content: m.content,
       }));
-      const node = await summarizeTurnsToLtmNode({
-        settings: applyPresetSampling(settings, activePreset),
-        activePreset,
-        scope: 'solo',
-        sessionId: activeSession.id,
-        sessionName: `${effectiveCharName} · ${activeSession.name}`,
-        primaryCharId: activeChar.id,
-        turnRange: [sliceStart + 1, dialogMsgs.length],
-        turns,
-        participants: [
-          { id: 'user', name: effectiveUserName, kind: 'user' },
-          {
-            id: activeChar.id,
-            name: effectiveCharName,
-            kind: 'char',
-          },
-        ],
-        userName: effectiveUserName,
-      });
+      const manualSettings = applyPresetSampling(settings, activePreset);
+      const node = await runWithLocalLlmLifecycle(
+        manualSettings,
+        models,
+        () =>
+          summarizeTurnsToLtmNode({
+            settings: manualSettings,
+            activePreset,
+            scope: 'solo',
+            sessionId: activeSession.id,
+            sessionName: `${effectiveCharName} · ${activeSession.name}`,
+            primaryCharId: activeChar.id,
+            turnRange: [sliceStart + 1, dialogMsgs.length],
+            turns,
+            participants: [
+              { id: 'user', name: effectiveUserName, kind: 'user' },
+              {
+                id: activeChar.id,
+                name: effectiveCharName,
+                kind: 'char',
+              },
+            ],
+            userName: effectiveUserName,
+          }),
+        { onStatus: (msg) => setImportNotice(msg) }
+      );
       ltmSummarizedCountRef.current[activeSession.id] = dialogMsgs.length;
       updateActiveSession({ ltmLastSummarizedCount: dialogMsgs.length });
       onAddLtmMemory(node);

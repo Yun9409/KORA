@@ -3223,18 +3223,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                           최근 전송 대화 수 (이전 대화는 LTM으로 기억)
                         </label>
                         <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                          {(settings.contextMaxHistoryMessages ?? 10) <= 0
+                          {(settings.contextMaxHistoryMessages ?? 20) <= 0
                             ? '전체 전송'
-                            : `최근 ${settings.contextMaxHistoryMessages ?? 10}개`}
+                            : `최근 ${settings.contextMaxHistoryMessages ?? 20}개 (${Math.round((settings.contextMaxHistoryMessages ?? 20) / 2)}왕복)`}
                         </span>
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {[
-                          { v: 6, label: '6' },
-                          { v: 10, label: '10 (기본)' },
-                          { v: 16, label: '16' },
-                          { v: 20, label: '20' },
-                          { v: 30, label: '30' },
+                          { v: 10, label: '10 (5왕복)' },
+                          { v: 16, label: '16 (8왕복)' },
+                          { v: 20, label: '20 (10왕복·기본)' },
+                          { v: 30, label: '30 (15왕복)' },
                           { v: -1, label: '전체(-1)' },
                         ].map((chip) => (
                           <button
@@ -3244,7 +3243,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                               onUpdateSettings({ contextMaxHistoryMessages: chip.v })
                             }
                             className={`min-h-[30px] px-2.5 rounded-lg text-xs font-mono tabular-nums transition-colors ${
-                              (settings.contextMaxHistoryMessages ?? 10) === chip.v
+                              (settings.contextMaxHistoryMessages ?? 20) === chip.v
                                 ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF] font-semibold'
                                 : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                             }`}
@@ -3254,11 +3253,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                         ))}
                       </div>
                       <NumericInput
-                        value={settings.contextMaxHistoryMessages ?? 10}
+                        value={settings.contextMaxHistoryMessages ?? 20}
                         allowMinusOne
                         min={2}
                         max={500}
-                        fallbackOnEmpty={10}
+                        fallbackOnEmpty={20}
                         onChange={(v) =>
                           onUpdateSettings({ contextMaxHistoryMessages: v })
                         }
