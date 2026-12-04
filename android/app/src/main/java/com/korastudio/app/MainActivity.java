@@ -1202,17 +1202,31 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
             clearRuntimeCaches();
             try {
                 Bridge bridge = getBridge();
-                if (bridge != null && bridge.getWebView() != null) {
-                    bridge.getWebView().clearCache(false);
+                WebView webView = bridge != null ? bridge.getWebView() : null;
+                if (webView != null) {
+                    webView.post(() -> {
+                        try {
+                            if (level >= TRIM_MEMORY_UI_HIDDEN) {
+                                webView.clearCache(false);
+                            }
+                            webView.evaluateJavascript(
+                                "(function(){ try { window.dispatchEvent(new CustomEvent('kora:memory-cleanup')); } catch(e) {} })()",
+                                null
+                            );
+                        } catch (Throwable ignored) {
+                            // Best-effort JS & WebView memory trim
+                        }
+                    });
                 }
             } catch (Throwable ignored) {
                 // Best-effort memory trim
             }
         }
+        KoraOnDevicePlugin.onSystemTrimMemory(level);
     }
 
     private static final class BoundedInputStream extends InputStream {

@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.WallpaperManager;
+import android.content.ComponentCallbacks2;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -60,12 +61,14 @@ import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
@@ -84,15 +87,41 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 @CapacitorPlugin(name = "KoraOnDevice")
 public class KoraOnDevicePlugin extends Plugin {
     private static final ExecutorService IO_EXECUTOR = Executors.newCachedThreadPool();
+    private static final Pattern UNIX_PROC_PID_PATTERN = Pattern.compile("\\bpid=(\\d+)");
+    private static volatile WeakReference<KoraOnDevicePlugin> sActivePlugin = null;
+
+    @Override
+    public void load() {
+        super.load();
+        sActivePlugin = new WeakReference<>(this);
+    }
+
+    public static void onSystemTrimMemory(int level) {
+        WeakReference<KoraOnDevicePlugin> ref = sActivePlugin;
+        KoraOnDevicePlugin plugin = ref != null ? ref.get() : null;
+        if (plugin == null) return;
+        // When Android signals background moderate/complete memory pressure, proactively unload
+        // resident local LLM engines (never touching active Nightmare Activity in the same process).
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
+            IO_EXECUTOR.execute(() -> {
+                if (plugin.activeLiteRtConversation == null) {
+                    plugin.ensureAllLocalEnginesUnloadedInternal("onTrimMemory(" + level + ")", true);
+                }
+            });
+        }
+    }
 
     private static final Set<String> VALID_KV_TYPES = new HashSet<>(Arrays.asList(
         "f32", "f16", "bf16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl"
@@ -128,6 +157,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile int liteRtHttpPort = 8080;
 
     // Native on-device Model / LoRA / Companion file downloader state
+    private final Object downloadLock = new Object();
     private volatile boolean dlActive = false;
     private volatile boolean dlCancelRequested = false;
     private volatile String dlId = "";
@@ -226,9 +256,43 @@ public class KoraOnDevicePlugin extends Plugin {
             Object v = f.get(proc);
             if (v instanceof Number) return ((Number) v).longValue();
         } catch (Throwable ignored) {
-            // Unavailable on this JVM/ART build
+            // Unavailable on this JVM/ART build (e.g. Android hidden API restrictions)
+        }
+        try {
+            // Android UNIXProcess.toString() includes "Process[pid=12345, ...]" via public API
+            String desc = proc.toString();
+            if (desc != null) {
+                Matcher matcher = UNIX_PROC_PID_PATTERN.matcher(desc);
+                if (matcher.find()) {
+                    long parsed = Long.parseLong(matcher.group(1));
+                    if (parsed > 0L) return parsed;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Ignore toString fallback failure
         }
         return -1L;
+    }
+
+    private long readPidVmRssBytes(long pid) {
+        if (pid <= 0L) return 0L;
+        File statusFile = new File("/proc/" + pid + "/status");
+        if (!statusFile.canRead()) return 0L;
+        try (BufferedReader br = new BufferedReader(new FileReader(statusFile))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.startsWith("VmRSS:")) {
+                    String[] parts = line.trim().split("\\s+");
+                    if (parts.length >= 2) {
+                        return Math.max(0L, Long.parseLong(parts[1]) * 1024L);
+                    }
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Ignore unreadable /proc/<pid>/status
+        }
+        return 0L;
     }
 
     private long[] readProcessRssStats(Process proc) {
@@ -265,8 +329,9 @@ public class KoraOnDevicePlugin extends Plugin {
 
     private MemoryStats readRealMemoryStats() {
         MemoryStats stats = new MemoryStats();
+        Context ctx = getContext();
+        ActivityManager am = ctx != null ? (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE) : null;
         try {
-            ActivityManager am = (ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
             if (am != null) {
                 ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
                 am.getMemoryInfo(mi);
@@ -274,30 +339,70 @@ public class KoraOnDevicePlugin extends Plugin {
                 stats.amAvailBytes = Math.max(0L, mi.availMem);
                 stats.availBytes = stats.amAvailBytes;
                 stats.lowMemory = mi.lowMemory;
-                try {
-                    Debug.MemoryInfo[] procInfos = am.getProcessMemoryInfo(new int[]{ android.os.Process.myPid() });
-                    if (procInfos != null && procInfos.length > 0 && procInfos[0] != null) {
-                        stats.appPssBytes = Math.max(0L, procInfos[0].getTotalPss() * 1024L);
-                    }
-                } catch (Throwable ignored) {
-                    Runtime rt = Runtime.getRuntime();
-                    stats.appPssBytes = Math.max(0L, rt.totalMemory() - rt.freeMemory());
-                }
             }
         } catch (Throwable ignored) {
             // Ignore ActivityManager fallback
         }
 
-        // Include active native child server process (llama-server) in Kora app PSS display
+        // Measure current process live PSS via Debug.getMemoryInfo() — NEVER ActivityManager.getProcessMemoryInfo()
+        // which Android 10+ rate-limits/caches for 5 minutes and breaks 3-second real-time monitoring.
+        try {
+            Debug.MemoryInfo selfMem = new Debug.MemoryInfo();
+            Debug.getMemoryInfo(selfMem);
+            long selfPss = Math.max(0L, selfMem.getTotalPss() * 1024L);
+            if (selfPss > 0L) {
+                stats.appPssBytes = selfPss;
+            } else {
+                long selfRss = readPidVmRssBytes(android.os.Process.myPid());
+                if (selfRss > 0L) {
+                    stats.appPssBytes = selfRss;
+                } else {
+                    Runtime rt = Runtime.getRuntime();
+                    stats.appPssBytes = Math.max(0L, rt.totalMemory() - rt.freeMemory());
+                }
+            }
+        } catch (Throwable ignored) {
+            long selfRss = readPidVmRssBytes(android.os.Process.myPid());
+            if (selfRss > 0L) {
+                stats.appPssBytes = selfRss;
+            } else {
+                Runtime rt = Runtime.getRuntime();
+                stats.appPssBytes = Math.max(0L, rt.totalMemory() - rt.freeMemory());
+            }
+        }
+
+        // Include sibling app processes belonging to this package (e.g. embedded Nightmare :vlm) if readable
+        try {
+            if (am != null && ctx != null) {
+                String myPkg = ctx.getPackageName();
+                int myPid = android.os.Process.myPid();
+                List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
+                if (procs != null) {
+                    for (ActivityManager.RunningAppProcessInfo p : procs) {
+                        if (p != null && p.pid != myPid && p.processName != null && p.processName.startsWith(myPkg + ":")) {
+                            stats.appPssBytes += readPidVmRssBytes(p.pid);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Ignore sibling process measurement errors
+        }
+
+        // Include active native child server process (llama-server) in Kora app RAM footprint
+        // and track its resident mmap'd file cache (RssFile) so active GGUF weights aren't miscounted as free RAM.
         long[] llamaRss = readProcessRssStats(llamaProcess);
         long childVmRssBytes = llamaRss[0];
+        long childFileRssBytes = llamaRss[1];
         stats.appPssBytes += childVmRssBytes;
 
-        // Read /proc/meminfo using MemAvailable (NEVER MemFree) so available/used RAM matches Android & Samsung Device Care
+        // Read /proc/meminfo using MemAvailable as the single authoritative kernel metric.
         long procTotalKb = -1L;
         long procAvailKb = -1L;
         long procBuffersKb = 0L;
         long procCachedKb = 0L;
+        long procActiveFileKb = 0L;
+        long procInactiveFileKb = 0L;
         long procSReclaimKb = 0L;
         long procKReclaimKb = 0L;
         long procShmemKb = 0L;
@@ -310,6 +415,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     else if (line.startsWith("MemAvailable:")) procAvailKb = parseMeminfoKb(line);
                     else if (line.startsWith("Buffers:")) procBuffersKb = Math.max(0L, parseMeminfoKb(line));
                     else if (line.startsWith("Cached:")) procCachedKb = Math.max(0L, parseMeminfoKb(line));
+                    else if (line.startsWith("Active(file):")) procActiveFileKb = Math.max(0L, parseMeminfoKb(line));
+                    else if (line.startsWith("Inactive(file):")) procInactiveFileKb = Math.max(0L, parseMeminfoKb(line));
                     else if (line.startsWith("SReclaimable:")) procSReclaimKb = Math.max(0L, parseMeminfoKb(line));
                     else if (line.startsWith("KReclaimable:")) procKReclaimKb = Math.max(0L, parseMeminfoKb(line));
                     else if (line.startsWith("Shmem:")) procShmemKb = Math.max(0L, parseMeminfoKb(line));
@@ -326,22 +433,29 @@ public class KoraOnDevicePlugin extends Plugin {
             stats.kernelAvailBytes = Math.min(stats.totalBytes, procAvailKb * 1024L);
         }
 
-        // Informational reclaimable page/slab cache metric (never subtracted from MemAvailable)
+        // Informational reclaimable page/slab cache metric
+        long fileCacheKb = (procActiveFileKb + procInactiveFileKb) > 0L
+            ? (procActiveFileKb + procInactiveFileKb)
+            : Math.max(0L, procCachedKb - procShmemKb);
+        long childFileRssKb = childFileRssBytes / 1024L;
         long reclaimableCacheKb = procBuffersKb
-            + Math.max(0L, procCachedKb - procShmemKb)
+            + Math.max(0L, fileCacheKb - childFileRssKb)
             + Math.max(procKReclaimKb, procSReclaimKb);
         stats.reclaimableBytes = Math.min(stats.totalBytes, Math.max(0L, reclaimableCacheKb * 1024L));
 
-        // Use kernel MemAvailable & Android ActivityManager.MemoryInfo.availMem directly (never MemFree).
-        // On Samsung Galaxy / One UI kernels, taking max(MemAvailable, ActivityManager.availMem)
-        // avoids undercounting reclaimable OS cache and aligns closely with Galaxy Device Care.
-        long effectiveAvail;
-        if (stats.kernelAvailBytes > 0L && stats.amAvailBytes > 0L) {
-            effectiveAvail = Math.max(stats.kernelAvailBytes, stats.amAvailBytes);
-        } else if (stats.kernelAvailBytes > 0L) {
-            effectiveAvail = stats.kernelAvailBytes;
-        } else {
-            effectiveAvail = stats.amAvailBytes;
+        // Authoritative available RAM:
+        // Use Linux kernel /proc/meminfo MemAvailable directly (never Math.max with ActivityManager.availMem,
+        // which over-counts reclaimable file cache by 1-2GB+ on many Android/One UI devices and under-reports used RAM).
+        // Fall back to ActivityManager.availMem ONLY when /proc/meminfo MemAvailable is unreadable.
+        long effectiveAvail = (procAvailKb >= 0L) ? stats.kernelAvailBytes : stats.amAvailBytes;
+
+        // Linux si_mem_available() treats almost all Active(file)+Inactive(file) page cache as freeable,
+        // so mmap'd GGUF weights actively held by llama-server are counted inside MemAvailable.
+        // Subtract resident llama-server RssFile (capped to file page cache) so used/free RAM reflects true pressure.
+        if (childFileRssBytes > 0L && effectiveAvail > 0L) {
+            long fileCacheBytes = fileCacheKb > 0L ? (fileCacheKb * 1024L) : childFileRssBytes;
+            long nonReclaimableModelCache = Math.min(childFileRssBytes, fileCacheBytes);
+            effectiveAvail = Math.max(0L, effectiveAvail - nonReclaimableModelCache);
         }
 
         stats.availBytes = Math.max(0L, Math.min(stats.totalBytes, effectiveAvail));
@@ -576,37 +690,30 @@ public class KoraOnDevicePlugin extends Plugin {
             // Ignore running process query error
         }
 
-        // 3) Terminate background processes via ActivityManager (works natively on Android 12-13 & OEM-permissive builds)
-        for (String pkg : targets) {
-            try {
-                am.killBackgroundProcesses(pkg);
-                res.sweptCount++;
-            } catch (Throwable ignored) {
-                // Ignore individual package rejection
+        // 3) Terminate background processes via ActivityManager (only effective on Android < 14;
+        // Android 14+ ignores killBackgroundProcesses for other apps)
+        if (Build.VERSION.SDK_INT < 34) {
+            for (String pkg : targets) {
+                try {
+                    am.killBackgroundProcesses(pkg);
+                    res.sweptCount++;
+                } catch (Throwable ignored) {
+                    // Ignore individual package rejection
+                }
             }
-        }
-
-        // 4) On Android 14+ (API 34+), OS blocks unprivileged killBackgroundProcesses() for other apps.
-        // If the device is rooted (su binary present), execute real am kill-all + force-stop for non-essential targets.
-        if (Build.VERSION.SDK_INT >= 34) {
-            if (hasSuBinary() && !targets.isEmpty()) {
+            res.osRestrictedOtherApps = false;
+        } else {
+            // 4) On Android 14+ (API 34+), OS blocks unprivileged killBackgroundProcesses() for other apps.
+            // If rooted (su present), run fast & safe `am kill-all` (reclaims all cached/background processes
+            // without permanently force-stopping user messengers/notifications or timing out on 120 force-stops).
+            if (hasSuBinary()) {
                 Process suProc = null;
                 try {
-                    StringBuilder cmd = new StringBuilder();
-                    cmd.append("am kill-all >/dev/null 2>&1;");
-                    int count = 0;
-                    for (String pkg : targets) {
-                        if (pkg.matches("^[a-zA-Z0-9._]+$")) {
-                            cmd.append("am force-stop ").append(pkg).append(" >/dev/null 2>&1;");
-                            count++;
-                            if (count >= 120) break;
-                        }
-                    }
-                    suProc = new ProcessBuilder("su", "-c", cmd.toString()).start();
+                    suProc = new ProcessBuilder("su", "-c", "am kill-all >/dev/null 2>&1").start();
                     boolean finished = suProc.waitFor(2500, TimeUnit.MILLISECONDS);
                     if (finished && suProc.exitValue() == 0) {
                         res.usedRootKill = true;
-                        res.rootForceStoppedCount = count;
+                        res.rootForceStoppedCount = Math.max(1, targets.size());
                     }
                 } catch (Throwable ignored) {
                     // Root unavailable or denied
@@ -621,8 +728,6 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             }
             res.osRestrictedOtherApps = !res.usedRootKill;
-        } else {
-            res.osRestrictedOtherApps = false;
         }
 
         return res;
@@ -1039,19 +1144,27 @@ public class KoraOnDevicePlugin extends Plugin {
                         ((MainActivity) getActivity()).clearRuntimeCaches();
                     }
                     if (getActivity() != null && getBridge() != null && getBridge().getWebView() != null) {
+                        CountDownLatch cacheLatch = new CountDownLatch(1);
                         getActivity().runOnUiThread(() -> {
                             try {
                                 getBridge().getWebView().clearCache(false);
                             } catch (Throwable ignored) {
                                 // Ignore WebView cache clear issues
+                            } finally {
+                                cacheLatch.countDown();
                             }
                         });
+                        try {
+                            cacheLatch.await(300L, TimeUnit.MILLISECONDS);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                        }
                     }
                 } catch (Throwable ignored) {
                     // Ignore UI thread bridge access errors
                 }
 
-                // Evict all non-essential background apps (keeps only core OS, launcher, keyboard, WebView & Kora Studio)
+                // Evict non-essential background apps (no-op on unrooted Android 14+, fast `am kill-all` if rooted)
                 SweepAppsResult sweep = sweepNonEssentialBackgroundApps();
 
                 // Trigger JVM/ART finalization & GC and give Linux kernel a brief moment to reclaim child & killed pages
@@ -1065,12 +1178,13 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
 
                 MemoryStats after = readRealMemoryStats();
+                // Report freedMB strictly consistent with displayed usedRamGB (fall back to app PSS drop only if engines were unloaded)
                 long freedByUsed = Math.max(0L, before.usedBytes - after.usedBytes);
-                long freedByAvail = Math.max(0L, after.availBytes - before.availBytes);
-                long freedByKernel = Math.max(0L, after.kernelAvailBytes - before.kernelAvailBytes);
                 long freedByApp = Math.max(0L, before.appPssBytes - after.appPssBytes);
-                long bestFreedBytes = Math.max(Math.max(freedByUsed, freedByAvail), Math.max(freedByKernel, freedByApp));
-                int freedMB = (int) Math.max(0L, Math.round(bestFreedBytes / (1024.0 * 1024.0)));
+                long reportedFreedBytes = freedByUsed > 0L
+                    ? freedByUsed
+                    : (!unloadedList.isEmpty() ? freedByApp : 0L);
+                int freedMB = (int) Math.max(0L, Math.round(reportedFreedBytes / (1024.0 * 1024.0)));
 
                 JSObject ret = new JSObject();
                 ret.put("ok", true);
@@ -1158,46 +1272,52 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @PluginMethod
     public void getEngineStatus(PluginCall call) {
-        File llamaBin = getNativeBinary("libllama_server.so");
+        IO_EXECUTOR.execute(() -> {
+            try {
+                File llamaBin = getNativeBinary("libllama_server.so");
 
-        double freeGB = 0;
-        double totalGB = 0;
-        try {
-            StatFs stat = new StatFs(Environment.getExternalStorageDirectory().getPath());
-            long blockSize = stat.getBlockSizeLong();
-            freeGB = Math.round(((stat.getAvailableBlocksLong() * blockSize) / (1024.0 * 1024.0 * 1024.0)) * 100.0) / 100.0;
-            totalGB = Math.round(((stat.getBlockCountLong() * blockSize) / (1024.0 * 1024.0 * 1024.0)) * 100.0) / 100.0;
-        } catch (Exception ignored) {
-            // Fallback to 0
-        }
+                double freeGB = 0;
+                double totalGB = 0;
+                try {
+                    StatFs stat = new StatFs(Environment.getExternalStorageDirectory().getPath());
+                    long blockSize = stat.getBlockSizeLong();
+                    freeGB = Math.round(((stat.getAvailableBlocksLong() * blockSize) / (1024.0 * 1024.0 * 1024.0)) * 100.0) / 100.0;
+                    totalGB = Math.round(((stat.getBlockCountLong() * blockSize) / (1024.0 * 1024.0 * 1024.0)) * 100.0) / 100.0;
+                } catch (Exception ignored) {
+                    // Fallback to 0
+                }
 
-        MemoryStats mem = readRealMemoryStats();
+                MemoryStats mem = readRealMemoryStats();
 
-        boolean llamaAlive = llamaProcess != null && llamaProcess.isAlive();
-        boolean liteRtReady = liteRtEngine != null;
+                boolean llamaAlive = llamaProcess != null && llamaProcess.isAlive();
+                boolean liteRtReady = liteRtEngine != null;
 
-        JSObject ret = new JSObject();
-        ret.put("hasLlamaBinary", llamaBin.exists() && llamaBin.canExecute());
-        ret.put("hasLiteRtEngine", true);
-        ret.put("hasNightmareEmbedded", isNightmareEmbeddedAvailable());
-        ret.put("llamaBinaryPath", llamaBin.getAbsolutePath());
-        ret.put("nativeLibDir", getContext().getApplicationInfo().nativeLibraryDir);
-        ret.put("hasAllFilesAccess", hasAllFilesAccess());
-        ret.put("llamaRunning", llamaAlive);
-        ret.put("llamaLoadedModel", llamaAlive ? llamaLoadedModel : "");
-        ret.put("llamaLoadedPath", llamaAlive ? llamaLoadedPath : "");
-        ret.put("llamaLoadedMmprojPath", llamaAlive ? llamaLoadedMmprojPath : "");
-        ret.put("llamaHasVision", llamaAlive && !llamaLoadedMmprojPath.isEmpty());
-        ret.put("llamaActiveBackend", llamaAlive ? llamaActiveBackend : "");
-        ret.put("llamaBaseUrl", "http://127.0.0.1:" + llamaPort + "/v1");
-        ret.put("liteRtLoaded", liteRtReady);
-        ret.put("liteRtLoadedModel", liteRtReady ? liteRtLoadedModel : "");
-        ret.put("liteRtLoadedPath", liteRtReady ? liteRtLoadedPath : "");
-        ret.put("liteRtBackend", liteRtReady ? liteRtActiveBackend : "");
-        ret.put("freeStorageGB", freeGB);
-        ret.put("totalStorageGB", totalGB);
-        populateHardwareMetrics(ret, mem);
-        call.resolve(ret);
+                JSObject ret = new JSObject();
+                ret.put("hasLlamaBinary", llamaBin.exists() && llamaBin.canExecute());
+                ret.put("hasLiteRtEngine", true);
+                ret.put("hasNightmareEmbedded", isNightmareEmbeddedAvailable());
+                ret.put("llamaBinaryPath", llamaBin.getAbsolutePath());
+                ret.put("nativeLibDir", getContext().getApplicationInfo().nativeLibraryDir);
+                ret.put("hasAllFilesAccess", hasAllFilesAccess());
+                ret.put("llamaRunning", llamaAlive);
+                ret.put("llamaLoadedModel", llamaAlive ? llamaLoadedModel : "");
+                ret.put("llamaLoadedPath", llamaAlive ? llamaLoadedPath : "");
+                ret.put("llamaLoadedMmprojPath", llamaAlive ? llamaLoadedMmprojPath : "");
+                ret.put("llamaHasVision", llamaAlive && !llamaLoadedMmprojPath.isEmpty());
+                ret.put("llamaActiveBackend", llamaAlive ? llamaActiveBackend : "");
+                ret.put("llamaBaseUrl", "http://127.0.0.1:" + llamaPort + "/v1");
+                ret.put("liteRtLoaded", liteRtReady);
+                ret.put("liteRtLoadedModel", liteRtReady ? liteRtLoadedModel : "");
+                ret.put("liteRtLoadedPath", liteRtReady ? liteRtLoadedPath : "");
+                ret.put("liteRtBackend", liteRtReady ? liteRtActiveBackend : "");
+                ret.put("freeStorageGB", freeGB);
+                ret.put("totalStorageGB", totalGB);
+                populateHardwareMetrics(ret, mem);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("엔진 상태 조회 실패: " + e.getMessage());
+            }
+        });
     }
 
     private void configureNativeAcceleratorEnv(ProcessBuilder pb, String accelerator) {
@@ -1821,7 +1941,9 @@ public class KoraOnDevicePlugin extends Plugin {
 
                     long totalWeightBytes = modelFile.length() + (resolvedMmproj != null ? resolvedMmproj.length() : 0L);
                     if (maxMemoryMode && totalWeightBytes > 2L * 1024L * 1024L * 1024L) {
-                        sweepNonEssentialBackgroundApps();
+                        if (Build.VERSION.SDK_INT < 34 || hasSuBinary()) {
+                            sweepNonEssentialBackgroundApps();
+                        }
                         System.gc();
                     }
 
@@ -2007,16 +2129,16 @@ public class KoraOnDevicePlugin extends Plugin {
             lower.contains("out of memory") ||
             lower.contains("out_of_device_memory") ||
             lower.contains("out_of_host_memory") ||
+            lower.contains("vk_error_out_of_device_memory") ||
+            lower.contains("vk_error_out_of_host_memory") ||
             lower.contains("failed to allocate") ||
             lower.contains("cannot allocate") ||
+            lower.contains("memory allocation failed") ||
             lower.contains("bad_alloc") ||
             lower.contains("not enough memory") ||
-            lower.contains("memory") ||
-            lower.contains("rpcmem") ||
-            lower.contains("fastrpc") ||
-            lower.contains("cdsp") ||
-            lower.contains("htp") ||
-            lower.contains("vulkan");
+            lower.contains("insufficient memory") ||
+            lower.contains("rpcmem_alloc failed") ||
+            lower.contains("htp_alloc");
     }
 
     private String launchLlamaAttempt(
@@ -2434,11 +2556,6 @@ public class KoraOnDevicePlugin extends Plugin {
             call.reject("유효한 http/https 다운로드 URL이 필요합니다.");
             return;
         }
-        if (dlActive) {
-            call.reject("이미 다른 모델 다운로드가 진행 중입니다: " + dlFileName);
-            return;
-        }
-
         String safeName = (rawName != null && !rawName.trim().isEmpty())
             ? rawName.trim().replaceAll("[^a-zA-Z0-9._가-힣-]", "_")
             : ("model_" + System.currentTimeMillis() + ".gguf");
@@ -2460,16 +2577,23 @@ public class KoraOnDevicePlugin extends Plugin {
         File targetFile = new File(baseDir, safeName);
         File partFile = new File(baseDir, safeName + ".part");
 
-        String newId = "dl-" + System.currentTimeMillis();
-        dlId = newId;
-        dlFileName = safeName;
-        dlTargetPath = targetFile.getAbsolutePath();
-        dlDownloadedBytes = 0L;
-        dlTotalBytes = 0L;
-        dlError = "";
-        dlCancelRequested = false;
-        dlStatus = "downloading";
-        dlActive = true;
+        String newId;
+        synchronized (downloadLock) {
+            if (dlActive) {
+                call.reject("이미 다른 모델 다운로드가 진행 중입니다: " + dlFileName);
+                return;
+            }
+            newId = "dl-" + System.currentTimeMillis();
+            dlId = newId;
+            dlFileName = safeName;
+            dlTargetPath = targetFile.getAbsolutePath();
+            dlDownloadedBytes = 0L;
+            dlTotalBytes = 0L;
+            dlError = "";
+            dlCancelRequested = false;
+            dlStatus = "downloading";
+            dlActive = true;
+        }
 
         JSObject immediate = new JSObject();
         immediate.put("ok", true);
@@ -2481,6 +2605,7 @@ public class KoraOnDevicePlugin extends Plugin {
             HttpURLConnection conn = null;
             try {
                 String currentUrl = rawUrl.trim();
+                boolean connected = false;
                 for (int hops = 0; hops < 8; hops++) {
                     conn = (HttpURLConnection) new URL(currentUrl).openConnection();
                     conn.setInstanceFollowRedirects(false);
@@ -2497,22 +2622,22 @@ public class KoraOnDevicePlugin extends Plugin {
                     if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                         String loc = conn.getHeaderField("Location");
                         conn.disconnect();
-                        if (loc == null || loc.isEmpty()) {
+                        conn = null;
+                        if (loc == null || loc.trim().isEmpty()) {
                             throw new IOException("리다이렉트 위치가 비어 있습니다 (HTTP " + code + ")");
                         }
-                        if (loc.startsWith("/")) {
-                            URL base = new URL(currentUrl);
-                            loc = base.getProtocol() + "://" + base.getHost() + loc;
-                        }
-                        currentUrl = loc;
+                        currentUrl = new URL(new URL(currentUrl), loc.trim()).toString();
                         continue;
                     }
                     if (code < 200 || code >= 300) {
                         throw new IOException("다운로드 실패 (HTTP " + code + ") — 비공개 모델이면 설정에서 Hugging Face 토큰을 입력해 주세요.");
                     }
+                    connected = true;
                     break;
                 }
-                if (conn == null) throw new IOException("연결 초기화 실패");
+                if (!connected || conn == null) {
+                    throw new IOException("다운로드 리다이렉트 횟수가 초과되었습니다.");
+                }
 
                 long contentLen = conn.getContentLengthLong();
                 if (contentLen > 0) dlTotalBytes = contentLen;
@@ -2620,7 +2745,9 @@ public class KoraOnDevicePlugin extends Plugin {
 
                         long modelBytes = modelFile.length();
                         if (modelBytes > 2L * 1024L * 1024L * 1024L) {
-                            sweepNonEssentialBackgroundApps();
+                            if (Build.VERSION.SDK_INT < 34 || hasSuBinary()) {
+                                sweepNonEssentialBackgroundApps();
+                            }
                             System.gc();
                         }
 
@@ -2814,23 +2941,80 @@ public class KoraOnDevicePlugin extends Plugin {
 
     private void startLiteRtHttpBridge(int port) {
         stopLiteRtHttpBridge();
-        try {
-            ServerSocket server = new ServerSocket(port, 16, InetAddress.getByName("127.0.0.1"));
-            liteRtHttpServer = server;
-            liteRtHttpPort = port;
-            IO_EXECUTOR.execute(() -> {
-                while (liteRtHttpServer == server && !server.isClosed()) {
-                    try {
-                        Socket client = server.accept();
-                        IO_EXECUTOR.execute(() -> handleLiteRtHttpClient(client));
-                    } catch (Exception ignored) {
-                        break;
-                    }
+        ServerSocket server = null;
+        for (int attempt = 0; attempt < 5; attempt++) {
+            try {
+                ServerSocket candidate = new ServerSocket();
+                candidate.setReuseAddress(true);
+                candidate.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 16);
+                server = candidate;
+                break;
+            } catch (Exception ignored) {
+                try {
+                    Thread.sleep(200L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
                 }
-            });
-        } catch (Exception ignored) {
-            // If port is busy, direct Capacitor plugin chatLiteRt still works
+            }
         }
+        if (server == null) {
+            return;
+        }
+        final ServerSocket boundServer = server;
+        liteRtHttpServer = boundServer;
+        liteRtHttpPort = port;
+        IO_EXECUTOR.execute(() -> {
+            while (liteRtHttpServer == boundServer && !boundServer.isClosed()) {
+                try {
+                    Socket client = boundServer.accept();
+                    IO_EXECUTOR.execute(() -> handleLiteRtHttpClient(client));
+                } catch (Exception ignored) {
+                    break;
+                }
+            }
+        });
+    }
+
+    private byte[] readChunkedBody(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        while (true) {
+            StringBuilder lenLine = new StringBuilder();
+            int prev = -1, cur;
+            while ((cur = in.read()) != -1) {
+                if (prev == '\r' && cur == '\n') break;
+                if (cur != '\r') lenLine.append((char) cur);
+                prev = cur;
+                if (lenLine.length() > 64) break;
+            }
+            if (cur == -1 && lenLine.length() == 0) break;
+            String hex = lenLine.toString().trim();
+            int semi = hex.indexOf(';');
+            if (semi >= 0) hex = hex.substring(0, semi).trim();
+            if (hex.isEmpty()) break;
+            int chunkSize = Integer.parseInt(hex, 16);
+            if (chunkSize <= 0) {
+                // Consume trailing CRLF
+                in.read();
+                in.read();
+                break;
+            }
+            if (out.size() + chunkSize > maxBytes) {
+                throw new IOException("PAYLOAD_TOO_LARGE");
+            }
+            byte[] buf = new byte[Math.min(chunkSize, 16384)];
+            int remaining = chunkSize;
+            while (remaining > 0) {
+                int n = in.read(buf, 0, Math.min(buf.length, remaining));
+                if (n == -1) break;
+                out.write(buf, 0, n);
+                remaining -= n;
+            }
+            // Consume chunk trailing CRLF
+            int cr = in.read();
+            if (cr == '\r') in.read();
+        }
+        return out.toByteArray();
     }
 
     private void handleLiteRtHttpClient(Socket socket) {
@@ -2859,22 +3043,46 @@ public class KoraOnDevicePlugin extends Plugin {
             String path = reqLine[1].split("\\?")[0];
 
             int contentLength = 0;
+            boolean isChunked = false;
             for (int i = 1; i < lines.length; i++) {
                 int colon = lines[i].indexOf(':');
                 if (colon > 0) {
                     String k = lines[i].substring(0, colon).trim().toLowerCase(Locale.ROOT);
+                    String v = lines[i].substring(colon + 1).trim();
                     if ("content-length".equals(k)) {
                         try {
-                            contentLength = Integer.parseInt(lines[i].substring(colon + 1).trim());
+                            contentLength = Integer.parseInt(v);
                         } catch (Exception ignored) {
                             contentLength = 0;
                         }
+                    } else if ("transfer-encoding".equals(k) && v.toLowerCase(Locale.ROOT).contains("chunked")) {
+                        isChunked = true;
                     }
                 }
             }
 
+            final int maxBodyBytes = 16 * 1024 * 1024;
+            if (contentLength > maxBodyBytes) {
+                JSONObject errObj = new JSONObject();
+                errObj.put("error", "Payload too large");
+                writeHttpResponse(out, 413, "Payload Too Large", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
             String bodyStr = "";
-            if (contentLength > 0 && contentLength <= 8 * 1024 * 1024) {
+            if (isChunked) {
+                try {
+                    bodyStr = new String(readChunkedBody(in, maxBodyBytes), StandardCharsets.UTF_8);
+                } catch (IOException ioEx) {
+                    if ("PAYLOAD_TOO_LARGE".equals(ioEx.getMessage())) {
+                        JSONObject errObj = new JSONObject();
+                        errObj.put("error", "Payload too large");
+                        writeHttpResponse(out, 413, "Payload Too Large", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
+                    throw ioEx;
+                }
+            } else if (contentLength > 0) {
                 byte[] bodyBytes = new byte[contentLength];
                 int readTotal = 0;
                 while (readTotal < contentLength) {
@@ -4027,36 +4235,46 @@ public class KoraOnDevicePlugin extends Plugin {
             return;
         }
         IO_EXECUTOR.execute(() -> {
-            try {
-                // Strictly unload any active local LLM (llama.cpp / LiteRT-LM) and verify native RAM release
-                // BEFORE opening embedded Nightmare Studio so both engines NEVER coexist in RAM.
-                ensureAllLocalEnginesUnloadedInternal("openNightmareStudio", true);
+            synchronized (engineSwitchLock) {
+                try {
+                    // Strictly unload any active local LLM (llama.cpp / LiteRT-LM) and verify native RAM release
+                    // BEFORE opening embedded Nightmare Studio so both engines NEVER coexist in RAM.
+                    ensureAllLocalEnginesUnloadedInternal("openNightmareStudio", true);
 
-                Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
-                Method openMethod = bridge.getMethod("openStudio", Context.class);
-                if (activity != null) {
-                    activity.runOnUiThread(() -> {
+                    Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
+                    Method openMethod = bridge.getMethod("openStudio", Context.class);
+                    if (activity != null) {
+                        CountDownLatch launchLatch = new CountDownLatch(1);
+                        activity.runOnUiThread(() -> {
+                            try {
+                                openMethod.invoke(null, ctx);
+                                JSObject ret = new JSObject();
+                                ret.put("ok", true);
+                                call.resolve(ret);
+                            } catch (Throwable t) {
+                                Throwable cause = t.getCause() != null ? t.getCause() : t;
+                                call.reject("내장 나이트메어 스튜디오 실행 실패: " + cause.getMessage());
+                            } finally {
+                                launchLatch.countDown();
+                            }
+                        });
                         try {
-                            openMethod.invoke(null, ctx);
-                            JSObject ret = new JSObject();
-                            ret.put("ok", true);
-                            call.resolve(ret);
-                        } catch (Throwable t) {
-                            Throwable cause = t.getCause() != null ? t.getCause() : t;
-                            call.reject("내장 나이트메어 스튜디오 실행 실패: " + cause.getMessage());
+                            launchLatch.await(2000L, TimeUnit.MILLISECONDS);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
                         }
-                    });
-                } else {
-                    openMethod.invoke(null, ctx);
-                    JSObject ret = new JSObject();
-                    ret.put("ok", true);
-                    call.resolve(ret);
+                    } else {
+                        openMethod.invoke(null, ctx);
+                        JSObject ret = new JSObject();
+                        ret.put("ok", true);
+                        call.resolve(ret);
+                    }
+                } catch (ClassNotFoundException e) {
+                    call.reject("이 APK 빌드에는 내장 나이트메어 라이브러리가 포함되어 있지 않습니다.");
+                } catch (Throwable t) {
+                    Throwable cause = t.getCause() != null ? t.getCause() : t;
+                    call.reject("내장 나이트메어 스튜디오 실행 오류: " + cause.getMessage());
                 }
-            } catch (ClassNotFoundException e) {
-                call.reject("이 APK 빌드에는 내장 나이트메어 라이브러리가 포함되어 있지 않습니다.");
-            } catch (Throwable t) {
-                Throwable cause = t.getCause() != null ? t.getCause() : t;
-                call.reject("내장 나이트메어 스튜디오 실행 오류: " + cause.getMessage());
             }
         });
     }
@@ -5398,6 +5616,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        sActivePlugin = null;
         ensureAllLocalEnginesUnloadedInternal("handleOnDestroy", false);
         super.handleOnDestroy();
     }

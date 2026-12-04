@@ -794,7 +794,7 @@ object KoraBridge {
         runCatching { ApiService.syncWith(appCtx) }
 
         var reachable = false
-        val deadline = System.currentTimeMillis() + 3500L
+        val deadline = System.currentTimeMillis() + 7000L
         while (System.currentTimeMillis() < deadline) {
             if (pingInfo(baseUrl)) {
                 reachable = true

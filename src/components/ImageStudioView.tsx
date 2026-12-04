@@ -45,6 +45,7 @@ import {
 import {
   openEmbeddedNightmareWithLifecycle,
   runWithImageBackendLifecycle,
+  runWithLocalLlmLifecycle,
 } from '../utils/onDeviceLifecycle';
 import {
   clearGalleryImagesInIdb,
@@ -385,7 +386,14 @@ export const ImageStudioView: React.FC<ImageStudioViewProps> = ({
     setEnhancing(style);
     setErrorMsg(null);
     try {
-      const converted = await enhanceImagePromptWithLlm(settings, prompt, style);
+      const converted = await runWithLocalLlmLifecycle(
+        settings,
+        models,
+        () => enhanceImagePromptWithLlm(settings, prompt, style),
+        {
+          onStatus: (msg) => showTempNotice(msg),
+        }
+      );
       if (converted) {
         setPrompt(converted);
         showTempNotice(

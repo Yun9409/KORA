@@ -332,9 +332,10 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
 
   const activeLocalModel = models.find((m) => m.id === settings.activeLocalModelId);
   const localEngineRunning = Boolean(
-    engineStatus?.llamaRunning ||
-      engineStatus?.liteRtLoaded ||
-      settings.activeLlmRuntime === 'llama_native' ||
+    engineStatus?.llamaRunning || engineStatus?.liteRtLoaded
+  );
+  const localEngineSelected = Boolean(
+    settings.activeLlmRuntime === 'llama_native' ||
       settings.activeLlmRuntime === 'litert_native'
   );
   const activeModelName =
@@ -417,8 +418,10 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
               {updatePendingReload
                 ? 'RisuAI 새 버전 적용됨 · 새로고침 필요'
                 : localEngineRunning
-                  ? `로컬 모델 · ${activeModelName}`
-                  : '로컬 연결 · 업데이트'}
+                  ? `로컬 실행 중 · ${activeModelName}`
+                  : localEngineSelected
+                    ? `로컬 자동 대기 · ${activeModelName}`
+                    : '로컬 연결 · 업데이트'}
             </span>
             {barExpanded ? (
               <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />

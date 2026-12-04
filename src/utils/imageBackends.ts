@@ -6,10 +6,15 @@ import type {
   ImageBackendMode,
 } from '../types/studio';
 import {
+  buildHttpFallbackUrl,
+  buildHttpsUpgradeUrl,
   deriveChatCompletionsUrl,
   deriveModelsUrl,
+  getNativeWebViewFetch,
   isLocalOrLanUrl,
+  isLoopbackHttpUrl,
   isPlainHttpNetworkFailure,
+  isPlainHttpToHttpsPortResponse,
   isTlsProtocolMismatchError,
   normalizeUrl,
   parseExtraHeadersJson,
@@ -344,6 +349,29 @@ async function imageFetchOnce(
   const hasTimeout = typeof timeoutMs === 'number' && timeoutMs > 0;
 
   if (isNativeAndroidApp()) {
+    // Use real WebView fetch with AbortController for loopback Nightmare/local endpoints so cancel closes the socket
+    const webViewFetch = isLoopbackHttpUrl(url) ? getNativeWebViewFetch() : null;
+    if (webViewFetch) {
+      const controller = new AbortController();
+      const timer = hasTimeout ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      const onAbort = () => controller.abort();
+      if (externalSignal) {
+        externalSignal.addEventListener('abort', onAbort, { once: true });
+      }
+      try {
+        return await webViewFetch(url, { ...init, signal: controller.signal });
+      } catch (err) {
+        if (externalSignal?.aborted) throw createAbortError();
+        if (controller.signal.aborted) {
+          throw new Error(`요청 시간 초과 (${Math.round(timeoutMs / 1000)}초)`);
+        }
+        throw err;
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+        if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
+      }
+    }
+
     const { signal: _ignored, ...cleanInit } = init;
     void _ignored;
     return new Promise<Response>((resolve, reject) => {
@@ -402,24 +430,30 @@ async function imageFetch(
   const effectiveUrl = resolveEffectiveHttpUrl(url);
   try {
     const res = await imageFetchOnce(effectiveUrl, init, timeoutMs, externalSignal);
-    if ((res.status === 400 || res.status === 497) && effectiveUrl.startsWith('http://')) {
-      const upgraded = recordHttpsUpgradeForOrigin(effectiveUrl);
+    if (effectiveUrl.startsWith('http://') && (await isPlainHttpToHttpsPortResponse(res))) {
+      const upgraded = buildHttpsUpgradeUrl(effectiveUrl);
       if (upgraded) {
-        return await imageFetchOnce(upgraded, init, timeoutMs, externalSignal);
+        const retryRes = await imageFetchOnce(upgraded, init, timeoutMs, externalSignal);
+        recordHttpsUpgradeForOrigin(effectiveUrl);
+        return retryRes;
       }
     }
     return res;
   } catch (err) {
     if (!externalSignal?.aborted) {
       if (effectiveUrl.startsWith('https://') && isTlsProtocolMismatchError(err)) {
-        const fallbackUrl = recordHttpFallbackForOrigin(effectiveUrl);
+        const fallbackUrl = buildHttpFallbackUrl(effectiveUrl);
         if (fallbackUrl) {
-          return await imageFetchOnce(fallbackUrl, init, timeoutMs, externalSignal);
+          const retryRes = await imageFetchOnce(fallbackUrl, init, timeoutMs, externalSignal);
+          recordHttpFallbackForOrigin(effectiveUrl);
+          return retryRes;
         }
       } else if (effectiveUrl.startsWith('http://') && isPlainHttpNetworkFailure(err)) {
-        const upgradedUrl = recordHttpsUpgradeForOrigin(effectiveUrl);
+        const upgradedUrl = buildHttpsUpgradeUrl(effectiveUrl);
         if (upgradedUrl) {
-          return await imageFetchOnce(upgradedUrl, init, timeoutMs, externalSignal);
+          const retryRes = await imageFetchOnce(upgradedUrl, init, timeoutMs, externalSignal);
+          recordHttpsUpgradeForOrigin(effectiveUrl);
+          return retryRes;
         }
       }
     }
@@ -2072,10 +2106,20 @@ async function generateViaComfyUi(
       }).catch(() => {});
     };
 
+    const pollStartedAt = Date.now();
+    const maxPollMs = 20 * 60 * 1000;
+    let consecutivePollErrors = 0;
+    let missingFromQueueCount = 0;
+    let lastQueueCheckAt = pollStartedAt;
+
     while (true) {
       if (params.signal?.aborted) {
         interruptComfy();
         throw createAbortError();
+      }
+      if (Date.now() - pollStartedAt > maxPollMs) {
+        interruptComfy();
+        throw new Error('ComfyUI 생성 대기 시간이 초과되었습니다 (20분). PC ComfyUI 상태를 확인해 주세요.');
       }
       await new Promise((r) => setTimeout(r, 1200));
       if (params.signal?.aborted) {
@@ -2083,14 +2127,29 @@ async function generateViaComfyUi(
         throw createAbortError();
       }
 
-      const histRes = await resolveRemoteOrJsonCall({
-        targetUrl: `${base}/history/${promptId}`,
-        method: 'GET',
-        token,
-        extraHeaders,
-        timeoutMs: 20000,
-        signal: params.signal,
-      });
+      let histRes: Awaited<ReturnType<typeof resolveRemoteOrJsonCall>>;
+      try {
+        histRes = await resolveRemoteOrJsonCall({
+          targetUrl: `${base}/history/${promptId}`,
+          method: 'GET',
+          token,
+          extraHeaders,
+          timeoutMs: 20000,
+          signal: params.signal,
+        });
+        consecutivePollErrors = 0;
+      } catch (pollErr) {
+        if (params.signal?.aborted || (pollErr instanceof Error && pollErr.name === 'AbortError')) {
+          interruptComfy();
+          throw createAbortError();
+        }
+        consecutivePollErrors += 1;
+        if (consecutivePollErrors >= 6) {
+          throw pollErr;
+        }
+        await new Promise((r) => setTimeout(r, 600));
+        continue;
+      }
 
       const record = (
         histRes.data as Record<
@@ -2114,6 +2173,41 @@ async function generateViaComfyUi(
           }
         >
       )?.[promptId];
+
+      if (!record && Date.now() - lastQueueCheckAt >= 15000) {
+        lastQueueCheckAt = Date.now();
+        try {
+          const queueRes = await resolveRemoteOrJsonCall({
+            targetUrl: `${base}/queue`,
+            method: 'GET',
+            token,
+            extraHeaders,
+            timeoutMs: 8000,
+            signal: params.signal,
+          });
+          const qData = queueRes.data as {
+            queue_running?: Array<unknown[]>;
+            queue_pending?: Array<unknown[]>;
+          };
+          const inQueue = [
+            ...(Array.isArray(qData?.queue_running) ? qData.queue_running : []),
+            ...(Array.isArray(qData?.queue_pending) ? qData.queue_pending : []),
+          ].some((entry) => Array.isArray(entry) && entry[1] === promptId);
+          if (inQueue) {
+            missingFromQueueCount = 0;
+          } else {
+            missingFromQueueCount += 1;
+            if (missingFromQueueCount >= 3) {
+              throw new Error('ComfyUI 작업이 큐에서 사라졌습니다 (서버 재시작 또는 취소됨). 다시 시도해 주세요.');
+            }
+          }
+        } catch (qErr) {
+          if (qErr instanceof Error && qErr.message.includes('큐에서 사라졌습니다')) {
+            throw qErr;
+          }
+          // Ignore transient /queue probe errors
+        }
+      }
 
       if (record?.status?.status_str === 'error') {
         const errMsgEntry = record.status.messages?.find(([tag]) => tag === 'execution_error');
@@ -2180,6 +2274,7 @@ async function resolveEmbeddedNightmareConnection(settings: EngineSettings): Pro
   base: string;
   token: string;
   embedded: boolean;
+  running?: boolean;
   version?: string;
   installedCount?: number;
   activeModelId?: string;
@@ -2193,7 +2288,11 @@ async function resolveEmbeddedNightmareConnection(settings: EngineSettings): Pro
 
   if (isNativeAndroidApp() && isLoopbackNightmareUrl(configuredBase)) {
     try {
-      const status = await KoraOnDevice.ensureNightmareApi();
+      let status = await KoraOnDevice.ensureNightmareApi();
+      if (status?.embedded && !status.running) {
+        await new Promise((r) => setTimeout(r, 900));
+        status = await KoraOnDevice.ensureNightmareApi().catch(() => status);
+      }
       if (status?.embedded) {
         const liveBase = normalizeUrl(status.baseUrl || 'http://127.0.0.1:8820').replace(
           /\/(sdapi\/v1.*|run|info)$/i,
@@ -2203,6 +2302,7 @@ async function resolveEmbeddedNightmareConnection(settings: EngineSettings): Pro
           base: liveBase,
           token: status.token || configuredToken,
           embedded: true,
+          running: Boolean(status.running),
           version: status.version,
           installedCount: status.installedCount,
           activeModelId: status.activeModelId,
@@ -2218,6 +2318,7 @@ async function resolveEmbeddedNightmareConnection(settings: EngineSettings): Pro
     base: configuredBase,
     token: configuredToken,
     embedded: false,
+    running: false,
   };
 }
 
@@ -2765,9 +2866,21 @@ export async function testImageBackendConnection(
             .filter(Boolean)
         : [];
 
-      const ok = Boolean(sdModelsRes || info.app || conn.embedded);
+      const ok = Boolean(sdModelsRes || info.app || (conn.embedded && conn.running));
       const versionTag = info.version || conn.version || '';
       const modeLabel = conn.embedded ? '내장 나이트메어 NPU' : '나이트메어 API';
+      if (!ok) {
+        return {
+          ok: false,
+          latencyMs: Math.round(performance.now() - start),
+          message: conn.embedded
+            ? `${modeLabel}${versionTag ? ` v${versionTag}` : ''} 서버(8820)가 아직 응답하지 않습니다. [나이트메어 스튜디오 열기]를 실행한 뒤 다시 확인해 주세요.`
+            : `${modeLabel}(${base})에 연결할 수 없습니다. 주소와 실행 상태를 확인해 주세요.`,
+          models,
+          flows: Array.from(flowSet),
+          samplers,
+        };
+      }
       const emptyModelTip =
         models.length === 0
           ? ' · 설치된 모델 없음 (나이트메어 스튜디오에서 NPU 모델을 받아주세요)'

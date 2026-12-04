@@ -98,7 +98,10 @@ import {
 } from './utils/studioPersistenceIdb';
 import { normalizeUrl } from './utils/localBackends';
 import { isNativeAndroidApp, KoraOnDevice } from './utils/nativeBridge';
-import { openEmbeddedNightmareWithLifecycle } from './utils/onDeviceLifecycle';
+import {
+  openEmbeddedNightmareWithLifecycle,
+  prepareLocalEndpointForExternalClient,
+} from './utils/onDeviceLifecycle';
 import { consumeTopOverlayBackHandler } from './utils/backNavigation';
 import {
   normalizeAppLanguage,
@@ -111,6 +114,7 @@ import { applyDomI18nLanguage } from './utils/domI18n';
 declare global {
   interface Window {
     __koraHandleBack?: () => 'handled' | 'exit';
+    __koraPrepareLocalEndpoint?: (url: string) => Promise<() => void>;
   }
 }
 
@@ -888,6 +892,24 @@ export default function App() {
     };
   }, [activeCharId, activeTab, storageHydrated]);
 
+  // Register parent-side local endpoint coordinator for embedded RisuAI iframe (127.0.0.1:8080 & 8820)
+  const latestSettingsRef = useRef(settings);
+  latestSettingsRef.current = settings;
+  const latestModelsRef = useRef(models);
+  latestModelsRef.current = models;
+
+  useEffect(() => {
+    window.__koraPrepareLocalEndpoint = (url: string) =>
+      prepareLocalEndpointForExternalClient(
+        url,
+        latestSettingsRef.current,
+        latestModelsRef.current
+      );
+    return () => {
+      delete window.__koraPrepareLocalEndpoint;
+    };
+  }, []);
+
   // Memory Cleanup listener: release dormant RisuAI iframe & inactive character assets immediately
   // on both manual cleanup and local engine unload / engine switch.
   useEffect(() => {
@@ -946,6 +968,7 @@ export default function App() {
     schedulePersistedWrite(PERSIST_KEYS.STUDIO_CORE, fullPayload);
 
     // 2. Best-effort lightweight localStorage mirror for instant first-paint sync
+    //    Strip large base64 images from characters AND chat session attachedImage fields to avoid RAM spikes & quota errors
     try {
       const compactCharacters = characters.map((c) => ({
         ...c,
@@ -954,11 +977,23 @@ export default function App() {
           .filter((a) => !a.dataUrl.startsWith('blob:') && a.dataUrl.length <= 50_000)
           .slice(0, 20),
       }));
+      const compactSessionsByChar: Record<string, ChatSession[]> = {};
+      for (const [charId, sessions] of Object.entries(sessionsByChar)) {
+        compactSessionsByChar[charId] = sessions.map((s) => ({
+          ...s,
+          messages: s.messages.map((m) =>
+            m.attachedImage && m.attachedImage.length > 50_000
+              ? { ...m, attachedImage: undefined }
+              : m
+          ),
+        }));
+      }
       localStorage.setItem(
         STORAGE_KEY,
         JSON.stringify({
           ...fullPayload,
           characters: compactCharacters,
+          sessionsByChar: compactSessionsByChar,
         })
       );
     } catch {

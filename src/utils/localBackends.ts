@@ -118,22 +118,49 @@ export function isTlsProtocolMismatchError(err: unknown): boolean {
     msg.includes('sslhandshakeexception') ||
     msg.includes('sslexception') ||
     msg.includes('tls handshake') ||
-    msg.includes('err_ssl') ||
-    msg.includes('failed to fetch')
+    msg.includes('err_ssl')
   );
 }
 
 export function isPlainHttpNetworkFailure(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
   return (
-    msg.includes('failed to fetch') ||
-    msg.includes('networkerror') ||
-    msg.includes('connection reset') ||
-    msg.includes('connection refused') ||
     msg.includes('empty_response') ||
     msg.includes('cleartext') ||
-    msg.includes('plain http request was sent to https')
+    msg.includes('plain http request was sent to https') ||
+    msg.includes('sent an http request to an https')
   );
+}
+
+export async function isPlainHttpToHttpsPortResponse(res: Response): Promise<boolean> {
+  if (res.status === 497) return true;
+  if (res.status !== 400) return false;
+  try {
+    const snippet = (await res.clone().text()).slice(0, 512).toLowerCase();
+    return (
+      snippet.includes('plain http request was sent to https') ||
+      snippet.includes('sent an http request to an https') ||
+      snippet.includes('speaking plain http to an ssl-enabled server')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isLoopbackHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    const h = parsed.hostname.toLowerCase();
+    return h === '127.0.0.1' || h === 'localhost';
+  } catch {
+    return false;
+  }
+}
+
+export function getNativeWebViewFetch(): typeof fetch | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as Window & { CapacitorWebFetch?: typeof fetch };
+  return typeof w.CapacitorWebFetch === 'function' ? w.CapacitorWebFetch.bind(window) : null;
 }
 
 export function resolveEffectiveHttpUrl(rawUrl: string): string {
@@ -151,6 +178,28 @@ export function resolveEffectiveHttpUrl(rawUrl: string): string {
     return parsed.toString();
   } catch {
     return rawUrl;
+  }
+}
+
+export function buildHttpFallbackUrl(rawUrl: string): string | null {
+  if (!canDowngradeToHttp(rawUrl)) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.protocol = 'http:';
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function buildHttpsUpgradeUrl(rawUrl: string): string | null {
+  if (!canUpgradeToHttps(rawUrl)) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.protocol = 'https:';
+    return parsed.toString();
+  } catch {
+    return null;
   }
 }
 
@@ -250,6 +299,35 @@ async function safeFetchOnce(
   }
 
   if (isNativeAndroidApp()) {
+    // For local on-device loopback servers (llama-server / LiteRT bridge / Nightmare), use WebView's
+    // unpatched fetch with a real AbortController so cancellation/timeout actually closes the TCP socket
+    // and frees llama.cpp's `--parallel 1` slot immediately!
+    const webViewFetch = isLoopbackHttpUrl(url) ? getNativeWebViewFetch() : null;
+    if (webViewFetch) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const onExternalAbort = () => controller.abort();
+      if (externalSignal) {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+      try {
+        return await webViewFetch(url, { ...init, signal: controller.signal });
+      } catch (err) {
+        if (externalSignal?.aborted) {
+          throw createAbortError();
+        }
+        if (controller.signal.aborted) {
+          throw new Error(`요청 시간 초과 (${Math.round(timeoutMs / 1000)}초)`);
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+        if (externalSignal) {
+          externalSignal.removeEventListener('abort', onExternalAbort);
+        }
+      }
+    }
+
     const { signal: _ignored, ...cleanInit } = init;
     void _ignored;
     return new Promise<Response>((resolve, reject) => {
@@ -308,25 +386,31 @@ async function safeFetch(
   const effectiveUrl = resolveEffectiveHttpUrl(url);
   try {
     const res = await safeFetchOnce(effectiveUrl, init, timeoutMs, externalSignal);
-    // Nginx/reverse-proxy returns HTTP 400 or 497 when plain HTTP hits an HTTPS-only port
-    if ((res.status === 400 || res.status === 497) && effectiveUrl.startsWith('http://')) {
-      const upgraded = recordHttpsUpgradeForOrigin(effectiveUrl);
+    // Only upgrade HTTP -> HTTPS when the reverse proxy explicitly reports plain HTTP sent to an HTTPS port
+    if (effectiveUrl.startsWith('http://') && (await isPlainHttpToHttpsPortResponse(res))) {
+      const upgraded = buildHttpsUpgradeUrl(effectiveUrl);
       if (upgraded) {
-        return await safeFetchOnce(upgraded, init, timeoutMs, externalSignal);
+        const retryRes = await safeFetchOnce(upgraded, init, timeoutMs, externalSignal);
+        recordHttpsUpgradeForOrigin(effectiveUrl);
+        return retryRes;
       }
     }
     return res;
   } catch (err) {
     if (!externalSignal?.aborted) {
       if (effectiveUrl.startsWith('https://') && isTlsProtocolMismatchError(err)) {
-        const fallbackUrl = recordHttpFallbackForOrigin(effectiveUrl);
+        const fallbackUrl = buildHttpFallbackUrl(effectiveUrl);
         if (fallbackUrl) {
-          return await safeFetchOnce(fallbackUrl, init, timeoutMs, externalSignal);
+          const retryRes = await safeFetchOnce(fallbackUrl, init, timeoutMs, externalSignal);
+          recordHttpFallbackForOrigin(effectiveUrl);
+          return retryRes;
         }
       } else if (effectiveUrl.startsWith('http://') && isPlainHttpNetworkFailure(err)) {
-        const upgradedUrl = recordHttpsUpgradeForOrigin(effectiveUrl);
+        const upgradedUrl = buildHttpsUpgradeUrl(effectiveUrl);
         if (upgradedUrl) {
-          return await safeFetchOnce(upgradedUrl, init, timeoutMs, externalSignal);
+          const retryRes = await safeFetchOnce(upgradedUrl, init, timeoutMs, externalSignal);
+          recordHttpsUpgradeForOrigin(effectiveUrl);
+          return retryRes;
         }
       }
     }

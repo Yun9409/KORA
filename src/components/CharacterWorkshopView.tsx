@@ -35,7 +35,10 @@ import type {
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { parseCharacterFile, parseRisuPresetFile } from '../utils/fileParsers';
 import { sendLocalLlmChat } from '../utils/localBackends';
-import { runWithLocalLlmLifecycle } from '../utils/onDeviceLifecycle';
+import {
+  runWithLocalLlmLifecycle,
+  unloadAllLocalLlm,
+} from '../utils/onDeviceLifecycle';
 import {
   applyPresetSampling,
   buildPresetGuidanceText,
@@ -274,6 +277,12 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   useEffect(() => {
     if (initialTab) setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    return () => {
+      void unloadAllLocalLlm();
+    };
+  }, []);
 
   const [usePresetForAi, setUsePresetForAi] = useState(true);
   const [aiRequest, setAiRequest] = useState('');

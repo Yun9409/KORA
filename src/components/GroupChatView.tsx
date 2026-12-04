@@ -31,7 +31,10 @@ import type {
 } from '../types/studio';
 import { retrieveLocalContext } from '../utils/localRag';
 import { sendLocalLlmChat } from '../utils/localBackends';
-import { runWithLocalLlmLifecycle } from '../utils/onDeviceLifecycle';
+import {
+  runWithLocalLlmLifecycle,
+  unloadAllLocalLlm,
+} from '../utils/onDeviceLifecycle';
 import { applyPresetSampling, buildPresetGuidanceText } from '../utils/presetUtils';
 import {
   formatLtmPromptBlock,
@@ -183,6 +186,13 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [activeGroup?.messages.length, isSending]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      void unloadAllLocalLlm();
+    };
+  }, []);
 
   const hasLlmReady =
     settings.activeLlmRuntime === 'litert_native' ||

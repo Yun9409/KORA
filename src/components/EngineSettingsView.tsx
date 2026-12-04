@@ -52,7 +52,6 @@ import {
   testImageBackendConnection,
 } from '../utils/imageBackends';
 import {
-  buildStartLlamaParams,
   isNativeAndroidApp,
   KoraOnDevice,
   type OnDeviceEngineStatus,
@@ -66,7 +65,7 @@ import {
 } from '../utils/componentUpdater';
 import {
   getInstalledMmprojModels,
-  resolveMmprojPathForModel,
+  reloadLocalLlmWithLifecycle,
 } from '../utils/onDeviceLifecycle';
 import {
   APP_LANGUAGE_OPTIONS,
@@ -490,41 +489,28 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     setLoaderNotice(null);
     setLoaderError(null);
     try {
-      const isLiteRt =
-        activeLocalModel.format === 'LITERT' ||
-        /\.(litertlm|task)$/i.test(activeLocalModel.fileName);
-      if (isLiteRt) {
-        const res = await KoraOnDevice.loadLiteRtModel({
-          modelPath: activeLocalModel.filePath,
-          backend: settings.liteRtBackend,
-          maxTokens: settings.contextSize,
-          threads: settings.nThreads,
-        });
+      const result = await reloadLocalLlmWithLifecycle(
+        settings,
+        models,
+        activeLocalModel
+      );
+      if (result.engine === 'litert') {
+        const res = result.res;
         setLoaderNotice(
           `LiteRT-LM 설정 적용 완료: ${res.modelName} (${res.backend} · 컨텍스트 ${settings.contextSize})`
         );
       } else {
-        const resolvedMmproj = resolveMmprojPathForModel(
-          settings,
-          models,
-          activeLocalModel,
-          { requireVision: false }
-        );
-        const res = await KoraOnDevice.startLlamaServer(
-          buildStartLlamaParams(activeLocalModel.filePath, settings, {
-            mmprojPath: resolvedMmproj,
-          })
-        );
+        const res = result.res;
         const backendNote = res.backend ? ` · 가속: ${res.backend}` : '';
         const visionNote = res.hasVision ? ' · Vision(mmproj) 활성' : '';
         const rescueNote = res.memoryRescueMode ? ' · 대용량 RAM 복구(CPU mmap)' : '';
         setLoaderNotice(
           `llama.cpp 재시작 완료: ${res.modelName}${backendNote}${visionNote}${rescueNote} (K:${settings.kvCacheTypeK} / V:${settings.kvCacheTypeV} · FA:${settings.flashAttn} · ctx:${settings.contextSize})`
         );
-        void KoraOnDevice.getEngineStatus()
-          .then((s) => setEngineStatus(s))
-          .catch(() => {});
       }
+      void KoraOnDevice.getEngineStatus()
+        .then((s) => setEngineStatus(s))
+        .catch(() => {});
     } catch (err) {
       setLoaderError(
         err instanceof Error ? err.message : '로컬 모델 재시작에 실패했습니다.'

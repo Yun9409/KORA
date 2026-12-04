@@ -3,6 +3,8 @@ import {
   buildStartLlamaParams,
   isNativeAndroidApp,
   KoraOnDevice,
+  type LoadLiteRtResult,
+  type StartLlamaResult,
 } from './nativeBridge';
 
 // ==================== Idle Auto-Unload State ====================
@@ -432,6 +434,141 @@ export function isOnDeviceLocalImageBackend(settings: EngineSettings): boolean {
   }
   const rawUrl = (settings.nightmareBaseUrl || 'http://127.0.0.1:8820').trim().toLowerCase();
   return !rawUrl || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(rawUrl);
+}
+
+export type ReloadLocalLlmResult =
+  | { engine: 'litert'; res: LoadLiteRtResult }
+  | { engine: 'llama'; res: StartLlamaResult };
+
+/**
+ * Forces a clean reload of an active local LLM inside the global engine lock,
+ * cancelling any pending idle unload and re-scheduling it cleanly afterwards.
+ */
+export async function reloadLocalLlmWithLifecycle(
+  settings: EngineSettings,
+  models: LocalModel[],
+  targetModel: LocalModel
+): Promise<ReloadLocalLlmResult> {
+  if (!isNativeAndroidApp() || !targetModel.filePath) {
+    throw new Error('로컬 모델 재시작은 Android APK에서 유효한 모델 파일이 있을 때만 가능합니다.');
+  }
+
+  ensureVisibilityUnloadHook();
+  cancelLocalLlmIdleUnload();
+  activeLlmRequests += 1;
+
+  try {
+    return await withLocalEngineLock(async () => {
+      dispatchEngineMemoryTrim();
+      try {
+        await KoraOnDevice.unloadAllLocalEngines({ excludeNightmare: false });
+      } catch {
+        await KoraOnDevice.stopLlamaServer().catch(() => {});
+        await KoraOnDevice.unloadLiteRtModel().catch(() => {});
+        await KoraOnDevice.unloadNightmareEngine().catch(() => {});
+      }
+
+      const isLiteRt =
+        targetModel.format === 'LITERT' ||
+        /\.(litertlm|task)$/i.test(targetModel.fileName);
+
+      if (isLiteRt) {
+        const res = await KoraOnDevice.loadLiteRtModel({
+          modelPath: targetModel.filePath!,
+          backend: settings.liteRtBackend || 'gpu',
+          maxTokens: settings.contextSize,
+          threads: settings.nThreads,
+        });
+        return { engine: 'litert' as const, res };
+      }
+
+      const resolvedMmproj = resolveMmprojPathForModel(settings, models, targetModel, {
+        requireVision: false,
+      });
+      const res = await KoraOnDevice.startLlamaServer(
+        buildStartLlamaParams(targetModel.filePath!, settings, {
+          mmprojPath: resolvedMmproj,
+        })
+      );
+      return { engine: 'llama' as const, res };
+    });
+  } finally {
+    activeLlmRequests = Math.max(0, activeLlmRequests - 1);
+    if (activeLlmRequests === 0) {
+      const idleSec =
+        typeof settings.llmIdleUnloadSec === 'number' ? settings.llmIdleUnloadSec : 60;
+      scheduleLocalLlmIdleUnload(idleSec);
+    }
+  }
+}
+
+/**
+ * Coordinates embedded local endpoints (127.0.0.1:8080 LLM & 127.0.0.1:8820 Nightmare)
+ * for external/iframe clients such as the embedded RisuAI mini-app so:
+ * - Local LLM requests cancel idle-unload timers, auto-load the selected local model if unloaded,
+ *   and keep the server alive until the response/stream finishes.
+ * - Local Nightmare SDAPI requests cleanly unload competing LLMs and wake Nightmare's API server.
+ */
+export async function prepareLocalEndpointForExternalClient(
+  rawUrl: string,
+  settings: EngineSettings,
+  models: LocalModel[]
+): Promise<() => void> {
+  if (!isNativeAndroidApp() || !rawUrl) {
+    return () => {};
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return () => {};
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost') {
+    return () => {};
+  }
+  const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+
+  if (port === '8080') {
+    ensureVisibilityUnloadHook();
+    cancelLocalLlmIdleUnload();
+    activeLlmRequests += 1;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      activeLlmRequests = Math.max(0, activeLlmRequests - 1);
+      if (activeLlmRequests === 0) {
+        const idleSec =
+          typeof settings.llmIdleUnloadSec === 'number' ? settings.llmIdleUnloadSec : 60;
+        scheduleLocalLlmIdleUnload(idleSec);
+      }
+    };
+
+    try {
+      if (
+        settings.activeLlmRuntime === 'llama_native' ||
+        settings.activeLlmRuntime === 'litert_native'
+      ) {
+        await ensureLocalLlmLoaded(settings, models);
+      }
+    } catch {
+      // Allow the request to proceed (e.g. user manually started an external/other server on 8080)
+    }
+    return release;
+  }
+
+  if (port === '8820') {
+    try {
+      await unloadAllLocalLlm({ includeNightmare: false });
+      await KoraOnDevice.ensureNightmareApi();
+    } catch {
+      // Ignore if Nightmare is not embedded or already running
+    }
+    return () => {};
+  }
+
+  return () => {};
 }
 
 /**

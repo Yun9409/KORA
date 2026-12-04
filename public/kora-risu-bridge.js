@@ -214,6 +214,100 @@
     return originalWindowFetch;
   }
 
+  function getHostWebViewFetch() {
+    try {
+      if (
+        window.parent &&
+        window.parent !== window &&
+        typeof window.parent.CapacitorWebFetch === 'function'
+      ) {
+        return window.parent.CapacitorWebFetch.bind(window.parent);
+      }
+      if (typeof window.CapacitorWebFetch === 'function') {
+        return window.CapacitorWebFetch.bind(window);
+      }
+    } catch (e) {
+      // Ignore cross-origin checks
+    }
+    return null;
+  }
+
+  function isLoopbackUrl(urlStr) {
+    try {
+      var parsed = new URL(urlStr, window.location.origin);
+      var h = (parsed.hostname || '').toLowerCase();
+      return h === '127.0.0.1' || h === 'localhost';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function isLikelyStreamingRequest(headers, body) {
+    try {
+      var keys = Object.keys(headers || {});
+      for (var i = 0; i < keys.length; i++) {
+        if (keys[i].toLowerCase() === 'accept') {
+          if (String(headers[keys[i]]).toLowerCase().indexOf('text/event-stream') !== -1) {
+            return true;
+          }
+        }
+      }
+      if (typeof body === 'string' && /"stream"\s*:\s*true\b/i.test(body)) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore
+    }
+    return false;
+  }
+
+  function wrapResponseWithRelease(res, release) {
+    if (!release) return res;
+    if (!res || !res.body || typeof res.body.getReader !== 'function') {
+      release();
+      return res;
+    }
+    try {
+      var reader = res.body.getReader();
+      var released = false;
+      var finish = function () {
+        if (released) return;
+        released = true;
+        try { release(); } catch (e) {}
+      };
+      var wrappedStream = new ReadableStream({
+        pull: function (controller) {
+          return reader.read().then(
+            function (chunk) {
+              if (chunk.done) {
+                finish();
+                controller.close();
+              } else {
+                controller.enqueue(chunk.value);
+              }
+            },
+            function (err) {
+              finish();
+              controller.error(err);
+            }
+          );
+        },
+        cancel: function (reason) {
+          finish();
+          return reader.cancel(reason);
+        },
+      });
+      return new Response(wrappedStream, {
+        status: res.status,
+        statusText: res.statusText,
+        headers: res.headers,
+      });
+    } catch (e) {
+      release();
+      return res;
+    }
+  }
+
   function isNativeCapacitorHost() {
     try {
       var cap = (window.parent && window.parent.Capacitor) || window.Capacitor;
@@ -272,6 +366,13 @@
         } catch (e) {
           // Fallback to raw body
         }
+      } else if (typeof Blob !== 'undefined') {
+        try {
+          var binView = body instanceof ArrayBuffer ? new Uint8Array(body) : new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+          return new Blob([binView], { type: ct || 'application/octet-stream' });
+        } catch (e) {
+          // Fallback to raw body
+        }
       }
     }
     return body;
@@ -299,73 +400,135 @@
       : normalizeBodyForCapacitor(opts.body, headers);
 
     var hostFetch = getHostNativeFetch();
+    var webViewFetch = getHostWebViewFetch();
     var nativeAndroid = isNativeCapacitorHost();
+    var loopback = isLoopbackUrl(targetUrl);
+    var wantStream = isLikelyStreamingRequest(headers, body);
 
-    // On Android APK, CapacitorHttp's patched fetch rejects AbortSignal.timeout / AbortSignal in some versions,
-    // so we omit `signal` from init and race against the signal's abort event cleanly.
-    var fetchInit = {
-      method: method,
-      headers: headers,
-    };
-    if (body !== undefined) {
-      fetchInit.body = body;
-    }
-    if (!nativeAndroid && signal) {
-      fetchInit.signal = signal;
-    }
-
-    var res;
-    if (nativeAndroid && signal) {
-      res = await new Promise(function (resolve, reject) {
-        var settled = false;
-        var onAbort = function () {
-          if (settled) return;
-          settled = true;
-          var err = new Error('Request aborted');
-          err.name = 'AbortError';
-          reject(err);
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-        hostFetch(targetUrl, fetchInit).then(
-          function (r) {
-            if (settled) return;
-            settled = true;
-            signal.removeEventListener('abort', onAbort);
-            resolve(r);
-          },
-          function (err) {
-            if (settled) return;
-            settled = true;
-            signal.removeEventListener('abort', onAbort);
-            reject(err);
-          }
-        );
-      });
-    } else {
-      res = await hostFetch(targetUrl, fetchInit);
-    }
-
-    // Ensure res.body is always a ReadableStream (CapacitorHttp polyfill Response sometimes exposes null body)
-    if (res && !res.body && typeof res.arrayBuffer === 'function') {
+    // Coordinate local 127.0.0.1:8080 (LLM) & 127.0.0.1:8820 (Nightmare) lifecycle with parent Kora Studio
+    var releaseLocalEndpoint = null;
+    if (loopback) {
       try {
-        var buf = await res.arrayBuffer();
-        var rebuiltHeaders = new Headers();
-        if (res.headers && typeof res.headers.forEach === 'function') {
-          res.headers.forEach(function (v, k) {
-            try { rebuiltHeaders.set(k, v); } catch (e) {}
-          });
+        if (
+          window.parent &&
+          window.parent !== window &&
+          typeof window.parent.__koraPrepareLocalEndpoint === 'function'
+        ) {
+          releaseLocalEndpoint = await window.parent.__koraPrepareLocalEndpoint(targetUrl);
         }
-        return new Response(buf, {
-          status: res.status || 200,
-          statusText: res.statusText || '',
-          headers: rebuiltHeaders,
-        });
       } catch (e) {
-        return res;
+        releaseLocalEndpoint = null;
       }
     }
 
-    return res;
+    var releaseOnce = function () {
+      if (!releaseLocalEndpoint) return;
+      var fn = releaseLocalEndpoint;
+      releaseLocalEndpoint = null;
+      try { fn(); } catch (e) {}
+    };
+
+    try {
+      // On Android APK, prefer unpatched WebView fetch for loopback & streaming requests so
+      // AbortSignal actually closes the socket and SSE streams flow token-by-token in real time.
+      // If a remote CORS-restricted endpoint rejects WebView fetch, transparently fall back to CapacitorHttp.
+      if (nativeAndroid && webViewFetch && (loopback || wantStream)) {
+        try {
+          var directInit = {
+            method: method,
+            headers: headers,
+          };
+          if (body !== undefined) {
+            directInit.body = body;
+          }
+          if (signal) {
+            directInit.signal = signal;
+          }
+          var directRes = await webViewFetch(targetUrl, directInit);
+          return wrapResponseWithRelease(directRes, releaseOnce);
+        } catch (directErr) {
+          if (
+            (signal && signal.aborted) ||
+            (directErr && directErr.name === 'AbortError') ||
+            loopback
+          ) {
+            throw directErr;
+          }
+          // Fall through to CapacitorHttp native fetch for CORS-blocked remote APIs
+        }
+      }
+
+      // On Android APK, CapacitorHttp's patched fetch rejects AbortSignal.timeout / AbortSignal in some versions,
+      // so we omit `signal` from init and race against the signal's abort event cleanly.
+      var fetchInit = {
+        method: method,
+        headers: headers,
+      };
+      if (body !== undefined) {
+        fetchInit.body = body;
+      }
+      if (!nativeAndroid && signal) {
+        fetchInit.signal = signal;
+      }
+
+      var res;
+      if (nativeAndroid && signal) {
+        res = await new Promise(function (resolve, reject) {
+          var settled = false;
+          var onAbort = function () {
+            if (settled) return;
+            settled = true;
+            var err = new Error('Request aborted');
+            err.name = 'AbortError';
+            reject(err);
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+          hostFetch(targetUrl, fetchInit).then(
+            function (r) {
+              if (settled) return;
+              settled = true;
+              signal.removeEventListener('abort', onAbort);
+              resolve(r);
+            },
+            function (err) {
+              if (settled) return;
+              settled = true;
+              signal.removeEventListener('abort', onAbort);
+              reject(err);
+            }
+          );
+        });
+      } else {
+        res = await hostFetch(targetUrl, fetchInit);
+      }
+
+      // Ensure res.body is always a ReadableStream (CapacitorHttp polyfill Response sometimes exposes null body)
+      if (res && !res.body && typeof res.arrayBuffer === 'function') {
+        try {
+          var buf = await res.arrayBuffer();
+          var rebuiltHeaders = new Headers();
+          if (res.headers && typeof res.headers.forEach === 'function') {
+            res.headers.forEach(function (v, k) {
+              try { rebuiltHeaders.set(k, v); } catch (e) {}
+            });
+          }
+          releaseOnce();
+          return new Response(buf, {
+            status: res.status || 200,
+            statusText: res.statusText || '',
+            headers: rebuiltHeaders,
+          });
+        } catch (e) {
+          releaseOnce();
+          return res;
+        }
+      }
+
+      return wrapResponseWithRelease(res, releaseOnce);
+    } catch (err) {
+      releaseOnce();
+      throw err;
+    }
   };
 
   // Keep RisuAI viewport locked to the iframe's actual height so Android soft-keyboard

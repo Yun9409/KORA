@@ -336,6 +336,38 @@ function buildRemoteHeaders(
   return headers;
 }
 
+async function fetchValidatedHttpsWithRedirects(
+  initialUrl: URL,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop < 4; hop++) {
+    const response = await fetch(currentUrl.toString(), {
+      ...init,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (
+      response.status === 301 ||
+      response.status === 302 ||
+      response.status === 303 ||
+      response.status === 307 ||
+      response.status === 308
+    ) {
+      const location = response.headers.get('location');
+      if (!location) {
+        throw new Error(`리다이렉트 위치가 비어 있습니다 (HTTP ${response.status}).`);
+      }
+      const nextRaw = new URL(location, currentUrl).toString();
+      currentUrl = validatePublicHttpsUrl(nextRaw);
+      continue;
+    }
+    return response;
+  }
+  throw new Error('원격 API 리다이렉트 횟수가 초과되었습니다.');
+}
+
 // Remote OpenAI-compatible / OpenRouter model list fetcher
 app.post('/api/llm/models', async (req, res) => {
   try {
@@ -348,12 +380,14 @@ app.post('/api/llm/models', async (req, res) => {
       return res.status(400).json({ error: '모델 목록 조회 URL이 필요합니다.' });
     }
     const parsed = validatePublicHttpsUrl(modelsUrl);
-    const response = await fetch(parsed.toString(), {
-      method: 'GET',
-      headers: buildRemoteHeaders(parsed, token, extraHeaders),
-      redirect: 'error',
-      signal: AbortSignal.timeout(12000),
-    });
+    const response = await fetchValidatedHttpsWithRedirects(
+      parsed,
+      {
+        method: 'GET',
+        headers: buildRemoteHeaders(parsed, token, extraHeaders),
+      },
+      15000
+    );
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
       return res.status(response.status).json({
@@ -388,13 +422,15 @@ app.post('/api/llm/chat', async (req, res) => {
       return res.status(400).json({ error: '엔드포인트 URL과 요청 본문이 필요합니다.' });
     }
     const parsed = validatePublicHttpsUrl(completionsUrl);
-    const response = await fetch(parsed.toString(), {
-      method: 'POST',
-      headers: buildRemoteHeaders(parsed, token, extraHeaders),
-      body: JSON.stringify(payload),
-      redirect: 'error',
-      signal: AbortSignal.timeout(60000),
-    });
+    const response = await fetchValidatedHttpsWithRedirects(
+      parsed,
+      {
+        method: 'POST',
+        headers: buildRemoteHeaders(parsed, token, extraHeaders),
+        body: JSON.stringify(payload),
+      },
+      180000
+    );
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
       return res.status(response.status).json({
@@ -470,8 +506,14 @@ app.post('/api/image/proxy', async (req, res) => {
         base64,
       });
     }
-    const jsonData = await response.json();
-    res.json({ isBinary: false, contentType, data: jsonData });
+    const rawText = await response.text();
+    let parsedData: unknown = rawText;
+    try {
+      parsedData = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      parsedData = rawText;
+    }
+    res.json({ isBinary: false, contentType, data: parsedData });
   } catch (err) {
     const message =
       err instanceof Error ? err.message : '원격 이미지 API 호출 중 오류가 발생했습니다.';
