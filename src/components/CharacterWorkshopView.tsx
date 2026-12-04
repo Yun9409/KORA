@@ -43,6 +43,7 @@ import {
   applyPresetSampling,
   buildPresetGuidanceText,
   extractJsonFromLlm,
+  resolveActivePreset,
 } from '../utils/presetUtils';
 import {
   exportCharacterCardJson,
@@ -269,7 +270,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     [worldviews, activeWorldviewId]
   );
   const activePreset = useMemo(
-    () => presets.find((p) => p.id === activePresetId) || presets[0] || null,
+    () => resolveActivePreset(presets, activePresetId),
     [presets, activePresetId]
   );
 
@@ -1781,6 +1782,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 aria-label="전역 RisuP 프리셋 선택"
                 className="kora-input flex-1 min-w-0 h-9 px-2.5 rounded-lg text-xs text-slate-800 dark:text-slate-100"
               >
+                <option value="">프리셋 사용 안 함 (끄기)</option>
                 {presets.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} ({p.sourceFormat})

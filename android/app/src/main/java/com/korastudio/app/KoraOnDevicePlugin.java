@@ -163,6 +163,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String liteRtLoadedModel = "";
     private volatile String liteRtLoadedPath = "";
     private volatile String liteRtActiveBackend = "";
+    private volatile int liteRtLoadedMaxTokens = 0;
     private volatile ServerSocket liteRtHttpServer = null;
     private volatile int liteRtHttpPort = 8080;
 
@@ -1321,6 +1322,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("liteRtLoadedModel", liteRtReady ? liteRtLoadedModel : "");
                 ret.put("liteRtLoadedPath", liteRtReady ? liteRtLoadedPath : "");
                 ret.put("liteRtBackend", liteRtReady ? liteRtActiveBackend : "");
+                ret.put("liteRtMaxTokens", liteRtReady ? liteRtLoadedMaxTokens : 0);
                 ret.put("freeStorageGB", freeGB);
                 ret.put("totalStorageGB", totalGB);
                 populateHardwareMetrics(ret, mem);
@@ -1742,6 +1744,139 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.resolve(ret);
             } catch (Exception e) {
                 call.reject("파일 경로 확인 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    private static boolean isAllowedLocalModelExtension(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".gguf")
+            || lower.endsWith(".litertlm")
+            || lower.endsWith(".task")
+            || lower.endsWith(".part");
+    }
+
+    private long deleteModelFileByNameRecursive(File dir, String targetNameLower, int depth) {
+        if (dir == null || !dir.exists() || !dir.isDirectory() || depth > 5) return 0L;
+        File[] children = dir.listFiles();
+        if (children == null) return 0L;
+        long freed = 0L;
+        for (File child : children) {
+            if (child.isDirectory()) {
+                freed += deleteModelFileByNameRecursive(child, targetNameLower, depth + 1);
+            } else if (child.isFile() && isAllowedLocalModelExtension(child.getName())) {
+                String n = child.getName().toLowerCase(Locale.ROOT);
+                if (n.equals(targetNameLower) || n.equals(targetNameLower + ".part")) {
+                    long len = child.length();
+                    if (child.delete()) {
+                        freed += Math.max(0L, len);
+                    }
+                }
+            }
+        }
+        return freed;
+    }
+
+    @PluginMethod
+    public void deleteLocalModelFile(PluginCall call) {
+        String rawPath = call.getString("filePath", "");
+        String rawName = call.getString("fileName", "");
+        final String filePath = rawPath != null ? rawPath.trim() : "";
+        final String fileName = rawName != null ? rawName.trim() : "";
+
+        IO_EXECUTOR.execute(() -> {
+            synchronized (engineSwitchLock) {
+                try {
+                    Context ctx = getContext();
+                    String resolvedPath = filePath;
+                    if (resolvedPath.startsWith("content://")) {
+                        Uri contentUri = Uri.parse(resolvedPath);
+                        String direct = resolveRealPathFromUri(ctx, contentUri, queryDisplayName(ctx, contentUri));
+                        if (direct != null) {
+                            resolvedPath = direct;
+                        }
+                    }
+
+                    File targetFile = !resolvedPath.isEmpty() && !resolvedPath.startsWith("content://")
+                        ? new File(resolvedPath)
+                        : null;
+                    String effectiveName = !fileName.isEmpty()
+                        ? new File(fileName).getName()
+                        : (targetFile != null ? targetFile.getName() : "");
+
+                    // Unload active engine first if deleting the currently loaded model file
+                    if ((!resolvedPath.isEmpty() && (resolvedPath.equals(llamaLoadedPath)
+                            || resolvedPath.equals(llamaLoadedMmprojPath)
+                            || resolvedPath.equals(liteRtLoadedPath)))
+                        || (!effectiveName.isEmpty() && (effectiveName.equalsIgnoreCase(llamaLoadedModel)
+                            || effectiveName.equalsIgnoreCase(liteRtLoadedModel)))) {
+                        ensureAllLocalEnginesUnloadedInternal("deleteLocalModelFile", true);
+                    }
+
+                    List<File> allowedModelRoots = new ArrayList<>();
+                    allowedModelRoots.add(ctx.getFilesDir());
+                    File appExt = ctx.getExternalFilesDir(null);
+                    if (appExt != null) allowedModelRoots.add(appExt);
+                    File extRoot = Environment.getExternalStorageDirectory();
+                    if (extRoot != null) {
+                        allowedModelRoots.add(new File(extRoot, "Download"));
+                        allowedModelRoots.add(new File(extRoot, "Documents"));
+                        allowedModelRoots.add(new File(extRoot, "KoraStudio"));
+                        allowedModelRoots.add(new File(extRoot, "Models"));
+                        allowedModelRoots.add(new File(extRoot, "models"));
+                    }
+
+                    long deletedBytes = 0L;
+                    boolean deletedAny = false;
+
+                    if (targetFile != null
+                            && targetFile.isFile()
+                            && isAllowedLocalModelExtension(targetFile.getName())
+                            && isWithinAllowedGalleryRoots(targetFile, allowedModelRoots)) {
+                        long len = targetFile.length();
+                        if (targetFile.delete()) {
+                            deletedBytes += Math.max(0L, len);
+                            deletedAny = true;
+                        }
+                        File partSibling = new File(targetFile.getAbsolutePath() + ".part");
+                        if (partSibling.isFile()) {
+                            long pLen = partSibling.length();
+                            if (partSibling.delete()) {
+                                deletedBytes += Math.max(0L, pLen);
+                                deletedAny = true;
+                            }
+                        }
+                    }
+
+                    if (!deletedAny && !effectiveName.isEmpty() && isAllowedLocalModelExtension(effectiveName)) {
+                        String targetNameLower = effectiveName.toLowerCase(Locale.ROOT);
+                        List<File> internalRoots = new ArrayList<>();
+                        if (appExt != null) internalRoots.add(appExt);
+                        internalRoots.add(ctx.getFilesDir());
+                        if (extRoot != null) {
+                            internalRoots.add(new File(extRoot, "Download/KoraStudio"));
+                            internalRoots.add(new File(extRoot, "KoraStudio"));
+                        }
+                        for (File r : internalRoots) {
+                            long b = deleteModelFileByNameRecursive(r, targetNameLower, 0);
+                            if (b > 0L) {
+                                deletedBytes += b;
+                                deletedAny = true;
+                            }
+                        }
+                    }
+
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("deleted", deletedAny || deletedBytes > 0L);
+                    ret.put("deletedBytes", deletedBytes);
+                    ret.put("freedMB", Math.round((deletedBytes / 1048576.0) * 10.0) / 10.0);
+                    ret.put("path", resolvedPath);
+                    call.resolve(ret);
+                } catch (Exception e) {
+                    call.reject("모델 파일 삭제 실패: " + e.getMessage());
+                }
             }
         });
     }
@@ -2951,11 +3086,28 @@ public class KoraOnDevicePlugin extends Plugin {
 
     // ==================== 2. Embedded Google AI Edge LiteRT-LM Engine (.litertlm / .task) ====================
 
+    private static int[] buildLiteRtTokenLadder(int startTokens, int floorTokens) {
+        int[] presets = new int[] { 65536, 32768, 16384, 8192, 4096, 2048, 1024 };
+        java.util.ArrayList<Integer> list = new java.util.ArrayList<>();
+        int clampedStart = Math.max(floorTokens, Math.min(65536, startTokens));
+        list.add(clampedStart);
+        for (int p : presets) {
+            if (p < clampedStart && p >= floorTokens) {
+                list.add(p);
+            }
+        }
+        int[] out = new int[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            out[i] = list.get(i);
+        }
+        return out;
+    }
+
     @PluginMethod
     public void loadLiteRtModel(PluginCall call) {
         String modelPath = call.getString("modelPath", "");
         String preferredBackend = call.getString("backend", "gpu");
-        int maxTokens = safeInt(call, "maxTokens", 4096);
+        int maxTokens = safeInt(call, "maxTokens", 8192);
         int defaultThreads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() / 2));
         int threads = safeInt(call, "threads", defaultThreads);
 
@@ -2996,101 +3148,108 @@ public class KoraOnDevicePlugin extends Plugin {
                         File cacheDir = new File(getContext().getCacheDir(), "litert_cache");
                         if (!cacheDir.exists()) cacheDir.mkdirs();
 
-                        // RAM-aware maxNumTokens cap: LiteRT-LM pre-allocates the full KV cache tensor upfront.
-                        // Uncapped 8192-32768 on Gemma 3n/4 E4B allocates 2-4 GB of KV RAM on top of weights and OOMs!
+                        // Free-RAM-headroom-aware maxNumTokens up to 65,536 with automatic stepwise OOM fallback.
                         long availRamBytes = readRealMemoryStats().availBytes;
-                        int clampedTokens = Math.max(1024, Math.min(16384, maxTokens));
+                        final int requestedTokens = Math.max(1024, Math.min(65536, maxTokens));
+                        int initialTokens = requestedTokens;
                         if (availRamBytes > 0L && modelBytes > 0L) {
-                            double pressure = (double) modelBytes / (double) availRamBytes;
-                            if (pressure > 0.50) {
-                                clampedTokens = Math.min(clampedTokens, 2048);
-                            } else if (pressure > 0.35) {
-                                clampedTokens = Math.min(clampedTokens, 4096);
+                            long freeAfterModel = availRamBytes - modelBytes;
+                            final long MB = 1024L * 1024L;
+                            final long GB = 1024L * MB;
+                            if (freeAfterModel < 600L * MB) {
+                                initialTokens = Math.min(initialTokens, 2048);
+                            } else if (freeAfterModel < 1024L * MB) {
+                                initialTokens = Math.min(initialTokens, 4096);
+                            } else if (freeAfterModel < 1638L * MB) {
+                                initialTokens = Math.min(initialTokens, 8192);
+                            } else if (freeAfterModel < 2252L * MB) {
+                                initialTokens = Math.min(initialTokens, 16384);
+                            } else if (freeAfterModel < 3L * GB) {
+                                initialTokens = Math.min(initialTokens, 32768);
                             }
                         }
 
                         boolean wantGpu = !"cpu".equalsIgnoreCase(preferredBackend);
                         Engine loaded = null;
+                        int loadedMaxTokens = initialTokens;
                         String actualBackend = wantGpu ? "GPU" : "CPU";
                         String gpuError = null;
 
                         if (wantGpu) {
-                            Engine gpuEngine = null;
-                            try {
-                                EngineConfig gpuCfg = new EngineConfig(
-                                    modelFile.getAbsolutePath(),
-                                    new Backend.GPU(),
-                                    null,
-                                    null,
-                                    clampedTokens,
-                                    null,
-                                    cacheDir.getAbsolutePath()
-                                );
-                                gpuEngine = new Engine(gpuCfg);
-                                gpuEngine.initialize();
-                                loaded = gpuEngine;
-                                actualBackend = "GPU";
-                            } catch (Throwable gpuEx) {
-                                gpuError = gpuEx.getMessage() != null ? gpuEx.getMessage() : gpuEx.getClass().getSimpleName();
-                                // CRITICAL: Always close partially initialized GPU engine to prevent native OpenCL/Vulkan buffer leak!
-                                if (gpuEngine != null) {
-                                    try { gpuEngine.close(); } catch (Throwable ignored) {}
+                            int[] gpuLadder = buildLiteRtTokenLadder(initialTokens, Math.min(initialTokens, 2048));
+                            for (int tryTokens : gpuLadder) {
+                                Engine gpuEngine = null;
+                                try {
+                                    EngineConfig gpuCfg = new EngineConfig(
+                                        modelFile.getAbsolutePath(),
+                                        new Backend.GPU(),
+                                        null,
+                                        null,
+                                        tryTokens,
+                                        null,
+                                        cacheDir.getAbsolutePath()
+                                    );
+                                    gpuEngine = new Engine(gpuCfg);
+                                    gpuEngine.initialize();
+                                    loaded = gpuEngine;
+                                    loadedMaxTokens = tryTokens;
+                                    actualBackend = tryTokens < requestedTokens
+                                        ? ("GPU (" + tryTokens + "ctx 자동조정)")
+                                        : "GPU";
+                                    break;
+                                } catch (Throwable gpuEx) {
+                                    gpuError = gpuEx.getMessage() != null ? gpuEx.getMessage() : gpuEx.getClass().getSimpleName();
+                                    // CRITICAL: Always close partially initialized GPU engine to prevent native OpenCL/Vulkan buffer leak!
+                                    if (gpuEngine != null) {
+                                        try { gpuEngine.close(); } catch (Throwable ignored) {}
+                                    }
+                                    System.runFinalization();
+                                    System.gc();
+                                    try { Thread.sleep(250L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
                                 }
-                                System.runFinalization();
-                                System.gc();
-                                try { Thread.sleep(250L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
                             }
                         }
 
                         if (loaded == null) {
-                            int cpuTokens = clampedTokens;
-                            Engine cpuEngine = null;
-                            try {
-                                EngineConfig cpuCfg = new EngineConfig(
-                                    modelFile.getAbsolutePath(),
-                                    new Backend.CPU(Math.max(1, threads), null),
-                                    null,
-                                    null,
-                                    cpuTokens,
-                                    null,
-                                    cacheDir.getAbsolutePath()
-                                );
-                                cpuEngine = new Engine(cpuCfg);
-                                cpuEngine.initialize();
-                                loaded = cpuEngine;
-                                actualBackend = wantGpu ? "CPU (GPU 폴백)" : "CPU";
-                            } catch (Throwable cpuEx) {
-                                if (cpuEngine != null) {
-                                    try { cpuEngine.close(); } catch (Throwable ignored) {}
-                                }
-                                if (cpuTokens > 1024) {
+                            int cpuStart = wantGpu ? Math.min(initialTokens, 16384) : initialTokens;
+                            int[] cpuLadder = buildLiteRtTokenLadder(cpuStart, 1024);
+                            Throwable lastCpuEx = null;
+                            for (int idx = 0; idx < cpuLadder.length; idx++) {
+                                int tryTokens = cpuLadder[idx];
+                                int tryThreads = (tryTokens <= 2048 && idx > 0)
+                                    ? Math.max(1, Math.min(4, threads))
+                                    : Math.max(1, threads);
+                                Engine cpuEngine = null;
+                                try {
+                                    EngineConfig cpuCfg = new EngineConfig(
+                                        modelFile.getAbsolutePath(),
+                                        new Backend.CPU(tryThreads, null),
+                                        null,
+                                        null,
+                                        tryTokens,
+                                        null,
+                                        cacheDir.getAbsolutePath()
+                                    );
+                                    cpuEngine = new Engine(cpuCfg);
+                                    cpuEngine.initialize();
+                                    loaded = cpuEngine;
+                                    loadedMaxTokens = tryTokens;
+                                    actualBackend = wantGpu
+                                        ? ("CPU (GPU 폴백 · " + tryTokens + "ctx)")
+                                        : (tryTokens < requestedTokens ? ("CPU (" + tryTokens + "ctx 자동조정)") : "CPU");
+                                    break;
+                                } catch (Throwable cpuEx) {
+                                    lastCpuEx = cpuEx;
+                                    if (cpuEngine != null) {
+                                        try { cpuEngine.close(); } catch (Throwable ignored) {}
+                                    }
                                     System.runFinalization();
                                     System.gc();
-                                    int rescueTokens = cpuTokens > 2048 ? 2048 : 1024;
-                                    Engine rescueEngine = null;
-                                    try {
-                                        EngineConfig rescueCfg = new EngineConfig(
-                                            modelFile.getAbsolutePath(),
-                                            new Backend.CPU(Math.max(1, Math.min(4, threads)), null),
-                                            null,
-                                            null,
-                                            rescueTokens,
-                                            null,
-                                            cacheDir.getAbsolutePath()
-                                        );
-                                        rescueEngine = new Engine(rescueCfg);
-                                        rescueEngine.initialize();
-                                        loaded = rescueEngine;
-                                        actualBackend = "CPU (저메모리 " + rescueTokens + "ctx)";
-                                    } catch (Throwable rescueEx) {
-                                        if (rescueEngine != null) {
-                                            try { rescueEngine.close(); } catch (Throwable ignored) {}
-                                        }
-                                        throw rescueEx;
-                                    }
-                                } else {
-                                    throw cpuEx;
+                                    try { Thread.sleep(200L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
                                 }
+                            }
+                            if (loaded == null && lastCpuEx != null) {
+                                throw lastCpuEx;
                             }
                         }
 
@@ -3098,6 +3257,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         liteRtLoadedModel = modelFile.getName();
                         liteRtLoadedPath = modelFile.getAbsolutePath();
                         liteRtActiveBackend = actualBackend;
+                        liteRtLoadedMaxTokens = loadedMaxTokens;
 
                         // Expose OpenAI-compatible local endpoint at 127.0.0.1:8080/v1 so embedded official RisuAI can use LiteRT-LM directly!
                         startLiteRtHttpBridge(8080);
@@ -3107,6 +3267,8 @@ public class KoraOnDevicePlugin extends Plugin {
                         ret.put("modelName", liteRtLoadedModel);
                         ret.put("modelPath", liteRtLoadedPath);
                         ret.put("backend", actualBackend);
+                        ret.put("maxTokens", loadedMaxTokens);
+                        ret.put("requestedMaxTokens", requestedTokens);
                         ret.put("baseUrl", "http://127.0.0.1:" + liteRtHttpPort + "/v1");
                         if (gpuError != null) {
                             ret.put("fallbackNote", gpuError);
@@ -3146,6 +3308,7 @@ public class KoraOnDevicePlugin extends Plugin {
             liteRtLoadedModel = "";
             liteRtLoadedPath = "";
             liteRtActiveBackend = "";
+            liteRtLoadedMaxTokens = 0;
             if (conv != null) {
                 try {
                     conv.cancelProcess();

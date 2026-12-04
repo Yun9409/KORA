@@ -558,6 +558,11 @@ export interface EngineSettings {
   llamaReasoningFormat?: 'deepseek' | 'none' | 'auto';
   llamaParallelSlots?: number;
   llamaVulkanSafeMode?: boolean;
+
+  // Context Overflow Protection & Response Token Reservation
+  contextReserveTokens?: number;
+  contextOverflowStrategy?: 'smart_trim' | 'compact_system' | 'off';
+  contextKeepFirstMessage?: boolean;
 }
 
 /**

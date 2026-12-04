@@ -147,6 +147,8 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
   const [scanning, setScanning] = useState(false);
   const [picking, setPicking] = useState(false);
   const [unloading, setUnloading] = useState(false);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const webFileInputRef = useRef<HTMLInputElement>(null);
@@ -408,6 +410,49 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       setError(err instanceof Error ? err.message : '언로드 실패');
     } finally {
       setUnloading(false);
+    }
+  };
+
+  const handleDeleteModel = async (model: LocalModel, deleteFileOnDisk: boolean) => {
+    setDeletingId(model.id);
+    setError(null);
+    setNotice(null);
+    try {
+      if (deleteFileOnDisk && isNative) {
+        const res = await KoraOnDevice.deleteLocalModelFile({
+          filePath: model.filePath || '',
+          fileName: model.fileName,
+        });
+        if (!res.deleted && model.filePath) {
+          setError('파일 삭제에 실패했습니다. Android 파일 접근 권한을 확인해 주세요.');
+          return;
+        }
+        if (settings.llamaMmprojModelId === model.id) {
+          onUpdateSettings({ llamaMmprojModelId: '' });
+        } else if (settings.llmModelName === model.name) {
+          onUpdateSettings({ llmModelName: '' });
+        }
+        onDeleteModel(model.id);
+        await refreshStatus();
+        setNotice(
+          `"${model.fileName}" 파일까지 완전히 삭제했습니다 (${
+            res.freedMB > 0 ? `${res.freedMB} MB 확보` : '저장공간 정리 완료'
+          }).`
+        );
+      } else {
+        if (settings.llamaMmprojModelId === model.id) {
+          onUpdateSettings({ llamaMmprojModelId: '' });
+        } else if (settings.llmModelName === model.name) {
+          onUpdateSettings({ llmModelName: '' });
+        }
+        onDeleteModel(model.id);
+        setNotice(`"${model.name}" 항목을 목록에서 제거했습니다.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '모델 삭제에 실패했습니다.');
+    } finally {
+      setPendingDeleteId(null);
+      setDeletingId(null);
     }
   };
 
@@ -805,14 +850,68 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => onDeleteModel(model.id)}
-                        className="kora-btn-glass min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-500 shrink-0"
-                        aria-label="모델 목록에서 제거"
-                        title="목록에서 제거 (원본 파일은 삭제되지 않음)"
+                        disabled={deletingId === model.id}
+                        onClick={() =>
+                          setPendingDeleteId((prev) =>
+                            prev === model.id ? null : model.id
+                          )
+                        }
+                        className="kora-btn-glass min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-500 disabled:opacity-45 shrink-0"
+                        aria-label="모델 삭제 옵션 열기"
+                        title="모델 파일 삭제 또는 목록에서 제거"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
+
+                    {pendingDeleteId === model.id && (
+                      <div className="pt-2 border-t border-slate-200/60 dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-rose-600 dark:text-rose-300 font-medium">
+                          {isNative
+                            ? '저장된 모델 파일까지 함께 삭제할까요?'
+                            : '이 모델을 목록에서 삭제할까요?'}
+                        </span>
+                        <div className="flex items-center gap-1.5 ml-auto">
+                          {isNative ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={deletingId === model.id}
+                                onClick={() => void handleDeleteModel(model, true)}
+                                className="h-8 px-2.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
+                              >
+                                {deletingId === model.id ? '삭제 중...' : '파일까지 완전 삭제'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingId === model.id}
+                                onClick={() => void handleDeleteModel(model, false)}
+                                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap disabled:opacity-50"
+                              >
+                                목록에서만 제거
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={deletingId === model.id}
+                              onClick={() => void handleDeleteModel(model, false)}
+                              className="h-8 px-2.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
+                            >
+                              삭제 확인
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={deletingId === model.id}
+                            onClick={() => setPendingDeleteId(null)}
+                            className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-500 dark:text-slate-300 whitespace-nowrap"
+                          >
+                            취소
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}

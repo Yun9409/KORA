@@ -643,6 +643,173 @@ function stripThinkingIfDisabled(raw: string, keepThinking: boolean): string {
   return raw.replace(/<(think|thought)>[\s\S]*?<\/\1>\s*/gi, '').trim();
 }
 
+const CJK_CHAR_RE =
+  /[\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/g;
+
+/**
+ * Estimates BPE token count for mixed Korean/Japanese/Chinese + ASCII/English text.
+ */
+export function estimateTextTokens(text: string): number {
+  if (!text) return 0;
+  const cjkMatches = text.match(CJK_CHAR_RE);
+  const cjkCount = cjkMatches ? cjkMatches.length : 0;
+  const otherCount = text.length - cjkCount;
+  return Math.max(1, Math.ceil(cjkCount * 0.78 + otherCount * 0.28));
+}
+
+function compactTextToTokenBudget(text: string, maxTokens: number): string {
+  if (!text || estimateTextTokens(text) <= maxTokens) return text;
+  if (maxTokens <= 48) {
+    const ratio = maxTokens / Math.max(1, estimateTextTokens(text));
+    return text.slice(0, Math.max(60, Math.floor(text.length * ratio * 0.85)));
+  }
+  const headTok = Math.floor(maxTokens * 0.6);
+  const tailTok = Math.floor(maxTokens * 0.32);
+  const totalTok = estimateTextTokens(text);
+  const headChars = Math.max(120, Math.floor((text.length * headTok) / totalTok));
+  const tailChars = Math.max(80, Math.floor((text.length * tailTok) / totalTok));
+  if (headChars + tailChars >= text.length) return text;
+  let head = text.slice(0, headChars);
+  let tail = text.slice(text.length - tailChars);
+  const res = `${head.trimEnd()}\n\n[...컨텍스트 한도 초과로 중간 요약 생략...]\n\n${tail.trimStart()}`;
+  return estimateTextTokens(res) <= maxTokens
+    ? res
+    : res.slice(0, Math.max(120, Math.floor((res.length * maxTokens) / estimateTextTokens(res))));
+}
+
+export interface ContextBudgetFitResult {
+  systemInstruction: string;
+  messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
+  trimmedCount: number;
+  systemCompacted: boolean;
+  estimatedInputTokens: number;
+  inputBudget: number;
+  effectiveContextSize: number;
+  reserveTokens: number;
+}
+
+/**
+ * Trims older turns (optionally preserving the opening message) and compacts oversized system prompts
+ * so total input tokens always stay within (contextSize - reserveTokens) across all runtimes.
+ */
+export function fitMessagesToContextBudget(
+  systemInstruction: string,
+  messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
+  settings: Pick<
+    EngineSettings,
+    | 'contextSize'
+    | 'contextReserveTokens'
+    | 'contextOverflowStrategy'
+    | 'contextKeepFirstMessage'
+  >,
+  options?: { budgetScale?: number }
+): ContextBudgetFitResult {
+  const effectiveContextSize = Math.max(1024, Math.round(settings.contextSize || 8192));
+  const rawReserve = Math.max(256, Math.round(settings.contextReserveTokens ?? 1024));
+  const reserveTokens = Math.min(rawReserve, Math.floor(effectiveContextSize * 0.55));
+  const scale = options?.budgetScale ?? 1;
+  const inputBudget = Math.max(
+    512,
+    Math.floor((effectiveContextSize - reserveTokens - 96) * scale)
+  );
+  const strategy = settings.contextOverflowStrategy || 'smart_trim';
+
+  const msgTokens = messages.map((m) => estimateTextTokens(m.content) + 6);
+  const rawSysTokens = systemInstruction.trim()
+    ? estimateTextTokens(systemInstruction) + 8
+    : 0;
+  const totalRaw = rawSysTokens + msgTokens.reduce((a, b) => a + b, 0);
+
+  if ((strategy === 'off' && scale >= 1) || totalRaw <= inputBudget || messages.length === 0) {
+    return {
+      systemInstruction,
+      messages,
+      trimmedCount: 0,
+      systemCompacted: false,
+      estimatedInputTokens: totalRaw,
+      inputBudget,
+      effectiveContextSize,
+      reserveTokens,
+    };
+  }
+
+  let nextSystem = systemInstruction;
+  let systemCompacted = false;
+  let sysTokens = rawSysTokens;
+  const lastMsgTok = msgTokens[msgTokens.length - 1] || 0;
+  const maxSysFraction = strategy === 'compact_system' ? 0.55 : 0.68;
+  const maxSysCap = Math.max(256, Math.floor(inputBudget * maxSysFraction));
+
+  if (sysTokens + Math.min(lastMsgTok, Math.floor(inputBudget * 0.35)) > inputBudget || (strategy === 'compact_system' && sysTokens > maxSysCap)) {
+    const allowedSys = Math.min(maxSysCap, Math.max(256, inputBudget - Math.min(lastMsgTok + 128, Math.floor(inputBudget * 0.45))));
+    if (sysTokens > allowedSys) {
+      nextSystem = compactTextToTokenBudget(systemInstruction, allowedSys);
+      sysTokens = estimateTextTokens(nextSystem) + 8;
+      systemCompacted = true;
+    }
+  }
+
+  const remainingBudget = Math.max(128, inputBudget - sysTokens);
+  const lastIdx = messages.length - 1;
+  const keepFirst =
+    settings.contextKeepFirstMessage !== false &&
+    messages.length > 2 &&
+    msgTokens[0] + Math.min(msgTokens[lastIdx], Math.floor(remainingBudget * 0.65)) <=
+      remainingBudget * 0.85;
+
+  const pickedIndices = new Set<number>();
+  let used = 0;
+
+  if (keepFirst) {
+    pickedIndices.add(0);
+    used += msgTokens[0];
+  }
+
+  // Always reserve the latest turn first (truncating only in extreme single-message overflow)
+  const lastMsg = messages[lastIdx];
+  let adjustedLastMsg = lastMsg;
+  if (used + msgTokens[lastIdx] > remainingBudget) {
+    adjustedLastMsg = {
+      ...lastMsg,
+      content: compactTextToTokenBudget(lastMsg.content, Math.max(96, remainingBudget - used - 6)),
+    };
+    used += estimateTextTokens(adjustedLastMsg.content) + 6;
+  } else {
+    used += msgTokens[lastIdx];
+  }
+  pickedIndices.add(lastIdx);
+
+  // Fill remaining budget from most recent turns backwards
+  const stopIdx = keepFirst ? 1 : 0;
+  for (let i = lastIdx - 1; i >= stopIdx; i--) {
+    if (used + msgTokens[i] <= remainingBudget) {
+      pickedIndices.add(i);
+      used += msgTokens[i];
+    } else if (messages[i].role !== 'system') {
+      // Stop walking backward on first non-system turn that overflows to preserve contiguous recency
+      break;
+    }
+  }
+
+  const kept: Array<{ role: 'user' | 'assistant' | 'system'; content: string }> = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (pickedIndices.has(i)) {
+      kept.push(i === lastIdx ? adjustedLastMsg : messages[i]);
+    }
+  }
+
+  return {
+    systemInstruction: nextSystem,
+    messages: kept,
+    trimmedCount: Math.max(0, messages.length - kept.length),
+    systemCompacted,
+    estimatedInputTokens: sysTokens + used,
+    inputBudget,
+    effectiveContextSize,
+    reserveTokens,
+  };
+}
+
 /**
  * Unified chat sender supporting ALL 3 real runtimes + real-time SSE streaming + thinking separation:
  * 1) litert_native -> Google AI Edge LiteRT-LM (.litertlm / .task) inside Android app
@@ -661,13 +828,15 @@ export async function sendLocalLlmChat(
     throw createAbortError();
   }
 
+  let fitted = fitMessagesToContextBudget(systemInstruction, messages, settings);
+
   // 1. Native Google AI Edge LiteRT-LM (.litertlm)
   if (settings.activeLlmRuntime === 'litert_native') {
     if (!isNativeAndroidApp()) {
       throw new Error('LiteRT-LM (.litertlm) 온디바이스 추론은 Android APK에서만 실행됩니다.');
     }
-    const res = await new Promise<{ text: string; model: string; backend: string }>(
-      (resolve, reject) => {
+    const invokeLiteRt = (fit: ContextBudgetFitResult) =>
+      new Promise<{ text: string; model: string; backend: string }>((resolve, reject) => {
         const onAbort = () => {
           void KoraOnDevice.cancelLiteRtChat().catch(() => undefined);
           reject(createAbortError());
@@ -676,8 +845,8 @@ export async function sendLocalLlmChat(
           signal.addEventListener('abort', onAbort, { once: true });
         }
         KoraOnDevice.chatLiteRt({
-          systemInstruction,
-          messages,
+          systemInstruction: fit.systemInstruction,
+          messages: fit.messages,
           temperature: settings.temperature,
           topP: settings.topP,
           topK: settings.topK,
@@ -695,8 +864,22 @@ export async function sendLocalLlmChat(
             if (signal) signal.removeEventListener('abort', onAbort);
             reject(err);
           });
+      });
+
+    let res: { text: string; model: string; backend: string };
+    try {
+      res = await invokeLiteRt(fitted);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!signal?.aborted && /context|token|max_?num|out_of_range|exceed|too long|length/i.test(msg)) {
+        const tighter = fitMessagesToContextBudget(systemInstruction, messages, settings, {
+          budgetScale: 0.62,
+        });
+        res = await invokeLiteRt(tighter);
+      } else {
+        throw err;
       }
-    );
+    }
     const parsedLiteRt = extractThinkingAndContent(res.text || '');
     return {
       text: parsedLiteRt.content || (res.text || ''),
@@ -742,35 +925,39 @@ export async function sendLocalLlmChat(
   const directMode = isLocal || isNativeAndroidApp();
 
   // Format system instruction according to selected systemRoleMode
-  const formattedMessages: Array<{ role: string; content: string }> = [];
-  if (systemInstruction.trim()) {
-    if (settings.systemRoleMode === 'merge_user') {
-      // Merge system instruction into the first user message for models without a system role
-      let merged = false;
-      for (const m of messages) {
-        if (!merged && m.role === 'user') {
-          formattedMessages.push({
-            role: 'user',
-            content: `[시스템 지침]\n${systemInstruction.trim()}\n\n---\n\n${m.content}`,
-          });
-          merged = true;
-        } else {
-          formattedMessages.push({ role: m.role === 'system' ? 'user' : m.role, content: m.content });
+  const buildFormattedMessages = (fit: ContextBudgetFitResult) => {
+    const out: Array<{ role: string; content: string }> = [];
+    if (fit.systemInstruction.trim()) {
+      if (settings.systemRoleMode === 'merge_user') {
+        let merged = false;
+        for (const m of fit.messages) {
+          if (!merged && m.role === 'user') {
+            out.push({
+              role: 'user',
+              content: `[시스템 지침]\n${fit.systemInstruction.trim()}\n\n---\n\n${m.content}`,
+            });
+            merged = true;
+          } else {
+            out.push({ role: m.role === 'system' ? 'user' : m.role, content: m.content });
+          }
         }
-      }
-      if (!merged) {
-        formattedMessages.push({ role: 'user', content: systemInstruction.trim() });
+        if (!merged) {
+          out.push({ role: 'user', content: fit.systemInstruction.trim() });
+        }
+      } else {
+        out.push({
+          role: settings.systemRoleMode === 'developer' ? 'developer' : 'system',
+          content: fit.systemInstruction.trim(),
+        });
+        out.push(...fit.messages);
       }
     } else {
-      formattedMessages.push({
-        role: settings.systemRoleMode === 'developer' ? 'developer' : 'system',
-        content: systemInstruction.trim(),
-      });
-      formattedMessages.push(...messages);
+      out.push(...fit.messages);
     }
-  } else {
-    formattedMessages.push(...messages);
-  }
+    return out;
+  };
+
+  const formattedMessages = buildFormattedMessages(fitted);
 
   const samplerSeq = settings.samplersOrder
     .split(/[;,\s]+/)
@@ -791,11 +978,12 @@ export async function sendLocalLlmChat(
       : {}),
   };
 
-  // Max output tokens: -1 (or <= 0) defaults to a generous safe cap on llama.cpp to avoid infinite EOS-miss loops
-  const safeMaxFallback = Math.min(
-    6144,
-    Math.max(1024, Math.floor((settings.contextSize || 4096) * 0.75))
+  // Max output tokens: leave headroom within context window, respecting reserveTokens
+  const remainingForOutput = Math.max(
+    fitted.reserveTokens,
+    fitted.effectiveContextSize - fitted.estimatedInputTokens - 48
   );
+  const safeMaxFallback = Math.min(6144, Math.max(512, remainingForOutput));
   if (settings.maxTokens > 0) {
     body.max_tokens = settings.maxTokens;
     if (isLocal) {
@@ -925,13 +1113,31 @@ export async function sendLocalLlmChat(
         });
 
         if (isLocal && (res.status === 400 || res.status === 500)) {
+          const firstErrBody = await res.clone().text().catch(() => '');
           resetIdleTimer(initialTimeoutMs);
-          res = await streamFetch(streamUrl, {
-            method: 'POST',
-            headers: { ...headers, Accept: 'text/event-stream, application/json' },
-            body: JSON.stringify({ ...buildMinimalOpenAiBody(), stream: true }),
-            signal: streamController.signal,
-          });
+          if (/exceed_context_size|exceeds the available context|n_ctx|too many tokens|maximum context/i.test(firstErrBody)) {
+            const tighter = fitMessagesToContextBudget(systemInstruction, messages, settings, {
+              budgetScale: 0.62,
+            });
+            const tighterBody: Record<string, unknown> = {
+              ...body,
+              messages: buildFormattedMessages(tighter),
+              stream: true,
+            };
+            res = await streamFetch(streamUrl, {
+              method: 'POST',
+              headers: { ...headers, Accept: 'text/event-stream, application/json' },
+              body: JSON.stringify(tighterBody),
+              signal: streamController.signal,
+            });
+          } else {
+            res = await streamFetch(streamUrl, {
+              method: 'POST',
+              headers: { ...headers, Accept: 'text/event-stream, application/json' },
+              body: JSON.stringify({ ...buildMinimalOpenAiBody(), stream: true }),
+              signal: streamController.signal,
+            });
+          }
         }
 
         if (!res.ok) {
@@ -1091,16 +1297,33 @@ export async function sendLocalLlmChat(
       signal
     );
     if (isLocal && (res.status === 400 || res.status === 500)) {
-      res = await safeFetch(
-        completionsUrl,
-        {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(buildMinimalOpenAiBody()),
-        },
-        initialTimeoutMs,
-        signal
-      );
+      const firstErrBody = await res.clone().text().catch(() => '');
+      if (/exceed_context_size|exceeds the available context|n_ctx|too many tokens|maximum context/i.test(firstErrBody)) {
+        const tighter = fitMessagesToContextBudget(systemInstruction, messages, settings, {
+          budgetScale: 0.62,
+        });
+        res = await safeFetch(
+          completionsUrl,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ ...body, messages: buildFormattedMessages(tighter) }),
+          },
+          initialTimeoutMs,
+          signal
+        );
+      } else {
+        res = await safeFetch(
+          completionsUrl,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(buildMinimalOpenAiBody()),
+          },
+          initialTimeoutMs,
+          signal
+        );
+      }
     }
     if (!res.ok) {
       const errText = await res.text().catch(() => '');

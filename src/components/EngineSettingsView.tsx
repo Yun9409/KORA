@@ -74,6 +74,7 @@ import {
   resolveEffectiveTheme,
   useI18n,
 } from '../utils/i18n';
+import { resolveActivePreset } from '../utils/presetUtils';
 import {
   CHAT_COLOR_PRESETS,
   ChatFormattedText,
@@ -270,7 +271,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const tokenInputRef = useRef<HTMLInputElement>(null);
 
   const activePreset = useMemo(
-    () => presets.find((p) => p.id === activePresetId) || presets[0] || null,
+    () => resolveActivePreset(presets, activePresetId),
     [presets, activePresetId]
   );
 
@@ -514,8 +515,13 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       );
       if (result.engine === 'litert') {
         const res = result.res;
+        const effectiveCtx = res.maxTokens ?? settings.contextSize;
+        const adjustNote =
+          res.maxTokens && res.maxTokens < settings.contextSize
+            ? ` (요청 ${settings.contextSize} → 자동 조정 ${res.maxTokens})`
+            : '';
         setLoaderNotice(
-          `LiteRT-LM 설정 적용 완료: ${res.modelName} (${res.backend} · 컨텍스트 ${settings.contextSize})`
+          `LiteRT-LM 설정 적용 완료: ${res.modelName} (${res.backend} · 컨텍스트 ${effectiveCtx}${adjustNote})`
         );
       } else {
         const res = result.res;
@@ -2366,7 +2372,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           subtitle={
             activePreset
               ? `활성: ${activePreset.name} (${activePreset.sourceFormat}) · 보유 ${presets.length}개`
-              : '기본 프리셋'
+              : `사용 안 함 (프리셋 미적용 · 보유 ${presets.length}개)`
           }
           open={openBlocks.risuPreset}
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, risuPreset: v }))}
@@ -2380,20 +2386,26 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               className="hidden"
             />
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Lite Chat과 캐릭터 공방에 공통 적용되는 <code className="font-mono">.risup</code> 프리셋입니다.
+              Lite Chat · 그룹 채팅 · 캐릭터 공방에 공통 적용되는 <code className="font-mono">.risup</code> 프리셋입니다. 로컬 모델 컨텍스트가 부족할 때는 &apos;사용 안 함&apos;으로 끌 수 있습니다.
             </p>
 
             <div className="flex flex-col sm:flex-row gap-2">
               <select
                 value={activePreset?.id || ''}
                 onChange={(e) => {
-                  onSelectPreset(e.target.value);
-                  setPresetNotice('전역 활성 프리셋을 변경했습니다.');
+                  const val = e.target.value;
+                  onSelectPreset(val);
+                  setPresetNotice(
+                    val
+                      ? '전역 활성 프리셋을 변경했습니다.'
+                      : '전역 프리셋 적용을 껐습니다 (로컬 모델 컨텍스트 절약).'
+                  );
                   setPresetError(null);
                 }}
                 aria-label="전역 RisuP 프리셋 선택"
                 className="kora-input flex-1 min-w-0 h-11 px-3 rounded-xl text-sm text-slate-900 dark:text-slate-100"
               >
+                <option value="">프리셋 사용 안 함 (끄기 · 컨텍스트 절약)</option>
                 {presets.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} ({p.sourceFormat})
@@ -2401,7 +2413,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 ))}
               </select>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => risupInputRef.current?.click()}
@@ -2418,7 +2430,21 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   <Plus className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   새 프리셋
                 </button>
-                {presets.length > 1 && activePreset && (
+                {activePreset && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectPreset('');
+                      setPresetNotice('전역 프리셋 적용을 껐습니다 (로컬 모델 컨텍스트 절약).');
+                      setPresetError(null);
+                    }}
+                    className="kora-btn-glass h-11 px-3 rounded-xl text-xs font-semibold text-amber-600 dark:text-amber-300 whitespace-nowrap shrink-0"
+                    title="프리셋 적용 해제 (로컬 모델 컨텍스트 절약)"
+                  >
+                    프리셋 끄기
+                  </button>
+                )}
+                {presets.length > 0 && activePreset && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2442,6 +2468,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             )}
             {presetError && (
               <p className="text-xs text-rose-600 dark:text-rose-400">{presetError}</p>
+            )}
+
+            {!activePreset && (
+              <div className="kora-glass-tile rounded-xl p-3 text-xs text-slate-600 dark:text-slate-300">
+                현재 프리셋이 비활성화되어 Lite Chat · 그룹 채팅 · 캐릭터 공방에 프리셋 프롬프트 및 샘플링 덮어쓰기가 주입되지 않습니다.
+              </div>
             )}
 
             {activePreset && (
@@ -3159,11 +3191,114 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 value={settings.contextSize}
                 min={512}
                 max={131072}
-                fallbackOnEmpty={4096}
+                fallbackOnEmpty={8192}
                 onChange={(v) => onUpdateSettings({ contextSize: v })}
                 ariaLabel="컨텍스트 크기 직접 입력"
                 className={numInputClass}
               />
+
+              {/* Context Overflow Protection & Response Reservation */}
+              {(() => {
+                const effCtx = Math.max(1024, Math.round(settings.contextSize || 8192));
+                const effReserve = Math.min(
+                  Math.max(256, Math.round(settings.contextReserveTokens ?? 1024)),
+                  Math.floor(effCtx * 0.55)
+                );
+                const effInputBudget = Math.max(512, effCtx - effReserve - 96);
+                const strat = settings.contextOverflowStrategy || 'smart_trim';
+                return (
+                  <div className="kora-glass-tile rounded-xl p-3 space-y-3 mt-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        컨텍스트 초과 방지 · 응답 공간 확보
+                      </p>
+                      <span className="text-[11px] font-mono tabular-nums text-[#3B9EFF]">
+                        입력 허용 약 {effInputBudget.toLocaleString()} tok · 응답 예약 {effReserve.toLocaleString()} tok
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        응답 예약 토큰 (출력 잘림 방지)
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[512, 1024, 2048, 4096].map((rv) => (
+                          <button
+                            key={rv}
+                            type="button"
+                            onClick={() => onUpdateSettings({ contextReserveTokens: rv })}
+                            className={`min-h-[30px] px-2.5 rounded-lg text-xs font-mono tabular-nums transition-colors ${
+                              (settings.contextReserveTokens ?? 1024) === rv
+                                ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF] font-semibold'
+                                : 'kora-btn-glass text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            {rv}
+                          </button>
+                        ))}
+                      </div>
+                      <NumericInput
+                        value={settings.contextReserveTokens ?? 1024}
+                        min={256}
+                        max={16384}
+                        fallbackOnEmpty={1024}
+                        onChange={(v) => onUpdateSettings({ contextReserveTokens: v })}
+                        ariaLabel="응답 예약 토큰"
+                        className={numInputClass}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        컨텍스트 초과 시 처리 방식
+                      </label>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'smart_trim', label: '오래된 대화 정리 (권장)' },
+                            { id: 'compact_system', label: '시스템까지 압축' },
+                            { id: 'off', label: '자동 정리 끄기' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              onUpdateSettings({ contextOverflowStrategy: opt.id })
+                            }
+                            className={`min-h-[36px] px-2 rounded-xl text-[11px] font-semibold flex items-center justify-center whitespace-nowrap transition-colors ${
+                              strat === opt.id
+                                ? 'kora-btn-primary'
+                                : 'kora-btn-glass text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <label className="flex items-center justify-between gap-3 pt-1 cursor-pointer">
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-slate-800 dark:text-slate-100">
+                          오프닝(첫 대사) 항상 유지
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          오래된 중간 대화가 정리될 때도 첫인사·초기 설정을 유지합니다
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={settings.contextKeepFirstMessage !== false}
+                        onChange={(e) =>
+                          onUpdateSettings({ contextKeepFirstMessage: e.target.checked })
+                        }
+                        className="w-4 h-4 accent-[#3B9EFF] shrink-0"
+                      />
+                    </label>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* KV Cache Quantization K & V (llama.cpp -ctk / -ctv) */}

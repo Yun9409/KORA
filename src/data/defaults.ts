@@ -189,7 +189,7 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
     'https://github.com/Yun9409/KORA/releases/download/kora-latest/kora-components.json',
 
   // On-Device llama.cpp / LiteRT-LM Loader & Memory Architecture
-  contextSize: 4096,
+  contextSize: 8192,
   maxTokens: -1,
   nThreads: 4,
   nThreadsBatch: 6,
@@ -265,4 +265,9 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   llamaReasoningFormat: 'deepseek',
   llamaParallelSlots: 1,
   llamaVulkanSafeMode: true,
+
+  // Context Overflow Protection & Response Token Reservation
+  contextReserveTokens: 1024,
+  contextOverflowStrategy: 'smart_trim',
+  contextKeepFirstMessage: true,
 };

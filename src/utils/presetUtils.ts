@@ -3,8 +3,20 @@ import { evaluateRisuCbs } from './risuRenderer';
 import { parseMultiSelectIndices } from './risupCodec';
 
 /**
+ * Resolves the active RisuP preset across all Kora views.
+ * Returns null when activePresetId is empty ('') so presets can be cleanly turned off.
+ */
+export function resolveActivePreset(
+  presets: RisuPreset[],
+  activePresetId: string
+): RisuPreset | null {
+  if (!activePresetId) return null;
+  return presets.find((p) => p.id === activePresetId) || null;
+}
+
+/**
  * Merges a RisuP preset's samplingOverrides onto global EngineSettings when present.
- * Used uniformly across ChatWorkspace and CharacterWorkshopView.
+ * Used uniformly across ChatWorkspace, GroupChatView, and CharacterWorkshopView.
  */
 export function applyPresetSampling(
   settings: EngineSettings,

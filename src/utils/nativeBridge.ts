@@ -65,6 +65,7 @@ export interface OnDeviceEngineStatus {
   liteRtLoadedModel: string;
   liteRtLoadedPath: string;
   liteRtBackend: string;
+  liteRtMaxTokens?: number;
   freeStorageGB: number;
   totalStorageGB: number;
   freeRamGB: number;
@@ -168,6 +169,8 @@ export interface LoadLiteRtResult {
   modelName: string;
   modelPath: string;
   backend: string;
+  maxTokens?: number;
+  requestedMaxTokens?: number;
   fallbackNote?: string;
 }
 
@@ -284,6 +287,16 @@ export interface KoraOnDevicePlugin {
     hasAllFilesAccess: boolean;
   }>;
   pickModelFile(): Promise<PickedLocalFile>;
+  deleteLocalModelFile(options: {
+    filePath?: string;
+    fileName?: string;
+  }): Promise<{
+    ok: boolean;
+    deleted: boolean;
+    deletedBytes: number;
+    freedMB: number;
+    path?: string;
+  }>;
   startLlamaServer(options: StartLlamaParams): Promise<StartLlamaResult>;
   stopLlamaServer(): Promise<{ ok: boolean }>;
   unloadAllLocalEngines(options?: { excludeNightmare?: boolean }): Promise<

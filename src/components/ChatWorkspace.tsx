@@ -53,10 +53,11 @@ import {
 import { retrieveLocalContext } from '../utils/localRag';
 import {
   extractThinkingAndContent,
+  fitMessagesToContextBudget,
   sendLocalLlmChat,
   testLocalLlmConnection,
 } from '../utils/localBackends';
-import { applyPresetSampling } from '../utils/presetUtils';
+import { applyPresetSampling, resolveActivePreset } from '../utils/presetUtils';
 import {
   formatLtmPromptBlock,
   retrieveRelevantLtmNodes,
@@ -188,8 +189,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 }) => {
   const activeChar =
     characters.find((c) => c.id === activeCharId) || characters[0];
-  const activePreset =
-    presets.find((p) => p.id === activePresetId) || presets[0];
+  const activePreset = resolveActivePreset(presets, activePresetId);
   const activePersona =
     personas.find((p) => p.id === activePersonaId) || personas[0];
   const effectiveUserName =
@@ -637,6 +637,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     settings.llmModelName,
     settings.contextSize,
   ]);
+
+  const contextUsage = useMemo(() => {
+    const activeMsgs = messages
+      .filter((m, idx) => !m.disabled && !(idx === 0 && activeSession?.firstMessageDisabled))
+      .map((m) => ({ role: m.role, content: m.content }));
+    return fitMessagesToContextBudget(compiledSystemPrompt, activeMsgs, settings);
+  }, [compiledSystemPrompt, messages, activeSession?.firstMessageDisabled, settings]);
 
   /**
    * Builds final message array sent to LLM, honoring:
@@ -2073,10 +2080,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           >
             <div className="min-w-0">
               <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                {activePreset?.name || 'RisuP 프리셋 선택'}
+                {activePreset ? activePreset.name : '프리셋 사용 안 함'}
               </p>
               <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                토글 {activeToggleCount} · 정규식 {activeRegexCount}
+                {activePreset
+                  ? `토글 ${activeToggleCount} · 정규식 ${activeRegexCount}`
+                  : `프리셋 꺼짐 · CharX 정규식 ${activeRegexCount}`}
               </p>
             </div>
             <Sliders className="w-4 h-4 text-[#3B9EFF] shrink-0 ml-2" />
@@ -2089,6 +2098,23 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </span>
             <span className="font-mono tabular-nums">
               {ragHits.length}개 주입됨
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 px-1">
+            <span className="truncate">
+              컨텍스트
+              {contextUsage.trimmedCount > 0 ? ` (${contextUsage.trimmedCount}턴 정리)` : ''}
+            </span>
+            <span
+              className={`font-mono tabular-nums shrink-0 ${
+                contextUsage.estimatedInputTokens > contextUsage.inputBudget * 0.85
+                  ? 'text-amber-500 font-semibold'
+                  : ''
+              }`}
+            >
+              ~{contextUsage.estimatedInputTokens.toLocaleString()} /{' '}
+              {contextUsage.inputBudget.toLocaleString()} tok
             </span>
           </div>
         </div>
@@ -3346,6 +3372,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   onChange={(e) => onSelectPreset(e.target.value)}
                   className="kora-input flex-1 min-w-0 w-full sm:w-auto sm:min-w-[180px] h-10 px-3 rounded-xl text-sm text-slate-900 dark:text-slate-100"
                 >
+                  <option value="">프리셋 사용 안 함 (끄기 · 컨텍스트 절약)</option>
                   {presets.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
@@ -3360,7 +3387,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   <Plus className="w-3.5 h-3.5 shrink-0" />
                   .risup 가져오기
                 </button>
-                {presets.length > 1 && activePreset && (
+                {presets.length > 0 && activePreset && (
                   <button
                     type="button"
                     onClick={() => onDeletePreset(activePreset.id)}
@@ -3453,7 +3480,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               )}
 
               {presetTab === 'toggles' &&
-                renderToggleControlList(activePreset?.toggles || [], false)}
+                (activePreset ? (
+                  renderToggleControlList(activePreset.toggles || [], false)
+                ) : (
+                  <div className="kora-glass-tile rounded-xl p-4 text-xs text-slate-600 dark:text-slate-300">
+                    프리셋이 꺼져 있어 프롬프트·토글·샘플링 덮어쓰기가 적용되지 않습니다.
+                  </div>
+                ))}
 
               {presetTab === 'module' &&
                 renderToggleControlList(activeChar?.moduleToggles || [], true)}

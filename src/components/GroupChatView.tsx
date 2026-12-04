@@ -39,7 +39,7 @@ import {
   runWithLocalLlmLifecycle,
   unloadAllLocalLlm,
 } from '../utils/onDeviceLifecycle';
-import { applyPresetSampling, buildPresetGuidanceText } from '../utils/presetUtils';
+import { applyPresetSampling, buildPresetGuidanceText, resolveActivePreset } from '../utils/presetUtils';
 import {
   formatLtmPromptBlock,
   retrieveRelevantLtmNodes,
@@ -62,6 +62,7 @@ interface GroupChatViewProps {
   onAddLtmMemory: (node: LtmMemoryNode) => void;
   presets: RisuPreset[];
   activePresetId: string;
+  onSelectPreset?: (id: string) => void;
   personas: UserPersona[];
   activePersonaId: string;
   models: LocalModel[];
@@ -97,6 +98,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   onAddLtmMemory,
   presets,
   activePresetId,
+  onSelectPreset,
   personas,
   activePersonaId,
   models,
@@ -111,7 +113,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     [groupSessions, activeGroupId]
   );
   const activePreset = useMemo(
-    () => presets.find((p) => p.id === activePresetId) || presets[0] || null,
+    () => resolveActivePreset(presets, activePresetId),
     [presets, activePresetId]
   );
   const activePersona = useMemo(
@@ -967,6 +969,25 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     <option value={3}>3명 (활발한 다자 대화)</option>
                   </select>
                 </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  전역 프리셋 (모든 Kora 채팅 공통)
+                </label>
+                <select
+                  value={activePreset?.id || ''}
+                  onChange={(e) => onSelectPreset?.(e.target.value)}
+                  disabled={!onSelectPreset}
+                  className="kora-input w-full h-9 px-2.5 rounded-xl text-xs text-slate-900 dark:text-white disabled:opacity-60"
+                >
+                  <option value="">프리셋 사용 안 함 (끄기 · 컨텍스트 절약)</option>
+                  {presets.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.sourceFormat})
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

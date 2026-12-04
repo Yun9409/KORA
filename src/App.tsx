@@ -778,7 +778,7 @@ export default function App() {
           if (Array.isArray(core.presets) && core.presets.length > 0) {
             setPresets(core.presets);
           }
-          if (typeof core.activePresetId === 'string' && core.activePresetId) {
+          if (typeof core.activePresetId === 'string') {
             setActivePresetId(core.activePresetId);
           }
           if (Array.isArray(core.personas) && core.personas.length > 0) {
@@ -1319,6 +1319,7 @@ export default function App() {
             exportedAt: new Date().toISOString(),
             characters,
             presets,
+            activePresetId,
             personas,
             activePersonaId,
             sessionsByChar,
@@ -1352,6 +1353,7 @@ export default function App() {
       const data = JSON.parse(jsonText) as Partial<{
         characters: CharacterCard[];
         presets: RisuPreset[];
+        activePresetId: string;
         personas: UserPersona[];
         activePersonaId: string;
         sessionsByChar: Record<string, ChatSession[]>;
@@ -1378,7 +1380,11 @@ export default function App() {
       }
       if (Array.isArray(data.presets) && data.presets.length > 0) {
         setPresets(data.presets);
-        setActivePresetId(data.presets[0].id);
+        setActivePresetId(
+          typeof data.activePresetId === 'string'
+            ? data.activePresetId
+            : data.presets[0].id
+        );
       }
       if (Array.isArray(data.personas) && data.personas.length > 0) {
         setPersonas(data.personas);
@@ -1769,7 +1775,7 @@ export default function App() {
                 onDeletePreset={(id) => {
                   setPresets((prev) => {
                     const next = prev.filter((x) => x.id !== id);
-                    if (activePresetId === id && next[0]) setActivePresetId(next[0].id);
+                    if (activePresetId === id) setActivePresetId(next[0]?.id || '');
                     return next;
                   });
                 }}
@@ -1861,6 +1867,7 @@ export default function App() {
                 onAddLtmMemory={(node) => setLtmMemories((prev) => [node, ...prev])}
                 presets={presets}
                 activePresetId={activePresetId}
+                onSelectPreset={setActivePresetId}
                 personas={personas}
                 activePersonaId={activePersonaId}
                 models={models}
@@ -2059,7 +2066,7 @@ export default function App() {
                 onDeletePreset={(id) => {
                   setPresets((prev) => {
                     const next = prev.filter((x) => x.id !== id);
-                    if (activePresetId === id && next[0]) setActivePresetId(next[0].id);
+                    if (activePresetId === id) setActivePresetId(next[0]?.id || '');
                     return next;
                   });
                 }}
