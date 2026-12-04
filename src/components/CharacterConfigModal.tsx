@@ -760,9 +760,9 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
           <CollapsibleBlock
             title="컨텍스트 턴 제한 · 응답 언어 · 표시 옵션"
             subtitle={`히스토리 ${
-              (card.maxHistoryMessages ?? 24) <= 0
-                ? '전체(-1)'
-                : `${card.maxHistoryMessages ?? 24}턴`
+              (card.maxHistoryMessages ?? -1) <= 0
+                ? '전역 설정'
+                : `${card.maxHistoryMessages}턴`
             } · ${card.responseLang} · 리수 UI ${settings.renderRisuCustomUi ? 'ON' : 'OFF'}`}
             open={blocks.display}
             onOpenChange={(v) => setBlocks((p) => ({ ...p, display: v }))}
@@ -770,14 +770,14 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
             <div className="space-y-4 pt-2">
               <div className="space-y-1">
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  최대 전송 대화 메시지 수 (-1 = 제한없음/전체 전송)
+                  캐릭터별 최대 전송 대화 수 (-1 = 전역 엔진 설정 따름)
                 </label>
                 <NumericInput
-                  value={card.maxHistoryMessages ?? 24}
+                  value={card.maxHistoryMessages ?? -1}
                   allowMinusOne
                   min={2}
                   max={500}
-                  fallbackOnEmpty={24}
+                  fallbackOnEmpty={-1}
                   onChange={(v) =>
                     onUpdateCharacter({ ...card, maxHistoryMessages: v })
                   }

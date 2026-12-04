@@ -446,18 +446,24 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       0
     );
 
+    const groupMaxHistory = settings.contextMaxHistoryMessages ?? 10;
+
     // 2. Relevant Constellation LTM Memories (includes user<->char AND char<->char!)
     const relevantLtm = ltmSettings.enabled
       ? retrieveRelevantLtmNodes({
           memories: ltmMemories,
           query: groupSnapshot.messages
-            .slice(-4)
+            .slice(-6)
             .map((m) => m.content)
             .join('\n'),
           sessionId: groupSnapshot.id,
           participantCharIds: members.map((m) => m.id),
           maxHits: ltmSettings.maxInjectedMemories,
           scope: 'group',
+          activeTurnCount: groupSnapshot.messages.filter(
+            (m) => !m.disabled && m.role !== 'system'
+          ).length,
+          sentHistoryWindow: groupMaxHistory,
         })
       : [];
     const ltmBlock = formatLtmPromptBlock(relevantLtm);
@@ -505,11 +511,11 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       .filter(Boolean)
       .join('\n\n');
 
+    const activeGroupMsgs = groupSnapshot.messages.filter((m) => !m.disabled);
+    const slicedGroupMsgs =
+      groupMaxHistory > 0 ? activeGroupMsgs.slice(-groupMaxHistory) : activeGroupMsgs;
     const apiMessages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }> =
-      groupSnapshot.messages
-        .filter((m) => !m.disabled)
-        .slice(-26)
-        .map((m) => {
+      slicedGroupMsgs.map((m) => {
           if (m.role === 'system') {
             return { role: 'system', content: `[상황 알림] ${m.content}` };
           }

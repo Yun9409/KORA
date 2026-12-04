@@ -3218,6 +3218,59 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     </div>
 
                     <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          최근 전송 대화 수 (이전 대화는 LTM으로 기억)
+                        </label>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          {(settings.contextMaxHistoryMessages ?? 10) <= 0
+                            ? '전체 전송'
+                            : `최근 ${settings.contextMaxHistoryMessages ?? 10}개`}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          { v: 6, label: '6' },
+                          { v: 10, label: '10 (기본)' },
+                          { v: 16, label: '16' },
+                          { v: 20, label: '20' },
+                          { v: 30, label: '30' },
+                          { v: -1, label: '전체(-1)' },
+                        ].map((chip) => (
+                          <button
+                            key={chip.v}
+                            type="button"
+                            onClick={() =>
+                              onUpdateSettings({ contextMaxHistoryMessages: chip.v })
+                            }
+                            className={`min-h-[30px] px-2.5 rounded-lg text-xs font-mono tabular-nums transition-colors ${
+                              (settings.contextMaxHistoryMessages ?? 10) === chip.v
+                                ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF] font-semibold'
+                                : 'kora-btn-glass text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            {chip.label}
+                          </button>
+                        ))}
+                      </div>
+                      <NumericInput
+                        value={settings.contextMaxHistoryMessages ?? 10}
+                        allowMinusOne
+                        min={2}
+                        max={500}
+                        fallbackOnEmpty={10}
+                        onChange={(v) =>
+                          onUpdateSettings({ contextMaxHistoryMessages: v })
+                        }
+                        ariaLabel="최근 전송 대화 수"
+                        className={numInputClass}
+                      />
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        최근 N개 대화만 직접 전송하고, 그 이전 대화는 장기기억(LTM) 요약으로 읽어 컨텍스트와 속도를 최적화합니다.
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
                       <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
                         응답 예약 토큰 (출력 잘림 방지)
                       </label>
@@ -3284,12 +3337,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                           오프닝(첫 대사) 항상 유지
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          오래된 중간 대화가 정리될 때도 첫인사·초기 설정을 유지합니다
+                          기본 꺼짐 · 캐릭터 설명·성격·시나리오는 시스템 프롬프트에 항상 유지되며, 첫인사는 오래된 대화와 함께 자연스럽게 제외됩니다
                         </p>
                       </div>
                       <input
                         type="checkbox"
-                        checked={settings.contextKeepFirstMessage !== false}
+                        checked={Boolean(settings.contextKeepFirstMessage)}
                         onChange={(e) =>
                           onUpdateSettings({ contextKeepFirstMessage: e.target.checked })
                         }

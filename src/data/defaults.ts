@@ -56,7 +56,7 @@ export const INITIAL_CHARACTERS: CharacterCard[] = [
       },
     ],
     assets: [],
-    maxHistoryMessages: 24,
+    maxHistoryMessages: -1,
     responseLang: '한국어',
     auxStatusMode: 'off',
   },
@@ -267,7 +267,8 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   llamaVulkanSafeMode: true,
 
   // Context Overflow Protection & Response Token Reservation
+  contextMaxHistoryMessages: 10,
   contextReserveTokens: 1024,
   contextOverflowStrategy: 'smart_trim',
-  contextKeepFirstMessage: true,
+  contextKeepFirstMessage: false,
 };

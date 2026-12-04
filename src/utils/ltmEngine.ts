@@ -16,7 +16,7 @@ export const DEFAULT_LTM_SETTINGS: LtmSettings = {
   enabled: true,
   autoSummarize: true,
   turnInterval: 4,
-  maxInjectedMemories: 4,
+  maxInjectedMemories: 6,
   includeCharToCharInSolo: true,
 };
 
@@ -405,6 +405,8 @@ export function retrieveRelevantLtmNodes(params: {
   maxHits: number;
   includeCharToCharInSolo?: boolean;
   scope?: 'solo' | 'group';
+  activeTurnCount?: number;
+  sentHistoryWindow?: number;
 }): LtmMemoryNode[] {
   const {
     memories,
@@ -414,6 +416,8 @@ export function retrieveRelevantLtmNodes(params: {
     maxHits,
     includeCharToCharInSolo = true,
     scope,
+    activeTurnCount,
+    sentHistoryWindow,
   } = params;
 
   if (memories.length === 0 || maxHits <= 0) return [];
@@ -435,6 +439,12 @@ export function retrieveRelevantLtmNodes(params: {
 
   if (candidates.length === 0) return [];
 
+  const droppedUpToTurn =
+    activeTurnCount && sentHistoryWindow && sentHistoryWindow > 0
+      ? Math.max(0, activeTurnCount - sentHistoryWindow)
+      : 0;
+  const maxTurnEnd = candidates.reduce((mx, m) => Math.max(mx, m.turnRange[1]), 1);
+
   const pinned = candidates.filter((m) => m.pinned);
   const unpinned = candidates.filter((m) => !m.pinned);
 
@@ -451,17 +461,66 @@ export function retrieveRelevantLtmNodes(params: {
     }
     score += overlap * 16;
 
-    // Slight recency boost (memories stored newest-first or oldest-first handled via index)
-    score += Math.min(10, (idx + 1) * 0.5);
-    return { memory: m, score };
+    // True recency boost (memories are prepended newest-first, so lower idx & higher turnRange[1] = newer)
+    score += (m.turnRange[1] / Math.max(1, maxTurnEnd)) * 10 + Math.max(0, 4 - idx * 0.25);
+
+    const isOutOfWindow =
+      droppedUpToTurn > 0 &&
+      Boolean(sessionId) &&
+      m.sessionId === sessionId &&
+      m.turnRange[0] <= droppedUpToTurn;
+    const isInWindow =
+      droppedUpToTurn > 0 &&
+      Boolean(sessionId) &&
+      m.sessionId === sessionId &&
+      m.turnRange[0] > droppedUpToTurn;
+
+    if (isOutOfWindow) {
+      score += 12;
+    } else if (isInWindow) {
+      score -= 16;
+    }
+
+    return { memory: m, score, isOutOfWindow };
   });
 
   scored.sort((a, b) => b.score - a.score);
-  const selected = [
-    ...pinned.slice(0, maxHits),
-    ...scored.slice(0, Math.max(0, maxHits - pinned.length)).map((s) => s.memory),
-  ];
-  return selected.slice(0, maxHits);
+
+  const picked: LtmMemoryNode[] = [];
+  const pickedIds = new Set<string>();
+  const addNode = (node: LtmMemoryNode) => {
+    if (pickedIds.has(node.id) || picked.length >= maxHits) return;
+    pickedIds.add(node.id);
+    picked.push(node);
+  };
+
+  // 1. Pinned memories first
+  for (const p of pinned) {
+    if (picked.length >= maxHits) break;
+    addNode(p);
+  }
+
+  // 2. Seam bridging: reserve up to 2 most recent out-of-window same-session nodes
+  const seamCap = Math.min(2, Math.max(0, maxHits - picked.length));
+  if (seamCap > 0) {
+    const recentOutOfWindow = scored
+      .filter((s) => s.isOutOfWindow && !pickedIds.has(s.memory.id))
+      .sort((a, b) => b.memory.turnRange[1] - a.memory.turnRange[1])
+      .slice(0, seamCap);
+    for (const s of recentOutOfWindow) {
+      addNode(s.memory);
+    }
+  }
+
+  // 3. Fill remaining slots by relevance score
+  for (const s of scored) {
+    if (picked.length >= maxHits) break;
+    addNode(s.memory);
+  }
+
+  // 4. Present selected memories in chronological order for natural LLM timeline reading
+  picked.sort((a, b) => a.turnRange[0] - b.turnRange[0] || a.turnRange[1] - b.turnRange[1]);
+  return picked;
 }
 
 export function formatLtmPromptBlock(memories: LtmMemoryNode[]): string {

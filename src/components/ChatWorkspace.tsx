@@ -489,14 +489,24 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const ltmBusyRef = useRef(false);
   const [ltmSummarizing, setLtmSummarizing] = useState(false);
 
+  const effectiveMaxHistoryTurns = useMemo(() => {
+    const globalMax = settings.contextMaxHistoryMessages ?? 10;
+    const cardMax = activeChar?.maxHistoryMessages ?? -1;
+    if (globalMax > 0) {
+      return cardMax > 0 && cardMax < globalMax ? cardMax : globalMax;
+    }
+    return cardMax;
+  }, [settings.contextMaxHistoryMessages, activeChar?.maxHistoryMessages]);
+
   const relevantLtmNodes = useMemo(() => {
     if (!activeChar || !ltmSettings?.enabled || ltmMemories.length === 0) return [];
     const recentText = [
       inputText,
-      ...messages.slice(-4).map((m) => m.content),
+      ...messages.slice(-6).map((m) => m.content),
     ]
       .filter(Boolean)
       .join(' ');
+    const activeTurnCount = messages.filter((m) => m.role !== 'system').length;
     return retrieveRelevantLtmNodes({
       memories: ltmMemories,
       query: recentText,
@@ -505,8 +515,18 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       maxHits: ltmSettings.maxInjectedMemories,
       includeCharToCharInSolo: ltmSettings.includeCharToCharInSolo,
       scope: 'solo',
+      activeTurnCount,
+      sentHistoryWindow: effectiveMaxHistoryTurns,
     });
-  }, [activeChar, activeSession?.id, inputText, ltmMemories, ltmSettings, messages]);
+  }, [
+    activeChar,
+    activeSession?.id,
+    inputText,
+    ltmMemories,
+    ltmSettings,
+    messages,
+    effectiveMaxHistoryTurns,
+  ]);
 
   const ltmCountForChar = useMemo(() => {
     if (!activeChar) return 0;
@@ -642,8 +662,24 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const activeMsgs = messages
       .filter((m, idx) => !m.disabled && !(idx === 0 && activeSession?.firstMessageDisabled))
       .map((m) => ({ role: m.role, content: m.content }));
-    return fitMessagesToContextBudget(compiledSystemPrompt, activeMsgs, settings);
-  }, [compiledSystemPrompt, messages, activeSession?.firstMessageDisabled, settings]);
+    let windowedMsgs = activeMsgs;
+    if (effectiveMaxHistoryTurns > 0 && activeMsgs.length > effectiveMaxHistoryTurns) {
+      if (settings.contextKeepFirstMessage === true && effectiveMaxHistoryTurns >= 2) {
+        windowedMsgs = [activeMsgs[0], ...activeMsgs.slice(-(effectiveMaxHistoryTurns - 1))];
+      } else {
+        windowedMsgs = activeMsgs.slice(-effectiveMaxHistoryTurns);
+      }
+    }
+    const windowedOutCount = Math.max(0, activeMsgs.length - windowedMsgs.length);
+    const fit = fitMessagesToContextBudget(compiledSystemPrompt, windowedMsgs, settings);
+    return { ...fit, windowedOutCount };
+  }, [
+    compiledSystemPrompt,
+    messages,
+    activeSession?.firstMessageDisabled,
+    effectiveMaxHistoryTurns,
+    settings,
+  ]);
 
   /**
    * Builds final message array sent to LLM, honoring:
@@ -686,9 +722,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       }
     });
 
-    const maxTurns = activeChar?.maxHistoryMessages ?? 24;
-    const windowed =
-      maxTurns > 0 ? filtered.slice(-maxTurns) : [...filtered];
+    const maxTurns = effectiveMaxHistoryTurns;
+    let windowed: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
+    if (maxTurns > 0 && filtered.length > maxTurns) {
+      if (settings.contextKeepFirstMessage === true && maxTurns >= 2) {
+        windowed = [filtered[0], ...filtered.slice(-(maxTurns - 1))];
+      } else {
+        windowed = filtered.slice(-maxTurns);
+      }
+    } else {
+      windowed = [...filtered];
+    }
 
     // Inject Character Depth Prompt (from end)
     if (activeChar?.depthPrompt?.prompt?.trim()) {
@@ -2104,7 +2148,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 px-1">
             <span className="truncate">
               컨텍스트
-              {contextUsage.trimmedCount > 0 ? ` (${contextUsage.trimmedCount}턴 정리)` : ''}
+              {contextUsage.windowedOutCount > 0 && contextUsage.trimmedCount > 0
+                ? ` (${contextUsage.windowedOutCount}턴 LTM · ${contextUsage.trimmedCount}턴 정리)`
+                : contextUsage.windowedOutCount > 0
+                  ? ` (${contextUsage.windowedOutCount}턴 → LTM)`
+                  : contextUsage.trimmedCount > 0
+                    ? ` (${contextUsage.trimmedCount}턴 정리)`
+                    : ''}
             </span>
             <span
               className={`font-mono tabular-nums shrink-0 ${

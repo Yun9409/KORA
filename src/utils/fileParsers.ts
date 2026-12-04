@@ -647,7 +647,7 @@ function normalizeCharacterJson(
     largePortrait: Boolean(risuai.largePortrait),
     removedQuotes: Boolean(risuai.removedQuotes),
     hideAllImages: false,
-    maxHistoryMessages: 24,
+    maxHistoryMessages: -1,
     responseLang: '자동 (원문 유지)',
     auxStatusMode: 'aux',
   };

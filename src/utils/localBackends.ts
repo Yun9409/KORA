@@ -752,7 +752,7 @@ export function fitMessagesToContextBudget(
   const remainingBudget = Math.max(128, inputBudget - sysTokens);
   const lastIdx = messages.length - 1;
   const keepFirst =
-    settings.contextKeepFirstMessage !== false &&
+    settings.contextKeepFirstMessage === true &&
     messages.length > 2 &&
     msgTokens[0] + Math.min(msgTokens[lastIdx], Math.floor(remainingBudget * 0.65)) <=
       remainingBudget * 0.85;

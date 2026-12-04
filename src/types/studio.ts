@@ -560,6 +560,7 @@ export interface EngineSettings {
   llamaVulkanSafeMode?: boolean;
 
   // Context Overflow Protection & Response Token Reservation
+  contextMaxHistoryMessages?: number;
   contextReserveTokens?: number;
   contextOverflowStrategy?: 'smart_trim' | 'compact_system' | 'off';
   contextKeepFirstMessage?: boolean;
