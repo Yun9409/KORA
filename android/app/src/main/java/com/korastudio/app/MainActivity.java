@@ -1,5 +1,6 @@
 package com.korastudio.app;
 
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -190,6 +191,15 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         });
+        ensureKeepAliveServiceStarted();
+    }
+
+    private void ensureKeepAliveServiceStarted() {
+        try {
+            startForegroundService(new Intent(this, KoraKeepAliveService.class));
+        } catch (Throwable ignored) {
+            // Foreground service start may be restricted in edge states
+        }
     }
 
     private void flushWebViewAppDataNow() {
@@ -215,6 +225,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        ensureKeepAliveServiceStarted();
         // Re-check device system font in case user changed system font in Settings
         systemFontResolved = false;
         try {
@@ -241,6 +252,18 @@ public class MainActivity extends BridgeActivity {
     public void onStop() {
         flushWebViewAppDataNow();
         super.onStop();
+    }
+
+    @Override
+    public void onDestroy() {
+        if (isFinishing()) {
+            try {
+                stopService(new Intent(this, KoraKeepAliveService.class));
+            } catch (Throwable ignored) {
+                // Ignore
+            }
+        }
+        super.onDestroy();
     }
 
     private boolean invalidateStaleWebOtaIfApkUpgraded() {
