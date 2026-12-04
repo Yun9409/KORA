@@ -106,9 +106,21 @@
   };
 
   // Rewrite root-relative <img src="/logo_..."> / <source> / <link> static assets into /risu/...
+  // and strip Android-unrecognized custom RisuAI file extensions from <input type="file" accept="...">
+  // so Android's MimeTypeMap doesn't grey out .risup/.risum/.charx/.risudat files.
   try {
+    var CUSTOM_RISU_ACCEPT_RE = /\.(risup|risupreset|risum|risudat|risupack|risulorebook|charx|lorebook|bin)\b/i;
     var origSetAttribute = Element.prototype.setAttribute;
     Element.prototype.setAttribute = function (name, value) {
+      if (
+        typeof name === 'string' &&
+        name.toLowerCase() === 'accept' &&
+        typeof value === 'string' &&
+        CUSTOM_RISU_ACCEPT_RE.test(value)
+      ) {
+        this.removeAttribute('accept');
+        return;
+      }
       if (
         typeof name === 'string' &&
         typeof value === 'string' &&
@@ -121,6 +133,39 @@
       }
       return origSetAttribute.call(this, name, value);
     };
+
+    var inputAcceptDesc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'accept');
+    if (inputAcceptDesc && inputAcceptDesc.set && inputAcceptDesc.get) {
+      Object.defineProperty(HTMLInputElement.prototype, 'accept', {
+        configurable: true,
+        enumerable: inputAcceptDesc.enumerable,
+        get: function () {
+          return inputAcceptDesc.get.call(this);
+        },
+        set: function (val) {
+          if (typeof val === 'string' && CUSTOM_RISU_ACCEPT_RE.test(val)) {
+            this.removeAttribute('accept');
+            return;
+          }
+          inputAcceptDesc.set.call(this, val);
+        },
+      });
+    }
+
+    var origInputClick = HTMLInputElement.prototype.click;
+    if (typeof origInputClick === 'function') {
+      HTMLInputElement.prototype.click = function () {
+        try {
+          if (
+            this.type === 'file' &&
+            CUSTOM_RISU_ACCEPT_RE.test(this.getAttribute('accept') || '')
+          ) {
+            this.removeAttribute('accept');
+          }
+        } catch (e) {}
+        return origInputClick.apply(this, arguments);
+      };
+    }
 
     var imgSrcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
     if (imgSrcDesc && imgSrcDesc.set && imgSrcDesc.get) {

@@ -701,6 +701,9 @@ public class MainActivity extends BridgeActivity {
         if (relPath.endsWith("/")) {
             relPath = relPath + "index.html";
         }
+        if ("kora-risu-bridge.js".equals(relPath)) {
+            return null;
+        }
 
         try {
             File canonicalRoot = otaRoot.getCanonicalFile();
