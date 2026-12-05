@@ -70,10 +70,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
+import java.util.Enumeration;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -3114,6 +3117,7 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private static boolean setLiteRtSpeculativeDecoding(boolean enabled) {
+        boolean applied = false;
         try {
             Class<?> expCls = Class.forName("com.google.ai.edge.litertlm.ExperimentalFlags");
             Object target = null;
@@ -3122,20 +3126,176 @@ public class KoraOnDevicePlugin extends Plugin {
                 instField.setAccessible(true);
                 target = instField.get(null);
             } catch (Throwable ignored) {}
+            // LiteRT-LM 0.20+ uses boxed Boolean (java.lang.Boolean); 0.19.x used primitive boolean.
             try {
-                Method setter = expCls.getMethod("setEnableSpeculativeDecoding", boolean.class);
+                Method setter = expCls.getMethod("setEnableSpeculativeDecoding", Boolean.class);
                 setter.setAccessible(true);
-                setter.invoke(target, enabled);
-                return true;
+                setter.invoke(target, Boolean.valueOf(enabled));
+                applied = true;
+            } catch (Throwable ignored) {}
+            if (!applied) {
+                try {
+                    Method setter = expCls.getMethod("setEnableSpeculativeDecoding", boolean.class);
+                    setter.setAccessible(true);
+                    setter.invoke(target, enabled);
+                    applied = true;
+                } catch (Throwable ignored) {}
+            }
+            if (!applied) {
+                try {
+                    Field flagField = expCls.getDeclaredField("enableSpeculativeDecoding");
+                    flagField.setAccessible(true);
+                    if (flagField.getType() == boolean.class) {
+                        flagField.setBoolean(target, enabled);
+                    } else {
+                        flagField.set(target, Boolean.valueOf(enabled));
+                    }
+                    applied = true;
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+        return applied;
+    }
+
+    /**
+     * Builds LiteRT-LM 0.20+ SpeculativeDecodingConfig(SpeculativeDecodingMode.ADAPTIVE / ON / OFF)
+     * via reflection so older SDK builds continue working cleanly.
+     */
+    private static Object buildLiteRtSpeculativeConfig(boolean enabled) {
+        try {
+            Class<?> modeCls = Class.forName("com.google.ai.edge.litertlm.SpeculativeDecodingMode");
+            Class<?> cfgCls = Class.forName("com.google.ai.edge.litertlm.SpeculativeDecodingConfig");
+            Object modeVal = null;
+            if (enabled) {
+                try {
+                    modeVal = modeCls.getField("ADAPTIVE").get(null);
+                } catch (Throwable ignored) {}
+                if (modeVal == null) {
+                    try {
+                        modeVal = modeCls.getField("ON").get(null);
+                    } catch (Throwable ignored) {}
+                }
+            } else {
+                try {
+                    modeVal = modeCls.getField("OFF").get(null);
+                } catch (Throwable ignored) {}
+            }
+            if (modeVal == null) return null;
+            try {
+                Constructor<?> ctor = cfgCls.getConstructor(modeCls);
+                return ctor.newInstance(modeVal);
             } catch (Throwable ignored) {}
             try {
-                Field flagField = expCls.getField("enableSpeculativeDecoding");
-                flagField.setAccessible(true);
-                flagField.setBoolean(target, enabled);
-                return true;
+                Constructor<?> ctor = cfgCls.getConstructor(modeCls, Float.class);
+                return ctor.newInstance(modeVal, null);
             } catch (Throwable ignored) {}
         } catch (Throwable ignored) {}
-        return false;
+        return null;
+    }
+
+    private static EngineConfig createLiteRtEngineConfig(
+        String modelPath,
+        Backend mainBackend,
+        Backend visionBackend,
+        int maxTokens,
+        String cacheDirPath,
+        Object speculativeConfig
+    ) {
+        if (speculativeConfig != null) {
+            try {
+                Class<?> actCls = Class.forName("com.google.ai.edge.litertlm.ActivationDataType");
+                Class<?> specCls = Class.forName("com.google.ai.edge.litertlm.SpeculativeDecodingConfig");
+                Constructor<EngineConfig> ctor = EngineConfig.class.getConstructor(
+                    String.class,
+                    Backend.class,
+                    Backend.class,
+                    Backend.class,
+                    Integer.class,
+                    Integer.class,
+                    String.class,
+                    actCls,
+                    specCls
+                );
+                return ctor.newInstance(
+                    modelPath,
+                    mainBackend,
+                    visionBackend,
+                    null,
+                    Integer.valueOf(maxTokens),
+                    null,
+                    cacheDirPath,
+                    null,
+                    speculativeConfig
+                );
+            } catch (Throwable ignored) {}
+        }
+        return new EngineConfig(
+            modelPath,
+            mainBackend,
+            visionBackend,
+            null,
+            maxTokens,
+            null,
+            cacheDirPath
+        );
+    }
+
+    private static ConversationConfig createLiteRtConversationConfig(
+        Contents sysContents,
+        List<Message> initialMessages,
+        SamplerConfig sampler,
+        boolean speculativeEnabled
+    ) {
+        if (speculativeEnabled) {
+            Object specCfg = buildLiteRtSpeculativeConfig(true);
+            if (specCfg != null) {
+                try {
+                    Class<?> loraCls = Class.forName("com.google.ai.edge.litertlm.LoraConfig");
+                    Class<?> thinkCls = Class.forName("com.google.ai.edge.litertlm.ThinkingConfig");
+                    Class<?> specCls = Class.forName("com.google.ai.edge.litertlm.SpeculativeDecodingConfig");
+                    Constructor<ConversationConfig> ctor = ConversationConfig.class.getConstructor(
+                        Contents.class,
+                        List.class,
+                        List.class,
+                        SamplerConfig.class,
+                        boolean.class,
+                        List.class,
+                        Map.class,
+                        loraCls,
+                        boolean.class,
+                        Integer.class,
+                        thinkCls,
+                        boolean.class,
+                        Boolean.class,
+                        String.class,
+                        specCls
+                    );
+                    return ctor.newInstance(
+                        sysContents,
+                        initialMessages,
+                        Collections.emptyList(),
+                        sampler,
+                        false,
+                        Collections.emptyList(),
+                        Collections.emptyMap(),
+                        null,
+                        false,
+                        null,
+                        null,
+                        false,
+                        Boolean.TRUE,
+                        null,
+                        specCfg
+                    );
+                } catch (Throwable ignored) {}
+            }
+        }
+        return new ConversationConfig(
+            sysContents,
+            initialMessages,
+            Collections.emptyList(),
+            sampler
+        );
     }
 
     @PluginMethod
@@ -3251,10 +3411,13 @@ public class KoraOnDevicePlugin extends Plugin {
                                     boolean[] specAttempts = new boolean[] { true, false };
                                     for (boolean trySpec : specAttempts) {
                                         boolean specApplied = false;
+                                        Object specCfg = null;
                                         if (trySpec) {
-                                            specApplied = setLiteRtSpeculativeDecoding(true);
+                                            specCfg = buildLiteRtSpeculativeConfig(true);
+                                            boolean flagApplied = setLiteRtSpeculativeDecoding(true);
+                                            specApplied = (specCfg != null) || flagApplied;
                                             if (!specApplied) {
-                                                // ExperimentalFlags not exposed in this SDK build; fall through to standard load once.
+                                                // SpeculativeDecodingConfig / ExperimentalFlags not exposed in this SDK build; fall through to standard load once.
                                                 continue;
                                             }
                                         } else {
@@ -3262,14 +3425,13 @@ public class KoraOnDevicePlugin extends Plugin {
                                         }
                                         Engine gpuEngine = null;
                                         try {
-                                            EngineConfig gpuCfg = new EngineConfig(
+                                            EngineConfig gpuCfg = createLiteRtEngineConfig(
                                                 modelFile.getAbsolutePath(),
                                                 new Backend.GPU(),
                                                 visionBackend,
-                                                null,
                                                 tryTokens,
-                                                null,
-                                                cacheDir.getAbsolutePath()
+                                                cacheDir.getAbsolutePath(),
+                                                specCfg
                                             );
                                             gpuEngine = new Engine(gpuCfg);
                                             gpuEngine.initialize();
@@ -3905,7 +4067,10 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
                 if (asyncMethod != null) {
-                    final StringBuilder acc = new StringBuilder();
+                    final StringBuilder acc = new StringBuilder(1024);
+                    final StringBuilder pendingEmit = new StringBuilder(128);
+                    final long[] lastEmitNs = new long[] { 0L };
+                    final long EMIT_INTERVAL_NS = 36_000_000L; // ~28fps UI coalescing to avoid per-token WebView bridge overhead
                     final CountDownLatch latch = new CountDownLatch(1);
                     final Throwable[] errBox = new Throwable[1];
                     Object cbProxy = java.lang.reflect.Proxy.newProxyInstance(
@@ -3915,27 +4080,57 @@ public class KoraOnDevicePlugin extends Plugin {
                             String mName = method.getName();
                             if ("onMessage".equals(mName) && args != null && args.length > 0 && args[0] != null) {
                                 String chunk = String.valueOf(args[0]);
-                                String delta;
+                                String emitNow = null;
                                 synchronized (acc) {
-                                    String cur = acc.toString();
-                                    if (!cur.isEmpty() && chunk.startsWith(cur)) {
-                                        delta = chunk.substring(cur.length());
-                                        acc.setLength(0);
-                                        acc.append(chunk);
+                                    String delta;
+                                    int curLen = acc.length();
+                                    // Fast O(1) incremental path; only allocate acc.toString() if SDK sends cumulative prefix
+                                    if (curLen > 0 && chunk.length() >= curLen && chunk.charAt(0) == acc.charAt(0)) {
+                                        String cur = acc.toString();
+                                        if (chunk.startsWith(cur)) {
+                                            delta = chunk.substring(curLen);
+                                            acc.setLength(0);
+                                            acc.append(chunk);
+                                        } else {
+                                            delta = chunk;
+                                            acc.append(chunk);
+                                        }
                                     } else {
                                         delta = chunk;
                                         acc.append(chunk);
                                     }
+                                    if (!delta.isEmpty()) {
+                                        pendingEmit.append(delta);
+                                        long nowNs = System.nanoTime();
+                                        if (lastEmitNs[0] == 0L || (nowNs - lastEmitNs[0]) >= EMIT_INTERVAL_NS) {
+                                            emitNow = pendingEmit.toString();
+                                            pendingEmit.setLength(0);
+                                            lastEmitNs[0] = nowNs;
+                                        }
+                                    }
                                 }
-                                if (!delta.isEmpty()) {
+                                if (emitNow != null && !emitNow.isEmpty()) {
                                     JSObject ev = new JSObject();
                                     ev.put("requestId", requestId);
-                                    ev.put("delta", delta);
+                                    ev.put("delta", emitNow);
                                     notifyListeners("liteRtChunk", ev);
                                 }
                                 return null;
                             }
                             if ("onDone".equals(mName) || "onComplete".equals(mName)) {
+                                String flushRemaining = null;
+                                synchronized (acc) {
+                                    if (pendingEmit.length() > 0) {
+                                        flushRemaining = pendingEmit.toString();
+                                        pendingEmit.setLength(0);
+                                    }
+                                }
+                                if (flushRemaining != null && !flushRemaining.isEmpty()) {
+                                    JSObject ev = new JSObject();
+                                    ev.put("requestId", requestId);
+                                    ev.put("delta", flushRemaining);
+                                    notifyListeners("liteRtChunk", ev);
+                                }
                                 latch.countDown();
                                 return null;
                             }
@@ -4062,11 +4257,11 @@ public class KoraOnDevicePlugin extends Plugin {
 
             int resolvedSeed = seed >= 0 ? seed : (int) (System.currentTimeMillis() & 0x7fffffff);
             SamplerConfig sampler = new SamplerConfig(topK, topP, temperature, resolvedSeed);
-            ConversationConfig convConfig = new ConversationConfig(
+            ConversationConfig convConfig = createLiteRtConversationConfig(
                 sysContents,
                 initialMessages,
-                Collections.emptyList(),
-                sampler
+                sampler,
+                liteRtSpeculativeEnabled
             );
 
             try (Conversation conv = eng.createConversation(convConfig)) {
@@ -4157,11 +4352,11 @@ public class KoraOnDevicePlugin extends Plugin {
 
                     int resolvedSeed = seed >= 0 ? seed : (int) (System.currentTimeMillis() & 0x7fffffff);
                     SamplerConfig sampler = new SamplerConfig(topK, topP, temperature, resolvedSeed);
-                    ConversationConfig convConfig = new ConversationConfig(
+                    ConversationConfig convConfig = createLiteRtConversationConfig(
                         sysContents,
                         initialMessages,
-                        Collections.emptyList(),
-                        sampler
+                        sampler,
+                        liteRtSpeculativeEnabled
                     );
 
                     String replyText;
@@ -6621,6 +6816,13 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private void extractZipFile(File zipFile, File destDir) throws IOException {
+        Charset[] defaultCharsets = buildZipCandidateCharsets("auto");
+        try {
+            extractZipUsingZipFile(zipFile, destDir, defaultCharsets);
+            return;
+        } catch (IOException zipFileErr) {
+            // Fall back to streaming ZipInputStream if EOCD/Central Directory is non-standard
+        }
         deleteDirContents(destDir);
         destDir.mkdirs();
         File canonicalDest = destDir.getCanonicalFile();
@@ -7446,8 +7648,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String pendingMojibakeCharset = "MS932";
     private volatile boolean pendingMojibakeDryRun = true;
 
-    private void unzipRpgMakerStream(Context ctx, Uri uri, File destDir, String preferredCharset) throws IOException {
-        Charset[] charsets;
+    private static Charset[] buildZipCandidateCharsets(String preferredCharset) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             List<Charset> list = new ArrayList<>();
             if (preferredCharset != null && !preferredCharset.isEmpty() && !"auto".equalsIgnoreCase(preferredCharset)) {
@@ -7460,12 +7661,131 @@ public class KoraOnDevicePlugin extends Plugin {
                     if (!list.contains(c)) list.add(c);
                 } catch (Exception ignored) {}
             }
-            charsets = list.toArray(new Charset[0]);
-        } else {
-            charsets = new Charset[] { StandardCharsets.UTF_8 };
+            return list.toArray(new Charset[0]);
+        }
+        return new Charset[] { StandardCharsets.UTF_8 };
+    }
+
+    /**
+     * Extracts a ZIP archive via java.util.zip.ZipFile (Central Directory + ZIP64 + >2GB safe).
+     * Scans entry names before writing so non-UTF8 Shift-JIS/EUC-KR/GBK archives switch charsets instantly.
+     */
+    private void extractZipUsingZipFile(File zipFile, File destDir, Charset[] charsets) throws IOException {
+        IOException lastIo = null;
+        for (Charset cs : charsets) {
+            ZipFile zf = null;
+            try {
+                zf = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                    ? new ZipFile(zipFile, cs)
+                    : new ZipFile(zipFile);
+
+                // Pass 1: Validate filenames under this charset before writing any files to disk
+                if (StandardCharsets.UTF_8.equals(cs)) {
+                    Enumeration<? extends ZipEntry> scan = zf.entries();
+                    while (scan.hasMoreElements()) {
+                        ZipEntry entry = scan.nextElement();
+                        String rawName = entry.getName();
+                        if (rawName != null && rawName.indexOf('\uFFFD') >= 0) {
+                            throw new IllegalArgumentException("ZIP entry name contains U+FFFD under UTF-8");
+                        }
+                    }
+                }
+
+                // Pass 2: Extract entries safely using Central Directory metadata (handles ZIP64 & >2GB entries)
+                deleteDirContents(destDir);
+                destDir.mkdirs();
+                File canonicalDest = destDir.getCanonicalFile();
+                String destPrefix = canonicalDest.getPath() + File.separator;
+                byte[] buf = new byte[131072];
+                Enumeration<? extends ZipEntry> entries = zf.entries();
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement();
+                    String rawName = entry.getName();
+                    if (rawName == null || rawName.isEmpty()) continue;
+                    String normName = rawName.replace('\\', '/');
+                    while (normName.startsWith("/")) normName = normName.substring(1);
+                    if (normName.isEmpty() || normName.contains("../")) continue;
+                    File outFile = new File(canonicalDest, normName).getCanonicalFile();
+                    if (!outFile.getPath().startsWith(destPrefix) && !outFile.equals(canonicalDest)) {
+                        throw new IOException("잘못된 ZIP 경로가 감지되었습니다: " + normName);
+                    }
+                    if (entry.isDirectory() || normName.endsWith("/")) {
+                        outFile.mkdirs();
+                    } else {
+                        File parent = outFile.getParentFile();
+                        if (parent != null && !parent.exists()) parent.mkdirs();
+                        try (InputStream eis = zf.getInputStream(entry);
+                             FileOutputStream fos = new FileOutputStream(outFile)) {
+                            int len;
+                            while ((len = eis.read(buf)) > 0) {
+                                fos.write(buf, 0, len);
+                            }
+                        }
+                    }
+                }
+                return;
+            } catch (IllegalArgumentException charsetErr) {
+                lastIo = new IOException("ZIP 파일명 인코딩 변환 실패: " + charsetErr.getMessage());
+            } catch (IOException ioErr) {
+                lastIo = ioErr;
+                break;
+            } finally {
+                if (zf != null) {
+                    try { zf.close(); } catch (Exception ignored) {}
+                }
+            }
+        }
+        if (lastIo != null) throw lastIo;
+    }
+
+    private void unzipRpgMakerStream(Context ctx, Uri uri, File destDir, String preferredCharset) throws IOException {
+        Charset[] charsets = buildZipCandidateCharsets(preferredCharset);
+
+        // 1. Prefer java.util.zip.ZipFile (Central Directory + ZIP64 + >2GB entries safe).
+        //    Use the direct local File path when available (zero extra disk space), or copy once to cacheDir.
+        File directFile = null;
+        try {
+            String resolved = resolveRealPathFromUri(ctx, uri, queryDisplayName(ctx, uri));
+            if (resolved != null && !resolved.isEmpty()) {
+                File f = new File(resolved);
+                if (f.isFile() && f.canRead() && f.length() > 0L) {
+                    directFile = f;
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        File tempZip = null;
+        IOException zipFileErr = null;
+        try {
+            File sourceZip = directFile;
+            if (sourceZip == null) {
+                tempZip = new File(ctx.getCacheDir(), "kora_zip_import_" + System.currentTimeMillis() + ".zip");
+                try (InputStream rawIn = ctx.getContentResolver().openInputStream(uri)) {
+                    if (rawIn == null) {
+                        throw new IOException("ZIP 파일 스트림을 열 수 없습니다.");
+                    }
+                    try (FileOutputStream fos = new FileOutputStream(tempZip)) {
+                        byte[] copyBuf = new byte[131072];
+                        int n;
+                        while ((n = rawIn.read(copyBuf)) > 0) {
+                            fos.write(copyBuf, 0, n);
+                        }
+                    }
+                }
+                sourceZip = tempZip;
+            }
+            extractZipUsingZipFile(sourceZip, destDir, charsets);
+            return;
+        } catch (IOException e) {
+            zipFileErr = e;
+        } finally {
+            if (tempZip != null && tempZip.exists()) {
+                try { tempZip.delete(); } catch (Throwable ignored) {}
+            }
         }
 
-        IOException lastIo = null;
+        // 2. Fallback: streaming ZipInputStream (only if ZipFile could not parse Central Directory)
+        IOException lastIo = zipFileErr;
         for (Charset cs : charsets) {
             deleteDirContents(destDir);
             destDir.mkdirs();
@@ -7685,14 +8005,24 @@ public class KoraOnDevicePlugin extends Plugin {
                     List<File> pcExes = new ArrayList<>();
                     File pcRoot = findWindowsPcGameRoot(extractDir, pcExes);
                     if (pcRoot != null && !pcExes.isEmpty()) {
-                        // PC external runtime (Winlator) cannot read KORA's private filesDir; extract to Download/KoraGames/<gameId>
+                        // PC external runtime (Winlator) cannot read KORA's private filesDir; relocate to Download/KoraGames/<gameId>
                         File publicGamesBase = new File(
                             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                             "KoraGames"
                         );
                         if (!publicGamesBase.exists()) publicGamesBase.mkdirs();
                         File publicDest = new File(publicGamesBase, gameId);
-                        unzipRpgMakerStream(getContext(), uri, publicDest, chosenCharset);
+                        boolean relocated = extractDir.renameTo(publicDest);
+                        if (!relocated) {
+                            try {
+                                copyDirectoryRecursive(extractDir, publicDest);
+                                relocated = true;
+                            } catch (IOException copyErr) {
+                                deleteDirRecursive(publicDest);
+                                unzipRpgMakerStream(getContext(), uri, publicDest, chosenCharset);
+                                relocated = true;
+                            }
+                        }
                         deleteDirRecursive(extractDir);
                         pcExes.clear();
                         pcRoot = findWindowsPcGameRoot(publicDest, pcExes);

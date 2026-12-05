@@ -84,6 +84,10 @@ import {
 import { CollapsibleBlock } from './CollapsibleBlock';
 import { LocalModelsView } from './LocalModelsView';
 import { NumericInput } from './NumericInput';
+import {
+  PresetRegexControlList,
+  PresetToggleControlList,
+} from './PresetToggleControlList';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 
 export type SettingsSectionTab = 'inference' | 'system' | 'advanced';
@@ -238,6 +242,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [apiError, setApiError] = useState<string | null>(null);
   const [presetNotice, setPresetNotice] = useState<string | null>(null);
   const [presetError, setPresetError] = useState<string | null>(null);
+  const [presetSubTab, setPresetSubTab] = useState<'toggles' | 'regex' | 'template'>('toggles');
+  const [presetFilter, setPresetFilter] = useState('');
   const [loaderNotice, setLoaderNotice] = useState<string | null>(null);
   const [loaderError, setLoaderError] = useState<string | null>(null);
   const [modelSearch, setModelSearch] = useState('');
@@ -2479,227 +2485,216 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </div>
             )}
 
-            {activePreset && (
-              <div className="kora-glass-tile rounded-xl p-3.5 space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                      프리셋 이름
-                    </label>
-                    <input
-                      type="text"
-                      value={activePreset.name}
-                      onChange={(e) =>
-                        onUpdatePreset({ ...activePreset, name: e.target.value })
-                      }
-                      className="kora-input w-full h-9 px-3 rounded-lg text-xs text-slate-900 dark:text-slate-100"
-                    />
-                  </div>
-                  <div className="flex items-end justify-between gap-2">
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
-                      <p className="flex items-center gap-1">
-                        <Sliders className="w-3 h-3 text-[#3B9EFF]" />
-                        프롬프트 블록 {activePreset.promptBlocks?.length || 0} · 토글{' '}
-                        {
-                          (activePreset.toggles || []).filter(
-                            (t) =>
-                              t.kind !== 'divider' &&
-                              t.kind !== 'group' &&
-                              t.kind !== 'caption'
-                          ).length
-                        }{' '}
-                        · 정규식 {activePreset.regexScripts?.length || 0}
-                      </p>
-                      {activePreset.samplingOverrides && (
-                        <p className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
-                          {activePreset.samplingOverrides.temperature !== undefined
-                            ? `Temp ${activePreset.samplingOverrides.temperature} `
-                            : ''}
-                          {activePreset.samplingOverrides.topP !== undefined
-                            ? `TopP ${activePreset.samplingOverrides.topP} `
-                            : ''}
-                          {activePreset.samplingOverrides.repeatPenalty !== undefined
-                            ? `Rep ${activePreset.samplingOverrides.repeatPenalty}`
-                            : ''}
+            {activePreset && (() => {
+              const interactivePresetToggleCount = (activePreset.toggles || []).filter(
+                (t) => t.kind !== 'divider' && t.kind !== 'group' && t.kind !== 'caption'
+              ).length;
+              const presetRegexScripts = activePreset.regexScripts || [];
+              const activePresetRegexCount = presetRegexScripts.filter((r) => r.enabled).length;
+              const handleUpdatePresetToggle = (
+                toggleId: string,
+                patch: Partial<RisuPreset['toggles'][number]>
+              ) => {
+                const nextList = activePreset.toggles.map((item) =>
+                  item.id === toggleId ? { ...item, ...patch } : item
+                );
+                const nextVals: Record<string, string> = {
+                  ...(activePreset.toggleValues || {}),
+                };
+                const changed = nextList.find((item) => item.id === toggleId);
+                if (changed) {
+                  if (
+                    changed.kind === 'select' ||
+                    changed.kind === 'text' ||
+                    changed.kind === 'number'
+                  ) {
+                    nextVals[changed.key] = changed.value ?? '0';
+                  } else {
+                    nextVals[changed.key] = changed.enabled ? '1' : '0';
+                  }
+                }
+                onUpdatePreset({
+                  ...activePreset,
+                  toggles: nextList,
+                  toggleValues: nextVals,
+                });
+              };
+              const handleTogglePresetRegex = (scriptId: string) => {
+                onUpdatePreset({
+                  ...activePreset,
+                  regexScripts: presetRegexScripts.map((r) =>
+                    r.id === scriptId ? { ...r, enabled: !r.enabled } : r
+                  ),
+                });
+              };
+
+              return (
+              <div className="kora-glass-tile rounded-2xl overflow-hidden">
+                <div className="px-4 py-3.5 space-y-3 border-b border-slate-200/60 dark:border-white/[0.08] bg-white/30 dark:bg-white/[0.02]">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                        프리셋 이름
+                      </label>
+                      <input
+                        type="text"
+                        value={activePreset.name}
+                        onChange={(e) =>
+                          onUpdatePreset({ ...activePreset, name: e.target.value })
+                        }
+                        className="kora-input w-full h-9 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                    <div className="flex items-end justify-between gap-2">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
+                        <p className="flex items-center gap-1">
+                          <Sliders className="w-3 h-3 text-[#3B9EFF]" />
+                          프롬프트 블록 {activePreset.promptBlocks?.length || 0} · 토글{' '}
+                          {interactivePresetToggleCount} · 정규식 {presetRegexScripts.length}
                         </p>
+                        {activePreset.samplingOverrides && (
+                          <p className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                            {activePreset.samplingOverrides.temperature !== undefined
+                              ? `Temp ${activePreset.samplingOverrides.temperature} `
+                              : ''}
+                            {activePreset.samplingOverrides.topP !== undefined
+                              ? `TopP ${activePreset.samplingOverrides.topP} `
+                              : ''}
+                            {activePreset.samplingOverrides.repeatPenalty !== undefined
+                              ? `Rep ${activePreset.samplingOverrides.repeatPenalty}`
+                              : ''}
+                          </p>
+                        )}
+                      </div>
+                      {activePreset.samplingOverrides && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const ov = activePreset.samplingOverrides;
+                            if (!ov) return;
+                            onUpdateSettings({
+                              ...(ov.temperature !== undefined
+                                ? { temperature: ov.temperature }
+                                : {}),
+                              ...(ov.topP !== undefined ? { topP: ov.topP } : {}),
+                              ...(ov.repeatPenalty !== undefined
+                                ? { repeatPenalty: ov.repeatPenalty }
+                                : {}),
+                            });
+                            setPresetNotice(
+                              '프리셋의 샘플링 값을 전역 샘플링 설정에 반영했습니다.'
+                            );
+                          }}
+                          className="kora-btn-glass h-9 px-3 rounded-xl border-[#3B9EFF]/40 text-[#1A7FE8] dark:text-[#7CC4FF] text-[11px] font-semibold whitespace-nowrap shrink-0"
+                        >
+                          샘플링 전역 반영
+                        </button>
                       )}
                     </div>
-                    {activePreset.samplingOverrides && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const ov = activePreset.samplingOverrides;
-                          if (!ov) return;
-                          onUpdateSettings({
-                            ...(ov.temperature !== undefined
-                              ? { temperature: ov.temperature }
-                              : {}),
-                            ...(ov.topP !== undefined ? { topP: ov.topP } : {}),
-                            ...(ov.repeatPenalty !== undefined
-                              ? { repeatPenalty: ov.repeatPenalty }
-                              : {}),
-                          });
-                          setPresetNotice(
-                            '프리셋의 샘플링 값을 전역 샘플링 설정에 반영했습니다.'
-                          );
-                        }}
-                        className="h-9 px-2.5 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-[11px] font-semibold whitespace-nowrap shrink-0"
-                      >
-                        샘플링 전역 반영
-                      </button>
-                    )}
                   </div>
                 </div>
 
-                <div className="space-y-1">
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                    시스템 템플릿 (System Prompt)
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={activePreset.systemTemplate}
-                    onChange={(e) =>
-                      onUpdatePreset({
-                        ...activePreset,
-                        systemTemplate: e.target.value,
-                      })
-                    }
-                    placeholder="비워두면 프리셋 내장 프롬프트 블록이나 기본 지침을 사용합니다."
-                    className="kora-input w-full rounded-lg p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
-                  />
+                {/* Matching Chat Preset Modal Tabs */}
+                <div className="min-h-[44px] flex items-center gap-1 px-4 pt-2 border-b border-slate-200/60 dark:border-white/[0.08] overflow-x-auto">
+                  {[
+                    {
+                      id: 'toggles' as const,
+                      label: `프리셋 설정 (${interactivePresetToggleCount})`,
+                    },
+                    {
+                      id: 'regex' as const,
+                      label: `정규식 (${activePresetRegexCount}/${presetRegexScripts.length})`,
+                    },
+                    {
+                      id: 'template' as const,
+                      label: '시스템 템플릿',
+                    },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setPresetSubTab(tab.id)}
+                      className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                        presetSubTab === tab.id
+                          ? 'border-[#3B9EFF] text-[#1A7FE8] dark:text-[#6CB8FF]'
+                          : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
                 </div>
 
-                <div className="space-y-1">
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                    글로벌 노트 · 포스트 히스토리 (Post-History)
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={activePreset.postHistory}
-                    onChange={(e) =>
-                      onUpdatePreset({
-                        ...activePreset,
-                        postHistory: e.target.value,
-                      })
-                    }
-                    placeholder="대화 및 생성 지시 끝에 덧붙일 공통 규칙을 입력하세요."
-                    className="kora-input w-full rounded-lg p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
-                  />
-                </div>
+                <div className="p-4 space-y-3 max-h-[560px] overflow-y-auto">
+                  {presetSubTab !== 'template' && (
+                    <input
+                      type="text"
+                      value={presetFilter}
+                      onChange={(e) => setPresetFilter(e.target.value)}
+                      placeholder="설정 이름, 드롭다운 옵션, 정규식 패턴, 키로 검색..."
+                      className="kora-input w-full h-10 px-3.5 rounded-xl text-xs text-slate-900 dark:text-slate-100"
+                    />
+                  )}
 
-                {activePreset.toggles.some(
-                  (t) =>
-                    t.kind !== 'divider' &&
-                    t.kind !== 'group' &&
-                    t.kind !== 'caption'
-                ) && (
-                  <div className="pt-2 border-t border-slate-200/60 dark:border-white/[0.08] space-y-2">
-                    <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                      프리셋 토글 옵션
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
-                      {activePreset.toggles
-                        .filter(
-                          (t) =>
-                            t.kind !== 'divider' &&
-                            t.kind !== 'group' &&
-                            t.kind !== 'caption'
-                        )
-                        .map((t) => {
-                          const updateToggle = (
-                            patch: Partial<RisuPreset['toggles'][number]>,
-                            valForMap?: string
-                          ) => {
-                            const nextToggles = activePreset.toggles.map((item) =>
-                              item.id === t.id ? { ...item, ...patch } : item
-                            );
-                            const nextValues = {
-                              ...(activePreset.toggleValues || {}),
-                              ...(t.key && valForMap !== undefined
-                                ? { [t.key]: valForMap }
-                                : {}),
-                            };
+                  {presetSubTab === 'toggles' && (
+                    <PresetToggleControlList
+                      toggles={activePreset.toggles || []}
+                      filterQuery={presetFilter}
+                      onUpdateToggle={handleUpdatePresetToggle}
+                    />
+                  )}
+
+                  {presetSubTab === 'regex' && (
+                    <PresetRegexControlList
+                      scripts={presetRegexScripts}
+                      filterQuery={presetFilter}
+                      onToggleScript={handleTogglePresetRegex}
+                    />
+                  )}
+
+                  {presetSubTab === 'template' && (
+                    <div className="space-y-3">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                          시스템 템플릿 (System Prompt)
+                        </label>
+                        <textarea
+                          rows={4}
+                          value={activePreset.systemTemplate}
+                          onChange={(e) =>
                             onUpdatePreset({
                               ...activePreset,
-                              toggles: nextToggles,
-                              toggleValues: nextValues,
-                            });
-                          };
-
-                          if (t.kind === 'select' && t.options && t.options.length > 0) {
-                            return (
-                              <div
-                                key={t.id}
-                                className="kora-glass-tile rounded-lg p-2 space-y-1"
-                              >
-                                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate">
-                                  {t.label}
-                                </label>
-                                <select
-                                  value={t.value ?? '0'}
-                                  onChange={(e) =>
-                                    updateToggle({ value: e.target.value }, e.target.value)
-                                  }
-                                  className="kora-input w-full h-8 px-2 rounded-md text-xs text-slate-900 dark:text-slate-100"
-                                >
-                                  {t.options.map((opt, i) => (
-                                    <option key={i} value={String(i)}>
-                                      {opt}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            );
+                              systemTemplate: e.target.value,
+                            })
                           }
+                          placeholder="비워두면 프리셋 내장 프롬프트 블록이나 기본 지침을 사용합니다."
+                          className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
+                        />
+                      </div>
 
-                          if (t.kind === 'text' || t.kind === 'number') {
-                            return (
-                              <div
-                                key={t.id}
-                                className="kora-glass-tile rounded-lg p-2 space-y-1"
-                              >
-                                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate">
-                                  {t.label}
-                                </label>
-                                <input
-                                  type={t.kind === 'number' ? 'number' : 'text'}
-                                  value={t.value ?? ''}
-                                  onChange={(e) =>
-                                    updateToggle({ value: e.target.value }, e.target.value)
-                                  }
-                                  className="kora-input w-full h-8 px-2 rounded-md text-xs text-slate-900 dark:text-slate-100"
-                                />
-                              </div>
-                            );
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                          글로벌 노트 · 포스트 히스토리 (Post-History)
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={activePreset.postHistory}
+                          onChange={(e) =>
+                            onUpdatePreset({
+                              ...activePreset,
+                              postHistory: e.target.value,
+                            })
                           }
-
-                          return (
-                            <label
-                              key={t.id}
-                              className="kora-glass-tile rounded-lg px-2.5 py-2 flex items-center justify-between gap-2 cursor-pointer"
-                            >
-                              <span className="text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate">
-                                {t.label}
-                              </span>
-                              <input
-                                type="checkbox"
-                                checked={t.enabled}
-                                onChange={(e) =>
-                                  updateToggle(
-                                    { enabled: e.target.checked },
-                                    e.target.checked ? '1' : '0'
-                                  )
-                                }
-                                className="accent-[#3B9EFF] shrink-0"
-                              />
-                            </label>
-                          );
-                        })}
+                          placeholder="대화 및 생성 지시 끝에 덧붙일 공통 규칙을 입력하세요."
+                          className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
+                        />
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
-            )}
+              );
+            })()}
           </div>
         </CollapsibleBlock>
         )}

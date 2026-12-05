@@ -399,7 +399,6 @@
 
 /* Higher-readability Translucent Convex Glass for Modals & Sheets */
 .kora-glass-modal {
-  position: relative;
   background: var(--kora-surface-modal);
   border: 1px solid var(--kora-border);
   box-shadow:

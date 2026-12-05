@@ -85,15 +85,16 @@ import {
   evaluateRisuCbs,
   processRisuDisplayContent,
 } from '../utils/risuRenderer';
-import {
-  parseMultiSelectIndices,
-  toggleMultiSelectIndex,
-} from '../utils/risupCodec';
+import { parseMultiSelectIndices } from '../utils/risupCodec';
 import { isNativeAndroidApp } from '../utils/nativeBridge';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { RisuMessageView, type RisuCardButtonEvent } from './RisuMessageView';
 import { CharacterConfigModal } from './CharacterConfigModal';
 import { ChatFormattedText } from './ChatFormattedText';
+import {
+  PresetRegexControlList,
+  PresetToggleControlList,
+} from './PresetToggleControlList';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 
 interface ChatWorkspaceProps {
@@ -1892,225 +1893,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   ).length;
   const activeRegexCount = allRegexScripts.filter((r) => r.enabled).length;
 
-  const renderToggleControlList = (list: PresetToggle[], isCharModule: boolean) => {
-    const q = presetFilter.trim().toLowerCase();
-    const filtered = q
-      ? list.filter((t) =>
-          `${t.label} ${t.key} ${t.group} ${(t.options || []).join(' ')}`
-            .toLowerCase()
-            .includes(q)
-        )
-      : list;
-
-    if (filtered.length === 0) {
-      return (
-        <div className="kora-glass-tile p-6 text-center text-xs text-slate-500 dark:text-slate-400 rounded-xl border-dashed">
-          {q ? '검색 결과와 일치하는 설정이 없습니다.' : '표시할 설정 항목이 없습니다.'}
-        </div>
-      );
-    }
-
-    return filtered.map((toggle) => {
-      if (toggle.kind === 'divider' || toggle.kind === 'group') {
-        return (
-          <div
-            key={toggle.id}
-            className="pt-2.5 pb-1 px-1 flex items-center gap-2 border-b border-slate-200/60 dark:border-white/[0.08]"
-          >
-            <span className="text-xs font-bold tracking-wide text-slate-700 dark:text-slate-200">
-              {toggle.label}
-            </span>
-          </div>
-        );
+  const renderToggleControlList = (list: PresetToggle[], isCharModule: boolean) => (
+    <PresetToggleControlList
+      toggles={list}
+      filterQuery={presetFilter}
+      onUpdateToggle={(toggleId, patch) =>
+        updatePresetToggleField(toggleId, patch, isCharModule)
       }
-
-      if (toggle.kind === 'caption') {
-        return (
-          <div
-            key={toggle.id}
-            className="kora-glass-tile px-3.5 py-2.5 rounded-xl text-xs text-slate-600 dark:text-slate-300 leading-relaxed"
-          >
-            {toggle.label}
-          </div>
-        );
-      }
-
-      if (toggle.kind === 'select' && toggle.options && toggle.options.length > 0) {
-        const curVal = toggle.value ?? '0';
-        const isMulti = Boolean(toggle.multiSelect);
-        const selectedIndices = parseMultiSelectIndices(curVal, toggle.options.length);
-
-        return (
-          <div
-            key={toggle.id}
-            className="kora-glass-tile p-3.5 rounded-xl space-y-2.5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                  {toggle.label}
-                </p>
-                <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                  {toggle.group} · {toggle.key}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  updatePresetToggleField(
-                    toggle.id,
-                    { multiSelect: !isMulti },
-                    isCharModule
-                  )
-                }
-                className={`h-7 px-2.5 rounded-lg text-[10px] font-mono font-semibold border transition-colors whitespace-nowrap shrink-0 ${
-                  isMulti
-                    ? 'border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
-                    : 'kora-btn-glass text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                {isMulti ? '다중선택 ON' : '다중선택'}
-              </button>
-            </div>
-
-            {!isMulti ? (
-              <select
-                value={selectedIndices[0] ?? '0'}
-                onChange={(e) => {
-                  const nextVal = e.target.value;
-                  const optLabel = toggle.options?.[Number(nextVal)] || nextVal;
-                  updatePresetToggleField(
-                    toggle.id,
-                    {
-                      value: nextVal,
-                      enabled: nextVal !== '0',
-                      promptSnippet: `${toggle.label}: ${optLabel}`,
-                    },
-                    isCharModule
-                  );
-                }}
-                className="kora-input w-full h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100"
-              >
-                {toggle.options.map((opt, oIdx) => (
-                  <option key={`${toggle.id}-opt-${oIdx}`} value={String(oIdx)}>
-                    {opt}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <div className="flex flex-wrap gap-1.5">
-                {toggle.options.map((opt, oIdx) => {
-                  const idxStr = String(oIdx);
-                  const active = selectedIndices.includes(idxStr);
-                  return (
-                    <button
-                      key={`${toggle.id}-mopt-${oIdx}`}
-                      type="button"
-                      onClick={() => {
-                        const nextVal = toggleMultiSelectIndex(
-                          curVal,
-                          idxStr,
-                          toggle.options || []
-                        );
-                        updatePresetToggleField(
-                          toggle.id,
-                          {
-                            value: nextVal,
-                            enabled: nextVal !== '0',
-                          },
-                          isCharModule
-                        );
-                      }}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs border transition-colors whitespace-nowrap shrink-0 ${
-                        active
-                          ? 'bg-[#3B9EFF]/14 border-[#3B9EFF]/55 text-[#1A7FE8] dark:text-[#7CC4FF] font-semibold'
-                          : 'kora-btn-glass text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      {opt}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        );
-      }
-
-      if (toggle.kind === 'text' || toggle.kind === 'number') {
-        return (
-          <div
-            key={toggle.id}
-            className="kora-glass-tile p-3.5 rounded-xl space-y-2"
-          >
-            <div className="min-w-0">
-              <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                {toggle.label}
-              </p>
-              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                {toggle.group} · {toggle.key}
-              </p>
-            </div>
-            <input
-              type="text"
-              inputMode={toggle.kind === 'number' ? 'decimal' : 'text'}
-              value={toggle.value ?? ''}
-              onChange={(e) =>
-                updatePresetToggleField(
-                  toggle.id,
-                  {
-                    value: e.target.value,
-                    enabled: Boolean(e.target.value.trim()),
-                    promptSnippet: e.target.value,
-                  },
-                  isCharModule
-                )
-              }
-              placeholder={`${toggle.label} 입력...`}
-              className="kora-input w-full h-9 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100"
-            />
-          </div>
-        );
-      }
-
-      return (
-        <div
-          key={toggle.id}
-          className="kora-glass-tile flex items-center justify-between gap-4 p-3.5 rounded-xl"
-        >
-          <div className="min-w-0">
-            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-              {toggle.label}
-            </p>
-            <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-              {toggle.group} · {toggle.key}
-            </p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={toggle.enabled}
-            onClick={() =>
-              updatePresetToggleField(
-                toggle.id,
-                { enabled: !toggle.enabled, value: !toggle.enabled ? '1' : '0' },
-                isCharModule
-              )
-            }
-            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-              toggle.enabled ? 'bg-[#3B9EFF]' : 'bg-slate-300/80 dark:bg-white/15'
-            }`}
-          >
-            <span
-              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
-                toggle.enabled ? 'translate-x-6' : 'translate-x-1'
-              }`}
-            />
-          </button>
-        </div>
-      );
-    });
-  };
+    />
+  );
 
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden relative">
@@ -3282,39 +3073,45 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               )}
             </div>
             <div ref={sceneToolMenuRef} className="relative flex items-center shrink-0">
-              <button
-                type="button"
-                disabled={isSending || Boolean(generatingSceneMsgId) || messages.length === 0}
-                onClick={() => void handleGenerateSceneImage()}
-                className="kora-btn-glass h-11 pl-3 pr-2.5 rounded-l-xl rounded-r-none border-r-0 text-slate-700 dark:text-slate-200 disabled:opacity-45 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-                aria-label="현재 대화 이미지 생성"
-                title={`선택한 이미지 툴(${settings.imageBackend})로 현재 대화 장면 이미지 자동 생성`}
-              >
-                <ImageIcon
-                  className={`w-4 h-4 shrink-0 ${
-                    generatingSceneMsgId ? 'animate-pulse text-[#3B9EFF]' : 'text-[#3B9EFF]'
-                  }`}
-                />
-                <span className="hidden sm:inline text-xs font-semibold whitespace-nowrap">
-                  장면 생성
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSceneToolMenuOpen((v) => !v)}
-                className="kora-btn-glass h-11 w-7 rounded-r-xl rounded-l-none text-slate-500 dark:text-slate-300 hover:text-[#3B9EFF] flex items-center justify-center shrink-0"
-                aria-label="장면 생성 툴 및 워크플로우 선택"
-                title="장면 생성 툴 · 워크플로우 빠른 선택"
-              >
-                <ChevronDown
-                  className={`w-3.5 h-3.5 transition-transform ${
-                    sceneToolMenuOpen ? 'rotate-180 text-[#3B9EFF]' : ''
-                  }`}
-                />
-              </button>
+              <div className="kora-btn-glass h-11 rounded-xl flex items-center overflow-hidden shrink-0">
+                <button
+                  type="button"
+                  disabled={isSending || Boolean(generatingSceneMsgId) || messages.length === 0}
+                  onClick={() => void handleGenerateSceneImage()}
+                  className="h-full pl-3 pr-2.5 text-slate-700 dark:text-slate-200 hover:bg-white/10 disabled:opacity-45 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                  aria-label="현재 대화 이미지 생성"
+                  title={`선택한 이미지 툴(${settings.imageBackend})로 현재 대화 장면 이미지 자동 생성`}
+                >
+                  <ImageIcon
+                    className={`w-4 h-4 shrink-0 ${
+                      generatingSceneMsgId ? 'animate-pulse text-[#3B9EFF]' : 'text-[#3B9EFF]'
+                    }`}
+                  />
+                  <span className="hidden sm:inline text-xs font-semibold whitespace-nowrap">
+                    장면 생성
+                  </span>
+                </button>
+                <span className="w-px h-5 bg-slate-300/60 dark:bg-white/15 shrink-0" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttachMenuOpen(false);
+                    setSceneToolMenuOpen((v) => !v);
+                  }}
+                  className="h-full w-7 text-slate-500 dark:text-slate-300 hover:text-[#3B9EFF] hover:bg-white/10 flex items-center justify-center shrink-0 transition-colors"
+                  aria-label="장면 생성 툴 및 워크플로우 선택"
+                  title="장면 생성 툴 · 워크플로우 빠른 선택"
+                >
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${
+                      sceneToolMenuOpen ? 'rotate-180 text-[#3B9EFF]' : ''
+                    }`}
+                  />
+                </button>
+              </div>
 
               {sceneToolMenuOpen && (
-                <div className="kora-glass-modal absolute bottom-full left-0 mb-2 w-72 sm:w-80 rounded-2xl p-3.5 shadow-2xl z-40 space-y-3 border border-white/50 dark:border-white/[0.12]">
+                <div className="kora-glass-modal absolute bottom-full -left-[3.25rem] sm:left-0 mb-2 w-[min(20rem,calc(100vw-1.5rem))] rounded-2xl p-3.5 shadow-2xl z-40 space-y-3 border border-white/50 dark:border-white/[0.12]">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                       <Layers className="w-3.5 h-3.5 text-[#3B9EFF]" />
@@ -3808,52 +3605,18 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               {presetTab === 'module' &&
                 renderToggleControlList(activeChar?.moduleToggles || [], true)}
 
-              {presetTab === 'regex' &&
-                allRegexScripts
-                  .filter(
-                    (r) =>
-                      !presetFilter ||
-                      `${r.name} ${r.pattern}`
-                        .toLowerCase()
-                        .includes(presetFilter.toLowerCase())
-                  )
-                  .map((script) => {
+              {presetTab === 'regex' && (
+                <PresetRegexControlList
+                  scripts={allRegexScripts}
+                  filterQuery={presetFilter}
+                  onToggleScript={(scriptId) => {
                     const isCharScript = Boolean(
-                      activeChar?.regexScripts.some((cr) => cr.id === script.id)
+                      activeChar?.regexScripts.some((cr) => cr.id === scriptId)
                     );
-                    return (
-                      <div
-                        key={script.id}
-                        className="kora-glass-tile flex items-center justify-between gap-4 p-3.5 rounded-xl"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                            {script.name}
-                          </p>
-                          <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                            [{script.phase}] /{script.pattern}/{script.flags}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={script.enabled}
-                          onClick={() => toggleRegexScript(script.id, isCharScript)}
-                          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                            script.enabled
-                              ? 'bg-[#3B9EFF]'
-                              : 'bg-slate-300/80 dark:bg-white/15'
-                          }`}
-                        >
-                          <span
-                            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
-                              script.enabled ? 'translate-x-6' : 'translate-x-1'
-                            }`}
-                          />
-                        </button>
-                      </div>
-                    );
-                  })}
+                    toggleRegexScript(scriptId, isCharScript);
+                  }}
+                />
+              )}
 
               {presetTab === 'compiled' && (
                 <div className="space-y-2">

@@ -76,20 +76,32 @@ export const CHAT_COLOR_PRESETS: ChatColorPresetItem[] = [
 
 type TokenKind = 'plain' | 'bold' | 'asterisk' | 'doubleQuote' | 'singleQuote';
 
-interface FormattedToken {
+export interface FormattedToken {
   kind: TokenKind;
   text: string;
+  openMark?: string;
+  closeMark?: string;
+  children?: FormattedToken[];
 }
 
+const MAX_PARSE_DEPTH = 4;
+
 /**
- * Tokenizes roleplay/chat text in RisuAI style:
+ * Recursively tokenizes roleplay/chat text in RisuAI style so nested markers
+ * (e.g. **bold** inside "dialogue", 'thought' inside **bold**, "dialogue" inside *action*)
+ * preserve each configured color and strip markdown asterisks cleanly.
+ * - ***bold italic*** (nested bold + asterisk)
  * - **bold** (bold emphasis)
  * - *narration / action* (asterisk)
  * - "dialogue" / “dialogue” / 「dialogue」 (doubleQuote)
  * - 'thought' / ‘thought’ / 『thought』 (singleQuote, avoiding English contractions like don't / I'm)
  * - plain text
  */
-function tokenizeChatText(input: string): FormattedToken[] {
+export function tokenizeChatText(
+  input: string,
+  activeKinds: ReadonlySet<TokenKind> = new Set(),
+  depth = 0
+): FormattedToken[] {
   const tokens: FormattedToken[] = [];
   const len = input.length;
   let i = 0;
@@ -105,40 +117,114 @@ function tokenizeChatText(input: string): FormattedToken[] {
   const isAsciiWord = (ch: string | undefined): boolean =>
     Boolean(ch && /[A-Za-z0-9]/.test(ch));
 
+  const parseChildren = (inner: string, addedKind: TokenKind): FormattedToken[] => {
+    if (!inner || depth >= MAX_PARSE_DEPTH) {
+      return inner ? [{ kind: 'plain', text: inner }] : [];
+    }
+    const nextKinds = new Set(activeKinds);
+    nextKinds.add(addedKind);
+    return tokenizeChatText(inner, nextKinds, depth + 1);
+  };
+
   while (i < len) {
     const ch = input[i];
 
+    // 0. ***bold + asterisk***
+    if (
+      !activeKinds.has('bold') &&
+      !activeKinds.has('asterisk') &&
+      ch === '*' &&
+      input[i + 1] === '*' &&
+      input[i + 2] === '*' &&
+      input[i + 3] !== '*' &&
+      input[i + 3] !== ' ' &&
+      input[i + 3] !== '\n'
+    ) {
+      const end = input.indexOf('***', i + 3);
+      if (end > i + 3 && !input.slice(i + 3, end).includes('\n\n')) {
+        const inner = input.slice(i + 3, end);
+        flushPlain();
+        const nestedKinds = new Set(activeKinds);
+        nestedKinds.add('bold');
+        nestedKinds.add('asterisk');
+        tokens.push({
+          kind: 'bold',
+          text: inner,
+          children: [
+            {
+              kind: 'asterisk',
+              text: inner,
+              children:
+                depth + 1 < MAX_PARSE_DEPTH
+                  ? tokenizeChatText(inner, nestedKinds, depth + 2)
+                  : [{ kind: 'plain', text: inner }],
+            },
+          ],
+        });
+        i = end + 3;
+        continue;
+      }
+    }
+
     // 1. **bold**
-    if (ch === '*' && input[i + 1] === '*') {
+    if (
+      !activeKinds.has('bold') &&
+      ch === '*' &&
+      input[i + 1] === '*' &&
+      input[i + 2] !== '*' &&
+      input[i + 2] !== '\n'
+    ) {
       const end = input.indexOf('**', i + 2);
       if (end > i + 2 && !input.slice(i + 2, end).includes('\n\n')) {
+        const inner = input.slice(i + 2, end);
         flushPlain();
-        tokens.push({ kind: 'bold', text: input.slice(i + 2, end) });
+        tokens.push({
+          kind: 'bold',
+          text: inner,
+          children: parseChildren(inner, 'bold'),
+        });
         i = end + 2;
         continue;
       }
     }
 
-    // 2. *asterisk*
-    if (ch === '*' && input[i + 1] !== '*' && input[i + 1] !== ' ' && input[i + 1] !== '\n') {
+    // 2. *asterisk* (skips nested **...** pairs so *action **bold** end* parses cleanly)
+    if (
+      !activeKinds.has('asterisk') &&
+      ch === '*' &&
+      input[i + 1] !== '*' &&
+      input[i + 1] !== ' ' &&
+      input[i + 1] !== '\n'
+    ) {
       let end = -1;
+      let inInnerBold = false;
       for (let j = i + 1; j < len; j++) {
         if (input[j] === '\n') break;
-        if (input[j] === '*' && input[j - 1] !== ' ') {
+        if (input[j] === '*' && input[j + 1] === '*') {
+          inInnerBold = !inInnerBold;
+          j += 1;
+          continue;
+        }
+        if (!inInnerBold && input[j] === '*' && input[j - 1] !== ' ') {
           end = j;
           break;
         }
       }
       if (end > i + 1) {
+        const inner = input.slice(i + 1, end);
         flushPlain();
-        tokens.push({ kind: 'asterisk', text: input.slice(i + 1, end) });
+        tokens.push({
+          kind: 'asterisk',
+          text: inner,
+          children: parseChildren(inner, 'asterisk'),
+        });
         i = end + 1;
         continue;
       }
     }
 
     // 3. Double quotes: "...", “...”, 「...」
-    if (ch === '"' || ch === '“' || ch === '「') {
+    if (!activeKinds.has('doubleQuote') && (ch === '"' || ch === '“' || ch === '「')) {
       const closer = ch === '"' ? '"' : ch === '“' ? '”' : '」';
       let end = -1;
       for (let j = i + 1; j < len; j++) {
@@ -149,17 +235,24 @@ function tokenizeChatText(input: string): FormattedToken[] {
         }
       }
       if (end > i + 1) {
+        const inner = input.slice(i + 1, end);
         flushPlain();
-        tokens.push({ kind: 'doubleQuote', text: input.slice(i, end + 1) });
+        tokens.push({
+          kind: 'doubleQuote',
+          text: input.slice(i, end + 1),
+          openMark: ch,
+          closeMark: closer,
+          children: parseChildren(inner, 'doubleQuote'),
+        });
         i = end + 1;
         continue;
       }
     }
 
-    // 4. Single quotes: '...', ‘...’, 『...』 (skip contractions like don't / I'm)
-    if (ch === "'" || ch === '‘' || ch === '『') {
+    // 4. Single quotes: '...', ‘...’, 『...』 (skip contractions like don't / I'm / don’t)
+    if (!activeKinds.has('singleQuote') && (ch === "'" || ch === '‘' || ch === '『')) {
       const prev = i > 0 ? input[i - 1] : undefined;
-      const isContractionOpen = ch === "'" && isAsciiWord(prev);
+      const isContractionOpen = (ch === "'" || ch === '‘') && isAsciiWord(prev);
       if (!isContractionOpen) {
         const closer = ch === "'" ? "'" : ch === '‘' ? '’' : '』';
         let end = -1;
@@ -167,7 +260,7 @@ function tokenizeChatText(input: string): FormattedToken[] {
           if (input[j] === '\n') break;
           if (input[j] === closer) {
             const next = j + 1 < len ? input[j + 1] : undefined;
-            if (closer === "'" && isAsciiWord(input[j - 1]) && isAsciiWord(next)) {
+            if ((closer === "'" || closer === '’') && isAsciiWord(input[j - 1]) && isAsciiWord(next)) {
               continue;
             }
             end = j;
@@ -175,8 +268,15 @@ function tokenizeChatText(input: string): FormattedToken[] {
           }
         }
         if (end > i + 1) {
+          const inner = input.slice(i + 1, end);
           flushPlain();
-          tokens.push({ kind: 'singleQuote', text: input.slice(i, end + 1) });
+          tokens.push({
+            kind: 'singleQuote',
+            text: input.slice(i, end + 1),
+            openMark: ch,
+            closeMark: closer,
+            children: parseChildren(inner, 'singleQuote'),
+          });
           i = end + 1;
           continue;
         }
@@ -240,50 +340,64 @@ export const ChatFormattedText: React.FC<ChatFormattedTextProps> = ({
       : cfg.singleQuoteColor.trim() || (isLight ? '#B45309' : '#FCD34D');
   const resolvedBold = cfg.boldColor?.trim() || undefined;
 
+  const renderTokens = (list: FormattedToken[], keyPrefix: string): React.ReactNode =>
+    list.map((tok, idx) => {
+      const key = `${keyPrefix}-${idx}`;
+      const renderedChildren =
+        tok.children && tok.children.length > 0 ? renderTokens(tok.children, key) : tok.text;
+      switch (tok.kind) {
+        case 'asterisk':
+          return (
+            <span
+              key={key}
+              className={cfg.asteriskItalic ? 'italic' : undefined}
+              style={{ color: resolvedAsterisk }}
+            >
+              {renderedChildren}
+            </span>
+          );
+        case 'bold':
+          return (
+            <strong
+              key={key}
+              className="font-semibold"
+              style={resolvedBold ? { color: resolvedBold } : undefined}
+            >
+              {renderedChildren}
+            </strong>
+          );
+        case 'doubleQuote':
+          return (
+            <span
+              key={key}
+              className="font-medium not-italic"
+              style={{ color: resolvedDoubleQuote }}
+            >
+              {tok.openMark}
+              {renderedChildren}
+              {tok.closeMark}
+            </span>
+          );
+        case 'singleQuote':
+          return (
+            <span
+              key={key}
+              className="not-italic"
+              style={{ color: resolvedSingleQuote }}
+            >
+              {tok.openMark}
+              {renderedChildren}
+              {tok.closeMark}
+            </span>
+          );
+        default:
+          return <React.Fragment key={key}>{tok.text}</React.Fragment>;
+      }
+    });
+
   return (
     <span className={className} style={resolvedPlain ? { color: resolvedPlain } : undefined}>
-      {tokens.map((tok, idx) => {
-        switch (tok.kind) {
-          case 'asterisk':
-            return (
-              <span
-                key={idx}
-                className={cfg.asteriskItalic ? 'italic' : undefined}
-                style={{ color: resolvedAsterisk }}
-              >
-                {tok.text}
-              </span>
-            );
-          case 'bold':
-            return (
-              <strong
-                key={idx}
-                className="font-semibold"
-                style={resolvedBold ? { color: resolvedBold } : undefined}
-              >
-                {tok.text}
-              </strong>
-            );
-          case 'doubleQuote':
-            return (
-              <span
-                key={idx}
-                className="font-medium"
-                style={{ color: resolvedDoubleQuote }}
-              >
-                {tok.text}
-              </span>
-            );
-          case 'singleQuote':
-            return (
-              <span key={idx} style={{ color: resolvedSingleQuote }}>
-                {tok.text}
-              </span>
-            );
-          default:
-            return <React.Fragment key={idx}>{tok.text}</React.Fragment>;
-        }
-      })}
+      {renderTokens(tokens, 'r')}
     </span>
   );
 };

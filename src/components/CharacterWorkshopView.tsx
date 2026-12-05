@@ -1751,12 +1751,12 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               </div>
 
               {/* Full Card Translate Button + Target Language */}
-              <div className="grid grid-cols-[140px_1fr] sm:inline-flex items-center w-full sm:w-auto">
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] sm:inline-flex items-center gap-2 w-full sm:w-auto">
                 <select
                   value={translateTargetLang}
                   onChange={(e) => setTranslateTargetLang(e.target.value as CardTranslateLang)}
                   aria-label="번역 대상 언어"
-                  className="kora-input h-10 pl-2.5 pr-1.5 rounded-l-xl rounded-r-none border-r-0 text-[11px] font-semibold text-slate-800 dark:text-slate-100"
+                  className="kora-input h-10 px-3 rounded-xl text-xs font-medium text-slate-800 dark:text-slate-100 min-w-0"
                 >
                   <option value="auto">
                     앱 언어 자동 ({appLanguageToTargetName(settings.language)})
@@ -1771,7 +1771,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   type="button"
                   disabled={Boolean(aiBusyKey)}
                   onClick={() => void handleTranslateFullCard()}
-                  className="h-10 px-3.5 rounded-r-xl rounded-l-none border border-[#3B9EFF]/50 bg-[#3B9EFF]/14 hover:bg-[#3B9EFF]/24 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-45 transition-colors"
+                  className="kora-btn-glass h-10 px-4 rounded-xl border-[#3B9EFF]/40 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-45 shrink-0"
                   title="불러온 카드 본문과 로어북 전체를 선택한 언어로 번역"
                 >
                   <Languages
