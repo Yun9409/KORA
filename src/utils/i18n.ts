@@ -519,3 +519,31 @@ export function useI18n(): {
     t: (key: I18nKey) => tr(key, lang),
   };
 }
+
+export type TargetLanguageName = '한국어' | 'English' | '日本語' | '中文' | 'Français';
+
+export function appLanguageToTargetName(lang?: AppLanguage): TargetLanguageName {
+  switch (normalizeAppLanguage(lang)) {
+    case 'en':
+      return 'English';
+    case 'ja':
+      return '日本語';
+    case 'zh':
+      return '中文';
+    case 'fr':
+      return 'Français';
+    default:
+      return '한국어';
+  }
+}
+
+export function resolveTranslationTargetLang(
+  selected: string | undefined,
+  appLang?: AppLanguage
+): string {
+  const trimmed = (selected || '').trim();
+  if (!trimmed || trimmed === 'auto') {
+    return appLanguageToTargetName(appLang);
+  }
+  return trimmed;
+}

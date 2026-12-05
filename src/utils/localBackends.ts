@@ -677,9 +677,60 @@ function compactTextToTokenBudget(text: string, maxTokens: number): string {
     : res.slice(0, Math.max(120, Math.floor((res.length * maxTokens) / estimateTextTokens(res))));
 }
 
+export interface LlmChatMessage {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  images?: string[];
+}
+
+/**
+ * Downscales and compresses an attached image File to a JPEG data URL
+ * suitable for on-device Vision (mmproj / LiteRT-LM) and Vision APIs.
+ */
+export function compressImageFileToDataUrl(
+  file: File,
+  maxSide = 1280,
+  quality = 0.86
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('이미지 파일을 읽지 못했습니다.'));
+    reader.onload = () => {
+      const raw = String(reader.result || '');
+      if (!raw) {
+        reject(new Error('이미지 데이터가 비어 있습니다.'));
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || img.width || 1024;
+          const h = img.naturalHeight || img.height || 1024;
+          const scale = Math.min(1, maxSide / Math.max(w, h));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(w * scale));
+          canvas.height = Math.max(1, Math.round(h * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(raw);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        } catch {
+          resolve(raw);
+        }
+      };
+      img.onerror = () => resolve(raw);
+      img.src = raw;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export interface ContextBudgetFitResult {
   systemInstruction: string;
-  messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
+  messages: LlmChatMessage[];
   trimmedCount: number;
   systemCompacted: boolean;
   estimatedInputTokens: number;
@@ -694,7 +745,7 @@ export interface ContextBudgetFitResult {
  */
 export function fitMessagesToContextBudget(
   systemInstruction: string,
-  messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
+  messages: LlmChatMessage[],
   settings: Pick<
     EngineSettings,
     | 'contextSize'
@@ -714,7 +765,9 @@ export function fitMessagesToContextBudget(
   );
   const strategy = settings.contextOverflowStrategy || 'smart_trim';
 
-  const msgTokens = messages.map((m) => estimateTextTokens(m.content) + 6);
+  const msgTokens = messages.map(
+    (m) => estimateTextTokens(m.content) + 6 + (m.images?.length || 0) * 256
+  );
   const rawSysTokens = systemInstruction.trim()
     ? estimateTextTokens(systemInstruction) + 8
     : 0;
@@ -791,7 +844,7 @@ export function fitMessagesToContextBudget(
     }
   }
 
-  const kept: Array<{ role: 'user' | 'assistant' | 'system'; content: string }> = [];
+  const kept: LlmChatMessage[] = [];
   for (let i = 0; i < messages.length; i++) {
     if (pickedIndices.has(i)) {
       kept.push(i === lastIdx ? adjustedLastMsg : messages[i]);
@@ -819,7 +872,7 @@ export function fitMessagesToContextBudget(
 export async function sendLocalLlmChat(
   settings: EngineSettings,
   systemInstruction: string,
-  messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>,
+  messages: LlmChatMessage[],
   signal?: AbortSignal,
   userPersonaName?: string,
   onStream?: (update: LlmStreamUpdate) => void
@@ -837,33 +890,76 @@ export async function sendLocalLlmChat(
     }
     const invokeLiteRt = (fit: ContextBudgetFitResult) =>
       new Promise<{ text: string; model: string; backend: string }>((resolve, reject) => {
+        const requestId = `ltrt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        let accRaw = '';
+        let listenerHandle: { remove: () => Promise<void> } | null = null;
+        let disposed = false;
+        const cleanup = () => {
+          if (disposed) return;
+          disposed = true;
+          if (signal) signal.removeEventListener('abort', onAbort);
+          if (listenerHandle) {
+            void listenerHandle.remove().catch(() => undefined);
+            listenerHandle = null;
+          }
+        };
         const onAbort = () => {
+          cleanup();
           void KoraOnDevice.cancelLiteRtChat().catch(() => undefined);
           reject(createAbortError());
         };
         if (signal) {
           signal.addEventListener('abort', onAbort, { once: true });
         }
-        KoraOnDevice.chatLiteRt({
-          systemInstruction: fit.systemInstruction,
-          messages: fit.messages,
-          temperature: settings.temperature,
-          topP: settings.topP,
-          topK: settings.topK,
-          seed: settings.seed,
-        })
-          .then((result) => {
-            if (signal) signal.removeEventListener('abort', onAbort);
-            if (signal?.aborted) {
-              reject(createAbortError());
-            } else {
-              resolve(result);
-            }
+        const startCall = () => {
+          if (disposed || signal?.aborted) {
+            cleanup();
+            reject(createAbortError());
+            return;
+          }
+          KoraOnDevice.chatLiteRt({
+            systemInstruction: fit.systemInstruction,
+            messages: fit.messages,
+            temperature: settings.temperature,
+            topP: settings.topP,
+            topK: settings.topK,
+            seed: settings.seed,
+            requestId: onStream ? requestId : '',
           })
-          .catch((err) => {
-            if (signal) signal.removeEventListener('abort', onAbort);
-            reject(err);
-          });
+            .then((result) => {
+              cleanup();
+              if (signal?.aborted) {
+                reject(createAbortError());
+              } else {
+                resolve(result);
+              }
+            })
+            .catch((err) => {
+              cleanup();
+              reject(err);
+            });
+        };
+        if (onStream && typeof KoraOnDevice.addListener === 'function') {
+          KoraOnDevice.addListener('liteRtChunk', (ev) => {
+            if (disposed || ev?.requestId !== requestId || !ev.delta) return;
+            accRaw += ev.delta;
+            const parsed = extractThinkingAndContent(accRaw);
+            onStream({
+              content: parsed.content,
+              thinking: parsed.thinking,
+              isThinking: parsed.isThinking,
+            });
+          })
+            .then((handle) => {
+              listenerHandle = handle;
+              startCall();
+            })
+            .catch(() => {
+              startCall();
+            });
+        } else {
+          startCall();
+        }
       });
 
     let res: { text: string; model: string; backend: string };
@@ -924,9 +1020,23 @@ export async function sendLocalLlmChat(
   const isLocal = isLocalOrLanUrl(completionsUrl);
   const directMode = isLocal || isNativeAndroidApp();
 
-  // Format system instruction according to selected systemRoleMode
+  // Format system instruction & multimodal image attachments according to selected systemRoleMode
+  const toOpenAiContent = (m: LlmChatMessage, textOverride?: string): unknown => {
+    const textVal = textOverride !== undefined ? textOverride : m.content;
+    if (!m.images || m.images.length === 0) return textVal;
+    const parts: Array<Record<string, unknown>> = [
+      { type: 'text', text: textVal?.trim() || '이미지를 보고 자연스럽게 반응해 주세요.' },
+    ];
+    for (const imgUrl of m.images) {
+      if (imgUrl) {
+        parts.push({ type: 'image_url', image_url: { url: imgUrl } });
+      }
+    }
+    return parts;
+  };
+
   const buildFormattedMessages = (fit: ContextBudgetFitResult) => {
-    const out: Array<{ role: string; content: string }> = [];
+    const out: Array<{ role: string; content: unknown }> = [];
     if (fit.systemInstruction.trim()) {
       if (settings.systemRoleMode === 'merge_user') {
         let merged = false;
@@ -934,11 +1044,17 @@ export async function sendLocalLlmChat(
           if (!merged && m.role === 'user') {
             out.push({
               role: 'user',
-              content: `[시스템 지침]\n${fit.systemInstruction.trim()}\n\n---\n\n${m.content}`,
+              content: toOpenAiContent(
+                m,
+                `[시스템 지침]\n${fit.systemInstruction.trim()}\n\n---\n\n${m.content}`
+              ),
             });
             merged = true;
           } else {
-            out.push({ role: m.role === 'system' ? 'user' : m.role, content: m.content });
+            out.push({
+              role: m.role === 'system' ? 'user' : m.role,
+              content: toOpenAiContent(m),
+            });
           }
         }
         if (!merged) {
@@ -949,10 +1065,14 @@ export async function sendLocalLlmChat(
           role: settings.systemRoleMode === 'developer' ? 'developer' : 'system',
           content: fit.systemInstruction.trim(),
         });
-        out.push(...fit.messages);
+        for (const m of fit.messages) {
+          out.push({ role: m.role, content: toOpenAiContent(m) });
+        }
       }
     } else {
-      out.push(...fit.messages);
+      for (const m of fit.messages) {
+        out.push({ role: m.role, content: toOpenAiContent(m) });
+      }
     }
     return out;
   };
@@ -1069,7 +1189,7 @@ export async function sendLocalLlmChat(
       !cleanToken
     ) {
       throw new Error(
-        'API 키가 설정되어 있지 않습니다. [API · 설정] 메뉴에서 OpenRouter/API 키를 입력하고 저장해 주세요.'
+        'API 키가 설정되어 있지 않습니다. [설정 → 모델 · API]에서 OpenRouter/API 키를 입력하고 저장해 주세요.'
       );
     }
 
@@ -1399,9 +1519,27 @@ export async function sendVisionLlmPrompt(
     throw createAbortError();
   }
   if (settings.activeLlmRuntime === 'litert_native') {
-    throw new Error(
-      '화면 이미지 번역에는 비전 GGUF 모델 + mmproj(.gguf) 조합 또는 비전 지원 API(OpenRouter의 Gemini · GPT · Claude 등)가 필요합니다.'
-    );
+    if (!isNativeAndroidApp()) {
+      throw new Error('LiteRT-LM (.litertlm) 온디바이스 비전 추론은 Android APK에서만 실행됩니다.');
+    }
+    const res = await KoraOnDevice.chatLiteRt({
+      systemInstruction: systemInstruction.trim(),
+      messages: [
+        {
+          role: 'user',
+          content: userPrompt,
+          images: [imageDataUrl],
+        },
+      ],
+      temperature: 0.15,
+      topP: 0.9,
+      topK: 40,
+    });
+    const parsed = extractThinkingAndContent(res.text || '');
+    return {
+      text: parsed.content || (res.text || ''),
+      model: `${res.model} (LiteRT ${res.backend})`,
+    };
   }
 
   const targetBaseUrl =
@@ -1411,7 +1549,7 @@ export async function sendVisionLlmPrompt(
 
   if (!targetBaseUrl) {
     throw new Error(
-      '연결된 AI 모델이 없습니다. 로컬 비전 GGUF + mmproj 파일을 추가하거나 [설정 -> 추론 설정]에서 비전 지원 API를 연결해 주세요.'
+      '연결된 AI 모델이 없습니다. 로컬 비전 GGUF + mmproj 파일을 추가하거나 [설정 → 모델 · API]에서 비전 지원 API를 연결해 주세요.'
     );
   }
 
@@ -1453,7 +1591,7 @@ export async function sendVisionLlmPrompt(
       !cleanToken
     ) {
       throw new Error(
-        'API 키가 설정되어 있지 않습니다. [설정 -> 추론 설정]에서 비전 모델 API 키를 입력해 주세요.'
+        'API 키가 설정되어 있지 않습니다. [설정 → 모델 · API]에서 비전 모델 API 키를 입력해 주세요.'
       );
     }
     const headers = buildDirectRemoteHeaders(

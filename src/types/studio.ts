@@ -444,8 +444,7 @@ export interface EngineSettings {
   customImageApiModel: string;
   customImageApiProtocol: CustomImageApiProtocol;
   customImageExtraHeadersJson: string;
-  customImageApiPresets: CustomApiEndpointPreset[];
-  /** Centralized API keys managed exclusively in API · 설정 */
+  /** Centralized API keys managed exclusively in 설정 → 모델 · API */
   nightmareAccessToken: string;
   imageAccessToken: string;
   novelAiAccessToken: string;
@@ -590,6 +589,7 @@ export interface GroupChatMessage {
   thinking?: string;
   createdAt: string;
   modelUsed?: string;
+  attachedImage?: string;
   disabled?: boolean;
 }
 
@@ -693,7 +693,7 @@ export interface RpgMakerPlayerPrefs {
   speed: 1 | 1.5 | 2;
   muted: boolean;
   aiTranslate: boolean;
-  translateTargetLang: '한국어' | 'English' | '日本語';
+  translateTargetLang: 'auto' | '한국어' | 'English' | '日本語' | '中文' | 'Français';
   /** 'auto' = active Kora runtime, 'local' = local GGUF/LiteRT model, 'api' = configured API */
   translationEngine: 'auto' | 'local' | 'api';
   /** Optional dedicated local GGUF/LiteRT model id for RPG Maker translation */

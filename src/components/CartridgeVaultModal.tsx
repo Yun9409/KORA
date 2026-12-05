@@ -32,13 +32,16 @@ interface CartridgeVaultModalProps {
 type VaultTab = 'shelf' | 'create' | 'import';
 
 const ACCENT_SWATCHES = [
-  '#3B9EFF',
-  '#8B5CF6',
-  '#10B981',
-  '#0EA5E9',
-  '#F59E0B',
-  '#EC4899',
-  '#64748B',
+  '#388BFF',
+  '#10DFA0',
+  '#FACC15',
+  '#FF4757',
+  '#F238EC',
+  '#7268FF',
+  '#78E028',
+  '#0CD4F0',
+  '#FF7024',
+  '#F448A4',
 ];
 
 const ICON_OPTIONS: Array<{ key: CartridgeIconKey; label: string }> = [
@@ -65,7 +68,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
   const [subtitle, setSubtitle] = useState('');
   const [endpointUrl, setEndpointUrl] = useState('');
   const [icon, setIcon] = useState<CartridgeIconKey>('globe');
-  const [accent, setAccent] = useState('#10B981');
+  const [accent, setAccent] = useState('#0CD4F0');
   const [openInNativeBrowser, setOpenInNativeBrowser] = useState(true);
   const [desktopMode, setDesktopMode] = useState(true);
   const [importing, setImporting] = useState(false);
@@ -202,7 +205,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                       setTab(item.id);
                       setErrorMsg(null);
                     }}
-                    className={`relative z-0 min-h-[36px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
+                    className={`relative z-0 min-h-[36px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center whitespace-nowrap transition-colors ${
                       active
                         ? 'text-slate-900 dark:text-white'
                         : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -245,8 +248,9 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                         <div
                           className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border"
                           style={{
-                            backgroundColor: `${pack.accent}1A`,
-                            borderColor: `${pack.accent}33`,
+                            background: `radial-gradient(circle at 28% 22%, ${pack.accent}34 0%, ${pack.accent}14 65%, ${pack.accent}08 100%)`,
+                            borderColor: `${pack.accent}48`,
+                            boxShadow: `inset 0 1px 0 rgba(255,255,255,0.22), 0 4px 12px -6px ${pack.accent}70`,
                             color: pack.accent,
                           }}
                         >
@@ -289,7 +293,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                         <button
                           type="button"
                           onClick={() => onToggleMount(pack.id)}
-                          className={`kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap ${
+                          className={`kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap ${
                             pack.mounted
                               ? 'kora-btn-glass text-slate-700 dark:text-slate-200 hover:!border-rose-400 hover:text-rose-500'
                               : 'kora-btn-primary'
@@ -467,7 +471,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                       type="button"
                       disabled={importing}
                       onClick={() => fileInputRef.current?.click()}
-                      className="kora-btn-primary min-h-[44px] px-5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 disabled:opacity-50"
+                      className="kora-btn-primary min-h-[44px] px-5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-50"
                     >
                       {importing ? (
                         <FolderPlus className="w-4 h-4 animate-pulse" />

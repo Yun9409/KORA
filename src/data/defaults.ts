@@ -146,7 +146,6 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   customImageApiModel: '',
   customImageApiProtocol: 'openai_images',
   customImageExtraHeadersJson: '',
-  customImageApiPresets: [],
   nightmareAccessToken: '',
   imageAccessToken: '',
   novelAiAccessToken: '',

@@ -75,6 +75,7 @@ import {
   useI18n,
 } from '../utils/i18n';
 import { resolveActivePreset } from '../utils/presetUtils';
+import { useOverlayBackHandler } from '../utils/backNavigation';
 import {
   CHAT_COLOR_PRESETS,
   ChatFormattedText,
@@ -261,6 +262,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
   const [personaFormOpen, setPersonaFormOpen] = useState(false);
   const [editingPersonaId, setEditingPersonaId] = useState<string | null>(null);
+  useOverlayBackHandler(personaFormOpen, () => {
+    setPersonaFormOpen(false);
+    setEditingPersonaId(null);
+  });
   const [personaName, setPersonaName] = useState('');
   const [personaMemo, setPersonaMemo] = useState('');
   const [personaDesc, setPersonaDesc] = useState('');
@@ -769,7 +774,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           <button
             type="button"
             onClick={toggleAllBlocks}
-            className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
           >
             {allOpen ? (
               <>
@@ -1614,7 +1619,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   onClick={() =>
                     personaFormOpen ? setPersonaFormOpen(false) : openNewPersonaForm()
                   }
-                  className="kora-btn-primary min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="kora-btn-primary min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   {personaFormOpen ? (
                     <>
@@ -1774,7 +1779,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                             <button
                               type="button"
                               onClick={() => openEditPersonaForm(p)}
-                              className="kora-btn-glass min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold text-slate-600 dark:text-slate-200 flex items-center gap-1"
+                              className="kora-btn-glass min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold text-slate-600 dark:text-slate-200 flex items-center justify-center gap-1"
                             >
                               <Edit3 className="w-3 h-3" />
                               {t('persona.editBtn')}
@@ -1788,7 +1793,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                                   setEditingPersonaId(null);
                                 }
                               }}
-                              className="kora-btn-glass min-h-[32px] px-2 rounded-lg text-[11px] font-semibold text-rose-500 hover:bg-rose-500/10 flex items-center gap-1"
+                              className="kora-btn-glass min-h-[32px] px-2 rounded-lg text-[11px] font-semibold text-rose-500 hover:bg-rose-500/10 flex items-center justify-center gap-1"
                               aria-label={t('persona.deleteBtn')}
                             >
                               <Trash2 className="w-3 h-3" />
@@ -2202,7 +2207,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       setCustomPresetName('');
                       setApiNotice(`내 커스텀 API 프리셋 '${name}' 저장 완료`);
                     }}
-                    className="kora-btn-primary h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                    className="kora-btn-primary h-9 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                   >
                     <BookmarkPlus className="w-3.5 h-3.5" />
                     프리셋 저장
@@ -2413,11 +2418,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 ))}
               </select>
 
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 w-full sm:w-auto shrink-0">
                 <button
                   type="button"
                   onClick={() => risupInputRef.current?.click()}
-                  className="kora-btn-primary h-11 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="kora-btn-primary h-10 sm:h-11 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   .risup 가져오기
@@ -2425,7 +2430,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={handleCreateCustomRisuPreset}
-                  className="kora-btn-glass h-11 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+                  className="kora-btn-glass h-10 sm:h-11 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   새 프리셋
@@ -2438,7 +2443,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       setPresetNotice('전역 프리셋 적용을 껐습니다 (로컬 모델 컨텍스트 절약).');
                       setPresetError(null);
                     }}
-                    className="kora-btn-glass h-11 px-3 rounded-xl text-xs font-semibold text-amber-600 dark:text-amber-300 whitespace-nowrap shrink-0"
+                    className="kora-btn-glass h-10 sm:h-11 px-3 rounded-xl text-xs font-semibold text-amber-600 dark:text-amber-300 flex items-center justify-center whitespace-nowrap shrink-0"
                     title="프리셋 적용 해제 (로컬 모델 컨텍스트 절약)"
                   >
                     프리셋 끄기
@@ -2451,7 +2456,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       onDeletePreset(activePreset.id);
                       setPresetNotice(`"${activePreset.name}" 프리셋을 삭제했습니다.`);
                     }}
-                    className="kora-btn-glass h-11 w-11 rounded-xl text-slate-400 hover:text-rose-500 flex items-center justify-center shrink-0"
+                    className="kora-btn-glass h-10 sm:h-11 w-full sm:w-11 rounded-xl text-slate-400 hover:text-rose-500 flex items-center justify-center shrink-0"
                     aria-label="선택된 프리셋 삭제"
                     title="선택된 프리셋 삭제"
                   >
@@ -2730,7 +2735,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowImageTokens((v) => !v)}
-                  className="kora-btn-glass min-h-[34px] px-2.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+                  className="kora-btn-glass min-h-[34px] px-2.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                 >
                   {showImageTokens ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   {showImageTokens ? '키 숨기기' : '키 보기'}
@@ -3821,7 +3826,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     key={r.v}
                     type="button"
                     onClick={() => onUpdateSettings({ reasoningEffort: r.v })}
-                    className={`min-h-[36px] rounded-xl text-xs font-medium whitespace-nowrap transition-colors ${
+                    className={`min-h-[36px] px-1 rounded-xl text-xs font-medium flex items-center justify-center text-center whitespace-nowrap transition-colors ${
                       settings.reasoningEffort === r.v
                         ? 'kora-btn-primary'
                         : 'kora-btn-glass text-slate-700 dark:text-slate-200'
@@ -3849,7 +3854,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             <button
               type="button"
               onClick={handleResetSamplingDefaults}
-              className="kora-btn-glass min-h-[32px] px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+              className="kora-btn-glass min-h-[32px] px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
               title="샘플링 기본값으로 초기화"
             >
               <RotateCcw className="w-3 h-3" />
@@ -4469,7 +4474,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                         .then((s) => setEngineStatus(s))
                         .catch(() => {});
                     }}
-                    className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0"
+                    className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                   >
                     <RefreshCw className="w-3 h-3" />
                     상태 · 로그 새로고침

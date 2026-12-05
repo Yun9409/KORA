@@ -183,7 +183,7 @@ export function combineImagePrompt(prefix: string, positive: string): string {
 }
 
 /**
- * Centralized API token resolver — all API keys are edited ONLY in API · 설정
+ * Centralized API token resolver — all API keys are edited ONLY in 설정 → 모델 · API
  */
 export function getEffectiveImageToken(
   settings: EngineSettings,
@@ -974,7 +974,7 @@ async function generateViaChatMultimodal(
   const cleanToken = sanitizeBearerToken(token);
   if (!cleanToken && completionsUrl.toLowerCase().includes('openrouter.ai')) {
     throw new Error(
-      'OpenRouter API 키가 비어 있습니다. [API · 설정] 화면에서 OpenRouter API 키를 저장해 주세요.'
+      'OpenRouter API 키가 비어 있습니다. [설정 → 모델 · API]에서 OpenRouter API 키를 저장해 주세요.'
     );
   }
 
@@ -1033,7 +1033,7 @@ async function generateViaChatMultimodal(
         signal: params.signal,
       });
     } else if (/401|403/.test(msg)) {
-      throw new Error('OpenRouter API 키 인증에 실패했습니다. [API · 설정]에서 키를 확인해 주세요.');
+      throw new Error('OpenRouter API 키 인증에 실패했습니다. [설정 → 모델 · API]에서 키를 확인해 주세요.');
     } else if (/402/.test(msg)) {
       throw new Error('OpenRouter 크레딧이 부족합니다. 잔액을 확인하거나 다른 이미지 툴을 선택해 주세요.');
     } else if (/429/.test(msg)) {
@@ -1076,7 +1076,7 @@ async function generateViaNovelAi(
   const token = getEffectiveImageToken(settings, 'novelai');
   if (!token) {
     throw new Error(
-      'NovelAI API 토큰(pst-...)이 비어 있습니다. [API · 설정 → 이미지 생성 API · 키 관리]에서 저장해 주세요.'
+      'NovelAI API 토큰(pst-...)이 비어 있습니다. [설정 → 모델 · API → 이미지 생성 API · 키 관리]에서 저장해 주세요.'
     );
   }
 
@@ -1162,7 +1162,7 @@ async function generateViaNovelAi(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (/401|403/.test(msg)) {
-      throw new Error('NovelAI API 토큰 인증에 실패했습니다. [API · 설정]에서 pst- 토큰을 확인해 주세요.');
+      throw new Error('NovelAI API 토큰 인증에 실패했습니다. [설정 → 모델 · API]에서 pst- 토큰을 확인해 주세요.');
     }
     if (/402/.test(msg)) {
       throw new Error('NovelAI Anlas 잔액이 부족하거나 구독 상태를 확인해 주세요.');
@@ -1216,7 +1216,7 @@ async function generateViaOpenAiImages(
 ): Promise<GenerateImageResult> {
   const clean = normalizeUrl(rawUrl);
   if (!clean) {
-    throw new Error('[API · 설정]에서 커스텀 이미지 생성 엔드포인트 URL을 입력해 주세요.');
+    throw new Error('[설정 → 모델 · API]에서 커스텀 이미지 생성 엔드포인트 URL을 입력해 주세요.');
   }
   const targetUrl = /\/images\/(generations|edits)$/i.test(clean)
     ? clean
@@ -1311,7 +1311,7 @@ async function generateViaGeminiRest(
 ): Promise<GenerateImageResult> {
   const cleanKey = sanitizeBearerToken(token);
   if (!cleanKey) {
-    throw new Error('[API · 설정]에서 Google Gemini / Imagen API 키를 저장해 주세요.');
+    throw new Error('[설정 → 모델 · API]에서 Google Gemini / Imagen API 키를 저장해 주세요.');
   }
   const base = normalizeUrl(
     rawBaseUrl || 'https://generativelanguage.googleapis.com/v1beta'
@@ -2934,7 +2934,7 @@ export async function testImageBackendConnection(
         latencyMs: Math.round(performance.now() - start),
         message: token
           ? `OpenRouter 연결 확인됨 · 실시간 이미지 모델 ${list.length}개 조회 완료`
-          : `실시간 이미지 모델 ${list.length}개 조회됨 — [API · 설정]에서 OpenRouter 키를 저장해 주세요.`,
+          : `실시간 이미지 모델 ${list.length}개 조회됨 — [설정 → 모델 · API]에서 OpenRouter 키를 저장해 주세요.`,
         models: list,
       };
     }
@@ -2945,7 +2945,7 @@ export async function testImageBackendConnection(
         return {
           ok: false,
           latencyMs: 0,
-          message: '[API · 설정]에서 NovelAI Persistent API 토큰(pst-...)을 저장해 주세요.',
+          message: '[설정 → 모델 · API]에서 NovelAI Persistent API 토큰(pst-...)을 저장해 주세요.',
           models: LATEST_NOVELAI_MODELS.map((m) => m.id),
         };
       }
@@ -3129,7 +3129,7 @@ export async function testImageBackendConnection(
       return {
         ok: false,
         latencyMs: 0,
-        message: '[API · 설정]에서 커스텀 API 엔드포인트 URL을 입력해 주세요.',
+        message: '[설정 → 모델 · API]에서 커스텀 API 엔드포인트 URL을 입력해 주세요.',
       };
     }
     const token = getEffectiveImageToken(settings, 'custom_api');

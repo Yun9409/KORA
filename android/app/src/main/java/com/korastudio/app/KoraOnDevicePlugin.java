@@ -164,6 +164,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String liteRtLoadedPath = "";
     private volatile String liteRtActiveBackend = "";
     private volatile int liteRtLoadedMaxTokens = 0;
+    private volatile boolean liteRtHasVision = false;
     private volatile ServerSocket liteRtHttpServer = null;
     private volatile int liteRtHttpPort = 8080;
 
@@ -1323,6 +1324,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("liteRtLoadedPath", liteRtReady ? liteRtLoadedPath : "");
                 ret.put("liteRtBackend", liteRtReady ? liteRtActiveBackend : "");
                 ret.put("liteRtMaxTokens", liteRtReady ? liteRtLoadedMaxTokens : 0);
+                ret.put("liteRtHasVision", liteRtReady && liteRtHasVision);
                 ret.put("freeStorageGB", freeGB);
                 ret.put("totalStorageGB", totalGB);
                 populateHardwareMetrics(ret, mem);
@@ -3110,6 +3112,7 @@ public class KoraOnDevicePlugin extends Plugin {
         int maxTokens = safeInt(call, "maxTokens", 8192);
         int defaultThreads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() / 2));
         int threads = safeInt(call, "threads", defaultThreads);
+        boolean enableVision = safeBool(call, "enableVision", false);
 
         if (modelPath == null || modelPath.trim().isEmpty()) {
             call.reject("로드할 .litertlm 모델 파일 경로를 먼저 선택해 주세요.");
@@ -3172,41 +3175,47 @@ public class KoraOnDevicePlugin extends Plugin {
                         boolean wantGpu = !"cpu".equalsIgnoreCase(preferredBackend);
                         Engine loaded = null;
                         int loadedMaxTokens = initialTokens;
+                        boolean loadedHasVision = false;
                         String actualBackend = wantGpu ? "GPU" : "CPU";
                         String gpuError = null;
+                        boolean[] visionAttempts = enableVision ? new boolean[] { true, false } : new boolean[] { false };
 
                         if (wantGpu) {
                             int[] gpuLadder = buildLiteRtTokenLadder(initialTokens, Math.min(initialTokens, 2048));
                             for (int tryTokens : gpuLadder) {
-                                Engine gpuEngine = null;
-                                try {
-                                    EngineConfig gpuCfg = new EngineConfig(
-                                        modelFile.getAbsolutePath(),
-                                        new Backend.GPU(),
-                                        null,
-                                        null,
-                                        tryTokens,
-                                        null,
-                                        cacheDir.getAbsolutePath()
-                                    );
-                                    gpuEngine = new Engine(gpuCfg);
-                                    gpuEngine.initialize();
-                                    loaded = gpuEngine;
-                                    loadedMaxTokens = tryTokens;
-                                    actualBackend = tryTokens < requestedTokens
-                                        ? ("GPU (" + tryTokens + "ctx 자동조정)")
-                                        : "GPU";
-                                    break;
-                                } catch (Throwable gpuEx) {
-                                    gpuError = gpuEx.getMessage() != null ? gpuEx.getMessage() : gpuEx.getClass().getSimpleName();
-                                    // CRITICAL: Always close partially initialized GPU engine to prevent native OpenCL/Vulkan buffer leak!
-                                    if (gpuEngine != null) {
-                                        try { gpuEngine.close(); } catch (Throwable ignored) {}
+                                for (boolean tryVision : visionAttempts) {
+                                    Engine gpuEngine = null;
+                                    try {
+                                        EngineConfig gpuCfg = new EngineConfig(
+                                            modelFile.getAbsolutePath(),
+                                            new Backend.GPU(),
+                                            tryVision ? new Backend.GPU() : null,
+                                            null,
+                                            tryTokens,
+                                            null,
+                                            cacheDir.getAbsolutePath()
+                                        );
+                                        gpuEngine = new Engine(gpuCfg);
+                                        gpuEngine.initialize();
+                                        loaded = gpuEngine;
+                                        loadedMaxTokens = tryTokens;
+                                        loadedHasVision = tryVision;
+                                        actualBackend = tryTokens < requestedTokens
+                                            ? ("GPU (" + tryTokens + "ctx 자동조정)")
+                                            : "GPU";
+                                        break;
+                                    } catch (Throwable gpuEx) {
+                                        gpuError = gpuEx.getMessage() != null ? gpuEx.getMessage() : gpuEx.getClass().getSimpleName();
+                                        // CRITICAL: Always close partially initialized GPU engine to prevent native OpenCL/Vulkan buffer leak!
+                                        if (gpuEngine != null) {
+                                            try { gpuEngine.close(); } catch (Throwable ignored) {}
+                                        }
+                                        System.runFinalization();
+                                        System.gc();
+                                        try { Thread.sleep(250L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
                                     }
-                                    System.runFinalization();
-                                    System.gc();
-                                    try { Thread.sleep(250L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
                                 }
+                                if (loaded != null) break;
                             }
                         }
 
@@ -3219,34 +3228,38 @@ public class KoraOnDevicePlugin extends Plugin {
                                 int tryThreads = (tryTokens <= 2048 && idx > 0)
                                     ? Math.max(1, Math.min(4, threads))
                                     : Math.max(1, threads);
-                                Engine cpuEngine = null;
-                                try {
-                                    EngineConfig cpuCfg = new EngineConfig(
-                                        modelFile.getAbsolutePath(),
-                                        new Backend.CPU(tryThreads, null),
-                                        null,
-                                        null,
-                                        tryTokens,
-                                        null,
-                                        cacheDir.getAbsolutePath()
-                                    );
-                                    cpuEngine = new Engine(cpuCfg);
-                                    cpuEngine.initialize();
-                                    loaded = cpuEngine;
-                                    loadedMaxTokens = tryTokens;
-                                    actualBackend = wantGpu
-                                        ? ("CPU (GPU 폴백 · " + tryTokens + "ctx)")
-                                        : (tryTokens < requestedTokens ? ("CPU (" + tryTokens + "ctx 자동조정)") : "CPU");
-                                    break;
-                                } catch (Throwable cpuEx) {
-                                    lastCpuEx = cpuEx;
-                                    if (cpuEngine != null) {
-                                        try { cpuEngine.close(); } catch (Throwable ignored) {}
+                                for (boolean tryVision : visionAttempts) {
+                                    Engine cpuEngine = null;
+                                    try {
+                                        EngineConfig cpuCfg = new EngineConfig(
+                                            modelFile.getAbsolutePath(),
+                                            new Backend.CPU(tryThreads, null),
+                                            tryVision ? new Backend.CPU(tryThreads, null) : null,
+                                            null,
+                                            tryTokens,
+                                            null,
+                                            cacheDir.getAbsolutePath()
+                                        );
+                                        cpuEngine = new Engine(cpuCfg);
+                                        cpuEngine.initialize();
+                                        loaded = cpuEngine;
+                                        loadedMaxTokens = tryTokens;
+                                        loadedHasVision = tryVision;
+                                        actualBackend = wantGpu
+                                            ? ("CPU (GPU 폴백 · " + tryTokens + "ctx)")
+                                            : (tryTokens < requestedTokens ? ("CPU (" + tryTokens + "ctx 자동조정)") : "CPU");
+                                        break;
+                                    } catch (Throwable cpuEx) {
+                                        lastCpuEx = cpuEx;
+                                        if (cpuEngine != null) {
+                                            try { cpuEngine.close(); } catch (Throwable ignored) {}
+                                        }
+                                        System.runFinalization();
+                                        System.gc();
+                                        try { Thread.sleep(200L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
                                     }
-                                    System.runFinalization();
-                                    System.gc();
-                                    try { Thread.sleep(200L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
                                 }
+                                if (loaded != null) break;
                             }
                             if (loaded == null && lastCpuEx != null) {
                                 throw lastCpuEx;
@@ -3258,6 +3271,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         liteRtLoadedPath = modelFile.getAbsolutePath();
                         liteRtActiveBackend = actualBackend;
                         liteRtLoadedMaxTokens = loadedMaxTokens;
+                        liteRtHasVision = loadedHasVision;
 
                         // Expose OpenAI-compatible local endpoint at 127.0.0.1:8080/v1 so embedded official RisuAI can use LiteRT-LM directly!
                         startLiteRtHttpBridge(8080);
@@ -3269,6 +3283,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         ret.put("backend", actualBackend);
                         ret.put("maxTokens", loadedMaxTokens);
                         ret.put("requestedMaxTokens", requestedTokens);
+                        ret.put("hasVision", loadedHasVision);
                         ret.put("baseUrl", "http://127.0.0.1:" + liteRtHttpPort + "/v1");
                         if (gpuError != null) {
                             ret.put("fallbackNote", gpuError);
@@ -3309,6 +3324,7 @@ public class KoraOnDevicePlugin extends Plugin {
             liteRtLoadedPath = "";
             liteRtActiveBackend = "";
             liteRtLoadedMaxTokens = 0;
+            liteRtHasVision = false;
             if (conv != null) {
                 try {
                     conv.cancelProcess();
@@ -3656,6 +3672,180 @@ public class KoraOnDevicePlugin extends Plugin {
         out.flush();
     }
 
+    private static byte[] decodeBase64ImageUrl(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return null;
+        int commaIdx = trimmed.indexOf(',');
+        String b64 = (trimmed.startsWith("data:") && commaIdx >= 0)
+            ? trimmed.substring(commaIdx + 1)
+            : trimmed;
+        try {
+            byte[] decoded = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+            return (decoded != null && decoded.length > 0) ? decoded : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static List<byte[]> extractMessageImages(JSONObject obj) {
+        List<byte[]> out = new ArrayList<>();
+        if (obj == null) return out;
+        JSONArray imagesArr = obj.optJSONArray("images");
+        if (imagesArr != null) {
+            for (int i = 0; i < imagesArr.length(); i++) {
+                byte[] bytes = decodeBase64ImageUrl(imagesArr.optString(i, ""));
+                if (bytes != null) out.add(bytes);
+            }
+        }
+        Object rawContent = obj.opt("content");
+        if (rawContent instanceof JSONArray) {
+            JSONArray parts = (JSONArray) rawContent;
+            for (int i = 0; i < parts.length(); i++) {
+                JSONObject part = parts.optJSONObject(i);
+                if (part != null && "image_url".equals(part.optString("type"))) {
+                    JSONObject imgObj = part.optJSONObject("image_url");
+                    String url = imgObj != null ? imgObj.optString("url", "") : part.optString("image_url", "");
+                    byte[] bytes = decodeBase64ImageUrl(url);
+                    if (bytes != null) out.add(bytes);
+                }
+            }
+        }
+        return out;
+    }
+
+    private Object buildLiteRtMultimodalContents(String text, List<byte[]> images) {
+        if (images == null || images.isEmpty() || !liteRtHasVision) {
+            return null;
+        }
+        try {
+            Class<?> contentsCls = Class.forName("com.google.ai.edge.litertlm.Contents");
+            Class<?> imageBytesCls = Class.forName("com.google.ai.edge.litertlm.Content$ImageBytes");
+            Class<?> textCls = Class.forName("com.google.ai.edge.litertlm.Content$Text");
+            List<Object> items = new ArrayList<>();
+            for (byte[] bytes : images) {
+                if (bytes != null && bytes.length > 0) {
+                    items.add(imageBytesCls.getConstructor(byte[].class).newInstance((Object) bytes));
+                }
+            }
+            if (items.isEmpty()) return null;
+            items.add(textCls.getConstructor(String.class).newInstance(text != null ? text : ""));
+            Field compField = contentsCls.getField("Companion");
+            Object companion = compField.get(null);
+            Method ofMethod = companion.getClass().getMethod("of", List.class);
+            return ofMethod.invoke(companion, items);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private String sendLiteRtConversation(
+        Conversation conv,
+        String fallbackText,
+        List<byte[]> images,
+        String requestId
+    ) throws Exception {
+        Object contentsPayload = buildLiteRtMultimodalContents(fallbackText, images);
+
+        if (requestId != null && !requestId.isEmpty()) {
+            try {
+                Class<?> cbCls = Class.forName("com.google.ai.edge.litertlm.MessageCallback");
+                Method asyncMethod = null;
+                Object payloadArg = contentsPayload != null ? contentsPayload : fallbackText;
+                for (Method m : conv.getClass().getMethods()) {
+                    if (!"sendMessageAsync".equals(m.getName())) continue;
+                    Class<?>[] pts = m.getParameterTypes();
+                    if (pts.length == 2 && pts[1].isAssignableFrom(cbCls) && pts[0].isAssignableFrom(payloadArg.getClass())) {
+                        asyncMethod = m;
+                        break;
+                    }
+                }
+                if (asyncMethod != null) {
+                    final StringBuilder acc = new StringBuilder();
+                    final CountDownLatch latch = new CountDownLatch(1);
+                    final Throwable[] errBox = new Throwable[1];
+                    Object cbProxy = java.lang.reflect.Proxy.newProxyInstance(
+                        cbCls.getClassLoader(),
+                        new Class<?>[] { cbCls },
+                        (proxy, method, args) -> {
+                            String mName = method.getName();
+                            if ("onMessage".equals(mName) && args != null && args.length > 0 && args[0] != null) {
+                                String chunk = String.valueOf(args[0]);
+                                String delta;
+                                synchronized (acc) {
+                                    String cur = acc.toString();
+                                    if (!cur.isEmpty() && chunk.startsWith(cur)) {
+                                        delta = chunk.substring(cur.length());
+                                        acc.setLength(0);
+                                        acc.append(chunk);
+                                    } else {
+                                        delta = chunk;
+                                        acc.append(chunk);
+                                    }
+                                }
+                                if (!delta.isEmpty()) {
+                                    JSObject ev = new JSObject();
+                                    ev.put("requestId", requestId);
+                                    ev.put("delta", delta);
+                                    notifyListeners("liteRtChunk", ev);
+                                }
+                                return null;
+                            }
+                            if ("onDone".equals(mName)) {
+                                latch.countDown();
+                                return null;
+                            }
+                            if ("onError".equals(mName)) {
+                                if (args != null && args.length > 0 && args[0] instanceof Throwable) {
+                                    errBox[0] = (Throwable) args[0];
+                                } else if (args != null && args.length > 0) {
+                                    errBox[0] = new RuntimeException(String.valueOf(args[0]));
+                                }
+                                latch.countDown();
+                                return null;
+                            }
+                            if ("equals".equals(mName)) return proxy == (args != null && args.length > 0 ? args[0] : null);
+                            if ("hashCode".equals(mName)) return System.identityHashCode(proxy);
+                            if ("toString".equals(mName)) return "KoraLiteRtCallback";
+                            return null;
+                        }
+                    );
+                    asyncMethod.invoke(conv, payloadArg, cbProxy);
+                    boolean finished = latch.await(300L, TimeUnit.SECONDS);
+                    if (!finished) {
+                        try { conv.cancelProcess(); } catch (Throwable ignored) {}
+                        throw new RuntimeException("LiteRT-LM 스트리밍 응답 시간이 초과되었습니다.");
+                    }
+                    if (errBox[0] != null) {
+                        if (errBox[0] instanceof Exception) throw (Exception) errBox[0];
+                        throw new RuntimeException(errBox[0]);
+                    }
+                    return acc.toString().trim();
+                }
+            } catch (ClassNotFoundException ignored) {
+                // SDK version does not expose MessageCallback; fall through to blocking call
+            }
+        }
+
+        if (contentsPayload != null) {
+            try {
+                for (Method m : conv.getClass().getMethods()) {
+                    if (!"sendMessage".equals(m.getName())) continue;
+                    Class<?>[] pts = m.getParameterTypes();
+                    if (pts.length == 1 && pts[0].isAssignableFrom(contentsPayload.getClass())) {
+                        Object reply = m.invoke(conv, contentsPayload);
+                        return reply != null ? String.valueOf(reply).trim() : "";
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Fallback to text prompt
+            }
+        }
+
+        Message reply = conv.sendMessage(fallbackText);
+        return reply != null ? reply.toString().trim() : "";
+    }
+
     private String runLiteRtInferenceBlocking(
         String systemInstruction,
         JSONArray rawList,
@@ -3674,22 +3864,30 @@ public class KoraOnDevicePlugin extends Plugin {
             int count = rawList != null ? rawList.length() : 0;
 
             int lastUserIdx = -1;
+            List<byte[]> lastUserImages = new ArrayList<>();
             for (int i = count - 1; i >= 0; i--) {
                 JSONObject obj = rawList.optJSONObject(i);
                 if (obj != null && "user".equalsIgnoreCase(obj.optString("role", ""))) {
                     lastUserIdx = i;
-                    lastUserText = obj.optString("content", "").trim();
+                    lastUserText = extractOpenAiMessageText(obj.opt("content")).trim();
+                    if (lastUserText.isEmpty()) {
+                        lastUserText = obj.optString("content", "").trim();
+                    }
+                    lastUserImages = extractMessageImages(obj);
                     break;
                 }
             }
 
-            int startIdx = Math.max(0, count - 16);
+            int startIdx = 0;
             for (int i = startIdx; i < count; i++) {
                 if (i == lastUserIdx) continue;
                 JSONObject obj = rawList.optJSONObject(i);
                 if (obj == null) continue;
                 String role = obj.optString("role", "user").toLowerCase(Locale.ROOT);
-                String content = obj.optString("content", "").trim();
+                String content = extractOpenAiMessageText(obj.opt("content")).trim();
+                if (content.isEmpty()) {
+                    content = obj.optString("content", "").trim();
+                }
                 if (content.isEmpty()) continue;
 
                 if ("assistant".equals(role) || "model".equals(role)) {
@@ -3702,7 +3900,7 @@ public class KoraOnDevicePlugin extends Plugin {
             }
 
             if (lastUserText.isEmpty()) {
-                lastUserText = "계속 이어서 대답해 주세요.";
+                lastUserText = lastUserImages.isEmpty() ? "계속 이어서 대답해 주세요." : "첨부된 이미지를 설명해 주세요.";
             }
 
             Contents sysContents = (systemInstruction != null && !systemInstruction.trim().isEmpty())
@@ -3721,8 +3919,7 @@ public class KoraOnDevicePlugin extends Plugin {
             try (Conversation conv = eng.createConversation(convConfig)) {
                 activeLiteRtConversation = conv;
                 try {
-                    Message reply = conv.sendMessage(lastUserText);
-                    return reply != null ? reply.toString().trim() : "";
+                    return sendLiteRtConversation(conv, lastUserText, lastUserImages, "");
                 } finally {
                     activeLiteRtConversation = null;
                 }
@@ -3734,6 +3931,7 @@ public class KoraOnDevicePlugin extends Plugin {
     public void chatLiteRt(PluginCall call) {
         String systemInstruction = call.getString("systemInstruction", "");
         JSArray messagesArr = call.getArray("messages");
+        String requestId = call.getString("requestId", "");
         double temperature = Math.max(0.0, Math.min(2.0, safeDouble(call, "temperature", 0.8)));
         double topP = Math.max(0.05, Math.min(1.0, safeDouble(call, "topP", 0.95)));
         int topK = Math.max(1, safeInt(call, "topK", 40));
@@ -3755,6 +3953,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 try {
                     List<Message> initialMessages = new ArrayList<>();
                     String lastUserText = "";
+                    List<byte[]> lastUserImages = new ArrayList<>();
 
                     JSONArray rawList = messagesArr;
                     int count = rawList.length();
@@ -3764,18 +3963,25 @@ public class KoraOnDevicePlugin extends Plugin {
                         JSONObject obj = rawList.optJSONObject(i);
                         if (obj != null && "user".equalsIgnoreCase(obj.optString("role", ""))) {
                             lastUserIdx = i;
-                            lastUserText = obj.optString("content", "").trim();
+                            lastUserText = extractOpenAiMessageText(obj.opt("content")).trim();
+                            if (lastUserText.isEmpty()) {
+                                lastUserText = obj.optString("content", "").trim();
+                            }
+                            lastUserImages = extractMessageImages(obj);
                             break;
                         }
                     }
 
-                    int startIdx = Math.max(0, count - 16);
+                    int startIdx = 0;
                     for (int i = startIdx; i < count; i++) {
                         if (i == lastUserIdx) continue;
                         JSONObject obj = rawList.optJSONObject(i);
                         if (obj == null) continue;
                         String role = obj.optString("role", "user").toLowerCase(Locale.ROOT);
-                        String content = obj.optString("content", "").trim();
+                        String content = extractOpenAiMessageText(obj.opt("content")).trim();
+                        if (content.isEmpty()) {
+                            content = obj.optString("content", "").trim();
+                        }
                         if (content.isEmpty()) continue;
 
                         if ("assistant".equals(role) || "model".equals(role)) {
@@ -3788,7 +3994,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
 
                     if (lastUserText.isEmpty()) {
-                        lastUserText = "계속 이어서 대답해 주세요.";
+                        lastUserText = lastUserImages.isEmpty() ? "계속 이어서 대답해 주세요." : "첨부된 이미지를 설명해 주세요.";
                     }
 
                     Contents sysContents = (systemInstruction != null && !systemInstruction.trim().isEmpty())
@@ -3808,8 +4014,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     try (Conversation conv = eng.createConversation(convConfig)) {
                         activeLiteRtConversation = conv;
                         try {
-                            Message reply = conv.sendMessage(lastUserText);
-                            replyText = reply != null ? reply.toString().trim() : "";
+                            replyText = sendLiteRtConversation(conv, lastUserText, lastUserImages, requestId);
                         } finally {
                             activeLiteRtConversation = null;
                         }

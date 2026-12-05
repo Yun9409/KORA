@@ -317,7 +317,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
               <button
                 type="button"
                 onClick={() => handleTranslateCurrentTab(false)}
-                className={`min-h-[36px] sm:min-h-[40px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                className={`min-h-[36px] sm:min-h-[40px] px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                   translating
                     ? 'bg-sky-500/30 text-sky-200 border border-sky-400/40'
                     : 'bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-400/30'
@@ -336,7 +336,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
               <button
                 type="button"
                 onClick={() => handleTranslateCurrentTab(true)}
-                className="min-h-[36px] sm:min-h-[40px] px-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                className="min-h-[36px] sm:min-h-[40px] px-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition-colors"
                 title="현재 탭 목록을 캐시 무시하고 처음부터 다시 번역"
               >
                 <RotateCcw className="w-3.5 h-3.5 shrink-0" />
@@ -426,7 +426,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
             <button
               type="button"
               onClick={onRefresh}
-              className="min-h-[40px] px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center gap-2"
+              className="min-h-[40px] px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-2"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>게임 상태 다시 확인</span>
@@ -441,7 +441,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                   key={t.id}
                   type="button"
                   onClick={() => setTab(t.id)}
-                  className={`min-h-[34px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                  className={`min-h-[34px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                     activeTab === t.id
                       ? 'bg-amber-500/25 text-amber-200 border border-amber-400/35'
                       : 'bg-white/6 text-slate-300 hover:bg-white/12'
@@ -690,7 +690,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                         value={goldInput}
                         onChange={(e) => setGoldInput(e.target.value)}
                         placeholder="원하는 소지금 금액 입력"
-                        className="flex-1 min-h-[42px] rounded-xl bg-black/40 border border-white/12 px-3 text-xs text-white placeholder:text-slate-500 tabular-nums"
+                        className="flex-1 min-w-0 min-h-[42px] rounded-xl bg-black/40 border border-white/12 px-3 text-xs text-white placeholder:text-slate-500 tabular-nums"
                       />
                       <button
                         type="button"
@@ -1101,7 +1101,7 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setRawFlagOpen((v) => !v)}
-                      className="text-[11px] text-slate-400 hover:text-slate-200 flex items-center gap-1.5"
+                      className="text-[11px] text-slate-400 hover:text-slate-200 flex items-center justify-center gap-1.5"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       <span>

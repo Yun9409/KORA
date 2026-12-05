@@ -249,7 +249,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
             <button
               type="button"
               onClick={toggleAll}
-              className="kora-btn-glass min-h-[38px] px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+              className="kora-btn-glass min-h-[38px] px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
             >
               {allOpen ? (
                 <>
@@ -335,7 +335,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                     type="button"
                     disabled={isSummarizing || session.messages.length < 2}
                     onClick={() => void onSummarizeMemory()}
-                    className="min-h-[32px] px-2.5 rounded-lg bg-[#3B9EFF]/12 border border-[#3B9EFF]/45 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold hover:bg-[#3B9EFF]/20 flex items-center gap-1 disabled:opacity-40 whitespace-nowrap shrink-0 transition-colors"
+                    className="min-h-[32px] px-2.5 rounded-lg bg-[#3B9EFF]/12 border border-[#3B9EFF]/45 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold hover:bg-[#3B9EFF]/20 flex items-center justify-center gap-1 disabled:opacity-40 whitespace-nowrap shrink-0 transition-colors"
                   >
                     {isSummarizing ? (
                       <>
@@ -420,7 +420,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setGalleryPickerOpen(true)}
-                      className="h-8 px-2.5 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap transition-colors"
+                      className="h-8 px-2.5 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
                     >
                       <Images className="w-3.5 h-3.5" />
                       통합 갤러리
@@ -428,7 +428,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                     <button
                       type="button"
                       onClick={() => avatarFileInputRef.current?.click()}
-                      className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
+                      className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap"
                     >
                       <Upload className="w-3 h-3" />
                       기기 파일
@@ -579,7 +579,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                         alternateGreetings: [...card.alternateGreetings, ''],
                       })
                     }
-                    className="kora-btn-primary min-h-[32px] px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                    className="kora-btn-primary min-h-[32px] px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     오프닝 추가
@@ -605,7 +605,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                             ),
                           })
                         }
-                        className="text-xs text-rose-500 hover:underline flex items-center gap-1 whitespace-nowrap"
+                        className="text-xs text-rose-500 hover:underline flex items-center justify-center gap-1 whitespace-nowrap"
                       >
                         <Trash2 className="w-3 h-3" />
                         삭제
@@ -905,7 +905,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
               <button
                 type="button"
                 onClick={handleAddLorebookEntry}
-                className="kora-btn-primary min-h-[34px] px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                className="kora-btn-primary min-h-[34px] px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 추가
@@ -1225,7 +1225,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleDeleteLorebookEntry(entry.id)}
-                                className="min-h-[32px] px-2.5 rounded-lg text-xs text-rose-500 hover:bg-rose-500/10 flex items-center gap-1 whitespace-nowrap"
+                                className="min-h-[32px] px-2.5 rounded-lg text-xs text-rose-500 hover:bg-rose-500/10 flex items-center justify-center gap-1 whitespace-nowrap"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                                 이 로어북 삭제
@@ -1250,7 +1250,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
               <button
                 type="button"
                 onClick={handleAddRegexScript}
-                className="kora-btn-primary min-h-[34px] px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                className="kora-btn-primary min-h-[34px] px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 스크립트 추가
@@ -1402,7 +1402,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                             <button
                               type="button"
                               onClick={() => handleDeleteRegexScript(rx.id)}
-                              className="min-h-[32px] px-2.5 rounded-lg text-xs text-rose-500 hover:bg-rose-500/10 flex items-center gap-1 whitespace-nowrap"
+                              className="min-h-[32px] px-2.5 rounded-lg text-xs text-rose-500 hover:bg-rose-500/10 flex items-center justify-center gap-1 whitespace-nowrap"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                               이 스크립트 삭제
@@ -1435,7 +1435,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                   <button
                     type="button"
                     onClick={handleResetScriptVarsToDefault}
-                    className="kora-btn-glass min-h-[30px] px-2.5 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+                    className="kora-btn-glass min-h-[30px] px-2.5 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                   >
                     <RotateCcw className="w-3 h-3" />
                     카드 기본값으로 복원

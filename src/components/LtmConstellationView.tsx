@@ -24,6 +24,7 @@ import type {
   LtmSettings,
 } from '../types/studio';
 import { computeConstellationLayout, RELATION_META } from '../utils/ltmEngine';
+import { useOverlayBackHandler } from '../utils/backNavigation';
 
 interface LtmConstellationViewProps {
   memories: LtmMemoryNode[];
@@ -85,6 +86,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
   const [editImportance, setEditImportance] = useState<1 | 2 | 3 | 4 | 5>(3);
 
   const [addModalOpen, setAddModalOpen] = useState(false);
+  useOverlayBackHandler(addModalOpen, () => setAddModalOpen(false));
   const [newTitle, setNewTitle] = useState('');
   const [newSummary, setNewSummary] = useState('');
   const [newDetail, setNewDetail] = useState('');
@@ -479,7 +481,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                   value={newEmotion}
                   onChange={(e) => setNewEmotion(e.target.value)}
                   placeholder="감정 (예: 신뢰)"
-                  className="kora-input flex-1 h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-white"
+                  className="kora-input flex-1 min-w-0 h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-white"
                 />
                 <select
                   value={newImportance}
@@ -1006,7 +1008,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                     value={editEmotion}
                     onChange={(e) => setEditEmotion(e.target.value)}
                     placeholder="감정"
-                    className="kora-input flex-1 h-9 px-3 rounded-xl text-xs text-slate-900 dark:text-white"
+                    className="kora-input flex-1 min-w-0 h-9 px-3 rounded-xl text-xs text-slate-900 dark:text-white"
                   />
                   <select
                     value={editImportance}
@@ -1177,7 +1179,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                   <button
                     type="button"
                     onClick={() => startEditMemory(selectedMemory)}
-                    className="kora-btn-glass min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1"
+                    className="kora-btn-glass min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1"
                   >
                     <Edit3 className="w-3.5 h-3.5" />
                     편집

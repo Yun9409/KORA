@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { ExternalLink, Globe, RefreshCw } from 'lucide-react';
 import type { KoraCartridge } from '../types/cartridge';
-import type { EngineSettings } from '../types/studio';
+import type { EngineSettings, LocalModel } from '../types/studio';
 import { loadWebAppBundleFromIdb } from '../utils/cartridgeStore';
 import { normalizeUrl, sendLocalLlmChat } from '../utils/localBackends';
+import { runWithLocalLlmLifecycle } from '../utils/onDeviceLifecycle';
 import {
   exportActiveKoreanTagCsv,
   loadActiveKoreanTagDictionary,
@@ -14,6 +15,7 @@ import { resolveEffectiveTheme } from '../utils/i18n';
 interface CustomPackRunnerProps {
   pack: KoraCartridge;
   settings: EngineSettings;
+  models?: LocalModel[];
   onOpenModelsApp: () => void;
   onOpenSettingsApp: () => void;
 }
@@ -21,6 +23,7 @@ interface CustomPackRunnerProps {
 export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   pack,
   settings,
+  models = [],
   onOpenModelsApp,
   onOpenSettingsApp,
 }) => {
@@ -102,10 +105,10 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       }
       if (data.type === 'kora:chat' && source && Array.isArray(data.messages)) {
         try {
-          const reply = await sendLocalLlmChat(
+          const reply = await runWithLocalLlmLifecycle(
             settings,
-            data.system || '',
-            data.messages
+            models,
+            () => sendLocalLlmChat(settings, data.system || '', data.messages)
           );
           source.postMessage(
             {
@@ -132,7 +135,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [pack.kind, settings, onOpenModelsApp, onOpenSettingsApp]);
+  }, [pack.kind, settings, models, onOpenModelsApp, onOpenSettingsApp]);
 
   const handleOpenNativeBrowser = async () => {
     if (!normalizedUrl) return;
@@ -189,7 +192,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
             <button
               type="button"
               onClick={() => void handleOpenNativeBrowser()}
-              className="kora-btn-primary h-8 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+              className="kora-btn-primary h-8 px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               전용 브라우저

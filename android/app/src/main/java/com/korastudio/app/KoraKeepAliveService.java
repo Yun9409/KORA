@@ -28,7 +28,7 @@ public class KoraKeepAliveService extends Service {
         );
 
         Notification notification = new Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(getApplicationInfo().icon)
+            .setSmallIcon(R.drawable.ic_kora_notif)
             .setContentTitle("Kora Studio")
             .setContentText("백그라운드에서 실행 유지 중")
             .setOngoing(true)

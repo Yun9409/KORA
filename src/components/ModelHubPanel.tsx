@@ -253,7 +253,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
             <button
               type="button"
               onClick={() => void handleCancelDownload()}
-              className="min-h-[32px] px-2.5 rounded-lg bg-rose-500 text-white text-[11px] font-semibold flex items-center gap-1 shrink-0"
+              className="min-h-[32px] px-2.5 rounded-lg bg-rose-500 text-white text-[11px] font-semibold flex items-center justify-center gap-1 shrink-0"
             >
               <Square className="w-3 h-3" />
               취소
@@ -357,7 +357,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
               type="button"
               disabled={searching}
               onClick={() => void handleSearchHuggingFace()}
-              className="kora-btn-primary min-h-[40px] px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+              className="kora-btn-primary min-h-[40px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
             >
               <Search className={`w-3.5 h-3.5 ${searching ? 'animate-spin' : ''}`} />
               검색

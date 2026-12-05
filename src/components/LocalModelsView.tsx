@@ -516,7 +516,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenChat}
-                  className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <MessageSquare className="w-3.5 h-3.5" />
                   채팅 열기
@@ -526,7 +526,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenImageStudio}
-                  className="kora-btn-glass min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 text-slate-800 dark:text-slate-100"
+                  className="kora-btn-glass min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 text-slate-800 dark:text-slate-100"
                 >
                   <ImagePlus className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   통합 갤러리
@@ -720,7 +720,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                 type="button"
                 disabled={unloading}
                 onClick={() => void handleUnloadAll()}
-                className="min-h-[36px] px-2.5 text-xs font-medium text-rose-500 hover:underline flex items-center gap-1 whitespace-nowrap shrink-0"
+                className="min-h-[36px] px-2.5 text-xs font-medium text-rose-500 hover:underline flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
               >
                 <Square className="w-3 h-3" />
                 {unloading ? '언로드 중...' : '실행 중 엔진 모두 언로드'}

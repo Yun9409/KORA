@@ -22,6 +22,8 @@ export interface StoredWebAppBundle {
   updatedAt: string;
 }
 
+// Ordered so every horizontal, vertical, and diagonal neighbor in both 2-col mobile & 3-col desktop grids
+// maintains strong hue separation (>= 52°) while pairing semantically with its module icon.
 export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
   {
     id: 'pack-risu',
@@ -31,59 +33,7 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
     author: 'RisuAI',
     kind: 'builtin_risu',
     icon: 'layers',
-    accent: '#3B9EFF',
-    mounted: true,
-    builtin: true,
-    createdAt: 'builtin',
-  },
-  {
-    id: 'pack-nightmare',
-    name: 'Nightmare',
-    subtitle: '로컬 이미지 생성',
-    version: '1.6.358',
-    author: 'Nightmare',
-    kind: 'builtin_nightmare',
-    icon: 'sparkles',
-    accent: '#8B5CF6',
-    mounted: true,
-    builtin: true,
-    createdAt: 'builtin',
-  },
-  {
-    id: 'pack-webui',
-    name: 'WebUI 브라우저',
-    subtitle: 'ComfyUI · Forge 접속',
-    version: 'builtin',
-    author: 'Kora',
-    kind: 'builtin_webui',
-    icon: 'globe',
-    accent: '#06B6D4',
-    mounted: true,
-    builtin: true,
-    createdAt: 'builtin',
-  },
-  {
-    id: 'pack-image',
-    name: '통합 갤러리',
-    subtitle: 'Nightmare · WebUI 결과물',
-    version: 'builtin',
-    author: 'Kora',
-    kind: 'builtin_image',
-    icon: 'image',
-    accent: '#F43F5E',
-    mounted: true,
-    builtin: true,
-    createdAt: 'builtin',
-  },
-  {
-    id: 'pack-workshop',
-    name: '캐릭터 공방',
-    subtitle: '카드 · 로어북 · 세계관',
-    version: 'builtin',
-    author: 'Kora',
-    kind: 'builtin_workshop',
-    icon: 'book',
-    accent: '#F59E0B',
+    accent: '#388BFF',
     mounted: true,
     builtin: true,
     createdAt: 'builtin',
@@ -96,7 +46,46 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
     author: 'Kora',
     kind: 'builtin_group',
     icon: 'users',
-    accent: '#14B8A6',
+    accent: '#10DFA0',
+    mounted: true,
+    builtin: true,
+    createdAt: 'builtin',
+  },
+  {
+    id: 'pack-workshop',
+    name: '캐릭터 공방',
+    subtitle: '카드 · 로어북 · 세계관',
+    version: 'builtin',
+    author: 'Kora',
+    kind: 'builtin_workshop',
+    icon: 'book',
+    accent: '#FACC15',
+    mounted: true,
+    builtin: true,
+    createdAt: 'builtin',
+  },
+  {
+    id: 'pack-image',
+    name: '통합 갤러리',
+    subtitle: 'Nightmare · WebUI 결과물',
+    version: 'builtin',
+    author: 'Kora',
+    kind: 'builtin_image',
+    icon: 'image',
+    accent: '#FF4757',
+    mounted: true,
+    builtin: true,
+    createdAt: 'builtin',
+  },
+  {
+    id: 'pack-nightmare',
+    name: 'Nightmare',
+    subtitle: '로컬 이미지 생성',
+    version: '1.6.358',
+    author: 'Nightmare',
+    kind: 'builtin_nightmare',
+    icon: 'sparkles',
+    accent: '#F238EC',
     mounted: true,
     builtin: true,
     createdAt: 'builtin',
@@ -109,7 +98,7 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
     author: 'Kora',
     kind: 'builtin_ltm',
     icon: 'constellation',
-    accent: '#6366F1',
+    accent: '#7268FF',
     mounted: true,
     builtin: true,
     createdAt: 'builtin',
@@ -122,7 +111,20 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
     author: 'Kora',
     kind: 'builtin_rpgmaker',
     icon: 'gamepad',
-    accent: '#10B981',
+    accent: '#78E028',
+    mounted: true,
+    builtin: true,
+    createdAt: 'builtin',
+  },
+  {
+    id: 'pack-webui',
+    name: 'WebUI 브라우저',
+    subtitle: 'ComfyUI · Forge 접속',
+    version: 'builtin',
+    author: 'Kora',
+    kind: 'builtin_webui',
+    icon: 'globe',
+    accent: '#0CD4F0',
     mounted: true,
     builtin: true,
     createdAt: 'builtin',
@@ -135,7 +137,7 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
     author: 'Kora',
     kind: 'builtin_locale',
     icon: 'languages',
-    accent: '#F97316',
+    accent: '#FF7024',
     mounted: true,
     builtin: true,
     createdAt: 'builtin',
@@ -148,14 +150,52 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
     author: 'Kora',
     kind: 'builtin_chat',
     icon: 'message',
-    accent: '#EC4899',
+    accent: '#F448A4',
     mounted: false,
     builtin: true,
     createdAt: 'builtin',
   },
 ];
 
+const LEGACY_BUILTIN_ORDER = [
+  'pack-risu',
+  'pack-nightmare',
+  'pack-webui',
+  'pack-image',
+  'pack-workshop',
+  'pack-group',
+  'pack-ltm',
+  'pack-rpgmaker',
+  'pack-locale',
+  'pack-chat',
+];
+
 function mergeCartridgesList(savedList: KoraCartridge[]): KoraCartridge[] {
+  const savedBuiltins = savedList.filter((item) =>
+    BUILTIN_CARTRIDGES.some((b) => b.id === item?.id)
+  );
+  const matchesLegacyOrder =
+    savedBuiltins.length > 0 &&
+    savedBuiltins.every((item, idx) => item.id === LEGACY_BUILTIN_ORDER[idx]);
+
+  if (matchesLegacyOrder) {
+    const mountedById = new Map<string, boolean>();
+    for (const item of savedBuiltins) {
+      mountedById.set(item.id, Boolean(item.mounted));
+    }
+    const upgraded: KoraCartridge[] = BUILTIN_CARTRIDGES.map((b) => ({
+      ...b,
+      mounted: mountedById.has(b.id) ? Boolean(mountedById.get(b.id)) : b.mounted,
+    }));
+    const seenCustom = new Set<string>(upgraded.map((u) => u.id));
+    for (const item of savedList) {
+      if (!item?.id || seenCustom.has(item.id)) continue;
+      seenCustom.add(item.id);
+      upgraded.push({ ...item, builtin: false });
+    }
+    return upgraded;
+  }
+
   const merged: KoraCartridge[] = [];
   const seen = new Set<string>();
   for (const item of savedList) {

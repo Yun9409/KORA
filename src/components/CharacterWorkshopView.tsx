@@ -36,6 +36,10 @@ import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { parseCharacterFile, parseRisuPresetFile } from '../utils/fileParsers';
 import { sendLocalLlmChat } from '../utils/localBackends';
 import {
+  appLanguageToTargetName,
+  resolveTranslationTargetLang,
+} from '../utils/i18n';
+import {
   runWithLocalLlmLifecycle,
   unloadAllLocalLlm,
 } from '../utils/onDeviceLifecycle';
@@ -67,7 +71,7 @@ type EditableCardField =
   | 'postHistoryInstructions'
   | 'creatorNotes';
 
-type CardTranslateLang = '한국어' | 'English' | '日本語' | '简体中文';
+type CardTranslateLang = 'auto' | '한국어' | 'English' | '日本語' | '中文' | 'Français';
 
 interface CharacterWorkshopViewProps {
   characters: CharacterCard[];
@@ -288,7 +292,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const [usePresetForAi, setUsePresetForAi] = useState(true);
   const [aiRequest, setAiRequest] = useState('');
   const [includeLoreInWholeAi, setIncludeLoreInWholeAi] = useState(true);
-  const [translateTargetLang, setTranslateTargetLang] = useState<CardTranslateLang>('한국어');
+  const [translateTargetLang, setTranslateTargetLang] = useState<CardTranslateLang>('auto');
   const [undoSnapshot, setUndoSnapshot] = useState<CharacterCard | null>(null);
   const [aiStatusText, setAiStatusText] = useState<string | null>(null);
 
@@ -760,7 +764,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     opts?: { skipPreset?: boolean; statusLabel?: string }
   ) => {
     if (!hasLlmReady) {
-      setErrorMsg('연결된 AI 모델이 없습니다. API · 설정이나 로컬 모델에서 먼저 연결해 주세요.');
+      setErrorMsg('연결된 AI 모델이 없습니다. [설정 → 모델 · API]에서 먼저 연결해 주세요.');
       return;
     }
     abortRef.current?.abort();
@@ -824,7 +828,9 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   };
 
   const getTargetOutputLanguage = (card: CharacterCard): string =>
-    card.responseLang === '자동 (원문 유지)' ? '한국어' : card.responseLang;
+    card.responseLang === '자동 (원문 유지)'
+      ? appLanguageToTargetName(settings.language)
+      : card.responseLang;
 
   const buildCardContextSummary = (
     card: CharacterCard,
@@ -1201,7 +1207,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const handleTranslateFullCard = async () => {
     if (!activeChar) return;
     if (!hasLlmReady) {
-      setErrorMsg('연결된 AI 모델이 없습니다. API · 설정이나 로컬 모델에서 먼저 연결해 주세요.');
+      setErrorMsg('연결된 AI 모델이 없습니다. [설정 → 모델 · API]에서 먼저 연결해 주세요.');
       return;
     }
 
@@ -1214,7 +1220,10 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
     try {
       saveUndoSnapshot(activeChar);
-      const targetLang = translateTargetLang;
+      const targetLang = resolveTranslationTargetLang(
+        translateTargetLang,
+        settings.language
+      );
 
       const payload: Record<string, unknown> = {};
       if (activeChar.subtitle.trim()) payload.subtitle = activeChar.subtitle;
@@ -1559,7 +1568,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           type="button"
           disabled={Boolean(aiBusyKey)}
           onClick={() => void handleAiFieldAction(field, 'edit')}
-          className={`${btnHeight} rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 font-semibold flex items-center gap-1 disabled:opacity-45 whitespace-nowrap transition-colors`}
+          className={`${btnHeight} rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 font-semibold flex items-center justify-center gap-1 disabled:opacity-45 whitespace-nowrap transition-colors`}
           title="상단 AI 요청사항을 반영해 현재 입력된 값을 수정"
         >
           <Wand2 className={`w-3 h-3 shrink-0 ${editBusy ? 'animate-spin' : ''}`} />
@@ -1569,7 +1578,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           type="button"
           disabled={Boolean(aiBusyKey)}
           onClick={() => void handleAiFieldAction(field, 'regenerate')}
-          className={`kora-btn-glass ${btnHeight} rounded-lg text-slate-700 dark:text-slate-200 hover:text-[#3B9EFF] font-medium flex items-center gap-1 disabled:opacity-45 whitespace-nowrap transition-colors`}
+          className={`kora-btn-glass ${btnHeight} rounded-lg text-slate-700 dark:text-slate-200 hover:text-[#3B9EFF] font-medium flex items-center justify-center gap-1 disabled:opacity-45 whitespace-nowrap transition-colors`}
           title="카드 설정과 요청사항을 바탕으로 이 항목을 새로 생성"
         >
           <RefreshCw className={`w-3 h-3 shrink-0 ${regenBusy ? 'animate-spin' : ''}`} />
@@ -1620,7 +1629,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         <button
           type="button"
           onClick={handleCreateNewChar}
-          className="kora-btn-primary min-h-[44px] px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+          className="kora-btn-primary min-h-[44px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5"
         >
           <UserPlus className="w-4 h-4" />
           새 캐릭터 만들기
@@ -1686,7 +1695,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               <button
                 type="button"
                 onClick={handleCreateNewChar}
-                className="kora-btn-glass min-h-[44px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="kora-btn-glass min-h-[44px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <UserPlus className="w-4 h-4 text-[#3B9EFF]" />
                 새 캐릭터
@@ -1741,17 +1750,21 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               </div>
 
               {/* Full Card Translate Button + Target Language */}
-              <div className="grid grid-cols-[120px_1fr] sm:inline-flex items-center w-full sm:w-auto">
+              <div className="grid grid-cols-[140px_1fr] sm:inline-flex items-center w-full sm:w-auto">
                 <select
                   value={translateTargetLang}
                   onChange={(e) => setTranslateTargetLang(e.target.value as CardTranslateLang)}
                   aria-label="번역 대상 언어"
                   className="kora-input h-10 pl-2.5 pr-1.5 rounded-l-xl rounded-r-none border-r-0 text-[11px] font-semibold text-slate-800 dark:text-slate-100"
                 >
+                  <option value="auto">
+                    앱 언어 자동 ({appLanguageToTargetName(settings.language)})
+                  </option>
                   <option value="한국어">한국어</option>
                   <option value="English">English</option>
                   <option value="日本語">日本語</option>
-                  <option value="简体中文">简体中文</option>
+                  <option value="中文">中文</option>
+                  <option value="Français">Français</option>
                 </select>
                 <button
                   type="button"
@@ -1842,7 +1855,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   <button
                     type="button"
                     onClick={handleUndoLastAiChange}
-                    className="kora-btn-glass h-8 px-2.5 rounded-lg text-slate-700 dark:text-slate-200 hover:text-[#3B9EFF] text-xs font-semibold flex items-center gap-1 shrink-0"
+                    className="kora-btn-glass h-8 px-2.5 rounded-lg text-slate-700 dark:text-slate-200 hover:text-[#3B9EFF] text-xs font-semibold flex items-center justify-center gap-1 shrink-0"
                   >
                     <RotateCcw className="w-3 h-3" />
                     되돌리기
@@ -1852,7 +1865,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   <button
                     type="button"
                     onClick={handleCancelAi}
-                    className="h-8 px-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-500 text-xs font-semibold flex items-center gap-1 shrink-0"
+                    className="h-8 px-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-500 text-xs font-semibold flex items-center justify-center gap-1 shrink-0"
                   >
                     <Square className="w-3 h-3" />
                     중단
@@ -1958,7 +1971,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   type="button"
                   disabled={Boolean(aiBusyKey)}
                   onClick={() => void handleAiWholeCard('generate')}
-                  className="kora-btn-primary min-h-[42px] px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 whitespace-nowrap"
+                  className="kora-btn-primary min-h-[42px] px-1.5 sm:px-2.5 rounded-xl text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 disabled:opacity-45 whitespace-nowrap"
                 >
                   <Sparkles
                     className={`w-3.5 h-3.5 shrink-0 ${aiBusyKey === 'whole-generate' ? 'animate-spin' : ''}`}
@@ -1969,7 +1982,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   type="button"
                   disabled={Boolean(aiBusyKey)}
                   onClick={() => void handleAiWholeCard('edit')}
-                  className="min-h-[42px] px-2.5 rounded-xl border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 hover:bg-[#3B9EFF]/24 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 whitespace-nowrap transition-colors"
+                  className="min-h-[42px] px-1.5 sm:px-2.5 rounded-xl border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 hover:bg-[#3B9EFF]/24 text-[#1A7FE8] dark:text-[#7CC4FF] text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 disabled:opacity-45 whitespace-nowrap transition-colors"
                 >
                   <Wand2
                     className={`w-3.5 h-3.5 shrink-0 ${aiBusyKey === 'whole-edit' ? 'animate-spin' : ''}`}
@@ -1980,7 +1993,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   type="button"
                   disabled={Boolean(aiBusyKey)}
                   onClick={() => void handleAiWholeCard('regenerate')}
-                  className="kora-btn-glass min-h-[42px] px-2.5 rounded-xl text-slate-800 dark:text-slate-100 hover:text-[#3B9EFF] text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 whitespace-nowrap transition-colors"
+                  className="kora-btn-glass min-h-[42px] px-1.5 sm:px-2.5 rounded-xl text-slate-800 dark:text-slate-100 hover:text-[#3B9EFF] text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 disabled:opacity-45 whitespace-nowrap transition-colors"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 shrink-0 ${aiBusyKey === 'whole-regenerate' ? 'animate-spin' : ''}`}
@@ -2190,7 +2203,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                       alternateGreetings: [...activeChar.alternateGreetings, ''],
                     })
                   }
-                  className="kora-btn-glass min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+                  className="kora-btn-glass min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   인사말 추가
@@ -2213,7 +2226,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                             type="button"
                             disabled={Boolean(aiBusyKey)}
                             onClick={() => void handleAiAltGreetingAction(idx, 'edit')}
-                            className="min-h-[28px] px-2 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-[10px] font-semibold flex items-center gap-1 disabled:opacity-45 whitespace-nowrap"
+                            className="min-h-[28px] px-2 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-[10px] font-semibold flex items-center justify-center gap-1 disabled:opacity-45 whitespace-nowrap"
                           >
                             <Wand2
                               className={`w-3 h-3 ${aiBusyKey === `alt-${idx}-edit` ? 'animate-spin' : ''}`}
@@ -2224,7 +2237,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                             type="button"
                             disabled={Boolean(aiBusyKey)}
                             onClick={() => void handleAiAltGreetingAction(idx, 'regenerate')}
-                            className="kora-btn-glass min-h-[28px] px-2 rounded-lg text-slate-700 dark:text-slate-200 text-[10px] font-medium flex items-center gap-1 disabled:opacity-45 whitespace-nowrap"
+                            className="kora-btn-glass min-h-[28px] px-2 rounded-lg text-slate-700 dark:text-slate-200 text-[10px] font-medium flex items-center justify-center gap-1 disabled:opacity-45 whitespace-nowrap"
                           >
                             <RefreshCw
                               className={`w-3 h-3 ${aiBusyKey === `alt-${idx}-regenerate` ? 'animate-spin' : ''}`}
@@ -2277,7 +2290,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setGalleryPickerMode('asset')}
-                    className="min-h-[34px] px-2.5 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                    className="min-h-[34px] px-2.5 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
                   >
                     <Images className="w-3.5 h-3.5" />
                     통합 갤러리 추가
@@ -2285,7 +2298,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   <button
                     type="button"
                     onClick={() => assetInputRef.current?.click()}
-                    className="kora-btn-glass min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
+                    className="kora-btn-glass min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     파일 추가
@@ -2336,7 +2349,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                               updateCharField({ avatar: asset.dataUrl });
                               setNotice(`"${asset.name}" 에셋을 대표 아바타로 적용했습니다.`);
                             }}
-                            className="kora-btn-glass flex-1 h-7 px-1.5 rounded-md text-[10px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                            className="kora-btn-glass flex-1 h-7 px-1.5 rounded-md text-[10px] font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center whitespace-nowrap"
                           >
                             아바타로
                           </button>
@@ -2474,7 +2487,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 <button
                   type="button"
                   onClick={handleAddLoreEntry}
-                  className="kora-btn-primary min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="kora-btn-primary min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   직접 추가
@@ -2482,7 +2495,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 <button
                   type="button"
                   onClick={() => loreImportRef.current?.click()}
-                  className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <Upload className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   JSON 열기
@@ -2493,7 +2506,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   onClick={() =>
                     exportLorebookJson(activeChar.lorebook, activeChar.name)
                   }
-                  className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-40 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <Download className="w-3.5 h-3.5 text-[#3B9EFF]" />
                   내보내기
@@ -2563,7 +2576,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                           type="button"
                           disabled={Boolean(aiBusyKey)}
                           onClick={() => void handleAiLoreEntryAction(entry, 'edit')}
-                          className="h-9 px-2.5 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-xs font-semibold flex items-center gap-1 disabled:opacity-45 whitespace-nowrap shrink-0 transition-colors"
+                          className="h-9 px-2.5 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-xs font-semibold flex items-center justify-center gap-1 disabled:opacity-45 whitespace-nowrap shrink-0 transition-colors"
                           title="요청사항에 맞춰 현재 로어북 본문을 수정"
                         >
                           <Wand2
@@ -2575,7 +2588,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                           type="button"
                           disabled={Boolean(aiBusyKey)}
                           onClick={() => void handleAiLoreEntryAction(entry, 'regenerate')}
-                          className="kora-btn-glass h-9 px-2.5 rounded-lg text-slate-700 dark:text-slate-200 hover:text-[#3B9EFF] text-xs font-medium flex items-center gap-1 disabled:opacity-45 whitespace-nowrap shrink-0 transition-colors"
+                          className="kora-btn-glass h-9 px-2.5 rounded-lg text-slate-700 dark:text-slate-200 hover:text-[#3B9EFF] text-xs font-medium flex items-center justify-center gap-1 disabled:opacity-45 whitespace-nowrap shrink-0 transition-colors"
                           title="이 로어북 항목 본문을 새로 생성"
                         >
                           <RefreshCw
@@ -2759,7 +2772,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setGalleryPickerMode('ai_draft')}
-                        className="mt-1 text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline flex items-center gap-1"
+                        className="mt-1 text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline flex items-center justify-center gap-1"
                       >
                         <Images className="w-3 h-3" />
                         {aiDraftAvatar ? '통합 갤러리 이미지 변경' : '통합 갤러리에서 아바타 선택'}
@@ -2871,7 +2884,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   <button
                     type="button"
                     onClick={handleCreateNewWorldview}
-                    className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
+                    className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     <Plus className="w-3.5 h-3.5 text-[#14B8A6]" />
                     새 세계관
@@ -2879,7 +2892,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   <button
                     type="button"
                     onClick={onOpenGroupChat}
-                    className="kora-btn-primary min-h-[36px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                    className="kora-btn-primary min-h-[36px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     <Users className="w-3.5 h-3.5" />
                     그룹 채팅 열기
@@ -2998,7 +3011,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     type="button"
                     disabled={Boolean(aiBusyKey)}
                     onClick={() => void handleGenerateWorldviewWithAi('full')}
-                    className="kora-btn-primary min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                    className="kora-btn-primary min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     세계관 + 로어북 전체 생성
@@ -3007,7 +3020,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     type="button"
                     disabled={Boolean(aiBusyKey)}
                     onClick={() => void handleGenerateWorldviewWithAi('lore_only')}
-                    className="kora-btn-glass min-h-[38px] px-3.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 disabled:opacity-50"
+                    className="kora-btn-glass min-h-[38px] px-3.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 disabled:opacity-50"
                   >
                     <BookOpen className="w-3.5 h-3.5 text-[#14B8A6]" />
                     공유 로어북만 추가 생성
@@ -3030,7 +3043,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     <button
                       type="button"
                       onClick={() => worldLoreImportRef.current?.click()}
-                      className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+                      className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
                     >
                       <Upload className="w-3.5 h-3.5" />
                       가져오기
@@ -3043,7 +3056,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                           activeWorldview.name || 'group-world'
                         )
                       }
-                      className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+                      className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
                     >
                       <Download className="w-3.5 h-3.5" />
                       JSON 내보내기
@@ -3051,7 +3064,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     <button
                       type="button"
                       onClick={handleAddWorldLoreEntry}
-                      className="kora-btn-primary min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                      className="kora-btn-primary min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       항목 추가

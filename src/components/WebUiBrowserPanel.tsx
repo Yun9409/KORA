@@ -516,13 +516,13 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                 value={tagQuery}
                 onChange={(e) => setTagQuery(e.target.value)}
                 placeholder="한국어로 태그 검색 (예: 긴머리, 파란눈, 교복, 노을, 홍조)..."
-                className="kora-input flex-1 h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
+                className="kora-input flex-1 min-w-0 h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
               />
               <button
                 type="button"
                 disabled={!tagDraft.trim()}
                 onClick={() => void handleCopyTagDraft()}
-                className="h-10 px-3 rounded-xl border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center gap-1 disabled:opacity-40 whitespace-nowrap shrink-0"
+                className="h-10 px-3 rounded-xl border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center justify-center gap-1 disabled:opacity-40 whitespace-nowrap shrink-0"
               >
                 {copiedTagBar ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 {copiedTagBar ? '복사됨' : '조합 복사'}
@@ -535,7 +535,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                     key={entry.tag}
                     type="button"
                     onClick={() => handleAppendTag(entry.tag)}
-                    className="kora-btn-glass px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5"
+                    className="kora-btn-glass px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-center gap-1.5"
                   >
                     <span className="font-mono text-[#3B9EFF] font-medium">{entry.tag}</span>
                     {entry.ko && (
@@ -553,7 +553,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                   type="text"
                   value={tagDraft}
                   onChange={(e) => setTagDraft(e.target.value)}
-                  className="kora-input flex-1 h-9 px-2.5 rounded-xl text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none"
+                  className="kora-input flex-1 min-w-0 h-9 px-2.5 rounded-xl text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none"
                 />
                 <button
                   type="button"
@@ -578,7 +578,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
             <button
               type="button"
               onClick={onOpenGallery}
-              className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:text-[#3B9EFF]"
+              className="flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:text-[#3B9EFF]"
             >
               <Images className="w-4 h-4 text-[#3B9EFF]" />
               <span>통합 갤러리 ({gallery.length}장)</span>
@@ -589,7 +589,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                   type="button"
                   disabled={syncingGallery}
                   onClick={() => void handleManualSyncGallery()}
-                  className="kora-btn-glass min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+                  className="kora-btn-glass min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className={`w-3 h-3 text-[#3B9EFF] ${syncingGallery ? 'animate-spin' : ''}`} />
                   동기화

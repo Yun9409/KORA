@@ -27,6 +27,7 @@ import {
   loadActiveKoreanTagDictionary,
 } from './data/koreanTagCsv';
 import { HomeLauncher, type LaunchOrigin } from './components/HomeLauncher';
+import { KoraLogo } from './components/KoraLogo';
 import type { WorkshopTab } from './components/CharacterWorkshopView';
 import type { SettingsSectionTab } from './components/EngineSettingsView';
 import {
@@ -869,6 +870,29 @@ export default function App() {
     };
   }, []);
 
+  // Dismiss inline HTML boot splash once IndexedDB hydration completes (or after a short safety timeout)
+  useEffect(() => {
+    const dismissSplash = () => {
+      const splash = document.getElementById('kora-boot-splash');
+      if (!splash || splash.dataset.dismissing === '1') return;
+      splash.dataset.dismissing = '1';
+      splash.classList.add('kora-splash-out');
+      window.setTimeout(() => {
+        splash.remove();
+      }, 360);
+    };
+
+    if (storageHydrated) {
+      const elapsed = typeof performance !== 'undefined' ? performance.now() : 400;
+      const minHoldMs = Math.max(0, 380 - elapsed);
+      const timer = window.setTimeout(dismissSplash, minHoldMs);
+      return () => window.clearTimeout(timer);
+    }
+
+    const fallbackTimer = window.setTimeout(dismissSplash, 2200);
+    return () => window.clearTimeout(fallbackTimer);
+  }, [storageHydrated]);
+
   // Load saved tokens from on-device vault on startup
   useEffect(() => {
     let active = true;
@@ -1528,9 +1552,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateToTab('home')}
-                className="min-h-[40px] sm:min-h-[44px] text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 flex items-center gap-2"
+                className="min-h-[40px] sm:min-h-[44px] text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 flex items-center gap-2.5"
               >
-                {t('brand')}
+                <KoraLogo size={28} variant="badge" className="shrink-0" />
+                <span>{t('brand')}</span>
               </button>
             )}
           </div>
@@ -2040,6 +2065,7 @@ export default function App() {
               <CustomPackRunner
                 pack={activeCustomPack}
                 settings={settings}
+                models={models}
                 onOpenModelsApp={() => navigateToTab('models')}
                 onOpenSettingsApp={() => navigateToTab('settings')}
               />

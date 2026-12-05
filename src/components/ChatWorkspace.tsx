@@ -15,6 +15,7 @@ import {
   FastForward,
   GitBranch,
   Image as ImageIcon,
+  ImagePlus,
   Layers,
   MessageSquarePlus,
   Plus,
@@ -52,10 +53,12 @@ import {
 } from '../utils/fileParsers';
 import { retrieveLocalContext } from '../utils/localRag';
 import {
+  compressImageFileToDataUrl,
   extractThinkingAndContent,
   fitMessagesToContextBudget,
   sendLocalLlmChat,
   testLocalLlmConnection,
+  type LlmChatMessage,
 } from '../utils/localBackends';
 import { applyPresetSampling, resolveActivePreset } from '../utils/presetUtils';
 import {
@@ -91,6 +94,7 @@ import { useOverlayBackHandler } from '../utils/backNavigation';
 import { RisuMessageView, type RisuCardButtonEvent } from './RisuMessageView';
 import { CharacterConfigModal } from './CharacterConfigModal';
 import { ChatFormattedText } from './ChatFormattedText';
+import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 
 interface ChatWorkspaceProps {
   characters: CharacterCard[];
@@ -340,19 +344,26 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     dataUrl: string;
     prompt?: string;
   } | null>(null);
+  const [pendingChatImage, setPendingChatImage] = useState<string | null>(null);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [chatGalleryPickerOpen, setChatGalleryPickerOpen] = useState(false);
   const sceneAbortRef = useRef<AbortController | null>(null);
   const sceneToolMenuRef = useRef<HTMLDivElement | null>(null);
+  const attachMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!sceneToolMenuOpen) return;
+    if (!sceneToolMenuOpen && !attachMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       if (sceneToolMenuRef.current && !sceneToolMenuRef.current.contains(e.target as Node)) {
         setSceneToolMenuOpen(false);
       }
+      if (attachMenuRef.current && !attachMenuRef.current.contains(e.target as Node)) {
+        setAttachMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
-  }, [sceneToolMenuOpen]);
+  }, [sceneToolMenuOpen, attachMenuOpen]);
 
   const handleRefreshSceneWorkflows = async () => {
     setProbingSceneTool(true);
@@ -402,6 +413,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     else setPersonaModalOpen(false);
   });
   useOverlayBackHandler(assetsModalOpen, () => setAssetsModalOpen(false));
+  useOverlayBackHandler(attachMenuOpen, () => setAttachMenuOpen(false));
   useOverlayBackHandler(Boolean(previewAsset), () => setPreviewAsset(null));
   useOverlayBackHandler(Boolean(previewChatImage), () => setPreviewChatImage(null));
   useOverlayBackHandler(Boolean(editingMsgId), () => {
@@ -421,6 +433,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const charFileInputRef = useRef<HTMLInputElement>(null);
   const presetFileInputRef = useRef<HTMLInputElement>(null);
   const charxFileInputRef = useRef<HTMLInputElement>(null);
+  const chatImageInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (settings.autoScrollOnStream === false) return;
@@ -692,7 +705,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       ...mergedToggleValues,
     };
 
-    const filtered: Array<{ role: 'user' | 'assistant' | 'system'; content: string }> = [];
+    const filtered: LlmChatMessage[] = [];
     historySource.forEach((m, idx) => {
       if (m.disabled) return;
       if (idx === 0 && activeSession?.firstMessageDisabled) return;
@@ -712,13 +725,19 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         });
       }
       content = applyRegexScripts(content, allRegexScripts, 'editprocess');
-      if (content.trim()) {
-        filtered.push({ role: m.role, content });
+      if (content.trim() || m.attachedImage) {
+        filtered.push({
+          role: m.role,
+          content: content.trim()
+            ? content
+            : '첨부된 이미지를 보고 자연스럽게 반응해 주세요.',
+          ...(m.attachedImage ? { images: [m.attachedImage] } : {}),
+        });
       }
     });
 
     const maxTurns = effectiveMaxHistoryTurns;
-    let windowed: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
+    let windowed: LlmChatMessage[];
     if (maxTurns > 0 && filtered.length > maxTurns) {
       if (settings.contextKeepFirstMessage === true && maxTurns >= 2) {
         windowed = [filtered[0], ...filtered.slice(-(maxTurns - 1))];
@@ -727,6 +746,18 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       }
     } else {
       windowed = [...filtered];
+    }
+
+    // Limit heavy image payloads to the 2 most recent messages with attachments in the window
+    let remainingImageSlots = 2;
+    for (let i = windowed.length - 1; i >= 0; i--) {
+      if (windowed[i].images?.length) {
+        if (remainingImageSlots > 0) {
+          remainingImageSlots -= 1;
+        } else {
+          windowed[i] = { role: windowed[i].role, content: windowed[i].content };
+        }
+      }
     }
 
     // Inject Character Depth Prompt (from end)
@@ -1149,6 +1180,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         }
       }
 
+      const hasVisionInput = apiMessages.some(
+        (m) => Boolean(m.images && m.images.length > 0)
+      );
       const effectiveChatSettings = applyPresetSampling(settings, activePreset);
       const localRes = await runWithLocalLlmLifecycle(
         effectiveChatSettings,
@@ -1176,7 +1210,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             }
           );
         },
-        { onStatus: (msg) => setLlmStatusMsg(msg) }
+        {
+          onStatus: (msg) => setLlmStatusMsg(msg),
+          requireVision: hasVisionInput,
+        }
       );
 
       if (runId !== generationRunIdRef.current || controller.signal.aborted) {
@@ -1432,17 +1469,41 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     }
   };
 
+  const handleAttachChatImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file, 1280, 0.86);
+      setPendingChatImage(dataUrl);
+      setAttachMenuOpen(false);
+    } catch (err) {
+      setChatError(
+        err instanceof Error ? err.message : '이미지 파일을 불러오지 못했습니다.'
+      );
+    }
+  };
+
   const handleSend = async () => {
-    if (!inputText.trim() || !activeChar || isSending || sendingLockRef.current) return;
+    if (
+      (!inputText.trim() && !pendingChatImage) ||
+      !activeChar ||
+      isSending ||
+      sendingLockRef.current
+    ) {
+      return;
+    }
     const processedInput = applyRegexScripts(
       inputText.trim(),
       allRegexScripts,
       'editinput'
     );
+    const attachedForTurn = pendingChatImage || undefined;
     const userMsg: ChatMessage = {
       id: `msg-${Date.now()}-u`,
       role: 'user',
       content: processedInput,
+      ...(attachedForTurn ? { attachedImage: attachedForTurn } : {}),
       createdAt: new Date().toLocaleTimeString('ko-KR', {
         hour: '2-digit',
         minute: '2-digit',
@@ -1452,6 +1513,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const nextHistory = [...messages, userMsg];
     updateMessagesInActiveSession(nextHistory);
     setInputText('');
+    setPendingChatImage(null);
     await runCompletionForHistory(nextHistory);
   };
 
@@ -2083,7 +2145,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => charFileInputRef.current?.click()}
-              className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Upload className="w-3.5 h-3.5" />
               카드 가져오기
@@ -2268,7 +2330,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     <button
                       type="button"
                       onClick={() => setSessionsModalOpen(true)}
-                      className="text-[11px] font-mono text-[#1A7FE8] dark:text-[#6CB8FF] hover:underline flex items-center gap-1 max-w-full"
+                      className="text-[11px] font-mono text-[#1A7FE8] dark:text-[#6CB8FF] hover:underline flex items-center justify-center gap-1 max-w-full"
                       title="멀티 채팅방 전환 · 새 채팅 · 대화 분기"
                     >
                       <MessageSquarePlus className="w-3 h-3 shrink-0" />
@@ -2439,7 +2501,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 setEditingPersonaId(null);
                 setPersonaModalOpen(true);
               }}
-              className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+              className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
               title="내 페르소나 선택 및 관리"
             >
               <User className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
@@ -2450,7 +2512,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => setAssetsModalOpen(true)}
-                className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums"
+                className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap shrink-0 tabular-nums"
               >
                 <ImageIcon className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
                 에셋 {activeChar.assets.length}
@@ -2462,7 +2524,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 type="button"
                 disabled={ltmSummarizing}
                 onClick={() => void handleManualSoloLtmSummarize()}
-                className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
+                className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
                 title="최근 대화를 장기기억(LTM) 별자리로 즉시 요약"
               >
                 <Sparkles
@@ -2478,7 +2540,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenLtm(activeSession?.id)}
-                className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums"
+                className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap shrink-0 tabular-nums"
                 title="장기기억(LTM) 별자리 그래프 보기"
               >
                 <Database className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
@@ -2490,7 +2552,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={onOpenGroupChat}
-                className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+                className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                 title="그룹 채팅 열기"
               >
                 <Users className="w-3.5 h-3.5 text-teal-400 shrink-0" />
@@ -2501,7 +2563,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setPresetModalOpen(true)}
-              className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+              className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
             >
               <Layers className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
               RisuP · 모듈
@@ -2745,7 +2807,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                     [msg.id]: !prev[msg.id],
                                   }))
                                 }
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.06] hover:bg-slate-900/[0.10] dark:hover:bg-white/[0.11] border border-slate-300/40 dark:border-white/[0.1] text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors"
+                                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.06] hover:bg-slate-900/[0.10] dark:hover:bg-white/[0.11] border border-slate-300/40 dark:border-white/[0.1] text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors"
                               >
                                 <Sparkles className="w-3 h-3 text-[#3B9EFF]" />
                                 <span>{isOpen ? '추론 과정 숨기기' : '추론 과정 보기'}</span>
@@ -2850,7 +2912,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             type="button"
                             disabled={isSending}
                             onClick={() => void handleRegenerateLast()}
-                            className="min-h-[32px] text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center gap-1 disabled:opacity-40"
+                            className="min-h-[32px] text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center justify-center gap-1 disabled:opacity-40"
                           >
                             <RotateCcw className="w-3.5 h-3.5" />
                             재생성
@@ -2862,7 +2924,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             type="button"
                             disabled={isSending}
                             onClick={() => void handleContinueLast()}
-                            className="min-h-[32px] text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center gap-1 disabled:opacity-40"
+                            className="min-h-[32px] text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center justify-center gap-1 disabled:opacity-40"
                           >
                             <FastForward className="w-3.5 h-3.5" />
                             이어서 작성
@@ -2874,7 +2936,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             type="button"
                             disabled={isSending || Boolean(generatingSceneMsgId)}
                             onClick={() => void handleGenerateSceneImage(msg.id)}
-                            className="min-h-[32px] text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center gap-1 disabled:opacity-40"
+                            className="min-h-[32px] text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center justify-center gap-1 disabled:opacity-40"
                             title="이 대화 장면을 이미지로 생성"
                           >
                             <Wand2
@@ -2891,7 +2953,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             type="button"
                             disabled={isSending}
                             onClick={() => void runCompletionForHistory(messages)}
-                            className="min-h-[32px] text-xs text-[#3B9EFF] hover:underline transition-colors flex items-center gap-1 disabled:opacity-40"
+                            className="min-h-[32px] text-xs text-[#3B9EFF] hover:underline transition-colors flex items-center justify-center gap-1 disabled:opacity-40"
                           >
                             <RotateCcw className="w-3.5 h-3.5" />
                             답변 생성
@@ -2905,7 +2967,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             setEditingMsgId(msg.id);
                             setEditingMsgDraft(msg.content);
                           }}
-                          className="min-h-[32px] text-xs text-slate-400 hover:text-[#3B9EFF] transition-colors flex items-center gap-1 disabled:opacity-40"
+                          className="min-h-[32px] text-xs text-slate-400 hover:text-[#3B9EFF] transition-colors flex items-center justify-center gap-1 disabled:opacity-40"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                           수정
@@ -2919,7 +2981,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                               isUser ? msg.content : processed.plainText || msg.content
                             )
                           }
-                          className="min-h-[32px] text-xs text-slate-400 hover:text-[#3B9EFF] transition-colors flex items-center gap-1"
+                          className="min-h-[32px] text-xs text-slate-400 hover:text-[#3B9EFF] transition-colors flex items-center justify-center gap-1"
                         >
                           {copiedMsgId === msg.id ? (
                             <>
@@ -2938,7 +3000,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={() => handleToggleDisableMessage(msg.id)}
-                            className="min-h-[32px] text-xs text-slate-400 hover:text-amber-500 transition-colors flex items-center gap-1"
+                            className="min-h-[32px] text-xs text-slate-400 hover:text-amber-500 transition-colors flex items-center justify-center gap-1"
                             title="삭제하지 않고 LLM 프롬프트 컨텍스트에서만 제외/포함"
                           >
                             {msg.disabled ? (
@@ -2959,7 +3021,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={() => handleBranchSessionAt(idx)}
-                            className="min-h-[32px] text-xs text-slate-400 hover:text-[#3B9EFF] transition-colors flex items-center gap-1"
+                            className="min-h-[32px] text-xs text-slate-400 hover:text-[#3B9EFF] transition-colors flex items-center justify-center gap-1"
                             title="이 지점까지의 대화를 새 채팅방으로 복제·분기"
                           >
                             <GitBranch className="w-3.5 h-3.5" />
@@ -2972,7 +3034,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             type="button"
                             disabled={isSending}
                             onClick={() => handleDeleteMessage(msg.id)}
-                            className="min-h-[32px] text-xs text-slate-400 hover:text-rose-500 transition-colors flex items-center gap-1 disabled:opacity-40"
+                            className="min-h-[32px] text-xs text-slate-400 hover:text-rose-500 transition-colors flex items-center justify-center gap-1 disabled:opacity-40"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             삭제
@@ -3043,7 +3105,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         <button
                           type="button"
                           onClick={() => setStreamingThinkingOpen((v) => !v)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.06] hover:bg-slate-900/[0.10] dark:hover:bg-white/[0.11] border border-slate-300/40 dark:border-white/[0.1] text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors"
+                          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.06] hover:bg-slate-900/[0.10] dark:hover:bg-white/[0.11] border border-slate-300/40 dark:border-white/[0.1] text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors"
                         >
                           <span>
                             {streamingThinkingOpen ? '추론 과정 숨기기' : '추론 과정 보기'}
@@ -3129,7 +3191,86 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               )}
             </div>
           )}
+          {pendingChatImage && (
+            <div className="max-w-3xl mx-auto flex items-center gap-2.5 pb-2 px-1">
+              <div className="relative shrink-0">
+                <img
+                  src={pendingChatImage}
+                  alt="첨부 이미지"
+                  className="w-12 h-12 rounded-xl object-cover border border-[#3B9EFF]/45 bg-black/20"
+                />
+                <button
+                  type="button"
+                  onClick={() => setPendingChatImage(null)}
+                  className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-500 text-white flex items-center justify-center shadow"
+                  aria-label="첨부 이미지 제거"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+              <div className="min-w-0 text-[11px] text-slate-600 dark:text-slate-300">
+                <p className="font-semibold text-[#1A7FE8] dark:text-[#7CC4FF]">
+                  이미지 첨부됨 · 비전(mmproj · LiteRT · API) 전송
+                </p>
+                <p className="text-slate-500 dark:text-slate-400 truncate">
+                  메시지와 함께 전송하면 모델이 이미지를 보고 답변합니다.
+                </p>
+              </div>
+            </div>
+          )}
           <div className="max-w-3xl mx-auto flex items-end gap-2">
+            <input
+              ref={chatImageInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => void handleAttachChatImageFile(e)}
+            />
+            <div ref={attachMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                disabled={isSending}
+                onClick={() => {
+                  setSceneToolMenuOpen(false);
+                  setAttachMenuOpen((v) => !v);
+                }}
+                className={`kora-btn-glass h-11 w-11 rounded-xl flex items-center justify-center disabled:opacity-45 shrink-0 ${
+                  pendingChatImage
+                    ? 'border border-[#3B9EFF]/60 text-[#3B9EFF]'
+                    : 'text-slate-700 dark:text-slate-200'
+                }`}
+                aria-label="비전 이미지 첨부"
+                title="비전 모델(mmproj · LiteRT · API)용 이미지 첨부"
+              >
+                <ImagePlus className="w-4 h-4 text-[#3B9EFF] shrink-0" />
+              </button>
+              {attachMenuOpen && (
+                <div className="kora-glass-modal absolute bottom-full left-0 mb-2 w-48 rounded-2xl p-2 shadow-2xl z-40 space-y-1 border border-white/50 dark:border-white/[0.12]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAttachMenuOpen(false);
+                      chatImageInputRef.current?.click();
+                    }}
+                    className="kora-btn-glass w-full min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 whitespace-nowrap"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                    기기 이미지 업로드
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAttachMenuOpen(false);
+                      setChatGalleryPickerOpen(true);
+                    }}
+                    className="kora-btn-glass w-full min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 whitespace-nowrap"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                    통합 갤러리 선택
+                  </button>
+                </div>
+              )}
+            </div>
             <div ref={sceneToolMenuRef} className="relative flex items-center shrink-0">
               <button
                 type="button"
@@ -3220,7 +3361,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           type="button"
                           disabled={probingSceneTool}
                           onClick={() => void handleRefreshSceneWorkflows()}
-                          className="text-[11px] font-medium text-[#3B9EFF] hover:underline flex items-center gap-1 disabled:opacity-50"
+                          className="text-[11px] font-medium text-[#3B9EFF] hover:underline flex items-center justify-center gap-1 disabled:opacity-50"
                         >
                           <RefreshCw
                             className={`w-3 h-3 ${probingSceneTool ? 'animate-spin' : ''}`}
@@ -3302,7 +3443,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   ? `${effectiveCharName}에게 메시지 입력... (Shift+Enter 줄바꿈)`
                   : `${effectiveCharName}에게 메시지 입력... (Ctrl+Enter 또는 버튼 전송)`
               }
-              className="kora-input flex-1 min-h-[44px] max-h-32 resize-none rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+              className="kora-input flex-1 min-w-0 min-h-[44px] max-h-32 resize-none rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
             />
             {isSending ? (
               <button
@@ -3318,7 +3459,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => void handleSend()}
-                disabled={!inputText.trim()}
+                disabled={!inputText.trim() && !pendingChatImage}
                 className="kora-btn-primary h-11 min-w-[48px] px-4 rounded-xl font-semibold text-sm flex items-center justify-center gap-1.5 disabled:opacity-45 whitespace-nowrap shrink-0"
                 aria-label="전송"
               >
@@ -3484,7 +3625,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => presetFileInputRef.current?.click()}
-                  className="kora-btn-primary h-10 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="kora-btn-primary h-10 px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5 shrink-0" />
                   .risup 가져오기
@@ -3524,7 +3665,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => charxFileInputRef.current?.click()}
-                  className="kora-btn-glass h-10 px-3.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="kora-btn-glass h-10 px-3.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5 shrink-0" />
                   .risum/.charx 병합
@@ -3765,7 +3906,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     <button
                       type="button"
                       onClick={() => setEditingPersonaId(null)}
-                      className="kora-btn-glass flex-1 h-10 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200"
+                      className="kora-btn-glass flex-1 h-10 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center"
                     >
                       취소
                     </button>
@@ -3773,7 +3914,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       type="button"
                       disabled={!personaFormName.trim()}
                       onClick={handleSavePersonaForm}
-                      className="kora-btn-primary flex-1 h-10 rounded-xl text-xs font-semibold disabled:opacity-40"
+                      className="kora-btn-primary flex-1 h-10 rounded-xl text-xs font-semibold flex items-center justify-center disabled:opacity-40"
                     >
                       저장
                     </button>
@@ -3788,7 +3929,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     <button
                       type="button"
                       onClick={openNewPersonaForm}
-                      className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                      className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                     >
                       <Plus className="w-3.5 h-3.5 shrink-0" />새 페르소나 추가
                     </button>
@@ -4085,6 +4226,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           </div>
         </div>
       )}
+
+      <UnifiedGalleryPickerModal
+        isOpen={chatGalleryPickerOpen}
+        onClose={() => setChatGalleryPickerOpen(false)}
+        onSelect={(item) => {
+          if (item?.dataUrl) {
+            setPendingChatImage(item.dataUrl);
+          }
+          setChatGalleryPickerOpen(false);
+        }}
+        title="비전 첨부 이미지 선택"
+        subtitle="Nightmare · WebUI 저장 이미지를 채팅에 첨부합니다"
+        currentImageUrl={pendingChatImage || undefined}
+      />
     </div>
   );
 };

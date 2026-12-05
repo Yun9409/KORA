@@ -40,7 +40,7 @@ export const DEFAULT_RPGMAKER_PREFS: RpgMakerPlayerPrefs = {
   speed: 1,
   muted: false,
   aiTranslate: false,
-  translateTargetLang: '한국어',
+  translateTargetLang: 'auto',
   translationEngine: 'auto',
   translationLocalModelId: '',
   translationMmprojModelId: '',
@@ -882,7 +882,7 @@ export async function translateRpgMakerDialogue(params: {
     );
     if (!localSettings) {
       throw new Error(
-        '로컬 번역 모델(.gguf / .litertlm)이 등록되어 있지 않습니다. [설정 -> 추론 설정]에서 HuggingFace 번역 모델을 추가하거나 번역 엔진을 API로 전환해 주세요.'
+        '로컬 번역 모델(.gguf / .litertlm)이 등록되어 있지 않습니다. [설정 → 모델 · API]에서 HuggingFace 번역 모델을 추가하거나 번역 엔진을 API로 전환해 주세요.'
       );
     }
     effectiveSettings = localSettings;
@@ -1041,7 +1041,7 @@ Rules:
     );
     if (!resolved) {
       throw new Error(
-        '로컬 이미지 번역에 사용할 GGUF 비전 모델이 없습니다. [모델] 화면에서 비전 GGUF 모델(예: Qwen2.5-VL / Gemma-3)과 mmproj(.gguf) 파일을 추가해 주세요.'
+        '로컬 이미지 번역에 사용할 GGUF 비전 모델이 없습니다. [설정 → 모델 · API]에서 비전 GGUF 모델(예: Qwen2.5-VL / Gemma-3)과 mmproj(.gguf) 파일을 추가해 주세요.'
       );
     }
     effectiveSettings = resolved.settings;
@@ -1359,7 +1359,7 @@ export async function translateRpgMakerBatchLabels(params: {
     );
     if (!localSettings) {
       throw new Error(
-        '로컬 번역 모델(.gguf / .litertlm)이 등록되어 있지 않습니다. [설정 -> 추론 설정]에서 모델을 추가하거나 상단 설정에서 번역 엔진을 API로 전환해 주세요.'
+        '로컬 번역 모델(.gguf / .litertlm)이 등록되어 있지 않습니다. [설정 → 모델 · API]에서 모델을 추가하거나 상단 설정에서 번역 엔진을 API로 전환해 주세요.'
       );
     }
     effectiveSettings = localSettings;

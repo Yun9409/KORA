@@ -379,7 +379,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
             <button
               type="button"
               onClick={onOpenLiteChat}
-              className="kora-btn-primary min-h-[42px] px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+              className="kora-btn-primary min-h-[42px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5"
             >
               <MessageSquare className="w-3.5 h-3.5" />
               Lite Chat 열기
@@ -387,7 +387,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
             <button
               type="button"
               onClick={onOpenModelsApp}
-              className="kora-btn-glass min-h-[42px] px-4 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1.5"
+              className="kora-btn-glass min-h-[42px] px-4 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5"
             >
               <Cpu className="w-3.5 h-3.5 text-[#3B9EFF]" />
               로컬 모델 관리
@@ -437,7 +437,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
                   setUpdatePendingReload(false);
                   setReloadNonce((n) => n + 1);
                 }}
-                className="kora-btn-primary h-8 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
+                className="kora-btn-primary h-8 px-2.5 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
               >
                 <RefreshCw className="w-3 h-3" />
                 새 버전 적용
@@ -446,7 +446,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
               <button
                 type="button"
                 onClick={() => void copyText(LOCAL_OPENAI_ENDPOINT, 'url')}
-                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
+                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap"
               >
                 {copiedTarget === 'url' ? (
                   <Check className="w-3 h-3 text-emerald-500" />
@@ -478,7 +478,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
               <button
                 type="button"
                 onClick={() => void copyText(activeModelName, 'model')}
-                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
+                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap"
               >
                 {copiedTarget === 'model' ? (
                   <Check className="w-3 h-3 text-emerald-500" />
@@ -490,7 +490,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
               <button
                 type="button"
                 onClick={() => setReloadNonce((n) => n + 1)}
-                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
+                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap"
               >
                 <RefreshCw className="w-3 h-3" />
                 새로고침
@@ -529,7 +529,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
                     <button
                       type="button"
                       onClick={() => void copyText(activeSdApiEndpoint, 'sd_url')}
-                      className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
+                      className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap"
                     >
                       {copiedTarget === 'sd_url' ? (
                         <Check className="w-3 h-3 text-emerald-500" />
@@ -579,7 +579,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
                   type="button"
                   disabled={checkingUpdate}
                   onClick={() => void checkAndUpdateRisu(false)}
-                  className="kora-btn-primary h-8 px-3 rounded-lg text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+                  className="kora-btn-primary h-8 px-3 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50"
                 >
                   <Download
                     className={`w-3 h-3 ${checkingUpdate ? 'animate-pulse' : ''}`}
@@ -590,7 +590,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleResetRisuOta()}
-                    className="kora-btn-glass h-8 px-3 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 hover:!border-rose-500 hover:text-rose-500 flex items-center gap-1 whitespace-nowrap"
+                    className="kora-btn-glass h-8 px-3 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 hover:!border-rose-500 hover:text-rose-500 flex items-center justify-center gap-1 whitespace-nowrap"
                   >
                     <RotateCcw className="w-3 h-3" />
                     내장 버전으로 복원

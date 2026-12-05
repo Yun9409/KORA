@@ -258,7 +258,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               <button
                 type="button"
                 onClick={(e) => onOpenApp('settings', getClickOrigin(e), '#3B9EFF')}
-                className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
                 <Settings className="w-3.5 h-3.5" />
                 {t('nav.settings')}
@@ -346,7 +346,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                 <button
                   type="button"
                   onClick={() => setEditMode((v) => !v)}
-                  className={`kora-press min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap ${
+                  className={`kora-press min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap ${
                     editMode
                       ? 'border border-[#3B9EFF]/60 bg-[#3B9EFF]/18 text-[#2B8AEF] dark:text-[#78C2FF]'
                       : 'kora-btn-glass text-slate-600 dark:text-slate-200'
@@ -359,7 +359,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               <button
                 type="button"
                 onClick={onOpenVault}
-                className="kora-btn-primary min-h-[36px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                className="kora-btn-primary min-h-[36px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
                 <PackagePlus className="w-3.5 h-3.5" />
                 {t('home.packVault')}
@@ -401,18 +401,29 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div
-                        className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border transition-transform duration-200 ease-out group-hover:scale-105"
+                        className="w-11 h-11 rounded-[14px] flex items-center justify-center shrink-0 border transition-transform duration-200 ease-out group-hover:scale-105"
                         style={{
-                          background: `linear-gradient(155deg, ${pack.accent}20 0%, ${pack.accent}09 100%)`,
-                          borderColor: `${pack.accent}38`,
-                          boxShadow: `inset 0 1px 0 rgba(255,255,255,0.22), 0 4px 12px -8px ${pack.accent}66`,
+                          background: `radial-gradient(circle at 28% 22%, ${pack.accent}38 0%, ${pack.accent}16 62%, ${pack.accent}09 100%)`,
+                          borderColor: `${pack.accent}52`,
+                          boxShadow: `inset 0 1px 0 rgba(255,255,255,0.28), 0 6px 16px -8px ${pack.accent}88`,
                           color: pack.accent,
                         }}
                       >
-                        <CartridgeIcon icon={pack.icon} className="w-5 h-5" />
+                        <CartridgeIcon
+                          icon={pack.icon}
+                          className="w-[22px] h-[22px] drop-shadow-[0_0_6px_currentColor]"
+                        />
                       </div>
 
                       <div className="flex items-center gap-1.5 mt-0.5 shrink-0">
+                        <span
+                          aria-hidden="true"
+                          className="w-1.5 h-1.5 rounded-full opacity-75"
+                          style={{
+                            backgroundColor: pack.accent,
+                            boxShadow: `0 0 6px ${pack.accent}`,
+                          }}
+                        />
                         <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                           {String(idx + 1).padStart(2, '0')}
                         </span>
@@ -469,7 +480,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                         <button
                           type="button"
                           onClick={() => onEjectCartridge(pack.id)}
-                          className="kora-press h-8 px-2.5 rounded-lg border border-rose-500/35 bg-rose-500/12 text-rose-600 dark:text-rose-300 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
+                          className="kora-press h-8 px-2.5 rounded-lg border border-rose-500/35 bg-rose-500/12 text-rose-600 dark:text-rose-300 text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
                         >
                           <X className="w-3 h-3" />
                           해제

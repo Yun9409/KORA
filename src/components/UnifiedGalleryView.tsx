@@ -579,7 +579,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                   key={chip.id}
                   type="button"
                   onClick={() => setSourceFilter(chip.id)}
-                  className={`h-8 px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+                  className={`h-8 px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 ${
                     active
                       ? 'bg-[#3B9EFF] text-white shadow-sm'
                       : 'bg-slate-900/[0.05] dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.11]'
@@ -660,7 +660,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 type="button"
                 disabled={batchBusy || selectedIds.size === 0}
                 onClick={() => void handleBatchSave()}
-                className="kora-btn-primary h-8 px-3 rounded-xl text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap disabled:opacity-45"
+                className="kora-btn-primary h-8 px-3 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-45"
               >
                 <Download className="w-3.5 h-3.5 shrink-0" />
                 일괄 저장
@@ -669,7 +669,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 type="button"
                 disabled={batchBusy || selectedIds.size === 0}
                 onClick={() => void handleBatchDelete()}
-                className="h-8 px-3 rounded-xl border border-rose-500/45 bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap disabled:opacity-45 transition-colors"
+                className="h-8 px-3 rounded-xl border border-rose-500/45 bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-45 transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
                 일괄 삭제
@@ -910,7 +910,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleCopyPrompt(selectedItem.prompt)}
-                      className="text-[11px] text-[#3B9EFF] flex items-center gap-1"
+                      className="text-[11px] text-[#3B9EFF] flex items-center justify-center gap-1"
                     >
                       {copiedPrompt ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                       {copiedPrompt ? '복사됨' : '복사'}
@@ -973,7 +973,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                         value={assetNameInput}
                         onChange={(e) => setAssetNameInput(e.target.value)}
                         placeholder="에셋 이름 (예: smile)"
-                        className="flex-1 h-8 px-2.5 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.06] border border-slate-200/70 dark:border-white/[0.08] text-xs text-slate-900 dark:text-white placeholder:text-slate-400"
+                        className="flex-1 min-w-0 h-8 px-2.5 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.06] border border-slate-200/70 dark:border-white/[0.08] text-xs text-slate-900 dark:text-white placeholder:text-slate-400"
                       />
                       <button
                         type="button"

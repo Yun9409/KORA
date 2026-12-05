@@ -5,6 +5,8 @@ import {
   ChevronDown,
   Edit3,
   Globe2,
+  Image as ImageIcon,
+  ImagePlus,
   Plus,
   RefreshCw,
   Send,
@@ -12,6 +14,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Upload,
   UserMinus,
   UserPlus,
   Users,
@@ -32,13 +35,17 @@ import type {
 } from '../types/studio';
 import { retrieveLocalContext } from '../utils/localRag';
 import {
+  compressImageFileToDataUrl,
   extractThinkingAndContent,
   sendLocalLlmChat,
+  type LlmChatMessage,
 } from '../utils/localBackends';
 import {
   runWithLocalLlmLifecycle,
   unloadAllLocalLlm,
 } from '../utils/onDeviceLifecycle';
+import { appLanguageToTargetName } from '../utils/i18n';
+import { useOverlayBackHandler } from '../utils/backNavigation';
 import { applyPresetSampling, buildPresetGuidanceText, resolveActivePreset } from '../utils/presetUtils';
 import {
   formatLtmPromptBlock,
@@ -47,6 +54,7 @@ import {
   type LtmTurnInput,
 } from '../utils/ltmEngine';
 import { ChatFormattedText } from './ChatFormattedText';
+import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 
 interface GroupChatViewProps {
   characters: CharacterCard[];
@@ -157,6 +165,15 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   const [roomConfigOpen, setRoomConfigOpen] = useState(false);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingContent, setEditingContent] = useState('');
+  const [pendingImage, setPendingImage] = useState<string | null>(null);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [galleryPickerOpen, setGalleryPickerOpen] = useState(false);
+
+  useOverlayBackHandler(createPanelOpen, () => setCreatePanelOpen(false));
+  useOverlayBackHandler(rosterOpen, () => setRosterOpen(false));
+  useOverlayBackHandler(roomConfigOpen, () => setRoomConfigOpen(false));
+  useOverlayBackHandler(attachMenuOpen, () => setAttachMenuOpen(false));
+  useOverlayBackHandler(Boolean(editingMsgId), () => setEditingMsgId(null));
 
   // New Room Form
   const [newRoomName, setNewRoomName] = useState('');
@@ -171,6 +188,19 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   const abortRef = useRef<AbortController | null>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const roundRobinCursorRef = useRef(0);
+  const groupImageInputRef = useRef<HTMLInputElement | null>(null);
+  const attachMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!attachMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (attachMenuRef.current && !attachMenuRef.current.contains(e.target as Node)) {
+        setAttachMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [attachMenuOpen]);
 
   const charById = useMemo(
     () => new Map(characters.map((c) => [c.id, c])),
@@ -516,7 +546,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
         : '',
       speaker.responseLang && speaker.responseLang !== '자동 (원문 유지)'
         ? `[응답 언어] ${speaker.responseLang}`
-        : '[응답 언어] 자연스러운 한국어',
+        : `[응답 언어] ${appLanguageToTargetName(settings.language)}`,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -524,19 +554,33 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     const activeGroupMsgs = groupSnapshot.messages.filter((m) => !m.disabled);
     const slicedGroupMsgs =
       groupMaxHistory > 0 ? activeGroupMsgs.slice(-groupMaxHistory) : activeGroupMsgs;
-    const apiMessages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }> =
-      slicedGroupMsgs.map((m) => {
-          if (m.role === 'system') {
-            return { role: 'system', content: `[상황 알림] ${m.content}` };
-          }
-          if (m.role === 'assistant' && m.speakerCharId === speaker.id) {
-            return { role: 'assistant', content: m.content };
-          }
-          return {
-            role: 'user',
-            content: `[${m.speakerName}]: ${m.content}`,
-          };
-        });
+    const apiMessages: LlmChatMessage[] = slicedGroupMsgs.map((m) => {
+      const imgList = m.attachedImage ? [m.attachedImage] : undefined;
+      if (m.role === 'system') {
+        return { role: 'system', content: `[상황 알림] ${m.content}` };
+      }
+      if (m.role === 'assistant' && m.speakerCharId === speaker.id) {
+        return {
+          role: 'assistant',
+          content: m.content,
+          ...(imgList ? { images: imgList } : {}),
+        };
+      }
+      return {
+        role: 'user',
+        content: `[${m.speakerName}]: ${m.content || (imgList ? '(이미지 첨부)' : '')}`,
+        ...(imgList ? { images: imgList } : {}),
+      };
+    });
+
+    // Cap vision image payloads to the 2 most recent messages with attachments
+    let remImgs = 2;
+    for (let i = apiMessages.length - 1; i >= 0; i--) {
+      if (apiMessages[i].images?.length) {
+        if (remImgs > 0) remImgs -= 1;
+        else apiMessages[i] = { role: apiMessages[i].role, content: apiMessages[i].content };
+      }
+    }
 
     apiMessages.push({
       role: 'user',
@@ -609,6 +653,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     abortRef.current = controller;
 
     let currentGroup = baseGroup;
+    const recentWindow = currentGroup.messages.filter((m) => !m.disabled).slice(-20);
+    const hasVisionInput = recentWindow.some((m) => Boolean(m.attachedImage));
     try {
       await runWithLocalLlmLifecycle(
         settings,
@@ -642,7 +688,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             lastSpeakerId = speaker.id;
           }
         },
-        { onStatus: (m) => setStatusMsg(m) }
+        { onStatus: (m) => setStatusMsg(m), requireVision: hasVisionInput }
       );
 
       // Check automatic 3~5 turn LTM crystallization (non-blocking after reply finishes)
@@ -672,16 +718,34 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     }
   };
 
+  const handleAttachGroupImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file, 1280, 0.86);
+      setPendingImage(dataUrl);
+      setAttachMenuOpen(false);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : '이미지 파일을 불러오지 못했습니다.'
+      );
+    }
+  };
+
   const handleSendUserMessage = async () => {
-    if (!activeGroup || !inputText.trim() || isSending) return;
+    if (!activeGroup || (!inputText.trim() && !pendingImage) || isSending) return;
     const text = inputText.trim();
+    const imgData = pendingImage || undefined;
     setInputText('');
+    setPendingImage(null);
 
     const userMsg: GroupChatMessage = {
       id: `gmsg-u-${Date.now()}`,
       role: 'user',
       speakerName: userName,
       content: text,
+      ...(imgData ? { attachedImage: imgData } : {}),
       createdAt: nowTimeLabel(),
     };
 
@@ -821,7 +885,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     disabled={isSending}
                     onClick={() => void runCharacterTurns(activeGroup, char.id, 1)}
                     title={`${char.name} 바로 발언시키기`}
-                    className="kora-btn-glass h-8 pl-1.5 pr-2.5 rounded-xl text-xs font-medium text-slate-800 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-45"
+                    className="kora-btn-glass h-8 pl-1.5 pr-2.5 rounded-xl text-xs font-medium text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-45"
                   >
                     {char.avatar ? (
                       <img
@@ -1034,7 +1098,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     onDeleteGroup(activeGroup.id);
                     setRoomConfigOpen(false);
                   }}
-                  className="text-xs font-semibold text-rose-500 hover:underline flex items-center gap-1"
+                  className="text-xs font-semibold text-rose-500 hover:underline flex items-center justify-center gap-1"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   현재 그룹방 삭제
@@ -1080,7 +1144,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                   <select
                     value={newRoomWorldId}
                     onChange={(e) => setNewRoomWorldId(e.target.value)}
-                    className="kora-input flex-1 h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-white"
+                    className="kora-input flex-1 min-w-0 h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-white"
                   >
                     <option value="">공유 세계관 없음</option>
                     {worldviews.map((w) => (
@@ -1092,7 +1156,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                   <button
                     type="button"
                     onClick={onOpenWorldviewEditor}
-                    className="kora-btn-glass h-10 px-2.5 rounded-xl text-xs font-semibold text-amber-600 dark:text-amber-300 flex items-center gap-1 whitespace-nowrap shrink-0"
+                    className="kora-btn-glass h-10 px-2.5 rounded-xl text-xs font-semibold text-amber-600 dark:text-amber-300 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                     title="캐릭터 공방에서 그룹 세계관 관리"
                   >
                     <Globe2 className="w-3.5 h-3.5" />
@@ -1119,7 +1183,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                               : [...prev, c.id]
                           )
                         }
-                        className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                        className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
                           checked
                             ? 'border-teal-500/60 bg-teal-500/15 text-teal-700 dark:text-teal-200'
                             : 'border-white/45 dark:border-white/[0.10] bg-white/20 dark:bg-white/[0.03] text-slate-600 dark:text-slate-300'
@@ -1312,7 +1376,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                                   [msg.id]: !prev[msg.id],
                                 }))
                               }
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.06] hover:bg-slate-900/[0.10] dark:hover:bg-white/[0.11] border border-slate-300/40 dark:border-white/[0.1] text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors"
+                              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.06] hover:bg-slate-900/[0.10] dark:hover:bg-white/[0.11] border border-slate-300/40 dark:border-white/[0.1] text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors"
                             >
                               <Sparkles className="w-3 h-3 text-[#3B9EFF]" />
                               <span>{isOpen ? '추론 과정 숨기기' : '추론 과정 보기'}</span>
@@ -1378,6 +1442,16 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                             theme={settings.theme}
                             isUser={isUser}
                           />
+                          {msg.attachedImage && (
+                            <div className="mt-2 pt-2 border-t border-slate-200/60 dark:border-white/[0.08]">
+                              <img
+                                src={msg.attachedImage}
+                                alt="첨부 이미지"
+                                referrerPolicy="no-referrer"
+                                className="max-h-64 w-auto rounded-xl object-contain border border-slate-200/60 dark:border-white/[0.1]"
+                              />
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1438,7 +1512,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                           <button
                             type="button"
                             onClick={() => setStreamingThinkingOpen((v) => !v)}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.06] hover:bg-slate-900/[0.10] dark:hover:bg-white/[0.11] border border-slate-300/40 dark:border-white/[0.1] text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors"
+                            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.06] hover:bg-slate-900/[0.10] dark:hover:bg-white/[0.11] border border-slate-300/40 dark:border-white/[0.1] text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors"
                           >
                             <span>
                               {streamingThinkingOpen ? '추론 과정 숨기기' : '추론 과정 보기'}
@@ -1532,7 +1606,76 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 </div>
               </div>
             )}
+            {pendingImage && (
+              <div className="flex items-center gap-2.5 pb-1 px-1">
+                <div className="relative shrink-0">
+                  <img
+                    src={pendingImage}
+                    alt="첨부 이미지"
+                    className="w-11 h-11 rounded-xl object-cover border border-[#3B9EFF]/45 bg-black/20"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setPendingImage(null)}
+                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-500 text-white flex items-center justify-center shadow"
+                    aria-label="첨부 이미지 제거"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+                <span className="text-[11px] text-[#1A7FE8] dark:text-[#7CC4FF] font-semibold truncate">
+                  이미지 첨부됨 · 비전(mmproj · LiteRT · API) 전송
+                </span>
+              </div>
+            )}
             <div className="flex items-end gap-2">
+              <input
+                ref={groupImageInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => void handleAttachGroupImageFile(e)}
+              />
+              <div ref={attachMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  disabled={isSending}
+                  onClick={() => setAttachMenuOpen((v) => !v)}
+                  className={`kora-btn-glass min-h-[44px] w-11 rounded-xl flex items-center justify-center shrink-0 disabled:opacity-45 ${
+                    pendingImage ? 'border border-[#3B9EFF]/60 text-[#3B9EFF]' : 'text-slate-700 dark:text-slate-200'
+                  }`}
+                  aria-label="비전 이미지 첨부"
+                  title="비전 모델(mmproj · LiteRT · API)용 이미지 첨부"
+                >
+                  <ImagePlus className="w-4 h-4 text-[#3B9EFF] shrink-0" />
+                </button>
+                {attachMenuOpen && (
+                  <div className="kora-glass-modal absolute bottom-full left-0 mb-2 w-48 rounded-2xl p-2 shadow-2xl z-40 space-y-1 border border-white/50 dark:border-white/[0.12]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachMenuOpen(false);
+                        groupImageInputRef.current?.click();
+                      }}
+                      className="kora-btn-glass w-full min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 whitespace-nowrap"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                      기기 이미지 업로드
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachMenuOpen(false);
+                        setGalleryPickerOpen(true);
+                      }}
+                      className="kora-btn-glass w-full min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 whitespace-nowrap"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                      통합 갤러리 선택
+                    </button>
+                  </div>
+                )}
+              </div>
               <textarea
                 rows={1}
                 value={inputText}
@@ -1552,13 +1695,13 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     ? `${activeGroup.name}에 메시지 입력 (Enter 전송 · Shift+Enter 줄바꿈)...`
                     : `${activeGroup.name}에 메시지 입력 (Ctrl+Enter 또는 버튼 전송)...`
                 }
-                className="kora-input flex-1 min-h-[44px] max-h-32 px-3.5 py-2.5 rounded-xl text-sm text-slate-900 dark:text-white resize-none"
+                className="kora-input flex-1 min-w-0 min-h-[44px] max-h-32 px-3.5 py-2.5 rounded-xl text-sm text-slate-900 dark:text-white resize-none"
               />
               {isSending ? (
                 <button
                   type="button"
                   onClick={handleStop}
-                  className="min-h-[44px] px-4 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0"
+                  className="min-h-[44px] px-4 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0"
                 >
                   <Square className="w-3.5 h-3.5 fill-current" />
                   중단
@@ -1567,8 +1710,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleSendUserMessage()}
-                  disabled={!inputText.trim()}
-                  className="kora-btn-primary min-h-[44px] px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 disabled:opacity-45"
+                  disabled={!inputText.trim() && !pendingImage}
+                  className="kora-btn-primary min-h-[44px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-45"
                 >
                   <Send className="w-3.5 h-3.5" />
                   전송
@@ -1578,6 +1721,20 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
           </section>
         )}
       </div>
+
+      <UnifiedGalleryPickerModal
+        isOpen={galleryPickerOpen}
+        onClose={() => setGalleryPickerOpen(false)}
+        onSelect={(item) => {
+          if (item?.dataUrl) {
+            setPendingImage(item.dataUrl);
+          }
+          setGalleryPickerOpen(false);
+        }}
+        title="비전 첨부 이미지 선택"
+        subtitle="Nightmare · WebUI 저장 이미지를 그룹 채팅에 첨부합니다"
+        currentImageUrl={pendingImage || undefined}
+      />
     </div>
   );
 };

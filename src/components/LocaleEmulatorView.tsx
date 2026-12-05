@@ -317,7 +317,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
             <button
               type="button"
               onClick={() => setAddingProfile((v) => !v)}
-              className="kora-btn-glass kora-press min-h-[40px] px-3.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="kora-btn-glass kora-press min-h-[40px] px-3.5 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4 text-orange-500 shrink-0" />
               <span>새 프로필</span>
@@ -466,7 +466,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
                             defaultProfileId: prof.id,
                           }))
                         }
-                        className={`kora-press min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                        className={`kora-press min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 ${
                           isDefault
                             ? 'kora-btn-primary'
                             : 'kora-btn-glass text-slate-700 dark:text-slate-200'

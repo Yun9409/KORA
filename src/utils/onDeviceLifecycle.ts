@@ -103,7 +103,7 @@ export function resolveMmprojPathForModel(
     }
     const targetLower = (targetModel?.fileName || '').toLowerCase();
     const candLower = cand.fileName.toLowerCase();
-    for (const family of ['qwen3', 'qwen2.5', 'qwen2', 'gemma-3', 'gemma3', 'llava', 'minicpm', 'internvl', 'pixtral', 'smolvlm', 'llama-3']) {
+    for (const family of ['qwen3.5', 'qwen3', 'qwen2.5', 'qwen2', 'gemma-4', 'gemma4', 'gemma-3', 'gemma3', 'llama-4', 'llama4', 'llama-3', 'llava', 'minicpm', 'internvl', 'pixtral', 'smolvlm']) {
       if (targetLower.includes(family) && candLower.includes(family)) {
         score += 6;
       }
@@ -133,19 +133,16 @@ function ensureVisibilityUnloadHook(): void {
   }
   visibilityHookInstalled = true;
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      if (lastIdleUnloadSec >= 0 && activeLlmRequests === 0) {
-        if (bgUnloadTimer !== null) window.clearTimeout(bgUnloadTimer);
-        bgUnloadTimer = window.setTimeout(() => {
-          bgUnloadTimer = null;
-          if (document.hidden && activeLlmRequests === 0 && lastIdleUnloadSec >= 0) {
-            void unloadAllLocalLlm();
-          }
-        }, 5000);
+    if (!document.hidden) {
+      if (bgUnloadTimer !== null) {
+        window.clearTimeout(bgUnloadTimer);
+        bgUnloadTimer = null;
       }
-    } else if (bgUnloadTimer !== null) {
-      window.clearTimeout(bgUnloadTimer);
-      bgUnloadTimer = null;
+      return;
+    }
+    // Respect user's idle timeout instead of force-unloading after 5s while KeepAlive service keeps app alive
+    if (lastIdleUnloadSec > 0 && activeLlmRequests === 0 && idleUnloadTimer === null) {
+      scheduleLocalLlmIdleUnload(lastIdleUnloadSec);
     }
   });
 }
@@ -288,26 +285,21 @@ export async function ensureLocalLlmLoaded(
       localLlms.find((m) => m.id === settings.activeLocalModelId) || localLlms[0];
     if (!target?.filePath) {
       throw new Error(
-        '선택된 로컬 LLM 모델 파일이 없습니다. [모델] 화면에서 .gguf 또는 .litertlm 모델을 선택해 주세요.'
+        '선택된 로컬 LLM 모델 파일이 없습니다. [설정 → 모델 · API]에서 .gguf 또는 .litertlm 모델을 선택해 주세요.'
       );
     }
 
     const isLiteRt =
       target.format === 'LITERT' || /\.(litertlm|task)$/i.test(target.fileName);
 
-    if (options?.requireVision && isLiteRt) {
-      throw new Error(
-        '로컬 화면 이미지 번역은 GGUF 비전 모델 + mmproj(.gguf) 조합이 필요합니다. LiteRT(.litertlm) 대신 비전 GGUF 모델(예: Qwen2.5-VL / Gemma-3)과 mmproj 파일을 추가해 주세요.'
-      );
-    }
-
+    const wantLiteRtVision = isLiteRt && Boolean(options?.requireVision);
     const desiredMmprojPath = isLiteRt
       ? undefined
       : resolveMmprojPathForModel(settings, models, target, options);
 
-    if (options?.requireVision && !desiredMmprojPath) {
+    if (options?.requireVision && !isLiteRt && !desiredMmprojPath) {
       throw new Error(
-        '로컬 이미지 번역에 필요한 비전 프로젝터(mmproj-*.gguf) 파일이 없습니다. [모델] 화면에서 사용 중인 비전 GGUF 모델과 짝이 맞는 mmproj .gguf 파일을 추가한 뒤 다시 시도해 주세요.'
+        '비전(이미지) 인식에 필요한 프로젝터(mmproj-*.gguf) 파일이 없습니다. [설정 → 모델 · API]에서 사용 중인 비전 GGUF 모델과 짝이 맞는 mmproj .gguf 파일을 추가하거나 LiteRT-LM / 비전 API를 사용해 주세요.'
       );
     }
 
@@ -315,7 +307,8 @@ export async function ensureLocalLlmLoaded(
     if (
       isLiteRt &&
       status.liteRtLoaded &&
-      status.liteRtLoadedPath === target.filePath
+      status.liteRtLoadedPath === target.filePath &&
+      (!wantLiteRtVision || status.liteRtHasVision)
     ) {
       return;
     }
@@ -351,7 +344,9 @@ export async function ensureLocalLlmLoaded(
     onStatus?.(
       desiredMmprojPath
         ? `로컬 비전 모델 로드 중: ${target.fileName} + ${mmprojName}`
-        : `로컬 모델 자동 로드 중: ${target.fileName}`
+        : wantLiteRtVision
+          ? `로컬 비전(LiteRT-LM) 모델 로드 중: ${target.fileName}`
+          : `로컬 모델 자동 로드 중: ${target.fileName}`
     );
 
     if (isLiteRt) {
@@ -360,6 +355,7 @@ export async function ensureLocalLlmLoaded(
         backend: settings.liteRtBackend || 'gpu',
         maxTokens: settings.contextSize,
         threads: settings.nThreads,
+        enableVision: wantLiteRtVision,
       });
     } else {
       const startRes = await KoraOnDevice.startLlamaServer(

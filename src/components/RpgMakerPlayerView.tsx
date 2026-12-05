@@ -40,6 +40,10 @@ import type {
 } from '../types/studio';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import {
+  appLanguageToTargetName,
+  resolveTranslationTargetLang,
+} from '../utils/i18n';
+import {
   DEFAULT_LOCALE_EMULATOR_CONFIG,
   loadLocaleEmulatorConfig,
   resolveEffectiveLocaleProfile,
@@ -339,7 +343,10 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     setSaveDrawerOpen(false);
     setCheatOpen(true);
     requestCheatAction('snapshot');
-    const targetLang = prefsRef.current.translateTargetLang || '한국어';
+    const targetLang = resolveTranslationTargetLang(
+      prefsRef.current.translateTargetLang,
+      settingsRef.current.language
+    );
     void loadCachedRpgMakerLabels(targetLang)
       .then((cached) => {
         if (Object.keys(cached).length > 0) {
@@ -361,7 +368,10 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     cheatTrAbortRef.current = null;
     setCheatTranslating(false);
     setCheatTranslateProgress(null);
-    const targetLang = prefsRef.current.translateTargetLang || '한국어';
+    const targetLang = resolveTranslationTargetLang(
+      prefsRef.current.translateTargetLang,
+      settingsRef.current.language
+    );
     try {
       await clearCachedRpgMakerLabels(targetLang);
     } catch {
@@ -377,7 +387,10 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
       const controller = new AbortController();
       cheatTrAbortRef.current = controller;
 
-      const targetLang = prefsRef.current.translateTargetLang || '한국어';
+      const targetLang = resolveTranslationTargetLang(
+        prefsRef.current.translateTargetLang,
+        settingsRef.current.language
+      );
       setCheatTranslating(true);
       setCheatTranslateProgress('준비 중...');
       setCheatNotice(null);
@@ -515,7 +528,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     postToGame({
       type: 'kora-rpg-translate-config',
       enabled: prefs.aiTranslate,
-      targetLang: prefs.translateTargetLang,
+      targetLang: resolveTranslationTargetLang(prefs.translateTargetLang, settings.language),
     });
     if (!prefs.aiTranslate) {
       setTrSubtitle(null);
@@ -527,6 +540,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     prefs.fitMode,
     prefs.aiTranslate,
     prefs.translateTargetLang,
+    settings.language,
     postToGame,
   ]);
 
@@ -544,7 +558,10 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
         postToGame({
           type: 'kora-rpg-translate-config',
           enabled: p.aiTranslate,
-          targetLang: p.translateTargetLang,
+          targetLang: resolveTranslationTargetLang(
+            p.translateTargetLang,
+            settingsRef.current.language
+          ),
         });
         return;
       }
@@ -600,7 +617,10 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
         void translateRpgMakerScreenImage({
           imageDataUrl: String(data.dataUrl),
-          targetLang: prefsRef.current.translateTargetLang || '한국어',
+          targetLang: resolveTranslationTargetLang(
+            prefsRef.current.translateTargetLang,
+            settingsRef.current.language
+          ),
           settings: settingsRef.current,
           models: modelsRef.current,
           translationEngine: prefsRef.current.translationEngine || 'auto',
@@ -651,8 +671,9 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
         const text = String(data.text || '');
         const choices = Array.isArray(data.choices) ? data.choices.map(String) : [];
         const cacheKey = String(data.cacheKey || '');
-        const targetLang = String(
-          data.targetLang || prefsRef.current.translateTargetLang || '한국어'
+        const targetLang = resolveTranslationTargetLang(
+          String(data.targetLang || '') || prefsRef.current.translateTargetLang,
+          settingsRef.current.language
         );
 
         trAbortRef.current?.abort();
@@ -1334,7 +1355,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             <button
               type="button"
               onClick={handleExitGame}
-              className="min-h-[38px] px-2.5 rounded-xl bg-white/10 hover:bg-white/18 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              className="min-h-[38px] px-2.5 rounded-xl bg-white/10 hover:bg-white/18 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
               aria-label="게임 종료하고 라이브러리로 돌아가기"
             >
               <X className="w-4 h-4 text-rose-400 shrink-0" />
@@ -1355,7 +1376,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             <button
               type="button"
               onClick={handleOpenCheatModal}
-              className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+              className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                 cheatOpen
                   ? 'bg-amber-500/30 text-amber-200 border border-amber-400/40'
                   : 'bg-white/8 text-amber-300 hover:bg-white/14'
@@ -1370,7 +1391,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               type="button"
               disabled={screenTranslating}
               onClick={handleTriggerScreenTranslation}
-              className={`min-h-[38px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-50 ${
+              className={`min-h-[38px] px-2.5 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-50 ${
                 screenBoxes.length > 0
                   ? 'bg-violet-500/30 text-violet-200 border border-violet-400/40'
                   : 'bg-white/8 text-slate-200 hover:bg-white/14'
@@ -1388,7 +1409,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             <button
               type="button"
               onClick={() => updatePrefs({ aiTranslate: !prefs.aiTranslate })}
-              className={`min-h-[38px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+              className={`min-h-[38px] px-2.5 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                 prefs.aiTranslate
                   ? 'bg-sky-500/25 text-sky-300 border border-sky-400/30'
                   : 'bg-white/8 text-slate-300 hover:bg-white/14'
@@ -1408,7 +1429,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                   updatePrefs({ showGamepad: !prefs.showGamepad });
                 }
               }}
-              className={`min-h-[38px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+              className={`min-h-[38px] px-2.5 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                 isPadVisible
                   ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/30'
                   : 'bg-white/8 text-slate-300 hover:bg-white/14'
@@ -1422,7 +1443,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             <button
               type="button"
               onClick={handleCycleSpeed}
-              className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold tabular-nums flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+              className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold tabular-nums flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
                 prefs.speed > 1
                   ? 'bg-amber-500/25 text-amber-300 border border-amber-400/30'
                   : 'bg-white/8 text-slate-300 hover:bg-white/14'
@@ -1437,7 +1458,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               <button
                 type="button"
                 onClick={handleCycleOrientation}
-                className="min-h-[38px] px-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-sky-200 text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                className="min-h-[38px] px-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-sky-200 text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition-colors"
                 title="화면 방향 전환 (가로 / 세로 / 자동)"
               >
                 <RotateCw className="w-3.5 h-3.5 shrink-0" />
@@ -1584,7 +1605,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 className="w-full h-10 rounded-xl bg-white/8 border border-white/12 px-2.5 text-xs text-white"
               >
                 <option value="auto" className="bg-slate-900">
-                  자동 (현재 추론 설정 모델 사용)
+                  자동 (현재 모델 · API 설정 사용)
                 </option>
                 <option value="local" className="bg-slate-900">
                   로컬 모델 강제 (HuggingFace GGUF · LiteRT · 무검열)
@@ -1682,6 +1703,9 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                   }
                   className="w-full h-10 rounded-xl bg-white/8 border border-white/12 px-2.5 text-xs text-white"
                 >
+                  <option value="auto" className="bg-slate-900">
+                    앱 언어 자동 ({appLanguageToTargetName(settings.language)})
+                  </option>
                   <option value="한국어" className="bg-slate-900">
                     한국어
                   </option>
@@ -1690,6 +1714,12 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                   </option>
                   <option value="日本語" className="bg-slate-900">
                     日本語
+                  </option>
+                  <option value="中文" className="bg-slate-900">
+                    中文
+                  </option>
+                  <option value="Français" className="bg-slate-900">
+                    Français
                   </option>
                 </select>
               </div>
@@ -2258,7 +2288,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 value={manualPathInput}
                 onChange={(e) => setManualPathInput(e.target.value)}
                 placeholder="/storage/emulated/0/Download/내게임폴더"
-                className="kora-input flex-1 min-h-[42px] rounded-xl px-3.5 text-sm text-slate-900 dark:text-white"
+                className="kora-input flex-1 min-w-0 min-h-[42px] rounded-xl px-3.5 text-sm text-slate-900 dark:text-white"
               />
               <button
                 type="button"
@@ -2338,7 +2368,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                   type="button"
                   disabled={Boolean(busyMessage)}
                   onClick={() => void handlePickFolder()}
-                  className="kora-btn-primary kora-press min-h-[44px] px-5 rounded-xl text-sm font-semibold flex items-center gap-2 whitespace-nowrap"
+                  className="kora-btn-primary kora-press min-h-[44px] px-5 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
                 >
                   <FolderOpen className="w-4 h-4 shrink-0" />
                   <span>게임 폴더 추가</span>
@@ -2347,7 +2377,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                   type="button"
                   disabled={Boolean(busyMessage)}
                   onClick={() => void handlePickZip()}
-                  className="kora-btn-glass kora-press min-h-[44px] px-5 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2 whitespace-nowrap"
+                  className="kora-btn-glass kora-press min-h-[44px] px-5 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 whitespace-nowrap"
                 >
                   <FileArchive className="w-4 h-4 text-emerald-500 shrink-0" />
                   <span>ZIP 게임 가져오기</span>

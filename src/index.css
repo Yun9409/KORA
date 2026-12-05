@@ -307,10 +307,10 @@
 .dark .kora-ambient-backdrop {
   background-color: #020409;
   background-image:
-    radial-gradient(circle 420px at 14% 12%, rgba(36, 108, 198, 0.11), transparent 68%),
-    radial-gradient(circle 380px at 88% 24%, rgba(68, 72, 168, 0.08), transparent 68%),
-    radial-gradient(circle 420px at 20% 84%, rgba(22, 92, 168, 0.09), transparent 72%),
-    radial-gradient(circle 380px at 84% 88%, rgba(44, 64, 138, 0.07), transparent 72%);
+    radial-gradient(circle 440px at 14% 12%, rgba(56, 139, 255, 0.13), transparent 68%),
+    radial-gradient(circle 400px at 88% 24%, rgba(124, 107, 255, 0.10), transparent 68%),
+    radial-gradient(circle 440px at 20% 84%, rgba(12, 198, 242, 0.10), transparent 72%),
+    radial-gradient(circle 400px at 84% 88%, rgba(64, 88, 210, 0.08), transparent 72%);
 }
 
 /* Transparent Scroll Canvas — lets fixed ambient light refract cleanly through ultra-clear glass */
@@ -692,40 +692,50 @@
     transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* Soft convex bottom up-light refracting gently upward through the glass belly */
+/* Soft convex bottom up-light + corner icon caustic refracting through the glass belly */
 .kora-cartridge::before {
   content: "";
   position: absolute;
   inset: 0;
   pointer-events: none;
-  opacity: 0.90;
+  opacity: 0.92;
   background:
     radial-gradient(
+      circle 96px at 18% 18%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 16%, transparent) 0%,
+      transparent 72%
+    ),
+    radial-gradient(
       ellipse 64% 34% at 50% 102%,
-      color-mix(in srgb, var(--pack-accent, #3B9EFF) 28%, transparent) 0%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 30%, transparent) 0%,
       transparent 72%
     ),
     radial-gradient(
       ellipse 96% 70% at 50% 112%,
-      color-mix(in srgb, var(--pack-accent, #3B9EFF) 18%, transparent) 0%,
-      color-mix(in srgb, var(--pack-accent, #3B9EFF) 6%, transparent) 46%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 20%, transparent) 0%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 7%, transparent) 46%,
       transparent 78%
     );
   transition: opacity 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .dark .kora-cartridge::before {
-  opacity: 0.95;
+  opacity: 0.96;
   background:
     radial-gradient(
-      ellipse 66% 36% at 50% 102%,
-      color-mix(in srgb, var(--pack-accent, #3B9EFF) 34%, transparent) 0%,
+      circle 104px at 18% 18%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 20%, transparent) 0%,
+      transparent 72%
+    ),
+    radial-gradient(
+      ellipse 68% 38% at 50% 102%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 38%, transparent) 0%,
       transparent 72%
     ),
     radial-gradient(
       ellipse 98% 72% at 50% 112%,
-      color-mix(in srgb, var(--pack-accent, #3B9EFF) 22%, transparent) 0%,
-      color-mix(in srgb, var(--pack-accent, #3B9EFF) 8%, transparent) 46%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 24%, transparent) 0%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 9%, transparent) 46%,
       transparent 78%
     );
 }
@@ -791,8 +801,8 @@
 /* Soft Curved Meniscus Under-Light along the Bottom Glass Edge */
 .kora-bottom-light-bar {
   position: absolute;
-  left: 14%;
-  right: 14%;
+  left: 13%;
+  right: 13%;
   bottom: 0;
   height: 2.5px;
   border-radius: 9999px;
@@ -801,29 +811,29 @@
   background: linear-gradient(
     90deg,
     transparent 0%,
-    color-mix(in srgb, var(--pack-accent, #3B9EFF) 58%, transparent) 18%,
-    color-mix(in srgb, var(--pack-accent, #3B9EFF) 88%, #FFFFFF 12%) 50%,
-    color-mix(in srgb, var(--pack-accent, #3B9EFF) 58%, transparent) 82%,
+    color-mix(in srgb, var(--pack-accent, #3B9EFF) 62%, transparent) 18%,
+    color-mix(in srgb, var(--pack-accent, #3B9EFF) 80%, #FFFFFF 20%) 50%,
+    color-mix(in srgb, var(--pack-accent, #3B9EFF) 62%, transparent) 82%,
     transparent 100%
   );
   box-shadow:
-    0 -2px 10px 1px color-mix(in srgb, var(--pack-accent, #3B9EFF) 42%, transparent),
-    0 -8px 22px 2px color-mix(in srgb, var(--pack-accent, #3B9EFF) 20%, transparent);
-  opacity: 0.78;
+    0 -2px 11px 1px color-mix(in srgb, var(--pack-accent, #3B9EFF) 48%, transparent),
+    0 -8px 24px 2px color-mix(in srgb, var(--pack-accent, #3B9EFF) 22%, transparent);
+  opacity: 0.84;
   transition: opacity 220ms ease, left 220ms ease, right 220ms ease, box-shadow 220ms ease;
 }
 
 .dark .kora-bottom-light-bar {
   box-shadow:
-    0 -2px 12px 1px color-mix(in srgb, var(--pack-accent, #3B9EFF) 54%, transparent),
-    0 -10px 28px 2px color-mix(in srgb, var(--pack-accent, #3B9EFF) 26%, transparent);
-  opacity: 0.84;
+    0 -2px 13px 1.5px color-mix(in srgb, var(--pack-accent, #3B9EFF) 60%, transparent),
+    0 -11px 30px 3px color-mix(in srgb, var(--pack-accent, #3B9EFF) 30%, transparent);
+  opacity: 0.9;
 }
 
 .group:hover .kora-bottom-light-bar {
-  left: 8%;
-  right: 8%;
-  opacity: 0.96;
+  left: 6%;
+  right: 6%;
+  opacity: 0.98;
 }
 
 /* Liquid Glass Active Capsule (convex sliding nav / tab pill) */

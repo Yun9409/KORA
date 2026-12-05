@@ -66,6 +66,7 @@ export interface OnDeviceEngineStatus {
   liteRtLoadedPath: string;
   liteRtBackend: string;
   liteRtMaxTokens?: number;
+  liteRtHasVision?: boolean;
   freeStorageGB: number;
   totalStorageGB: number;
   freeRamGB: number;
@@ -162,6 +163,7 @@ export interface LoadLiteRtParams {
   backend?: 'gpu' | 'cpu';
   maxTokens?: number;
   threads?: number;
+  enableVision?: boolean;
 }
 
 export interface LoadLiteRtResult {
@@ -171,16 +173,18 @@ export interface LoadLiteRtResult {
   backend: string;
   maxTokens?: number;
   requestedMaxTokens?: number;
+  hasVision?: boolean;
   fallbackNote?: string;
 }
 
 export interface ChatLiteRtParams {
   systemInstruction?: string;
-  messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
+  messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string; images?: string[] }>;
   temperature?: number;
   topP?: number;
   topK?: number;
   seed?: number;
+  requestId?: string;
 }
 
 export interface ChatLiteRtResult {
@@ -446,6 +450,10 @@ export interface KoraOnDevicePlugin {
   setImmersiveMode(options: {
     enabled: boolean;
   }): Promise<{ ok: boolean; enabled: boolean }>;
+  addListener?(
+    eventName: 'liteRtChunk',
+    listenerFunc: (event: { requestId?: string; delta?: string }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
 }
 
 export const KoraOnDevice = registerPlugin<KoraOnDevicePlugin>('KoraOnDevice');
