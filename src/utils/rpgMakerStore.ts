@@ -1,4 +1,4 @@
-import { unzipSync } from 'fflate';
+import { inflateSync, unzipSync } from 'fflate';
 import type {
   EngineSettings,
   LocaleProfile,
@@ -23,6 +23,10 @@ import {
 const WEB_FS_DB_NAME = 'kora_rpgmaker_web_v1';
 const WEB_FS_DB_VERSION = 1;
 const WEB_FS_STORE = 'files';
+export const MAX_GAME_IMPORT_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB
+const MAX_ASAR_HEADER_BYTES = 256 * 1024 * 1024; // 256 MB JSON header cap
+const IDB_TX_MAX_FILES = 32;
+const IDB_TX_MAX_BYTES = 24 * 1024 * 1024; // 24 MB per IndexedDB transaction to prevent IPC overflow
 
 interface WebGameFileRecord {
   key: string; // `${gameId}::${lowerRelPath}`
@@ -172,25 +176,27 @@ interface AsarNode {
 
 /**
  * Unpacks an Electron `app.asar` archive (used by packaged TyranoBuilder / HTML5 PC .exe builds)
- * directly in memory using the standard Chromium Pickle + JSON header format.
+ * using zero-copy Blob.slice() so archives up to 5 GB never hit the 2 GB ArrayBuffer limit.
  */
-function extractAsarEntries(
-  bytes: Uint8Array,
+async function extractAsarEntriesFromBlob(
+  asarBlob: Blob,
   basePrefix: string
-): Array<{ path: string; blob: Blob }> {
-  if (bytes.byteLength < 16) return [];
-  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+): Promise<Array<{ path: string; blob: Blob }>> {
+  if (asarBlob.size < 16) return [];
+  const headBuf = await asarBlob.slice(0, 16).arrayBuffer();
+  const dv = new DataView(headBuf);
   const headerSizeField = dv.getUint32(4, true);
   const jsonLen = dv.getUint32(12, true);
-  if (jsonLen === 0 || 16 + jsonLen > bytes.byteLength) return [];
+  if (jsonLen === 0 || jsonLen > MAX_ASAR_HEADER_BYTES || 16 + jsonLen > asarBlob.size) {
+    return [];
+  }
   const baseOffset = 8 + headerSizeField;
-  if (baseOffset > bytes.byteLength) return [];
+  if (baseOffset > asarBlob.size) return [];
 
   let root: AsarNode;
   try {
-    const headerJson = new TextDecoder('utf-8').decode(
-      bytes.subarray(16, 16 + jsonLen)
-    );
+    const jsonBuf = await asarBlob.slice(16, 16 + jsonLen).arrayBuffer();
+    const headerJson = new TextDecoder('utf-8').decode(new Uint8Array(jsonBuf));
     root = JSON.parse(headerJson) as AsarNode;
   } catch {
     return [];
@@ -213,14 +219,12 @@ function extractAsarEntries(
           child.size >= 0 &&
           start >= baseOffset &&
           end >= start &&
-          end <= bytes.byteLength
+          end <= asarBlob.size
         ) {
-          const slice = new Uint8Array(child.size);
-          slice.set(bytes.subarray(start, end));
           const fullPath = normalizeSlashPath(`${basePrefix}${rel}`);
           out.push({
             path: fullPath,
-            blob: new Blob([slice], { type: guessRpgMime(fullPath) }),
+            blob: asarBlob.slice(start, end, guessRpgMime(fullPath)),
           });
         }
       }
@@ -236,9 +240,8 @@ async function expandElectronAsarIfNeeded(
   const asarEntry = entries.find((e) => /(^|\/)app\.asar$/i.test(e.path));
   if (!asarEntry) return entries;
   try {
-    const buf = new Uint8Array(await asarEntry.blob.arrayBuffer());
     const prefix = asarEntry.path.slice(0, asarEntry.path.length - 'app.asar'.length) + 'app_asar/';
-    const unpacked = extractAsarEntries(buf, prefix);
+    const unpacked = await extractAsarEntriesFromBlob(asarEntry.blob, prefix);
     if (unpacked.length === 0) return entries;
 
     // Also include sibling app.asar.unpacked/* files if present
@@ -400,13 +403,27 @@ async function persistWebGameFiles(
   files: RawGameFile[]
 ): Promise<void> {
   const db = await openWebFsDb();
-  const BATCH_SIZE = 120;
-  for (let offset = 0; offset < files.length; offset += BATCH_SIZE) {
-    const slice = files.slice(offset, offset + BATCH_SIZE);
+  let offset = 0;
+  while (offset < files.length) {
+    const batch: RawGameFile[] = [];
+    let batchBytes = 0;
+    while (offset < files.length && batch.length < IDB_TX_MAX_FILES) {
+      const nextFile = files[offset];
+      const nextSize = nextFile.blob.size || 0;
+      if (batch.length > 0 && batchBytes + nextSize > IDB_TX_MAX_BYTES) {
+        break;
+      }
+      batch.push(nextFile);
+      batchBytes += nextSize;
+      offset++;
+      if (nextSize >= IDB_TX_MAX_BYTES) {
+        break;
+      }
+    }
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(WEB_FS_STORE, 'readwrite');
       const store = tx.objectStore(WEB_FS_STORE);
-      for (const f of slice) {
+      for (const f of batch) {
         const lowerPath = f.relPath.toLowerCase();
         store.put({
           key: `${gameId}::${lowerPath}`,
@@ -418,7 +435,22 @@ async function persistWebGameFiles(
         } satisfies WebGameFileRecord);
       }
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('게임 파일 저장 실패'));
+      tx.onabort = () => {
+        const err = tx.error;
+        if (err && err.name === 'QuotaExceededError') {
+          reject(new Error('브라우저 저장 공간이 부족합니다. 기기 여유 공간을 확보하거나 Android 앱의 [폴더 추가]를 사용해 주세요.'));
+          return;
+        }
+        reject(err || new Error('게임 파일 저장이 중단되었습니다.'));
+      };
+      tx.onerror = () => {
+        const err = tx.error;
+        if (err && err.name === 'QuotaExceededError') {
+          reject(new Error('브라우저 저장 공간이 부족합니다. 기기 여유 공간을 확보하거나 Android 앱의 [폴더 추가]를 사용해 주세요.'));
+          return;
+        }
+        reject(err || new Error('게임 파일 저장 실패'));
+      };
     });
   }
 }
@@ -640,12 +672,183 @@ async function finalizeWebGameImport(
   };
 }
 
+function decodeZipEntryName(rawNameBytes: Uint8Array, utf8Flag: boolean): string {
+  if (utf8Flag) {
+    return new TextDecoder('utf-8').decode(rawNameBytes);
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(rawNameBytes);
+  } catch {
+    for (const enc of ['shift-jis', 'euc-kr', 'gbk', 'big5']) {
+      try {
+        return new TextDecoder(enc, { fatal: true }).decode(rawNameBytes);
+      } catch {
+        // try next legacy codepage
+      }
+    }
+    return new TextDecoder('utf-8').decode(rawNameBytes);
+  }
+}
+
+function readUint64AsSafeNumber(dv: DataView, offset: number): number {
+  const lo = dv.getUint32(offset, true);
+  const hi = dv.getUint32(offset + 4, true);
+  return hi * 4294967296 + lo;
+}
+
+interface StreamingZipCdEntry {
+  path: string;
+  method: number;
+  compSize: number;
+  uncompSize: number;
+  localHeaderOffset: number;
+}
+
+async function parseZipCentralDirectoryFromFile(file: File): Promise<StreamingZipCdEntry[] | null> {
+  const fileSize = file.size;
+  if (fileSize < 22) return null;
+
+  const tailLen = Math.min(fileSize, 65558);
+  const tailStart = fileSize - tailLen;
+  const tailBuf = await file.slice(tailStart, fileSize).arrayBuffer();
+  const tailView = new DataView(tailBuf);
+
+  let eocdRel = -1;
+  for (let i = tailLen - 22; i >= 0; i--) {
+    if (tailView.getUint32(i, true) === 0x06054b50) {
+      const commentLen = tailView.getUint16(i + 20, true);
+      if (i + 22 + commentLen === tailLen) {
+        eocdRel = i;
+        break;
+      }
+    }
+  }
+  if (eocdRel < 0) return null;
+
+  let cdSize = tailView.getUint32(eocdRel + 12, true);
+  let cdOffset = tailView.getUint32(eocdRel + 16, true);
+  let totalEntries = tailView.getUint16(eocdRel + 10, true);
+
+  // Check for ZIP64 End of Central Directory Locator right before EOCD
+  const locatorRel = eocdRel - 20;
+  if (locatorRel >= 0 && tailView.getUint32(locatorRel, true) === 0x07064b50) {
+    const zip64EocdOffset = readUint64AsSafeNumber(tailView, locatorRel + 8);
+    if (zip64EocdOffset >= 0 && zip64EocdOffset + 56 <= fileSize) {
+      const z64Buf = await file.slice(zip64EocdOffset, zip64EocdOffset + 56).arrayBuffer();
+      const z64View = new DataView(z64Buf);
+      if (z64View.getUint32(0, true) === 0x06064b50) {
+        totalEntries = readUint64AsSafeNumber(z64View, 32);
+        cdSize = readUint64AsSafeNumber(z64View, 40);
+        cdOffset = readUint64AsSafeNumber(z64View, 48);
+      }
+    }
+  }
+
+  if (cdOffset < 0 || cdSize <= 0 || cdOffset + cdSize > fileSize || cdSize > 256 * 1024 * 1024) {
+    return null;
+  }
+
+  const cdBuf = await file.slice(cdOffset, cdOffset + cdSize).arrayBuffer();
+  const cdBytes = new Uint8Array(cdBuf);
+  const cdView = new DataView(cdBuf);
+
+  const entries: StreamingZipCdEntry[] = [];
+  let pos = 0;
+  while (pos + 46 <= cdBytes.byteLength && entries.length < totalEntries + 4) {
+    if (cdView.getUint32(pos, true) !== 0x02014b50) break;
+    const flags = cdView.getUint16(pos + 8, true);
+    const method = cdView.getUint16(pos + 10, true);
+    let compSize = cdView.getUint32(pos + 20, true);
+    let uncompSize = cdView.getUint32(pos + 24, true);
+    const nameLen = cdView.getUint16(pos + 28, true);
+    const extraLen = cdView.getUint16(pos + 30, true);
+    const commentLen = cdView.getUint16(pos + 32, true);
+    let localHeaderOffset = cdView.getUint32(pos + 42, true);
+
+    const nameStart = pos + 46;
+    const extraStart = nameStart + nameLen;
+    const nextPos = extraStart + extraLen + commentLen;
+    if (nextPos > cdBytes.byteLength) break;
+
+    if (
+      compSize === 0xffffffff ||
+      uncompSize === 0xffffffff ||
+      localHeaderOffset === 0xffffffff
+    ) {
+      let ex = extraStart;
+      const exEnd = extraStart + extraLen;
+      while (ex + 4 <= exEnd) {
+        const headerId = cdView.getUint16(ex, true);
+        const dataLen = cdView.getUint16(ex + 2, true);
+        const dataPos = ex + 4;
+        if (dataPos + dataLen > exEnd) break;
+        if (headerId === 0x0001) {
+          let cursor = dataPos;
+          if (uncompSize === 0xffffffff && cursor + 8 <= dataPos + dataLen) {
+            uncompSize = readUint64AsSafeNumber(cdView, cursor);
+            cursor += 8;
+          }
+          if (compSize === 0xffffffff && cursor + 8 <= dataPos + dataLen) {
+            compSize = readUint64AsSafeNumber(cdView, cursor);
+            cursor += 8;
+          }
+          if (localHeaderOffset === 0xffffffff && cursor + 8 <= dataPos + dataLen) {
+            localHeaderOffset = readUint64AsSafeNumber(cdView, cursor);
+          }
+          break;
+        }
+        ex = dataPos + dataLen;
+      }
+    }
+
+    const rawName = decodeZipEntryName(
+      cdBytes.subarray(nameStart, extraStart),
+      (flags & 0x0800) !== 0
+    );
+    const path = normalizeSlashPath(rawName);
+    if (path && !path.endsWith('/') && !path.startsWith('__MACOSX/')) {
+      entries.push({ path, method, compSize, uncompSize, localHeaderOffset });
+    }
+    pos = nextPos;
+  }
+
+  return entries.length > 0 ? entries : null;
+}
+
+async function decompressRawDeflateSliceToBlob(
+  compressedSlice: Blob,
+  mime: string
+): Promise<Blob> {
+  if (typeof DecompressionStream !== 'undefined') {
+    const stream = compressedSlice
+      .stream()
+      .pipeThrough(new DecompressionStream('deflate-raw'));
+    const rawBlob = await new Response(stream).blob();
+    return rawBlob.type === mime ? rawBlob : rawBlob.slice(0, rawBlob.size, mime);
+  }
+  const compBytes = new Uint8Array(await compressedSlice.arrayBuffer());
+  const out = inflateSync(compBytes);
+  const copy = new Uint8Array(out.byteLength);
+  copy.set(out);
+  return new Blob([copy], { type: mime });
+}
+
 export async function importWebRpgMakerFolder(
   fileList: FileList
 ): Promise<RpgMakerGameEntry> {
   const files = Array.from(fileList);
   if (files.length === 0) {
     throw new Error('선택된 파일이 없습니다.');
+  }
+  let totalBytes = 0;
+  for (const file of files) {
+    totalBytes += file.size || 0;
+  }
+  if (totalBytes > MAX_GAME_IMPORT_BYTES) {
+    const sizeGb = (totalBytes / (1024 * 1024 * 1024)).toFixed(2);
+    throw new Error(
+      `게임 폴더 용량(${sizeGb} GB)이 최대 허용 용량(5 GB)을 초과했습니다.`
+    );
   }
   const entries = files.map((file) => {
     const rawRel =
@@ -660,6 +863,62 @@ export async function importWebRpgMakerFolder(
 }
 
 export async function importWebRpgMakerZip(file: File): Promise<RpgMakerGameEntry> {
+  if (file.size > MAX_GAME_IMPORT_BYTES) {
+    const sizeGb = (file.size / (1024 * 1024 * 1024)).toFixed(2);
+    throw new Error(
+      `게임 ZIP 용량(${sizeGb} GB)이 최대 허용 용량(5 GB)을 초과했습니다.`
+    );
+  }
+
+  const fallbackTitle = file.name.replace(/\.zip$/i, '') || 'RPG Maker 게임';
+  const cdEntries = await parseZipCentralDirectoryFromFile(file);
+
+  if (cdEntries && cdEntries.length > 0) {
+    const entries: Array<{ path: string; blob: Blob }> = [];
+    for (const item of cdEntries) {
+      if (item.localHeaderOffset + 30 > file.size) continue;
+      const lfhBuf = await file
+        .slice(item.localHeaderOffset, item.localHeaderOffset + 30)
+        .arrayBuffer();
+      const lfhView = new DataView(lfhBuf);
+      if (lfhView.getUint32(0, true) !== 0x04034b50) continue;
+      const lfhNameLen = lfhView.getUint16(26, true);
+      const lfhExtraLen = lfhView.getUint16(28, true);
+      const dataStart = item.localHeaderOffset + 30 + lfhNameLen + lfhExtraLen;
+      const dataEnd = dataStart + item.compSize;
+      if (dataEnd > file.size) continue;
+
+      const mime = guessRpgMime(item.path);
+      if (item.method === 0) {
+        // STORE: zero-copy Blob slice directly from disk (supports up to 5 GB with zero heap spike)
+        entries.push({
+          path: item.path,
+          blob: file.slice(dataStart, dataStart + item.uncompSize, mime),
+        });
+      } else if (item.method === 8) {
+        // DEFLATE: stream-decompress one entry at a time
+        const compressedSlice = file.slice(dataStart, dataEnd);
+        const decompressedBlob = await decompressRawDeflateSliceToBlob(
+          compressedSlice,
+          mime
+        );
+        entries.push({
+          path: item.path,
+          blob: decompressedBlob,
+        });
+      }
+    }
+    if (entries.length > 0) {
+      return await finalizeWebGameImport(entries, fallbackTitle);
+    }
+  }
+
+  // Fallback for small non-standard ZIPs without a parseable Central Directory
+  if (file.size > 512 * 1024 * 1024) {
+    throw new Error(
+      '대용량 ZIP의 중앙 디렉터리(ZIP64)를 읽을 수 없습니다. 표준 ZIP으로 다시 압축하거나 압축을 풀어 [폴더 추가]를 사용해 주세요.'
+    );
+  }
   const bytes = new Uint8Array(await file.arrayBuffer());
   const unzipped = unzipSync(bytes);
   const entries: Array<{ path: string; blob: Blob }> = [];
@@ -673,7 +932,6 @@ export async function importWebRpgMakerZip(file: File): Promise<RpgMakerGameEntr
       blob: new Blob([copy], { type: guessRpgMime(path) }),
     });
   }
-  const fallbackTitle = file.name.replace(/\.zip$/i, '') || 'RPG Maker 게임';
   return await finalizeWebGameImport(entries, fallbackTitle);
 }
 
@@ -715,40 +973,49 @@ export async function createWebVirtualRunner(
   engine?: RpgMakerEngine
 ): Promise<WebVirtualRunnerSession> {
   const db = await openWebFsDb();
-  const records = await new Promise<WebGameFileRecord[]>((resolve, reject) => {
-    const tx = db.transaction(WEB_FS_STORE, 'readonly');
-    const index = tx.objectStore(WEB_FS_STORE).index('by_game');
-    const req = index.getAll(IDBKeyRange.only(gameId));
-    req.onsuccess = () => resolve((req.result as WebGameFileRecord[]) || []);
-    req.onerror = () => reject(req.error || new Error('게임 파일 로드 실패'));
-  });
-
-  if (records.length === 0) {
-    throw new Error('저장된 게임 파일을 찾을 수 없습니다. 게임을 다시 가져와 주세요.');
-  }
-
   const blobUrls: string[] = [];
   const assetMap: Record<string, string> = {};
 
-  let indexRecord: WebGameFileRecord | null = null;
   const cssRecords: WebGameFileRecord[] = [];
 
-  for (const rec of records) {
-    if (rec.lowerPath === 'index.html') {
-      indexRecord = rec;
-      continue;
-    }
-    if (rec.lowerPath.endsWith('.css')) {
-      cssRecords.push(rec);
-      continue;
-    }
-    const url = URL.createObjectURL(rec.blob);
-    blobUrls.push(url);
-    assetMap[rec.lowerPath] = url;
-    const nfcKey = rec.lowerPath.normalize('NFC');
-    if (nfcKey !== rec.lowerPath) {
-      assetMap[nfcKey] = url;
-    }
+  // Stream records via cursor instead of index.getAll() so 2 GB - 5 GB games never exceed Chromium's IDB IPC limit
+  const { indexRecord, recordCount } = await new Promise<{
+    indexRecord: WebGameFileRecord | null;
+    recordCount: number;
+  }>((resolve, reject) => {
+    let foundIndex: WebGameFileRecord | null = null;
+    let count = 0;
+    const tx = db.transaction(WEB_FS_STORE, 'readonly');
+    const index = tx.objectStore(WEB_FS_STORE).index('by_game');
+    const req = index.openCursor(IDBKeyRange.only(gameId));
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return;
+      const rec = cursor.value as WebGameFileRecord;
+      count++;
+      if (rec.lowerPath === 'index.html') {
+        foundIndex = rec;
+      } else if (rec.lowerPath.endsWith('.css')) {
+        cssRecords.push(rec);
+      } else {
+        const url = URL.createObjectURL(rec.blob);
+        blobUrls.push(url);
+        assetMap[rec.lowerPath] = url;
+        const nfcKey = rec.lowerPath.normalize('NFC');
+        if (nfcKey !== rec.lowerPath) {
+          assetMap[nfcKey] = url;
+        }
+      }
+      cursor.continue();
+    };
+    tx.oncomplete = () => resolve({ indexRecord: foundIndex, recordCount: count });
+    tx.onerror = () => reject(tx.error || new Error('게임 파일 로드 실패'));
+    tx.onabort = () => reject(tx.error || new Error('게임 파일 로드 중단'));
+  });
+
+  if (recordCount === 0) {
+    blobUrls.forEach((u) => URL.revokeObjectURL(u));
+    throw new Error('저장된 게임 파일을 찾을 수 없습니다. 게임을 다시 가져와 주세요.');
   }
 
   // Rewrite url(...) references inside CSS files (e.g. fonts/gamefont.css) to Blob URLs
@@ -783,7 +1050,7 @@ export async function createWebVirtualRunner(
   // Rewrite direct <script src="..."> and <link href="..."> attributes in index.html
   html = html.replace(
     /(<(?:script|link|img)[^>]+?(?:src|href)=["'])([^"']+)(["'])/gi,
-    (full, prefix, ref, suffix) => {
+    (full: string, prefix: string, ref: string, suffix: string) => {
       const cleanRef = String(ref || '').trim().split('?')[0].split('#')[0];
       if (!cleanRef || /^(data:|blob:|https?:|\/)/i.test(cleanRef)) return full;
       const norm = normalizeSlashPath(cleanRef.replace(/^\.\//, '')).toLowerCase();

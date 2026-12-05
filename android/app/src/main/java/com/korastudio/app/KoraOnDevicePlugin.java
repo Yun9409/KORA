@@ -6816,12 +6816,22 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private void extractZipFile(File zipFile, File destDir) throws IOException {
+        if (zipFile != null && zipFile.length() > MAX_RPG_GAME_ARCHIVE_BYTES) {
+            double sizeGb = zipFile.length() / (1024.0 * 1024.0 * 1024.0);
+            throw new IOException(String.format(Locale.US, "게임 압축 파일 용량(%.2f GB)이 최대 허용 용량(5 GB)을 초과합니다.", sizeGb));
+        }
         Charset[] defaultCharsets = buildZipCandidateCharsets("auto");
         try {
             extractZipUsingZipFile(zipFile, destDir, defaultCharsets);
             return;
         } catch (IOException zipFileErr) {
-            // Fall back to streaming ZipInputStream if EOCD/Central Directory is non-standard
+            // Try 64-bit FileChannel ZIP64 extractor before falling back to streaming ZipInputStream
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(zipFile, "r")) {
+                extractZipUsingChannel64(raf.getChannel(), destDir, defaultCharsets);
+                return;
+            } catch (IOException ignoredChannelErr) {
+                // Fall back to streaming ZipInputStream if EOCD/Central Directory is non-standard
+            }
         }
         deleteDirContents(destDir);
         destDir.mkdirs();
@@ -6901,7 +6911,7 @@ public class KoraOnDevicePlugin extends Plugin {
             raf.readFully(headerMeta);
             int headerSizeField = readUint32Le(headerMeta, 4);
             int jsonLen = readUint32Le(headerMeta, 12);
-            if (jsonLen <= 0 || jsonLen > 128 * 1024 * 1024) return null;
+            if (jsonLen <= 0 || jsonLen > 256 * 1024 * 1024) return null;
             long baseOffset = 8L + (headerSizeField & 0xFFFFFFFFL);
             if (baseOffset > raf.length()) return null;
 
@@ -7666,8 +7676,274 @@ public class KoraOnDevicePlugin extends Plugin {
         return new Charset[] { StandardCharsets.UTF_8 };
     }
 
+    private static final long MAX_RPG_GAME_ARCHIVE_BYTES = 5L * 1024L * 1024L * 1024L; // 5 GB
+
+    private static int readUint16Le(byte[] b, int off) {
+        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8);
+    }
+
+    private static long readUint32LeLong(byte[] b, int off) {
+        return readUint32Le(b, off) & 0xFFFFFFFFL;
+    }
+
+    private static long readInt64Le(byte[] b, int off) {
+        long lo = readUint32Le(b, off) & 0xFFFFFFFFL;
+        long hi = readUint32Le(b, off + 4) & 0xFFFFFFFFL;
+        return (hi << 32) | lo;
+    }
+
+    private static int readChannelAt(java.nio.channels.FileChannel ch, long pos, byte[] dst, int off, int len) throws IOException {
+        java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(dst, off, len);
+        int total = 0;
+        while (total < len) {
+            int n = ch.read(bb, pos + total);
+            if (n <= 0) break;
+            total += n;
+        }
+        return total;
+    }
+
+    private static final class Zip64CdEntry {
+        final byte[] rawName;
+        final boolean utf8Flag;
+        final int method;
+        final long compSize;
+        final long uncompSize;
+        final long localHeaderOffset;
+
+        Zip64CdEntry(byte[] rawName, boolean utf8Flag, int method, long compSize, long uncompSize, long localHeaderOffset) {
+            this.rawName = rawName;
+            this.utf8Flag = utf8Flag;
+            this.method = method;
+            this.compSize = compSize;
+            this.uncompSize = uncompSize;
+            this.localHeaderOffset = localHeaderOffset;
+        }
+    }
+
     /**
-     * Extracts a ZIP archive via java.util.zip.ZipFile (Central Directory + ZIP64 + >2GB safe).
+     * Pure 64-bit FileChannel ZIP / ZIP64 random-access extractor (supports up to 5 GB+ directly from File or SAF FD).
+     */
+    private void extractZipUsingChannel64(java.nio.channels.FileChannel ch, File destDir, Charset[] charsets) throws IOException {
+        long fileSize = ch.size();
+        if (fileSize < 22L) {
+            throw new IOException("유효한 ZIP 파일이 아닙니다 (크기 부족).");
+        }
+        if (fileSize > MAX_RPG_GAME_ARCHIVE_BYTES) {
+            double sizeGb = fileSize / (1024.0 * 1024.0 * 1024.0);
+            throw new IOException(String.format(Locale.US, "게임 압축 파일 용량(%.2f GB)이 최대 허용 용량(5 GB)을 초과합니다. 압축을 풀어 [폴더 추가]로 등록해 주세요.", sizeGb));
+        }
+
+        int tailLen = (int) Math.min(fileSize, 65558L);
+        byte[] tail = new byte[tailLen];
+        if (readChannelAt(ch, fileSize - tailLen, tail, 0, tailLen) < 22) {
+            throw new IOException("ZIP 끝부분(EOCD)을 읽을 수 없습니다.");
+        }
+
+        int eocdRel = -1;
+        for (int i = tailLen - 22; i >= 0; i--) {
+            if (readUint32LeLong(tail, i) == 0x06054b50L) {
+                int commentLen = readUint16Le(tail, i + 20);
+                if (i + 22 + commentLen == tailLen) {
+                    eocdRel = i;
+                    break;
+                }
+            }
+        }
+        if (eocdRel < 0) {
+            throw new IOException("ZIP 중앙 디렉터리(EOCD)를 찾을 수 없습니다.");
+        }
+
+        long cdSize = readUint32LeLong(tail, eocdRel + 12);
+        long cdOffset = readUint32LeLong(tail, eocdRel + 16);
+        long totalEntries = readUint16Le(tail, eocdRel + 10);
+
+        int locatorRel = eocdRel - 20;
+        if (locatorRel >= 0 && readUint32LeLong(tail, locatorRel) == 0x07064b50L) {
+            long zip64EocdOffset = readInt64Le(tail, locatorRel + 8);
+            if (zip64EocdOffset >= 0L && zip64EocdOffset + 56L <= fileSize) {
+                byte[] z64 = new byte[56];
+                if (readChannelAt(ch, zip64EocdOffset, z64, 0, 56) == 56 && readUint32LeLong(z64, 0) == 0x06064b50L) {
+                    totalEntries = readInt64Le(z64, 32);
+                    cdSize = readInt64Le(z64, 40);
+                    cdOffset = readInt64Le(z64, 48);
+                }
+            }
+        }
+
+        if (cdOffset < 0L || cdSize <= 0L || cdOffset + cdSize > fileSize || cdSize > 256L * 1024L * 1024L) {
+            throw new IOException("ZIP64 중앙 디렉터리 크기가 유효하지 않습니다.");
+        }
+
+        byte[] cdBuf = new byte[(int) cdSize];
+        if (readChannelAt(ch, cdOffset, cdBuf, 0, cdBuf.length) < cdBuf.length) {
+            throw new IOException("ZIP 중앙 디렉터리를 끝까지 읽지 못했습니다.");
+        }
+
+        List<Zip64CdEntry> parsedEntries = new ArrayList<>();
+        int pos = 0;
+        while (pos + 46 <= cdBuf.length && parsedEntries.size() < totalEntries + 4L) {
+            if (readUint32LeLong(cdBuf, pos) != 0x02014b50L) break;
+            int flags = readUint16Le(cdBuf, pos + 8);
+            int method = readUint16Le(cdBuf, pos + 10);
+            long compSize = readUint32LeLong(cdBuf, pos + 20);
+            long uncompSize = readUint32LeLong(cdBuf, pos + 24);
+            int nameLen = readUint16Le(cdBuf, pos + 28);
+            int extraLen = readUint16Le(cdBuf, pos + 30);
+            int commentLen = readUint16Le(cdBuf, pos + 32);
+            long localHeaderOffset = readUint32LeLong(cdBuf, pos + 42);
+
+            int nameStart = pos + 46;
+            int extraStart = nameStart + nameLen;
+            int nextPos = extraStart + extraLen + commentLen;
+            if (nextPos > cdBuf.length) break;
+
+            if (compSize == 0xFFFFFFFFL || uncompSize == 0xFFFFFFFFL || localHeaderOffset == 0xFFFFFFFFL) {
+                int ex = extraStart;
+                int exEnd = extraStart + extraLen;
+                while (ex + 4 <= exEnd) {
+                    int headerId = readUint16Le(cdBuf, ex);
+                    int dataLen = readUint16Le(cdBuf, ex + 2);
+                    int dataPos = ex + 4;
+                    if (dataPos + dataLen > exEnd) break;
+                    if (headerId == 0x0001) {
+                        int cursor = dataPos;
+                        if (uncompSize == 0xFFFFFFFFL && cursor + 8 <= dataPos + dataLen) {
+                            uncompSize = readInt64Le(cdBuf, cursor);
+                            cursor += 8;
+                        }
+                        if (compSize == 0xFFFFFFFFL && cursor + 8 <= dataPos + dataLen) {
+                            compSize = readInt64Le(cdBuf, cursor);
+                            cursor += 8;
+                        }
+                        if (localHeaderOffset == 0xFFFFFFFFL && cursor + 8 <= dataPos + dataLen) {
+                            localHeaderOffset = readInt64Le(cdBuf, cursor);
+                        }
+                        break;
+                    }
+                    ex = dataPos + dataLen;
+                }
+            }
+
+            byte[] rawName = Arrays.copyOfRange(cdBuf, nameStart, extraStart);
+            parsedEntries.add(new Zip64CdEntry(rawName, (flags & 0x0800) != 0, method, compSize, uncompSize, localHeaderOffset));
+            pos = nextPos;
+        }
+
+        if (parsedEntries.isEmpty()) {
+            throw new IOException("ZIP 안에 추출할 항목이 없습니다.");
+        }
+
+        Charset chosenCharset = charsets.length > 0 ? charsets[0] : StandardCharsets.UTF_8;
+        for (Charset cs : charsets) {
+            boolean ok = true;
+            if (StandardCharsets.UTF_8.equals(cs)) {
+                for (Zip64CdEntry e : parsedEntries) {
+                    if (e.utf8Flag) continue;
+                    String decoded = new String(e.rawName, cs);
+                    if (decoded.indexOf('\uFFFD') >= 0) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if (ok) {
+                chosenCharset = cs;
+                break;
+            }
+        }
+
+        deleteDirContents(destDir);
+        destDir.mkdirs();
+        File canonicalDest = destDir.getCanonicalFile();
+        String destPrefix = canonicalDest.getPath() + File.separator;
+        byte[] lfhBuf = new byte[30];
+        byte[] inBuf = new byte[131072];
+        byte[] outBuf = new byte[131072];
+
+        for (Zip64CdEntry e : parsedEntries) {
+            String rawName = new String(e.rawName, e.utf8Flag ? StandardCharsets.UTF_8 : chosenCharset);
+            if (rawName.isEmpty()) continue;
+            String normName = rawName.replace('\\', '/');
+            while (normName.startsWith("/")) normName = normName.substring(1);
+            if (normName.isEmpty() || normName.contains("../")) continue;
+
+            File outFile = new File(canonicalDest, normName).getCanonicalFile();
+            if (!outFile.getPath().startsWith(destPrefix) && !outFile.equals(canonicalDest)) {
+                throw new IOException("잘못된 ZIP 경로가 감지되었습니다: " + normName);
+            }
+            if (normName.endsWith("/")) {
+                outFile.mkdirs();
+                continue;
+            }
+            File parent = outFile.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+
+            if (e.localHeaderOffset < 0L || e.localHeaderOffset + 30L > fileSize) continue;
+            if (readChannelAt(ch, e.localHeaderOffset, lfhBuf, 0, 30) < 30 || readUint32LeLong(lfhBuf, 0) != 0x04034b50L) {
+                throw new IOException("ZIP 로컬 헤더가 손상되었습니다: " + normName);
+            }
+            int lfhNameLen = readUint16Le(lfhBuf, 26);
+            int lfhExtraLen = readUint16Le(lfhBuf, 28);
+            long dataStart = e.localHeaderOffset + 30L + lfhNameLen + lfhExtraLen;
+            if (dataStart + e.compSize > fileSize) {
+                throw new IOException("ZIP 항목 데이터가 파일 범위를 벗어났습니다: " + normName);
+            }
+
+            if (e.uncompSize == 0L && e.compSize == 0L) {
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    // empty file
+                }
+            } else if (e.method == 0) {
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    long readPos = dataStart;
+                    long remaining = e.uncompSize;
+                    while (remaining > 0L) {
+                        int chunk = (int) Math.min(inBuf.length, remaining);
+                        int got = readChannelAt(ch, readPos, inBuf, 0, chunk);
+                        if (got <= 0) break;
+                        fos.write(inBuf, 0, got);
+                        readPos += got;
+                        remaining -= got;
+                    }
+                }
+            } else if (e.method == 8) {
+                java.util.zip.Inflater inflater = new java.util.zip.Inflater(true);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    long readPos = dataStart;
+                    long remaining = e.compSize;
+                    while (!inflater.finished()) {
+                        if (inflater.needsInput()) {
+                            if (remaining <= 0L) break;
+                            int chunk = (int) Math.min(inBuf.length, remaining);
+                            int got = readChannelAt(ch, readPos, inBuf, 0, chunk);
+                            if (got <= 0) break;
+                            readPos += got;
+                            remaining -= got;
+                            inflater.setInput(inBuf, 0, got);
+                        }
+                        int produced = inflater.inflate(outBuf);
+                        if (produced > 0) {
+                            fos.write(outBuf, 0, produced);
+                        } else if (inflater.needsDictionary()) {
+                            throw new IOException("암호화된 ZIP 항목은 지원하지 않습니다: " + normName);
+                        } else if (remaining <= 0L && inflater.needsInput()) {
+                            break;
+                        }
+                    }
+                } catch (java.util.zip.DataFormatException dfe) {
+                    throw new IOException("ZIP 압축 해제 데이터 오류(" + normName + "): " + dfe.getMessage(), dfe);
+                } finally {
+                    inflater.end();
+                }
+            } else {
+                throw new IOException("지원하지 않는 ZIP 압축 방식(" + e.method + "): " + normName);
+            }
+        }
+    }
+
+    /**
+     * Extracts a ZIP archive via java.util.zip.ZipFile (Central Directory + ZIP64 + up to 5 GB safe).
      * Scans entry names before writing so non-UTF8 Shift-JIS/EUC-KR/GBK archives switch charsets instantly.
      */
     private void extractZipUsingZipFile(File zipFile, File destDir, Charset[] charsets) throws IOException {
@@ -7691,7 +7967,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
 
-                // Pass 2: Extract entries safely using Central Directory metadata (handles ZIP64 & >2GB entries)
+                // Pass 2: Extract entries safely using Central Directory metadata (handles ZIP64 & up to 5 GB)
                 deleteDirContents(destDir);
                 destDir.mkdirs();
                 File canonicalDest = destDir.getCanonicalFile();
@@ -7728,7 +8004,11 @@ public class KoraOnDevicePlugin extends Plugin {
                 lastIo = new IOException("ZIP 파일명 인코딩 변환 실패: " + charsetErr.getMessage());
             } catch (IOException ioErr) {
                 lastIo = ioErr;
-                break;
+                String msgLower = ioErr.getMessage() != null ? ioErr.getMessage().toLowerCase(Locale.ROOT) : "";
+                boolean isFatalDiskErr = msgLower.contains("enospc") || msgLower.contains("no space") || (ioErr instanceof java.io.FileNotFoundException);
+                if (isFatalDiskErr || !StandardCharsets.UTF_8.equals(cs)) {
+                    break;
+                }
             } finally {
                 if (zf != null) {
                     try { zf.close(); } catch (Exception ignored) {}
@@ -7741,8 +8021,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private void unzipRpgMakerStream(Context ctx, Uri uri, File destDir, String preferredCharset) throws IOException {
         Charset[] charsets = buildZipCandidateCharsets(preferredCharset);
 
-        // 1. Prefer java.util.zip.ZipFile (Central Directory + ZIP64 + >2GB entries safe).
-        //    Use the direct local File path when available (zero extra disk space), or copy once to cacheDir.
+        // 0. Check archive size against generous 5 GB ceiling
         File directFile = null;
         try {
             String resolved = resolveRealPathFromUri(ctx, uri, queryDisplayName(ctx, uri));
@@ -7754,33 +8033,81 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         } catch (Throwable ignored) {}
 
-        File tempZip = null;
+        long archiveBytes = directFile != null ? directFile.length() : queryDisplaySize(ctx, uri);
+        if (archiveBytes > MAX_RPG_GAME_ARCHIVE_BYTES) {
+            double sizeGb = archiveBytes / (1024.0 * 1024.0 * 1024.0);
+            throw new IOException(String.format(Locale.US, "게임 압축 파일 용량(%.2f GB)이 최대 허용 용량(5 GB)을 초과합니다. 압축을 풀어 [폴더 추가]로 등록해 주세요.", sizeGb));
+        }
+
         IOException zipFileErr = null;
-        try {
-            File sourceZip = directFile;
-            if (sourceZip == null) {
-                tempZip = new File(ctx.getCacheDir(), "kora_zip_import_" + System.currentTimeMillis() + ".zip");
+
+        // 1A. Direct local file path: zero temp copy, tries ZipFile then 64-bit FileChannel ZIP64 extractor
+        if (directFile != null) {
+            try {
+                extractZipUsingZipFile(directFile, destDir, charsets);
+                return;
+            } catch (IOException e) {
+                zipFileErr = e;
+            }
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(directFile, "r")) {
+                extractZipUsingChannel64(raf.getChannel(), destDir, charsets);
+                return;
+            } catch (IOException e) {
+                zipFileErr = e;
+            }
+        } else {
+            // 1B. Zero-copy SAF FileDescriptor path: seek directly via 64-bit FileChannel (avoids copying 2.9~5 GB to cacheDir!)
+            try (ParcelFileDescriptor pfd = ctx.getContentResolver().openFileDescriptor(uri, "r")) {
+                if (pfd != null) {
+                    try (FileInputStream fis = new FileInputStream(pfd.getFileDescriptor())) {
+                        extractZipUsingChannel64(fis.getChannel(), destDir, charsets);
+                        return;
+                    }
+                }
+            } catch (Throwable fdErr) {
+                if (fdErr instanceof IOException) {
+                    zipFileErr = (IOException) fdErr;
+                }
+            }
+
+            // 1C. Non-seekable virtual URI fallback: copy once to cache and extract with ZipFile / 64-bit channel
+            File tempZip = null;
+            try {
+                File cacheRoot = ctx.getExternalCacheDir() != null ? ctx.getExternalCacheDir() : ctx.getCacheDir();
+                tempZip = new File(cacheRoot, "kora_zip_import_" + System.currentTimeMillis() + ".zip");
                 try (InputStream rawIn = ctx.getContentResolver().openInputStream(uri)) {
                     if (rawIn == null) {
                         throw new IOException("ZIP 파일 스트림을 열 수 없습니다.");
                     }
                     try (FileOutputStream fos = new FileOutputStream(tempZip)) {
                         byte[] copyBuf = new byte[131072];
+                        long copied = 0L;
                         int n;
                         while ((n = rawIn.read(copyBuf)) > 0) {
+                            copied += n;
+                            if (copied > MAX_RPG_GAME_ARCHIVE_BYTES) {
+                                throw new IOException("게임 압축 파일 용량이 최대 허용 용량(5 GB)을 초과합니다.");
+                            }
                             fos.write(copyBuf, 0, n);
                         }
                     }
                 }
-                sourceZip = tempZip;
-            }
-            extractZipUsingZipFile(sourceZip, destDir, charsets);
-            return;
-        } catch (IOException e) {
-            zipFileErr = e;
-        } finally {
-            if (tempZip != null && tempZip.exists()) {
-                try { tempZip.delete(); } catch (Throwable ignored) {}
+                try {
+                    extractZipUsingZipFile(tempZip, destDir, charsets);
+                    return;
+                } catch (IOException e) {
+                    zipFileErr = e;
+                }
+                try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(tempZip, "r")) {
+                    extractZipUsingChannel64(raf.getChannel(), destDir, charsets);
+                    return;
+                }
+            } catch (IOException e) {
+                zipFileErr = e;
+            } finally {
+                if (tempZip != null && tempZip.exists()) {
+                    try { tempZip.delete(); } catch (Throwable ignored) {}
+                }
             }
         }
 

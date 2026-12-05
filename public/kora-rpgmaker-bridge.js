@@ -855,8 +855,8 @@
         hostname: function () { return 'kora-mobile'; },
         EOL: '\n',
         cpus: function () { return [{ model: 'ARM64', speed: 2400 }]; },
-        totalmem: function () { return 4 * 1024 * 1024 * 1024; },
-        freemem: function () { return 2 * 1024 * 1024 * 1024; },
+        totalmem: function () { return 8 * 1024 * 1024 * 1024; },
+        freemem: function () { return 6 * 1024 * 1024 * 1024; },
         userInfo: function () { return { username: 'player', homedir: '/home' }; },
       };
 
@@ -1853,7 +1853,7 @@
     } catch (_) {}
   })();
 
-  var BRIDGE_BUILD_TAG = 'b8';
+  var BRIDGE_BUILD_TAG = 'b9';
   var cachedPluginDirMap = null;
   var fontForceUnlocked = false;
   var fontAssetFailed = false;
