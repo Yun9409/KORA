@@ -26,24 +26,24 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/lib/android/sdk/ndk/25.* /usr/local/lib/android/sdk/ndk/26.* || true
           df -h /
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
 
-      - name: Setup Java 21 (Temurin)
+      - name: Setup Java 25 (Temurin)
         uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
-          java-version: '21'
+          java-version: '25'
 
-      - name: Setup Android SDK 36 & NDK
+      - name: Setup Android SDK 37 & NDK
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)
           echo "Using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0"
 
           NDK_DIR=""
           if [ -n "${ANDROID_NDK_HOME:-}" ] && [ -f "$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" ]; then
@@ -452,7 +452,7 @@ jobs:
                           with zipfile.ZipFile(io.BytesIO(aar.read("classes.jar"))) as jar:
                               cls = jar.read("com/google/ai/edge/litertlm/Engine.class")
                               _, major = struct.unpack(">HH", cls[4:8])
-                              if major <= 65:
+                              if major <= 69:
                                   print(ver)
                                   raise SystemExit(0)
                   except SystemExit:
@@ -463,10 +463,10 @@ jobs:
               raise
           except Exception:
               pass
-          print("0.19.1")
+          print("0.20.1")
           PYEOF
           )
-          LITERT_VER="${LATEST_LITERT:-0.19.1}"
+          LITERT_VER="${LATEST_LITERT:-0.20.1}"
           {
             echo "NIGHTMARE_TAG=${NIGHTMARE_TAG}"
             echo "NIGHTMARE_VER=${NIGHTMARE_VER}"
@@ -475,7 +475,7 @@ jobs:
             echo "LITERT_VER=${LITERT_VER}"
           } >> /tmp/kora-versions.env
           echo "Resolved latest Nightmare Mobile release: ${NIGHTMARE_TAG} (prerelease=${NIGHTMARE_PRERELEASE}, ${NIGHTMARE_APK_URL})"
-          echo "Resolved latest Java-21-compatible litertlm-android (incl. alpha/rc): ${LITERT_VER}"
+          echo "Resolved latest Java-25-compatible litertlm-android (incl. alpha/rc): ${LITERT_VER}"
           RPG_BRIDGE_VER=$(grep -oE "BRIDGE_BUILD_TAG = '[^']+'" public/kora-rpgmaker-bridge.js | head -n 1 | sed -E "s/.*'([^']+)'/\1/")
           VERSION_CODE="$VERSION_CODE" VERSION_NAME="$VERSION_NAME" WEB_SHA="$WEB_SHA" WEB_SHORT="$WEB_SHORT" \
           RPG_BRIDGE_VER="${RPG_BRIDGE_VER:-}" \
@@ -576,8 +576,8 @@ jobs:
           VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
           echo "Building Kora Studio v${VERSION_NAME} (versionCode=${VERSION_CODE})"
           source /tmp/kora-versions.env || true
-          LATEST_LITERT="${LITERT_VER:-0.19.1}"
-          echo "Using resolved Java-21-compatible litertlm-android release: $LATEST_LITERT"
+          LATEST_LITERT="${LITERT_VER:-0.20.1}"
+          echo "Using resolved Java-25-compatible litertlm-android release: $LATEST_LITERT"
           ./gradlew assembleDebug \
             -PliteRtLmVersion="$LATEST_LITERT" \
             -PkoraVersionCode="$VERSION_CODE" \

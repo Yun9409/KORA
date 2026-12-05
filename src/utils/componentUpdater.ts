@@ -580,7 +580,7 @@ export async function runOneClickComponentUpdate(options: {
   });
 
   // Row 6: LiteRT-LM
-  const curLiteRt = installed.localManifest?.liteRtLm?.version || '0.19.1';
+  const curLiteRt = installed.localManifest?.liteRtLm?.version || '0.20.1';
   const latestLiteRt = remoteManifest?.liteRtLm?.version || curLiteRt;
   rows.push({
     id: 'litert',
@@ -589,7 +589,7 @@ export async function runOneClickComponentUpdate(options: {
     currentVersion: `v${curLiteRt}`,
     latestVersion: `v${latestLiteRt}`,
     state: curLiteRt === latestLiteRt ? 'up_to_date' : 'apk_ready',
-    detail: 'Java 21 호환 최신 런타임 (알파·프리릴리스 포함 자동 추적)',
+    detail: 'Java 25 호환 최신 런타임 (알파·프리릴리스 포함 자동 추적)',
   });
 
   // Row 7: Korean Tag CSV Dictionary
