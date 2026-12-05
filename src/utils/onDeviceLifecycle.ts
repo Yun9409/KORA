@@ -103,7 +103,7 @@ export function resolveMmprojPathForModel(
     }
     const targetLower = (targetModel?.fileName || '').toLowerCase();
     const candLower = cand.fileName.toLowerCase();
-    for (const family of ['qwen3.5', 'qwen3', 'qwen2.5', 'qwen2', 'gemma-4', 'gemma4', 'gemma-3', 'gemma3', 'llama-4', 'llama4', 'llama-3', 'llava', 'minicpm', 'internvl', 'pixtral', 'smolvlm']) {
+    for (const family of ['qwen4', 'qwen-4', 'qwen3.5', 'qwen3', 'qwen2.5', 'qwen2', 'gemma-4', 'gemma4', 'gemma-3', 'gemma3', 'llama-4', 'llama4', 'llama-3', 'llava', 'minicpm', 'internvl', 'pixtral', 'smolvlm']) {
       if (targetLower.includes(family) && candLower.includes(family)) {
         score += 6;
       }

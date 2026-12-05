@@ -28,6 +28,8 @@ export interface RemoteComponentManifest {
     version?: string;
   };
   risu?: {
+    branch?: string;
+    channel?: string;
     sha: string;
     shortSha: string;
     commitDate: string;
@@ -45,8 +47,10 @@ export interface RemoteComponentManifest {
     version: string;
   };
   nightmare?: {
+    tag?: string;
     version: string;
     versionCode?: number;
+    prerelease?: boolean;
   };
   koreanTagCsv?: {
     version?: string;
@@ -126,18 +130,58 @@ async function fetchUpstreamHead(
   };
 }
 
-async function fetchUpstreamLatestRelease(
+async function fetchUpstreamLatestApkRelease(
   repo: string
-): Promise<{ tag: string; version: string; publishedAt: string } | null> {
+): Promise<{ tag: string; version: string; publishedAt: string; prerelease: boolean } | null> {
+  const releases = await fetchJsonSafe<
+    Array<{
+      tag_name?: string;
+      published_at?: string;
+      created_at?: string;
+      prerelease?: boolean;
+      draft?: boolean;
+      assets?: Array<{ name?: string; browser_download_url?: string }>;
+    }>
+  >(`https://api.github.com/repos/${repo}/releases?per_page=20`, 8000);
+  if (Array.isArray(releases)) {
+    const candidates = releases
+      .filter(
+        (r) =>
+          Boolean(r?.tag_name) &&
+          !r.draft &&
+          Array.isArray(r.assets) &&
+          r.assets.some(
+            (a) =>
+              typeof a?.name === 'string' &&
+              a.name.toLowerCase().endsWith('.apk') &&
+              Boolean(a.browser_download_url)
+          )
+      )
+      .sort(
+        (a, b) =>
+          (Date.parse(b.published_at || b.created_at || '') || 0) -
+          (Date.parse(a.published_at || a.created_at || '') || 0)
+      );
+    if (candidates.length > 0 && candidates[0].tag_name) {
+      return {
+        tag: candidates[0].tag_name,
+        version: candidates[0].tag_name.replace(/^v/i, ''),
+        publishedAt: candidates[0].published_at || candidates[0].created_at || '',
+        prerelease: Boolean(candidates[0].prerelease),
+      };
+    }
+  }
   const data = await fetchJsonSafe<{
     tag_name?: string;
     published_at?: string;
+    prerelease?: boolean;
   }>(`https://api.github.com/repos/${repo}/releases/latest`, 8000);
   if (!data?.tag_name) return null;
   return {
     tag: data.tag_name,
     version: data.tag_name.replace(/^v/i, ''),
     publishedAt: data.published_at || '',
+    prerelease: Boolean(data.prerelease),
   };
 }
 
@@ -225,10 +269,10 @@ export async function runOneClickComponentUpdate(options: {
   report('현재 설치된 구성요소 버전 확인 중...');
   const installed = await inspectInstalledComponents();
 
-  report('최신 배포 매니페스트 및 업스트림 버전 조회 중...');
+  report('최신 배포 매니페스트 및 업스트림(알파 포함) 버전 조회 중...');
   const [
     remoteManifest,
-    upRisu,
+    upRisuMain,
     upLlama,
     upNightmare,
   ] = await Promise.all([
@@ -237,8 +281,13 @@ export async function runOneClickComponentUpdate(options: {
       : Promise.resolve(null),
     fetchUpstreamHead('kwaroran/RisuAI', 'main'),
     fetchUpstreamHead('ggml-org/llama.cpp', 'master'),
-    fetchUpstreamLatestRelease('AbrahamPaulJ/nightmare-mobile'),
+    fetchUpstreamLatestApkRelease('AbrahamPaulJ/nightmare-mobile'),
   ]);
+  const risuBranch = remoteManifest?.risu?.branch || 'main';
+  const upRisu =
+    risuBranch !== 'main'
+      ? (await fetchUpstreamHead('kwaroran/RisuAI', risuBranch)) || upRisuMain
+      : upRisuMain;
 
   let hasRisuOtaApplied = false;
   let hasWebOtaApplied = false;
@@ -468,11 +517,11 @@ export async function runOneClickComponentUpdate(options: {
           ? 'upstream_newer'
           : 'unknown',
     detail: hasRisuOtaApplied
-      ? `OTA 자동 적용 완료 (${appliedRisuShort} · RisuAI DB 보존)`
+      ? `OTA 자동 적용 완료 (${appliedRisuShort} · Nightly/Alpha · RisuAI DB 보존)`
       : risuUpToDate
-        ? '공식 RisuAI 최신 커밋과 일치'
+        ? `공식 RisuAI 최신 알파/나이틀리(${risuBranch}) 커밋과 일치`
         : upRisu
-          ? `공식 최신 커밋 ${upRisu.shortSha} (${upRisu.date.slice(0, 10)})`
+          ? `공식 알파/나이틀리(${risuBranch}) 최신 커밋 ${upRisu.shortSha} (${upRisu.date.slice(0, 10)})`
           : '오프라인 또는 GitHub API 제한',
   });
 
@@ -511,22 +560,23 @@ export async function runOneClickComponentUpdate(options: {
   const remoteNmMatchesLatest =
     Boolean(remoteManifest?.nightmare?.version) &&
     remoteManifest!.nightmare!.version.replace(/^v/i, '') === latestNm.replace(/^v/i, '');
+  const nmAlphaSuffix = upNightmare?.prerelease ? ' (Alpha)' : '';
   rows.push({
     id: 'nightmare',
     name: 'Nightmare Mobile (QNN · ONNX)',
     category: 'native',
     currentVersion: `v${curNm.replace(/^v/i, '')}`,
-    latestVersion: `v${latestNm.replace(/^v/i, '')}`,
+    latestVersion: `v${latestNm.replace(/^v/i, '')}${nmAlphaSuffix}`,
     state: nmMatches
       ? 'up_to_date'
       : apkUpdateAvailable && remoteNmMatchesLatest
         ? 'apk_ready'
         : 'upstream_newer',
     detail: nmMatches
-      ? '최신 Nightmare 릴리스와 일치'
+      ? `최신 Nightmare 릴리스/알파(${latestNm})와 일치`
       : apkUpdateAvailable && remoteNmMatchesLatest
-        ? `신규 통합 APK에 Nightmare v${latestNm} 자동 포함 (통합 APK 설치 버튼으로 업데이트)`
-        : `업스트림 최신 v${latestNm} 감지 · 통합 APK 자동 빌드(매일 03:00 KST/푸시 시)에 자동 반영`,
+        ? `신규 통합 APK에 Nightmare v${latestNm}${nmAlphaSuffix} 자동 포함 (통합 APK 설치 버튼으로 업데이트)`
+        : `업스트림 최신 v${latestNm}${nmAlphaSuffix} 감지 · 통합 APK 자동 빌드(알파 포함)에 자동 반영`,
   });
 
   // Row 6: LiteRT-LM
@@ -539,7 +589,7 @@ export async function runOneClickComponentUpdate(options: {
     currentVersion: `v${curLiteRt}`,
     latestVersion: `v${latestLiteRt}`,
     state: curLiteRt === latestLiteRt ? 'up_to_date' : 'apk_ready',
-    detail: 'Java 21 호환 최신 안정화 런타임',
+    detail: 'Java 21 호환 최신 런타임 (알파·프리릴리스 포함 자동 추적)',
   });
 
   // Row 7: Korean Tag CSV Dictionary

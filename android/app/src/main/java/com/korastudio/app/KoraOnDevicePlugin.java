@@ -7055,6 +7055,108 @@ public class KoraOnDevicePlugin extends Plugin {
     private static final String PC_RUNTIME_DOWNLOAD_URL =
         "https://github.com/coffincolors/winlator/releases/download/cmod_v13.1/Winlator-Cmod-v13.1.1.apk";
     private static final int PC_RUNTIME_APPROX_SIZE_MB = 667;
+    private static final long PC_RUNTIME_CACHE_TTL_MS = 10L * 60L * 1000L;
+    private static volatile long sPcRuntimeCacheTs = 0L;
+    private static volatile String sPcRuntimeCachedUrl = PC_RUNTIME_DOWNLOAD_URL;
+    private static volatile String sPcRuntimeCachedVer = PC_RUNTIME_RECOMMENDED_VER;
+    private static volatile int sPcRuntimeCachedSizeMb = PC_RUNTIME_APPROX_SIZE_MB;
+
+    private static final class PcRuntimeReleaseMeta {
+        final String downloadUrl;
+        final String recommendedVersion;
+        final int approxSizeMb;
+        PcRuntimeReleaseMeta(String downloadUrl, String recommendedVersion, int approxSizeMb) {
+            this.downloadUrl = downloadUrl;
+            this.recommendedVersion = recommendedVersion;
+            this.approxSizeMb = approxSizeMb;
+        }
+    }
+
+    private static long parseIsoTimestampMs(String iso) {
+        if (iso == null || iso.trim().isEmpty()) return 0L;
+        try {
+            return java.time.Instant.parse(iso.trim()).toEpochMilli();
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    private static PcRuntimeReleaseMeta resolveLatestPcRuntimeRelease() {
+        long now = System.currentTimeMillis();
+        if (sPcRuntimeCacheTs > 0L && (now - sPcRuntimeCacheTs) < PC_RUNTIME_CACHE_TTL_MS) {
+            return new PcRuntimeReleaseMeta(sPcRuntimeCachedUrl, sPcRuntimeCachedVer, sPcRuntimeCachedSizeMb);
+        }
+        String resolvedUrl = PC_RUNTIME_DOWNLOAD_URL;
+        String resolvedVer = PC_RUNTIME_RECOMMENDED_VER;
+        int resolvedSizeMb = PC_RUNTIME_APPROX_SIZE_MB;
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL("https://api.github.com/repos/coffincolors/winlator/releases?per_page=15").openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(4000);
+            conn.setRequestProperty("Accept", "application/vnd.github+json");
+            conn.setRequestProperty("User-Agent", "KoraStudio-Android");
+            if (conn.getResponseCode() == 200) {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                try (InputStream is = conn.getInputStream()) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = is.read(buf)) > 0) {
+                        baos.write(buf, 0, n);
+                    }
+                }
+                JSONArray releases = new JSONArray(new String(baos.toByteArray(), StandardCharsets.UTF_8));
+                long bestTs = -1L;
+                for (int i = 0; i < releases.length(); i++) {
+                    JSONObject rel = releases.optJSONObject(i);
+                    if (rel == null || rel.optBoolean("draft", false)) continue;
+                    JSONArray assets = rel.optJSONArray("assets");
+                    if (assets == null) continue;
+                    JSONObject pickedApk = null;
+                    for (int j = 0; j < assets.length(); j++) {
+                        JSONObject a = assets.optJSONObject(j);
+                        if (a == null) continue;
+                        String aName = a.optString("name", "");
+                        String aUrl = a.optString("browser_download_url", "");
+                        if (aName.toLowerCase(Locale.ROOT).endsWith(".apk") && !aUrl.isEmpty()) {
+                            pickedApk = a;
+                            break;
+                        }
+                    }
+                    if (pickedApk == null) continue;
+                    long ts = parseIsoTimestampMs(rel.optString("published_at", rel.optString("created_at", "")));
+                    if (bestTs < 0L || ts > bestTs) {
+                        bestTs = ts;
+                        resolvedUrl = pickedApk.optString("browser_download_url", PC_RUNTIME_DOWNLOAD_URL);
+                        String apkName = pickedApk.optString("name", "");
+                        String tag = rel.optString("tag_name", "").trim();
+                        boolean isPre = rel.optBoolean("prerelease", false);
+                        String label = !apkName.isEmpty()
+                            ? apkName.replaceFirst("(?i)\\.apk$", "").replace('-', ' ').replace('_', ' ')
+                            : (!tag.isEmpty() ? ("Winlator CMod " + tag) : PC_RUNTIME_RECOMMENDED_VER);
+                        if (isPre && !label.toLowerCase(Locale.ROOT).contains("alpha")) {
+                            label = label + " (Alpha)";
+                        }
+                        resolvedVer = label;
+                        long bytes = pickedApk.optLong("size", 0L);
+                        resolvedSizeMb = bytes > 0L ? Math.max(1, (int) Math.round(bytes / (1024.0 * 1024.0))) : PC_RUNTIME_APPROX_SIZE_MB;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Keep default fallback constants on offline or GitHub API limit
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Throwable ignored) {}
+            }
+        }
+        sPcRuntimeCachedUrl = resolvedUrl;
+        sPcRuntimeCachedVer = resolvedVer;
+        sPcRuntimeCachedSizeMb = resolvedSizeMb;
+        sPcRuntimeCacheTs = now;
+        return new PcRuntimeReleaseMeta(resolvedUrl, resolvedVer, resolvedSizeMb);
+    }
 
     private static boolean isIgnoredUtilityExe(String lowerName) {
         return lowerName.startsWith("unins")
@@ -8196,15 +8298,16 @@ public class KoraOnDevicePlugin extends Plugin {
         IO_EXECUTOR.execute(() -> {
             try {
                 ResolvedPcRuntime rt = resolveInstalledPcRuntime(null);
+                PcRuntimeReleaseMeta latestMeta = resolveLatestPcRuntimeRelease();
                 JSObject ret = new JSObject();
                 ret.put("installed", rt != null);
                 ret.put("packageName", rt != null ? rt.packageName : "");
                 ret.put("versionName", rt != null ? rt.versionName : "");
                 ret.put("displayName", rt != null ? rt.displayName : "PC 게임 런타임 (미설치)");
                 ret.put("directLaunchSupported", rt != null && rt.directLaunchSupported);
-                ret.put("downloadUrl", PC_RUNTIME_DOWNLOAD_URL);
-                ret.put("recommendedVersion", PC_RUNTIME_RECOMMENDED_VER);
-                ret.put("approxSizeMb", PC_RUNTIME_APPROX_SIZE_MB);
+                ret.put("downloadUrl", latestMeta.downloadUrl);
+                ret.put("recommendedVersion", latestMeta.recommendedVersion);
+                ret.put("approxSizeMb", latestMeta.approxSizeMb);
                 call.resolve(ret);
             } catch (Exception e) {
                 call.reject("PC 런타임 상태 조회 실패: " + e.getMessage());

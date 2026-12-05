@@ -1116,7 +1116,7 @@ export async function sendLocalLlmChat(
   // Full llama.cpp / LM Studio / Unsloth local inference & sampler extensions
   const normalizedSamplers = (settings.samplersOrder || '').trim();
   const isThinkingCapableModel =
-    /(qwen3|deepseek|qwq|r1|think|reason|glm-?4|kimi|gemma-?4|gpt-oss)/i.test(
+    /(qwen3|qwen-?4|deepseek|qwq|r1|think|reason|glm-?4|kimi|gemma-?4|gpt-oss)/i.test(
       settings.llmModelName || ''
     );
   if (isLocal) {

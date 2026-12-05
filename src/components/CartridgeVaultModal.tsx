@@ -135,10 +135,13 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
       message: 'PC 게임 런타임 모듈 다운로드 준비 중...',
     });
     try {
+      const apkFileName =
+        pcRuntime.downloadUrl.split('/').pop()?.split('?')[0]?.trim() ||
+        'Winlator-Cmod-v13.1.1.apk';
       const res = await KoraOnDevice.downloadAndInstallApkUpdate({
         apkUrl: pcRuntime.downloadUrl,
-        fileName: 'Winlator-Cmod-v13.1.1.apk',
-        componentName: 'PC 게임 런타임 모듈 (Winlator CMod)',
+        fileName: apkFileName.endsWith('.apk') ? apkFileName : 'Winlator-Cmod-v13.1.1.apk',
+        componentName: pcRuntime.recommendedVersion || 'PC 게임 런타임 모듈 (Winlator CMod)',
       });
       if (res.needsInstallPermission) {
         setNotice('알 수 없는 앱 설치 권한을 허용한 뒤 다시 눌러 주세요.');

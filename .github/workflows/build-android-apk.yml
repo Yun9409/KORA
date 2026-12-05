@@ -309,28 +309,55 @@ jobs:
           rm -rf dist/assets/aistudio
 
       - name: Build embedded official RisuAI mini-app (/risu/) & OTA bundle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           npm install -g pnpm@latest
           rm -rf /tmp/risuai-build /tmp/risuai-dist /tmp/risu-ota
-          git clone --depth 1 https://github.com/kwaroran/RisuAI.git /tmp/risuai-build
+          eval "$(node -e '
+            (async () => {
+              const candidates = ["main", "alpha", "nightly", "canary", "beta", "next", "dev"];
+              const headers = { Accept: "application/vnd.github+json", "User-Agent": "KoraStudio-CI" };
+              if (process.env.GH_TOKEN) headers.Authorization = `Bearer ${process.env.GH_TOKEN}`;
+              let bestBranch = "main";
+              let bestTs = 0;
+              for (const b of candidates) {
+                try {
+                  const res = await fetch(`https://api.github.com/repos/kwaroran/RisuAI/commits/${encodeURIComponent(b)}`, { headers });
+                  if (!res.ok) continue;
+                  const data = await res.json();
+                  const dt = Date.parse(data?.commit?.committer?.date || data?.commit?.author?.date || "");
+                  if (!Number.isNaN(dt) && dt >= bestTs) {
+                    bestTs = dt;
+                    bestBranch = b;
+                  }
+                } catch (_) {}
+              }
+              console.log(`RISU_BRANCH=${JSON.stringify(bestBranch)}`);
+            })();
+          ')"
+          echo "Resolved RisuAI Nightly/Alpha branch: $RISU_BRANCH"
+          git clone --depth 1 --branch "$RISU_BRANCH" https://github.com/kwaroran/RisuAI.git /tmp/risuai-build
           RISU_SHA=$(git -C /tmp/risuai-build rev-parse HEAD)
           RISU_SHORT=$(git -C /tmp/risuai-build rev-parse --short HEAD)
           RISU_DATE=$(git -C /tmp/risuai-build log -1 --format=%cI)
           RISU_MSG=$(git -C /tmp/risuai-build log -1 --format=%s)
           BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          echo "Latest RisuAI HEAD: $RISU_SHORT $RISU_MSG"
+          echo "Latest RisuAI HEAD ($RISU_BRANCH): $RISU_SHORT $RISU_MSG"
 
           node scripts/patch-risuai-for-kora.mjs /tmp/risuai-build public/kora-risu-bridge.js
           pnpm --dir /tmp/risuai-build install --frozen-lockfile --ignore-scripts
-          VITE_RISU_LEGAL_CONFIGURED=TRUE pnpm --dir /tmp/risuai-build exec vite build --base=/risu/ --outDir /tmp/risuai-dist
+          VITE_RISU_LEGAL_CONFIGURED=TRUE VITE_RISU_NIGHTLY_BUILD=TRUE VITE_RISU_BUILD_TIME="$BUILT_AT" pnpm --dir /tmp/risuai-build exec vite build --base=/risu/ --outDir /tmp/risuai-dist
           find /tmp/risuai-dist -name "*.map" -delete
 
           # Embed build metadata inside /risu/kora-risu-meta.json & prepare OTA zip + manifest
           mkdir -p dist/risu /tmp/risu-ota
-          RISU_SHA="$RISU_SHA" RISU_SHORT="$RISU_SHORT" RISU_DATE="$RISU_DATE" RISU_MSG="$RISU_MSG" BUILT_AT="$BUILT_AT" REPO="${GITHUB_REPOSITORY}" \
+          RISU_BRANCH="$RISU_BRANCH" RISU_SHA="$RISU_SHA" RISU_SHORT="$RISU_SHORT" RISU_DATE="$RISU_DATE" RISU_MSG="$RISU_MSG" BUILT_AT="$BUILT_AT" REPO="${GITHUB_REPOSITORY}" \
             node -e '
               const fs = require("fs");
               const meta = {
+                branch: process.env.RISU_BRANCH || "main",
+                channel: "alpha-nightly",
                 sha: process.env.RISU_SHA,
                 shortSha: process.env.RISU_SHORT,
                 commitDate: process.env.RISU_DATE,
@@ -344,6 +371,7 @@ jobs:
           cp -a /tmp/risuai-dist/. dist/risu/
           (cd /tmp/risuai-dist && zip -qr /tmp/risu-ota/risu-bundle.zip .)
           {
+            echo "RISU_BRANCH=$RISU_BRANCH"
             echo "RISU_SHA=$RISU_SHA"
             echo "RISU_SHORT=$RISU_SHORT"
             echo "RISU_DATE=$RISU_DATE"
@@ -363,42 +391,98 @@ jobs:
           VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
           WEB_SHA="${GITHUB_SHA}"
           WEB_SHORT=$(echo "${GITHUB_SHA}" | cut -c1-7)
-          # Auto-resolve latest Nightmare Mobile upstream release (falls back to scripts/embed-nightmare.mjs default)
+          # Auto-resolve latest Nightmare Mobile upstream release INCLUDING alpha/pre-releases (requiring an .apk asset)
           eval "$(node -e '
             (async () => {
               let tag = "v1.6.364";
               let apkUrl = "";
+              let prerelease = false;
+              const headers = { Accept: "application/vnd.github+json", "User-Agent": "KoraStudio-CI" };
+              if (process.env.GH_TOKEN) headers.Authorization = `Bearer ${process.env.GH_TOKEN}`;
               try {
-                const headers = { Accept: "application/vnd.github+json", "User-Agent": "KoraStudio-CI" };
-                if (process.env.GH_TOKEN) headers.Authorization = `Bearer ${process.env.GH_TOKEN}`;
-                const res = await fetch("https://api.github.com/repos/AbrahamPaulJ/nightmare-mobile/releases/latest", { headers });
+                const res = await fetch("https://api.github.com/repos/AbrahamPaulJ/nightmare-mobile/releases?per_page=30", { headers });
                 if (res.ok) {
-                  const data = await res.json();
-                  if (data.tag_name) tag = String(data.tag_name).trim();
-                  const asset = (data.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".apk"));
-                  if (asset && asset.browser_download_url) apkUrl = asset.browser_download_url;
+                  const list = await res.json();
+                  const candidates = (Array.isArray(list) ? list : [])
+                    .filter((r) => r && !r.draft && Array.isArray(r.assets))
+                    .map((r) => {
+                      const apk = r.assets.find((a) => typeof a?.name === "string" && a.name.toLowerCase().endsWith(".apk") && a.browser_download_url);
+                      return apk ? { r, apk, ts: Date.parse(r.published_at || r.created_at || "") || 0 } : null;
+                    })
+                    .filter(Boolean)
+                    .sort((a, b) => b.ts - a.ts);
+                  if (candidates.length > 0) {
+                    tag = String(candidates[0].r.tag_name || tag).trim();
+                    apkUrl = candidates[0].apk.browser_download_url;
+                    prerelease = Boolean(candidates[0].r.prerelease);
+                  }
                 }
               } catch (_) {}
+              if (!apkUrl) {
+                try {
+                  const res = await fetch("https://api.github.com/repos/AbrahamPaulJ/nightmare-mobile/releases/latest", { headers });
+                  if (res.ok) {
+                    const data = await res.json();
+                    if (data.tag_name) tag = String(data.tag_name).trim();
+                    prerelease = Boolean(data.prerelease);
+                    const asset = (data.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".apk"));
+                    if (asset && asset.browser_download_url) apkUrl = asset.browser_download_url;
+                  }
+                } catch (_) {}
+              }
               const ver = tag.replace(/^v/i, "");
               if (!apkUrl) apkUrl = `https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/${tag}/nightmare-${ver}.apk`;
               console.log(`NIGHTMARE_TAG=${JSON.stringify(tag)}`);
               console.log(`NIGHTMARE_VER=${JSON.stringify(ver)}`);
               console.log(`NIGHTMARE_APK_URL=${JSON.stringify(apkUrl)}`);
+              console.log(`NIGHTMARE_PRERELEASE=${JSON.stringify(prerelease ? "true" : "false")}`);
             })();
           ')"
+          LATEST_LITERT=$(python3 - << 'PYEOF'
+          import urllib.request, xml.etree.ElementTree as ET, zipfile, io, struct
+          base = "https://dl.google.com/dl/android/maven2/com/google/ai/edge/litertlm/litertlm-android"
+          try:
+              xml_data = urllib.request.urlopen(f"{base}/maven-metadata.xml", timeout=15).read()
+              root = ET.fromstring(xml_data)
+              versions = [v.text.strip() for v in root.findall(".//versions/version") if v.text and v.text.strip()]
+              for ver in reversed(versions):
+                  try:
+                      aar_bytes = urllib.request.urlopen(f"{base}/{ver}/litertlm-android-{ver}.aar", timeout=20).read()
+                      with zipfile.ZipFile(io.BytesIO(aar_bytes)) as aar:
+                          with zipfile.ZipFile(io.BytesIO(aar.read("classes.jar"))) as jar:
+                              cls = jar.read("com/google/ai/edge/litertlm/Engine.class")
+                              _, major = struct.unpack(">HH", cls[4:8])
+                              if major <= 65:
+                                  print(ver)
+                                  raise SystemExit(0)
+                  except SystemExit:
+                      raise
+                  except Exception:
+                      continue
+          except SystemExit:
+              raise
+          except Exception:
+              pass
+          print("0.19.1")
+          PYEOF
+          )
+          LITERT_VER="${LATEST_LITERT:-0.19.1}"
           {
             echo "NIGHTMARE_TAG=${NIGHTMARE_TAG}"
             echo "NIGHTMARE_VER=${NIGHTMARE_VER}"
             echo "NIGHTMARE_APK_URL=${NIGHTMARE_APK_URL}"
+            echo "NIGHTMARE_PRERELEASE=${NIGHTMARE_PRERELEASE}"
+            echo "LITERT_VER=${LITERT_VER}"
           } >> /tmp/kora-versions.env
-          echo "Resolved latest Nightmare Mobile release: ${NIGHTMARE_TAG} (${NIGHTMARE_APK_URL})"
+          echo "Resolved latest Nightmare Mobile release: ${NIGHTMARE_TAG} (prerelease=${NIGHTMARE_PRERELEASE}, ${NIGHTMARE_APK_URL})"
+          echo "Resolved latest Java-21-compatible litertlm-android (incl. alpha/rc): ${LITERT_VER}"
           RPG_BRIDGE_VER=$(grep -oE "BRIDGE_BUILD_TAG = '[^']+'" public/kora-rpgmaker-bridge.js | head -n 1 | sed -E "s/.*'([^']+)'/\1/")
-          LITERT_VER="0.19.1"
           VERSION_CODE="$VERSION_CODE" VERSION_NAME="$VERSION_NAME" WEB_SHA="$WEB_SHA" WEB_SHORT="$WEB_SHORT" \
           RPG_BRIDGE_VER="${RPG_BRIDGE_VER:-}" \
-          NIGHTMARE_VER="${NIGHTMARE_VER:-1.6.364}" LITERT_VER="$LITERT_VER" \
+          NIGHTMARE_TAG="${NIGHTMARE_TAG:-v1.6.364}" NIGHTMARE_VER="${NIGHTMARE_VER:-1.6.364}" NIGHTMARE_PRERELEASE="${NIGHTMARE_PRERELEASE:-false}" \
+          LITERT_VER="$LITERT_VER" \
           LLAMA_SHA="${LLAMA_SHA:-}" LLAMA_SHORT="${LLAMA_SHORT:-}" LLAMA_DATE="${LLAMA_DATE:-}" \
-          RISU_SHA="${RISU_SHA:-}" RISU_SHORT="${RISU_SHORT:-}" RISU_DATE="${RISU_DATE:-}" \
+          RISU_BRANCH="${RISU_BRANCH:-main}" RISU_SHA="${RISU_SHA:-}" RISU_SHORT="${RISU_SHORT:-}" RISU_DATE="${RISU_DATE:-}" \
           BUILT_AT="${BUILT_AT:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}" REPO="${GITHUB_REPOSITORY}" \
             node -e '
               const fs = require("fs");
@@ -418,6 +502,8 @@ jobs:
                   version: process.env.RPG_BRIDGE_VER || ""
                 },
                 risu: {
+                  branch: process.env.RISU_BRANCH || "main",
+                  channel: "alpha-nightly",
                   sha: process.env.RISU_SHA,
                   shortSha: process.env.RISU_SHORT,
                   commitDate: process.env.RISU_DATE,
@@ -434,7 +520,9 @@ jobs:
                   version: process.env.LITERT_VER
                 },
                 nightmare: {
-                  version: process.env.NIGHTMARE_VER
+                  tag: process.env.NIGHTMARE_TAG || "",
+                  version: process.env.NIGHTMARE_VER,
+                  prerelease: process.env.NIGHTMARE_PRERELEASE === "true"
                 }
               };
               fs.writeFileSync("dist/kora-components.json", JSON.stringify(manifest, null, 2));
@@ -487,35 +575,9 @@ jobs:
           VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
           VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
           echo "Building Kora Studio v${VERSION_NAME} (versionCode=${VERSION_CODE})"
-          LATEST_LITERT=$(python3 - << 'PYEOF'
-          import urllib.request, xml.etree.ElementTree as ET, zipfile, io, struct
-          base = "https://dl.google.com/dl/android/maven2/com/google/ai/edge/litertlm/litertlm-android"
-          try:
-              xml_data = urllib.request.urlopen(f"{base}/maven-metadata.xml", timeout=15).read()
-              root = ET.fromstring(xml_data)
-              versions = [v.text.strip() for v in root.findall(".//versions/version") if v.text and "alpha" not in v.text and "beta" not in v.text and "rc" not in v.text]
-              for ver in reversed(versions):
-                  try:
-                      aar_bytes = urllib.request.urlopen(f"{base}/{ver}/litertlm-android-{ver}.aar", timeout=20).read()
-                      with zipfile.ZipFile(io.BytesIO(aar_bytes)) as aar:
-                          with zipfile.ZipFile(io.BytesIO(aar.read("classes.jar"))) as jar:
-                              cls = jar.read("com/google/ai/edge/litertlm/Engine.class")
-                              _, major = struct.unpack(">HH", cls[4:8])
-                              if major <= 65:
-                                  print(ver)
-                                  raise SystemExit(0)
-                  except SystemExit:
-                      raise
-                  except Exception:
-                      continue
-          except SystemExit:
-              raise
-          except Exception:
-              pass
-          print("0.19.1")
-          PYEOF
-          )
-          echo "Resolved latest Java-21-compatible litertlm-android release: $LATEST_LITERT"
+          source /tmp/kora-versions.env || true
+          LATEST_LITERT="${LITERT_VER:-0.19.1}"
+          echo "Using resolved Java-21-compatible litertlm-android release: $LATEST_LITERT"
           ./gradlew assembleDebug \
             -PliteRtLmVersion="$LATEST_LITERT" \
             -PkoraVersionCode="$VERSION_CODE" \

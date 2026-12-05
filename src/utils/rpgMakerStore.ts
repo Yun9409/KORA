@@ -954,7 +954,7 @@ function resolveLocalVisionSettings(
       (m.format === 'GGUF' || /\.gguf$/i.test(m.fileName))
   );
   if (ggufLlms.length === 0) return null;
-  const visionNameRe = /(?:vl|vision|llava|gemma-?3|minicpm|internvl|pixtral|smolvlm|qwen2\.5-vl|qwen3-vl|qwen2-vl)/i;
+  const visionNameRe = /(?:vl|vision|llava|gemma-?4|gemma-?3|minicpm|internvl|pixtral|smolvlm|qwen-?4|qwen2\.5-vl|qwen3-vl|qwen2-vl)/i;
   const chosen =
     ggufLlms.find((m) => m.id === preferredLocalModelId) ||
     ggufLlms.find((m) => m.id === baseSettings.activeLocalModelId) ||

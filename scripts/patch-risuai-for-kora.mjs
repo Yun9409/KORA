@@ -220,9 +220,9 @@ if (usFetchJsonRegex.test(globalApi)) {
 }
 
 // 6g. Shorten RisuAI saveDb debounce & expose instant window.__koraFlushRisuDb() for zero data loss
-const saveDbDebounceRegex = /let\s+debounceTime\s*=\s*500\b/;
+const saveDbDebounceRegex = /(let|const)\s+debounceTime\s*=\s*500\b/;
 if (saveDbDebounceRegex.test(globalApi)) {
-  globalApi = globalApi.replace(saveDbDebounceRegex, 'let debounceTime = 180');
+  globalApi = globalApi.replace(saveDbDebounceRegex, '$1 debounceTime = 180');
   patchCount++;
 }
 

@@ -308,10 +308,13 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
       message: 'PC 게임 런타임 모듈 다운로드 중...',
     });
     try {
+      const apkFileName =
+        cur.downloadUrl.split('/').pop()?.split('?')[0]?.trim() ||
+        'Winlator-Cmod-v13.1.1.apk';
       const res = await KoraOnDevice.downloadAndInstallApkUpdate({
         apkUrl: cur.downloadUrl,
-        fileName: 'Winlator-Cmod-v13.1.1.apk',
-        componentName: 'PC 게임 런타임 모듈 (Winlator CMod)',
+        fileName: apkFileName.endsWith('.apk') ? apkFileName : 'Winlator-Cmod-v13.1.1.apk',
+        componentName: cur.recommendedVersion || 'PC 게임 런타임 모듈 (Winlator CMod)',
       });
       setStatusNotice({
         kind: 'info',

@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
- * Embeds AbrahamPaulJ/nightmare-mobile (pinned release v1.6.358) as a native
- * Android Library module (`:nightmare`) inside Kora Studio's Android project,
- * with 100% Korean localization, built-in Korean Danbooru CSV tag dictionary,
- * CP949/UTF-8 Korean CSV import support, and KoraBridge in-process integration.
+ * Embeds AbrahamPaulJ/nightmare-mobile (automatically tracking latest release or
+ * alpha/pre-release APK, with fallback v1.6.364) as a native Android Library module
+ * (`:nightmare`) inside Kora Studio's Android project, with 100% Korean localization,
+ * built-in Korean Danbooru CSV tag dictionary, CP949/UTF-8 Korean CSV import support,
+ * and KoraBridge in-process integration.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,20 +27,60 @@ async function resolveNightmareRelease() {
     return {
       tag: envTag,
       version: ver,
+      prerelease: String(process.env.NIGHTMARE_PRERELEASE || '').toLowerCase() === 'true',
       apkUrl:
         envApkUrl ||
         `https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/${envTag}/nightmare-${ver}.apk`,
     };
   }
 
-  try {
-    const headers = {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'KoraStudio-Builder',
-    };
-    const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '';
-    if (token) headers.Authorization = `Bearer ${token}`;
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'KoraStudio-Builder',
+  };
+  const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '';
+  if (token) headers.Authorization = `Bearer ${token}`;
 
+  try {
+    // Query full releases list so alpha / pre-release builds with an APK asset are tracked automatically
+    const res = await fetch(
+      'https://api.github.com/repos/AbrahamPaulJ/nightmare-mobile/releases?per_page=30',
+      { headers },
+    );
+    if (res.ok) {
+      const list = await res.json();
+      const candidates = (Array.isArray(list) ? list : [])
+        .filter((r) => r && !r.draft && Array.isArray(r.assets))
+        .map((r) => {
+          const apkAsset = r.assets.find(
+            (a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.apk') && a.browser_download_url,
+          );
+          return apkAsset
+            ? { r, apkAsset, ts: Date.parse(r.published_at || r.created_at || '') || 0 }
+            : null;
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.ts - a.ts);
+
+      if (candidates.length > 0) {
+        const picked = candidates[0];
+        const tag = String(picked.r.tag_name || '').trim();
+        if (tag) {
+          const ver = tag.replace(/^v/i, '');
+          return {
+            tag,
+            version: ver,
+            prerelease: Boolean(picked.r.prerelease),
+            apkUrl: picked.apkAsset.browser_download_url,
+          };
+        }
+      }
+    }
+  } catch (err) {
+    console.warn(`Warning: Could not query Nightmare releases (${err?.message || err}); trying /releases/latest`);
+  }
+
+  try {
     const res = await fetch(
       'https://api.github.com/repos/AbrahamPaulJ/nightmare-mobile/releases/latest',
       { headers },
@@ -57,6 +98,7 @@ async function resolveNightmareRelease() {
         return {
           tag,
           version: ver,
+          prerelease: Boolean(data.prerelease),
           apkUrl:
             apkAsset?.browser_download_url ||
             `https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/${tag}/nightmare-${ver}.apk`,
@@ -71,6 +113,7 @@ async function resolveNightmareRelease() {
   return {
     tag: NIGHTMARE_FALLBACK_TAG,
     version: ver,
+    prerelease: false,
     apkUrl: `https://github.com/AbrahamPaulJ/nightmare-mobile/releases/download/${NIGHTMARE_FALLBACK_TAG}/nightmare-${ver}.apk`,
   };
 }
@@ -78,6 +121,7 @@ async function resolveNightmareRelease() {
 const resolvedRelease = await resolveNightmareRelease();
 const NIGHTMARE_TAG = resolvedRelease.tag;
 const NIGHTMARE_VERSION = resolvedRelease.version;
+const NIGHTMARE_PRERELEASE = Boolean(resolvedRelease.prerelease);
 const NIGHTMARE_APK_URL = resolvedRelease.apkUrl;
 
 const TMP_DIR = process.env.NIGHTMARE_TMP || '/tmp/kora-nightmare-stage';
@@ -154,7 +198,7 @@ function mergeKoreanStringsXml(upstreamEnXml, koreanXml) {
   return merged;
 }
 
-console.log(`=== Embedding Nightmare Mobile ${NIGHTMARE_TAG} as :nightmare Android Library ===`);
+console.log(`=== Embedding Nightmare Mobile ${NIGHTMARE_TAG}${NIGHTMARE_PRERELEASE ? ' (alpha/prerelease)' : ''} as :nightmare Android Library ===`);
 
 ensureDir(TMP_DIR);
 
@@ -1099,6 +1143,37 @@ fs.writeFileSync(
 );
 
 // 12. Write android/nightmare/build.gradle.kts as an Android Library module
+const baseNightmareCoords = new Set([
+  'androidx.compose:compose-bom',
+  'org.jetbrains.kotlinx:kotlinx-coroutines-android',
+  'androidx.compose.ui:ui',
+  'androidx.compose.ui:ui-graphics',
+  'androidx.compose.ui:ui-tooling-preview',
+  'androidx.compose.material3:material3',
+  'com.microsoft.onnxruntime:onnxruntime-android',
+  'androidx.core:core-ktx',
+  'androidx.lifecycle:lifecycle-runtime-ktx',
+  'androidx.lifecycle:lifecycle-viewmodel-compose',
+  'androidx.activity:activity-compose',
+]);
+const extraUpstreamDeps = [];
+if (fs.existsSync(upstreamGradlePath)) {
+  const upGradleText = fs.readFileSync(upstreamGradlePath, 'utf8');
+  const implRegex = /^\s*implementation\(\s*["']([^"':]+:[^"':]+(?::[^"']+)?)["']\s*\)/gm;
+  let depMatch;
+  while ((depMatch = implRegex.exec(upGradleText)) !== null) {
+    const spec = depMatch[1].trim();
+    const parts = spec.split(':');
+    if (parts.length < 2) continue;
+    const coord = `${parts[0]}:${parts[1]}`;
+    if (coord.includes('foxlet') || baseNightmareCoords.has(coord)) continue;
+    if (!extraUpstreamDeps.some((line) => line.includes(`"${coord}`))) {
+      extraUpstreamDeps.push(`    implementation("${spec}")`);
+    }
+  }
+}
+const extraDepsBlock = extraUpstreamDeps.length > 0 ? `\n${extraUpstreamDeps.join('\n')}` : '';
+
 fs.writeFileSync(
   path.join(TARGET_MOD, 'build.gradle.kts'),
   `plugins {
@@ -1147,7 +1222,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
-    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.activity:activity-compose:1.9.3")${extraDepsBlock}
 }
 `,
   'utf8',
