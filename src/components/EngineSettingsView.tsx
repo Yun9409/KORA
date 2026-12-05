@@ -1285,10 +1285,6 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                         setFontNotice('지원하지 않는 형식입니다. (.ttf, .otf, .woff, .woff2 파일만 선택해 주세요)');
                         return;
                       }
-                      if (file.size > 25 * 1024 * 1024) {
-                        setFontNotice('서체 파일 크기는 25MB 이하만 지원합니다.');
-                        return;
-                      }
                       setFontNotice(null);
                       const reader = new FileReader();
                       reader.onload = () => {

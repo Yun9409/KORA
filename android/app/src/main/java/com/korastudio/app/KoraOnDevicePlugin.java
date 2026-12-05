@@ -3570,7 +3570,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             }
 
-            final int maxBodyBytes = 16 * 1024 * 1024;
+            final int maxBodyBytes = 128 * 1024 * 1024;
             if (contentLength > maxBodyBytes) {
                 JSONObject errObj = new JSONObject();
                 errObj.put("error", "Payload too large");
@@ -5496,10 +5496,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (fnLower.contains("thumb") || fnLower.contains("_icon") || fnLower.startsWith("icon_")) {
                     continue;
                 }
-                boolean isVid = isSupportedGalleryVideoName(child.getName());
-                long maxBytes = isVid ? (120L * 1024L * 1024L) : (25L * 1024L * 1024L);
                 long size = child.length();
-                if (size < minSizeBytes || size > maxBytes) continue;
+                if (size < minSizeBytes) continue;
                 String id = buildExternalGalleryId(source, child.getName(), size);
                 if (!dedup.containsKey(id)) {
                     dedup.put(id, new ExternalGalleryCandidate(
@@ -5534,8 +5532,8 @@ public class KoraOnDevicePlugin extends Plugin {
             outDims[0] = bounds.outWidth;
             outDims[1] = bounds.outHeight;
         }
-        // Keep original bytes when <= 4MB; downscale huge PNGs (>4MB) to JPEG 92% to protect WebView bridge RAM
-        if (raw.length <= 4 * 1024 * 1024) {
+        // Keep original bytes when <= 16MB; downscale huge PNGs (>16MB) to JPEG 92% to protect WebView bridge RAM
+        if (raw.length <= 16 * 1024 * 1024) {
             outMime[0] = cand.mime != null && !cand.mime.isEmpty() ? cand.mime : guessImageMime(cand.fileName);
             return raw;
         }
@@ -5569,7 +5567,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (!id.isEmpty()) existingIds.add(id);
             }
         }
-        final int limit = Math.max(1, Math.min(48, safeInt(call, "limit", 24)));
+        final int limit = Math.max(1, Math.min(200, safeInt(call, "limit", 48)));
 
         IO_EXECUTOR.execute(() -> {
             try {
@@ -5627,13 +5625,11 @@ public class KoraOnDevicePlugin extends Plugin {
                             int idxH = c.getColumnIndex(MediaStore.Images.Media.HEIGHT);
                             int idxPath = c.getColumnIndex(pathCol);
                             int idxOwner = hasApi29 ? c.getColumnIndex(MediaStore.Images.Media.OWNER_PACKAGE_NAME) : -1;
-                            int rows = 0;
-                            while (c.moveToNext() && rows < 240) {
-                                rows++;
+                            while (c.moveToNext()) {
                                 String name = idxName >= 0 ? c.getString(idxName) : "";
                                 if (!isSupportedGalleryImageName(name)) continue;
                                 long size = idxSize >= 0 ? c.getLong(idxSize) : 0L;
-                                if (size < 4096L || size > 25L * 1024L * 1024L) continue;
+                                if (size < 4096L) continue;
                                 String relPath = idxPath >= 0 && c.getString(idxPath) != null
                                     ? c.getString(idxPath).toLowerCase(Locale.ROOT)
                                     : "";
@@ -5715,13 +5711,11 @@ public class KoraOnDevicePlugin extends Plugin {
                             int idxH = vc.getColumnIndex(MediaStore.Video.Media.HEIGHT);
                             int idxPath = vc.getColumnIndex(pathCol);
                             int idxOwner = hasApi29 ? vc.getColumnIndex(MediaStore.Video.Media.OWNER_PACKAGE_NAME) : -1;
-                            int rows = 0;
-                            while (vc.moveToNext() && rows < 120) {
-                                rows++;
+                            while (vc.moveToNext()) {
                                 String name = idxName >= 0 ? vc.getString(idxName) : "";
                                 if (!isSupportedGalleryVideoName(name)) continue;
                                 long size = idxSize >= 0 ? vc.getLong(idxSize) : 0L;
-                                if (size < 4096L || size > 120L * 1024L * 1024L) continue;
+                                if (size < 4096L) continue;
                                 String relPath = idxPath >= 0 && vc.getString(idxPath) != null
                                     ? vc.getString(idxPath).toLowerCase(Locale.ROOT)
                                     : "";
@@ -6705,7 +6699,7 @@ public class KoraOnDevicePlugin extends Plugin {
             raf.readFully(headerMeta);
             int headerSizeField = readUint32Le(headerMeta, 4);
             int jsonLen = readUint32Le(headerMeta, 12);
-            if (jsonLen <= 0 || jsonLen > 32 * 1024 * 1024) return null;
+            if (jsonLen <= 0 || jsonLen > 128 * 1024 * 1024) return null;
             long baseOffset = 8L + (headerSizeField & 0xFFFFFFFFL);
             if (baseOffset > raf.length()) return null;
 

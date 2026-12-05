@@ -72,6 +72,7 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -1027,7 +1028,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 int total = 0;
                 while ((n = is.read(buf)) != -1) {
                     total += n;
-                    if (total > 2 * 1024 * 1024) {
+                    if (total > 16 * 1024 * 1024) {
                         lastHtmlPatchStatus = "passthrough-too-large";
                         conn.disconnect();
                         return null;
@@ -1544,10 +1545,11 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         String cookies = CookieManager.getInstance().getCookie(fileUrl);
         ioExecutor.execute(() -> {
             HttpURLConnection conn = null;
+            File tempFile = null;
             try {
                 conn = (HttpURLConnection) new URL(fileUrl).openConnection();
-                conn.setConnectTimeout(10000);
-                conn.setReadTimeout(25000);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(180000);
                 if (cookies != null) conn.setRequestProperty("Cookie", cookies);
                 int code = conn.getResponseCode();
                 if (code < 200 || code >= 300) {
@@ -1557,16 +1559,43 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     return;
                 }
                 String ct = conn.getContentType();
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                try (InputStream is = conn.getInputStream()) {
-                    byte[] buf = new byte[16384];
+                File queueDir = new File(getFilesDir(), GALLERY_QUEUE_DIR);
+                if (!queueDir.exists()) queueDir.mkdirs();
+                tempFile = new File(queueDir, "tmp_" + System.currentTimeMillis() + ".part");
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                byte[] headBuf = new byte[64];
+                int headLen = 0;
+                long totalBytes = 0L;
+                try (InputStream is = conn.getInputStream();
+                     FileOutputStream fos = new FileOutputStream(tempFile)) {
+                    byte[] buf = new byte[65536];
                     int n;
-                    while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
+                    while ((n = is.read(buf)) != -1) {
+                        fos.write(buf, 0, n);
+                        md.update(buf, 0, n);
+                        if (headLen < headBuf.length) {
+                            int copyLen = Math.min(headBuf.length - headLen, n);
+                            System.arraycopy(buf, 0, headBuf, headLen, copyLen);
+                            headLen += copyLen;
+                        }
+                        totalBytes += n;
+                    }
+                    fos.flush();
                 }
-                byte[] bytes = baos.toByteArray();
-                String mime = detectImageMime(bytes, ct);
-                persistOriginalOutputBytes(bytes, mime, suggestedFileName, prompt, pageUrl, manual);
+                byte[] dig = md.digest();
+                StringBuilder hashSb = new StringBuilder(dig.length * 2);
+                for (byte b : dig) hashSb.append(String.format(Locale.ROOT, "%02x", b));
+                byte[] headBytes = new byte[headLen];
+                System.arraycopy(headBuf, 0, headBytes, 0, headLen);
+                String mime = detectImageMime(headBytes, ct);
+                persistOriginalOutputFile(
+                    tempFile, totalBytes, hashSb.toString(), mime, suggestedFileName, prompt, pageUrl, manual
+                );
+                tempFile = null; // ownership transferred
             } catch (Exception e) {
+                if (tempFile != null && tempFile.exists()) {
+                    try { tempFile.delete(); } catch (Throwable ignored) {}
+                }
                 if (manual) {
                     runOnUiThread(() -> Toast.makeText(this, "원본 다운로드 오류: " + e.getMessage(), Toast.LENGTH_SHORT).show());
                 }
@@ -1574,6 +1603,175 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 if (conn != null) conn.disconnect();
             }
         });
+    }
+
+    private void persistOriginalOutputFile(
+        File tempFile,
+        long totalBytes,
+        String hash,
+        String mime,
+        String suggestedFileName,
+        String prompt,
+        String pageUrl,
+        boolean manual
+    ) {
+        try {
+            if (tempFile == null || !tempFile.isFile() || totalBytes < 2048L) {
+                if (tempFile != null && tempFile.exists()) tempFile.delete();
+                return;
+            }
+            synchronized (downloadedHashes) {
+                if (!manual && downloadedHashes.contains(hash)) {
+                    tempFile.delete();
+                    return;
+                }
+                downloadedHashes.add(hash);
+            }
+
+            boolean isVideo = mime != null && mime.toLowerCase(Locale.ROOT).startsWith("video/");
+            int finalW = isVideo ? 720 : 1024;
+            int finalH = isVideo ? 1280 : 1024;
+            if (!isVideo) {
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(tempFile.getAbsolutePath(), opts);
+                finalW = opts.outWidth > 0 ? opts.outWidth : 1024;
+                finalH = opts.outHeight > 0 ? opts.outHeight : 1024;
+                if (!manual && (finalW < 256 || finalH < 256)) {
+                    tempFile.delete();
+                    return;
+                }
+            }
+
+            String ext = "png";
+            if ("video/webm".equals(mime)) ext = "webm";
+            else if ("video/quicktime".equals(mime)) ext = "mov";
+            else if (isVideo) ext = "mp4";
+            else if ("image/gif".equals(mime)) ext = "gif";
+            else if ("image/jpeg".equals(mime)) ext = "jpg";
+            else if ("image/webp".equals(mime)) ext = "webp";
+            long now = System.currentTimeMillis();
+            String itemId = "webui-" + now + "-" + hash.substring(0, 6);
+
+            String cleanOrigName = sanitizeOutputFileName(suggestedFileName, itemId, ext);
+
+            // 1. Copy lossless original file to Download/KoraStudio/ + register with Android MediaScanner
+            String savedPublicName = "";
+            String savedPublicPath = "";
+            try {
+                File pubDir = new File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "KoraStudio"
+                );
+                if (!pubDir.exists()) pubDir.mkdirs();
+                File pubFile = new File(pubDir, cleanOrigName);
+                if (pubFile.exists()) {
+                    pubFile = new File(pubDir, itemId + "_" + cleanOrigName);
+                }
+                try (FileInputStream fis = new FileInputStream(tempFile);
+                     FileOutputStream fos = new FileOutputStream(pubFile)) {
+                    byte[] copyBuf = new byte[65536];
+                    int cn;
+                    while ((cn = fis.read(copyBuf)) != -1) {
+                        fos.write(copyBuf, 0, cn);
+                    }
+                    fos.flush();
+                }
+                savedPublicName = pubFile.getName();
+                savedPublicPath = pubFile.getAbsolutePath();
+                MediaScannerConnection.scanFile(
+                    getApplicationContext(),
+                    new String[] { savedPublicPath },
+                    new String[] { mime },
+                    null
+                );
+            } catch (Exception ignored) {
+                // Best-effort public download copy; Kora Unified Gallery copy is saved below
+            }
+
+            // 2. Move lossless original temp file into Kora Studio Unified Gallery queue
+            File queueDir = new File(getFilesDir(), GALLERY_QUEUE_DIR);
+            if (!queueDir.exists()) queueDir.mkdirs();
+            File imgFile = new File(queueDir, itemId + "." + ext);
+            if (!tempFile.renameTo(imgFile)) {
+                try (FileInputStream fis = new FileInputStream(tempFile);
+                     FileOutputStream fos = new FileOutputStream(imgFile)) {
+                    byte[] copyBuf = new byte[65536];
+                    int cn;
+                    while ((cn = fis.read(copyBuf)) != -1) {
+                        fos.write(copyBuf, 0, cn);
+                    }
+                    fos.flush();
+                }
+                tempFile.delete();
+            }
+
+            if (isVideo) {
+                MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+                try {
+                    mmr.setDataSource(imgFile.getAbsolutePath());
+                    String vw = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
+                    String vh = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
+                    if (vw != null) {
+                        int pw = Integer.parseInt(vw.trim());
+                        if (pw > 0) finalW = pw;
+                    }
+                    if (vh != null) {
+                        int ph = Integer.parseInt(vh.trim());
+                        if (ph > 0) finalH = ph;
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    try { mmr.release(); } catch (Throwable ignored) {}
+                }
+            }
+
+            String modelLabel = guessSourceLabel(pageUrl);
+            String createdAt = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(new Date(now));
+            JSONObject meta = new JSONObject();
+            meta.put("id", itemId);
+            meta.put("fileName", imgFile.getName());
+            if (!savedPublicName.isEmpty()) {
+                meta.put("publicFileName", savedPublicName);
+                meta.put("publicFilePath", savedPublicPath);
+            }
+            meta.put("mime", mime);
+            meta.put("prompt", prompt != null && !prompt.trim().isEmpty() ? prompt.trim() : modelLabel + " 원본 다운로드 (" + cleanOrigName + ")");
+            meta.put("width", finalW);
+            meta.put("height", finalH);
+            meta.put("model", modelLabel);
+            meta.put("sourceUrl", pageUrl != null ? pageUrl : "");
+            meta.put("createdAt", createdAt);
+
+            File metaFile = new File(queueDir, itemId + ".json");
+            try (FileOutputStream fos = new FileOutputStream(metaFile)) {
+                fos.write(meta.toString().getBytes(StandardCharsets.UTF_8));
+                fos.flush();
+            }
+
+            savedCount++;
+            final int totalNow = savedCount;
+            runOnUiThread(() -> {
+                if (savedCountBadge != null) {
+                    savedCountBadge.setText("갤러리 +" + totalNow);
+                    savedCountBadge.setVisibility(View.VISIBLE);
+                }
+                Toast.makeText(
+                    this,
+                    manual
+                        ? "원본 다운로드 완료 · 통합 갤러리 저장 (" + totalNow + "장)"
+                        : "결과물 자동 다운로드 · 통합 갤러리 +" + totalNow,
+                    Toast.LENGTH_SHORT
+                ).show();
+            });
+        } catch (Exception e) {
+            if (tempFile != null && tempFile.exists()) {
+                try { tempFile.delete(); } catch (Throwable ignored) {}
+            }
+            if (manual) {
+                runOnUiThread(() -> Toast.makeText(this, "저장 실패: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+            }
+        }
     }
 
     private void persistOriginalOutputDataUrl(

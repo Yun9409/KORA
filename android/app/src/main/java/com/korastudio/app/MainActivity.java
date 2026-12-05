@@ -365,7 +365,7 @@ public class MainActivity extends BridgeActivity {
         }
         if (f == null || !f.isFile() || !f.canRead()) return null;
         try (InputStream is = new FileInputStream(f)) {
-            byte[] data = readAllBytesLimited(is, 28 * 1024 * 1024);
+            byte[] data = readAllBytesLimited(is, 256 * 1024 * 1024);
             if (data != null && data.length > 1024) {
                 cachedSystemFontMime = f.getName().toLowerCase(Locale.ROOT).endsWith(".otf")
                     ? "font/otf"
@@ -423,7 +423,7 @@ public class MainActivity extends BridgeActivity {
                             String lower = name.toLowerCase(Locale.ROOT);
                             if (lower.endsWith(".ttf") || lower.endsWith(".otf")) {
                                 try (InputStream is = am.open("fonts/" + name)) {
-                                    byte[] data = readAllBytesLimited(is, 28 * 1024 * 1024);
+                                    byte[] data = readAllBytesLimited(is, 256 * 1024 * 1024);
                                     if (data != null && data.length > 1024) {
                                         cachedSystemFontMime = lower.endsWith(".otf") ? "font/otf" : "font/ttf";
                                         return data;
@@ -1462,7 +1462,7 @@ public class MainActivity extends BridgeActivity {
                 && isTextMime(mime)
                 && !"UTF-8".equalsIgnoreCase(targetCharset)
                 && !isCoreEngineScript(relPath)
-                && target.length() <= 16L * 1024L * 1024L) {
+                && target.length() <= 64L * 1024L * 1024L) {
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 try (InputStream is = new FileInputStream(target)) {
                     byte[] buf = new byte[8192];

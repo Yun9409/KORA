@@ -1853,7 +1853,7 @@
     } catch (_) {}
   })();
 
-  var BRIDGE_BUILD_TAG = 'b7';
+  var BRIDGE_BUILD_TAG = 'b8';
   var cachedPluginDirMap = null;
   var fontForceUnlocked = false;
   var fontAssetFailed = false;
