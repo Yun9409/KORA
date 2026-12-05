@@ -801,7 +801,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setActiveSection(item.id)}
-                className={`relative z-0 min-h-[40px] px-4 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                className={`relative z-0 w-full min-h-[40px] px-2 sm:px-4 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                   selected
                     ? 'text-slate-900 dark:text-white'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -814,7 +814,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     className="kora-glass-pill absolute inset-0 rounded-xl -z-10"
                   />
                 )}
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="w-3.5 h-3.5 shrink-0" />
                 {item.label}
               </button>
             );
@@ -1188,7 +1188,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       reader.readAsDataURL(file);
                     }}
                   />
-                  <div className="flex items-center justify-between gap-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div className="w-11 h-11 rounded-xl overflow-hidden border border-slate-300/60 dark:border-white/15 bg-slate-900/15 dark:bg-black/40 flex items-center justify-center shrink-0">
                         {wallpaperDataUrl ? (
@@ -3114,7 +3114,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                             : {}),
                         })
                       }
-                      className={`min-h-[40px] px-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
+                      className={`min-h-[40px] px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center text-center whitespace-nowrap transition-colors ${
                         active
                           ? 'kora-btn-primary'
                           : 'kora-btn-glass text-slate-700 dark:text-slate-200'
@@ -3139,7 +3139,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ liteRtBackend: 'gpu' })}
-                  className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
+                  className={`min-h-[42px] px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center justify-center text-center leading-tight transition-colors ${
                     settings.liteRtBackend === 'gpu'
                       ? 'kora-btn-primary'
                       : 'kora-btn-glass text-slate-700 dark:text-slate-200'
@@ -3150,7 +3150,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ liteRtBackend: 'cpu' })}
-                  className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
+                  className={`min-h-[42px] px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center justify-center text-center leading-tight transition-colors ${
                     settings.liteRtBackend === 'cpu'
                       ? 'kora-btn-primary'
                       : 'kora-btn-glass text-slate-700 dark:text-slate-200'
@@ -3304,7 +3304,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
                         컨텍스트 초과 시 처리 방식
                       </label>
-                      <div className="grid grid-cols-3 gap-1.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                         {(
                           [
                             { id: 'smart_trim', label: '오래된 대화 정리 (권장)' },
@@ -3318,7 +3318,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                             onClick={() =>
                               onUpdateSettings({ contextOverflowStrategy: opt.id })
                             }
-                            className={`min-h-[36px] px-2 rounded-xl text-[11px] font-semibold flex items-center justify-center whitespace-nowrap transition-colors ${
+                            className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center text-center transition-colors ${
                               strat === opt.id
                                 ? 'kora-btn-primary'
                                 : 'kora-btn-glass text-slate-700 dark:text-slate-200'
@@ -3420,7 +3420,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     key={item.v}
                     type="button"
                     onClick={() => onUpdateSettings({ flashAttn: item.v })}
-                    className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
+                    className={`min-h-[38px] px-1.5 py-1 rounded-xl text-[11px] sm:text-xs font-semibold flex items-center justify-center text-center leading-tight transition-colors ${
                       settings.flashAttn === item.v
                         ? 'kora-btn-primary'
                         : 'kora-btn-glass text-slate-700 dark:text-slate-200'
@@ -4420,7 +4420,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                 llama.cpp 추론 분리 포맷 (--reasoning-format)
               </label>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                 {(
                   [
                     { v: 'deepseek', l: 'DeepSeek 분리 (권장)' },
@@ -4436,7 +4436,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       onClick={() =>
                         onUpdateSettings({ llamaReasoningFormat: fmt.v })
                       }
-                      className={`min-h-[38px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center whitespace-nowrap transition-colors ${
+                      className={`min-h-[38px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center text-center transition-colors ${
                         active
                           ? 'kora-btn-primary'
                           : 'kora-btn-glass text-slate-700 dark:text-slate-200'

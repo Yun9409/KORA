@@ -32,7 +32,7 @@ public class KoraKeepAliveService extends Service {
             .setContentTitle("Kora Studio")
             .setContentText("백그라운드에서 실행 유지 중")
             .setOngoing(true)
-            .setSilent(true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(contentIntent)
             .build();
 

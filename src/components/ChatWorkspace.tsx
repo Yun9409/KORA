@@ -3334,7 +3334,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       {sessionsModalOpen && activeChar && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-md p-0 sm:p-4">
           <div className="kora-glass-modal w-full sm:max-w-lg max-h-[85%] flex flex-col rounded-t-3xl sm:rounded-2xl overflow-hidden">
-            <div className="kora-glass-bar flex items-center justify-between gap-2 px-5 py-4 border-b border-slate-200/60 dark:border-white/[0.08]">
+            <div className="kora-glass-bar shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-slate-200/60 dark:border-white/[0.08]">
               <div className="min-w-0">
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
                   {activeChar.name} · 채팅방 관리 ({charSessions.length}개)
@@ -3445,7 +3445,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       {presetModalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-md p-0 sm:p-4">
           <div className="kora-glass-modal w-full sm:max-w-2xl max-h-[88%] flex flex-col rounded-t-3xl sm:rounded-2xl overflow-hidden">
-            <div className="kora-glass-bar flex items-center justify-between gap-2 px-5 py-4 border-b border-slate-200/60 dark:border-white/[0.08]">
+            <div className="kora-glass-bar shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-slate-200/60 dark:border-white/[0.08]">
               <div className="min-w-0">
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
                   프리셋 & CharX 모듈 엔진
@@ -3464,7 +3464,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               </button>
             </div>
 
-            <div className="px-5 py-4 space-y-3 border-b border-slate-200/60 dark:border-white/[0.08] bg-white/30 dark:bg-white/[0.02]">
+            <div className="shrink-0 px-5 py-4 space-y-3 border-b border-slate-200/60 dark:border-white/[0.08] bg-white/30 dark:bg-white/[0.02]">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 w-14 shrink-0">
                   프리셋
@@ -3532,7 +3532,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-1 px-5 pt-2.5 border-b border-slate-200/60 dark:border-white/[0.08] overflow-x-auto">
+            <div className="shrink-0 min-h-[44px] relative z-10 flex items-center gap-1 px-5 pt-2.5 border-b border-slate-200/60 dark:border-white/[0.08] overflow-x-auto">
               {[
                 {
                   id: 'toggles' as const,
@@ -3570,7 +3570,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               ))}
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 pb-[max(1.5rem,var(--safe-bottom))] space-y-3">
+            <div className="flex-1 min-h-0 relative z-0 overflow-y-auto p-5 pb-[max(1.5rem,var(--safe-bottom))] space-y-3">
               {presetTab !== 'compiled' && (
                 <input
                   type="text"
@@ -3687,7 +3687,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       {personaModalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-md p-0 sm:p-4">
           <div className="kora-glass-modal w-full sm:max-w-xl max-h-[88%] flex flex-col rounded-t-3xl sm:rounded-2xl overflow-hidden">
-            <div className="kora-glass-bar flex items-center justify-between gap-2 px-5 py-4 border-b border-slate-200/60 dark:border-white/[0.08]">
+            <div className="kora-glass-bar shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-slate-200/60 dark:border-white/[0.08]">
               <div className="min-w-0">
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
                   내 페르소나 선택 · 관리
@@ -3889,7 +3889,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       {assetsModalOpen && activeChar && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-md p-0 sm:p-4">
           <div className="kora-glass-modal w-full sm:max-w-3xl max-h-[88%] flex flex-col rounded-t-3xl sm:rounded-2xl overflow-hidden">
-            <div className="kora-glass-bar flex items-center justify-between gap-2 px-5 py-4 border-b border-slate-200/60 dark:border-white/[0.08]">
+            <div className="kora-glass-bar shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-slate-200/60 dark:border-white/[0.08]">
               <div className="min-w-0">
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
                   {activeChar.name} · 에셋 미리보기 ({activeChar.assets.length}개)
