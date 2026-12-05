@@ -1,5 +1,43 @@
+import { Capacitor } from '@capacitor/core';
 import type { GallerySourceType, GeneratedImageItem } from '../types/studio';
 import { KoraOnDevice, isNativeAndroidApp } from './nativeBridge';
+
+const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v)(\?|#|$)/i;
+
+export function isVideoGalleryItem(item?: Partial<GeneratedImageItem> | null): boolean {
+  if (!item) return false;
+  if (item.mediaType === 'video') return true;
+  if (item.mimeType && item.mimeType.toLowerCase().startsWith('video/')) return true;
+  if (item.dataUrl && item.dataUrl.toLowerCase().startsWith('data:video/')) return true;
+  if (item.fileName && VIDEO_EXT_RE.test(item.fileName)) return true;
+  if (item.nativePath && VIDEO_EXT_RE.test(item.nativePath)) return true;
+  return false;
+}
+
+export function resolveGalleryPosterUrl(item?: Partial<GeneratedImageItem> | null): string {
+  if (!item) return '';
+  if (item.thumbnailDataUrl && item.thumbnailDataUrl.startsWith('data:image/')) {
+    return item.thumbnailDataUrl;
+  }
+  if (item.dataUrl && item.dataUrl.startsWith('data:image/')) {
+    return item.dataUrl;
+  }
+  return '';
+}
+
+export function resolveGalleryVideoUrl(item: GeneratedImageItem): string {
+  if (item.dataUrl && item.dataUrl.toLowerCase().startsWith('data:video/')) {
+    return item.dataUrl;
+  }
+  if (isNativeAndroidApp() && item.nativePath) {
+    try {
+      return Capacitor.convertFileSrc(item.nativePath);
+    } catch {
+      // Fallback to dataUrl below
+    }
+  }
+  return item.dataUrl || '';
+}
 
 const DB_NAME = 'kora_image_gallery_v1';
 const STORE_IMAGES = 'images';
@@ -154,14 +192,27 @@ export async function syncUnifiedGalleryFromNative(
       for (const img of drained.images || []) {
         const id = img?.id || '';
         const fn = img?.fileName || '';
-        if (!img?.dataUrl || seenIds.has(id) || isGalleryItemTombstoned(id, 'webui', fn)) {
+        const isVid =
+          img?.mediaType === 'video' ||
+          Boolean(img?.mimeType?.startsWith('video/')) ||
+          Boolean(fn && VIDEO_EXT_RE.test(fn)) ||
+          Boolean(img?.dataUrl?.startsWith('data:video/'));
+        if (
+          (!img?.dataUrl && !img?.thumbnailDataUrl && !(isVid && img?.nativePath)) ||
+          seenIds.has(id) ||
+          isGalleryItemTombstoned(id, 'webui', fn)
+        ) {
           continue;
         }
         seenIds.add(id);
         const item: GeneratedImageItem = {
           id: id || `webui-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          dataUrl: img.dataUrl,
-          prompt: img.prompt || 'WebUI 저장 이미지',
+          dataUrl: img.dataUrl || img.thumbnailDataUrl || '',
+          ...(isVid ? { mediaType: 'video' as const } : {}),
+          ...(img.mimeType ? { mimeType: img.mimeType } : {}),
+          ...(img.thumbnailDataUrl ? { thumbnailDataUrl: img.thumbnailDataUrl } : {}),
+          ...(typeof img.durationSec === 'number' && img.durationSec > 0 ? { durationSec: img.durationSec } : {}),
+          prompt: img.prompt || (isVid ? 'WebUI 생성 영상' : 'WebUI 저장 이미지'),
           negativePrompt: '',
           width: img.width || 1024,
           height: img.height || 1024,
@@ -196,8 +247,13 @@ export async function syncUnifiedGalleryFromNative(
       for (const img of scanned.images || []) {
         const isNightmare = img?.source === 'nightmare';
         const src = isNightmare ? 'nightmare' : 'webui';
+        const isVid =
+          img?.mediaType === 'video' ||
+          Boolean(img?.mimeType?.startsWith('video/')) ||
+          Boolean(img?.fileName && VIDEO_EXT_RE.test(img.fileName)) ||
+          Boolean(img?.dataUrl?.startsWith('data:video/'));
         if (
-          !img?.dataUrl ||
+          (!img?.dataUrl && !img?.thumbnailDataUrl && !(isVid && img?.nativePath)) ||
           seenIds.has(img.id) ||
           isGalleryItemTombstoned(img.id, src, img.fileName)
         ) {
@@ -206,8 +262,20 @@ export async function syncUnifiedGalleryFromNative(
         seenIds.add(img.id);
         const item: GeneratedImageItem = {
           id: img.id,
-          dataUrl: img.dataUrl,
-          prompt: img.prompt || (isNightmare ? 'Nightmare 생성 이미지' : 'WebUI 생성 이미지'),
+          dataUrl: img.dataUrl || img.thumbnailDataUrl || '',
+          ...(isVid ? { mediaType: 'video' as const } : {}),
+          ...(img.mimeType ? { mimeType: img.mimeType } : {}),
+          ...(img.thumbnailDataUrl ? { thumbnailDataUrl: img.thumbnailDataUrl } : {}),
+          ...(typeof img.durationSec === 'number' && img.durationSec > 0 ? { durationSec: img.durationSec } : {}),
+          prompt:
+            img.prompt ||
+            (isNightmare
+              ? isVid
+                ? 'Nightmare 생성 영상'
+                : 'Nightmare 생성 이미지'
+              : isVid
+                ? 'WebUI 생성 영상'
+                : 'WebUI 생성 이미지'),
           negativePrompt: '',
           width: img.width || 1024,
           height: img.height || 1024,

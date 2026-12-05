@@ -132,6 +132,10 @@ export type GallerySourceType = 'nightmare' | 'webui' | 'chat' | 'import';
 export interface GeneratedImageItem {
   id: string;
   dataUrl: string;
+  mediaType?: 'image' | 'video';
+  mimeType?: string;
+  thumbnailDataUrl?: string;
+  durationSec?: number;
   prompt: string;
   negativePrompt: string;
   width: number;

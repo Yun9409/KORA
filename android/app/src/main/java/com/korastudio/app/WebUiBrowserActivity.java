@@ -15,6 +15,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaMetadataRetriever;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.net.http.SslError;
@@ -795,12 +796,18 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     }
 
     private boolean isImageDownload(String url, String mime, String fileName) {
-        if (url.startsWith("data:image/")) return true;
-        if (mime != null && mime.toLowerCase(Locale.ROOT).startsWith("image/")) return true;
+        if (url.startsWith("data:image/") || url.startsWith("data:video/")) return true;
+        if (mime != null) {
+            String lm = mime.toLowerCase(Locale.ROOT);
+            if (lm.startsWith("image/") || lm.startsWith("video/")) return true;
+        }
         if (url.contains("/view?") || url.contains("/file=") || url.contains("/gradio_api/file=")) return true;
         if (fileName != null) {
             String lower = fileName.toLowerCase(Locale.ROOT);
-            return lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp");
+            return lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                || lower.endsWith(".webp") || lower.endsWith(".gif")
+                || lower.endsWith(".mp4") || lower.endsWith(".webm")
+                || lower.endsWith(".mov") || lower.endsWith(".m4v");
         }
         return false;
     }
@@ -1286,7 +1293,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void onOutputDataDownloaded(String dataUrl, String suggestedFileName, String prompt, String pageUrl, boolean manual) {
-            if (dataUrl == null || !dataUrl.startsWith("data:image/")) return;
+            if (dataUrl == null || (!dataUrl.startsWith("data:image/") && !dataUrl.startsWith("data:video/"))) return;
             ioExecutor.execute(() -> persistOriginalOutputDataUrl(dataUrl, suggestedFileName, prompt, pageUrl, manual));
         }
 
@@ -1393,7 +1400,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  fetch(blobUrl).then(function(r){return r.blob();}).then(function(b){" +
             "    if(!b||b.size<1024)return;" +
             "    var fr=new FileReader();" +
-            "    fr.onloadend=function(){if(typeof fr.result==='string'&&fr.result.indexOf('data:image/')===0){window.KoraGallery.onOutputDataDownloaded(fr.result,fileName||'',getPromptText(),location.href,true);}};" +
+            "    fr.onloadend=function(){if(typeof fr.result==='string'&&(fr.result.indexOf('data:image/')===0||fr.result.indexOf('data:video/')===0)){window.KoraGallery.onOutputDataDownloaded(fr.result,fileName||'',getPromptText(),location.href,true);}};" +
             "    fr.readAsDataURL(b);" +
             "  }).catch(function(){window.KoraGallery.onStatusMessage('Blob 결과물 다운로드에 실패했습니다.');});" +
             "};" +
@@ -1403,7 +1410,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  if(!manual&&seenUrls.has(targetSrc))return;" +
             "  seenUrls.add(targetSrc);" +
             "  var fn=fileName||extractFileName(targetSrc);" +
-            "  if(targetSrc.indexOf('data:image/')===0){window.KoraGallery.onOutputDataDownloaded(targetSrc,fn,getPromptText(),location.href,!!manual);return;}" +
+            "  if(targetSrc.indexOf('data:image/')===0||targetSrc.indexOf('data:video/')===0){window.KoraGallery.onOutputDataDownloaded(targetSrc,fn,getPromptText(),location.href,!!manual);return;}" +
             "  if(targetSrc.indexOf('blob:')===0){window.__koraDownloadBlobUrl(targetSrc,fn);return;}" +
             "  try{window.KoraGallery.onOutputUrlDetected(targetSrc,fn,getPromptText(),location.href,!!manual);}catch(e){}" +
             "}" +
@@ -1412,7 +1419,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  if(!a)return;" +
             "  var href=a.getAttribute('href')||'';" +
             "  var dl=a.getAttribute('download')||'';" +
-            "  if(href.indexOf('blob:')===0||href.indexOf('data:image/')===0||isOriginalOutputUrl(href)){" +
+            "  if(href.indexOf('blob:')===0||href.indexOf('data:image/')===0||href.indexOf('data:video/')===0||isOriginalOutputUrl(href)){" +
             "    ev.preventDefault();" +
             "    downloadOutputSrc(href,dl,true);" +
             "  }" +
@@ -1421,7 +1428,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "HTMLAnchorElement.prototype.click=function(){" +
             "  var href=this.getAttribute('href')||'';" +
             "  var dl=this.getAttribute('download');" +
-            "  if(dl!==null&&(href.indexOf('blob:')===0||href.indexOf('data:image/')===0||isOriginalOutputUrl(href))){" +
+            "  if(dl!==null&&(href.indexOf('blob:')===0||href.indexOf('data:image/')===0||href.indexOf('data:video/')===0||isOriginalOutputUrl(href))){" +
             "    downloadOutputSrc(href,dl||'',true);" +
             "    return;" +
             "  }" +
@@ -1438,20 +1445,50 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  };" +
             "  if(img.complete)run();else img.addEventListener('load',run,{once:true});" +
             "}" +
+            "function getVideoSrc(v){" +
+            "  if(!v)return '';" +
+            "  var s=v.currentSrc||v.src||'';" +
+            "  if(!s&&v.querySelector){var srcEl=v.querySelector('source[src]');if(srcEl)s=srcEl.getAttribute('src')||'';}" +
+            "  return s;" +
+            "}" +
+            "function inspectVideo(v){" +
+            "  if(!window.__koraAutoDownload||!v)return;" +
+            "  var s=getVideoSrc(v);" +
+            "  if(!isAutoSaveOutputUrl(s))return;" +
+            "  var run=function(){" +
+            "    if(!window.__koraAutoDownload)return;" +
+            "    var cur=getVideoSrc(v);" +
+            "    if(cur)downloadOutputSrc(cur,'',false);" +
+            "  };" +
+            "  if(v.readyState>=1)run();else v.addEventListener('loadedmetadata',run,{once:true});" +
+            "}" +
             "var mo=new MutationObserver(function(muts){" +
             "  if(!window.__koraAutoDownload||Date.now()-bootTime<1500)return;" +
             "  for(var i=0;i<muts.length;i++){" +
             "    var m=muts[i];" +
-            "    if(m.type==='attributes'&&m.target&&m.target.tagName==='IMG'){inspectImg(m.target);}" +
-            "    if(m.addedNodes){for(var j=0;j<m.addedNodes.length;j++){var n=m.addedNodes[j];if(!n||n.nodeType!==1)continue;if(n.tagName==='IMG')inspectImg(n);else if(n.querySelectorAll){var imgs=n.querySelectorAll('img');for(var k=0;k<imgs.length;k++)inspectImg(imgs[k]);}}}" +
+            "    if(m.type==='attributes'&&m.target){" +
+            "      if(m.target.tagName==='IMG')inspectImg(m.target);" +
+            "      else if(m.target.tagName==='VIDEO')inspectVideo(m.target);" +
+            "      else if(m.target.tagName==='SOURCE'&&m.target.parentElement&&m.target.parentElement.tagName==='VIDEO')inspectVideo(m.target.parentElement);" +
+            "    }" +
+            "    if(m.addedNodes){for(var j=0;j<m.addedNodes.length;j++){var n=m.addedNodes[j];if(!n||n.nodeType!==1)continue;if(n.tagName==='IMG')inspectImg(n);else if(n.tagName==='VIDEO')inspectVideo(n);else if(n.querySelectorAll){var imgs=n.querySelectorAll('img');for(var k=0;k<imgs.length;k++)inspectImg(imgs[k]);var vids=n.querySelectorAll('video');for(var vk=0;vk<vids.length;vk++)inspectVideo(vids[vk]);}}}" +
             "  }" +
             "});" +
             "mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});" +
             "window.__koraDownloadLatestOutput=function(){" +
+            "  var vids=Array.from(document.querySelectorAll('video')).filter(function(v){return !!getVideoSrc(v);});" +
+            "  for(var vi=vids.length-1;vi>=0;vi--){" +
+            "    var vs=getVideoSrc(vids[vi]);" +
+            "    if(isAutoSaveOutputUrl(vs)){downloadOutputSrc(vs,'',true);return;}" +
+            "  }" +
             "  var imgs=Array.from(document.querySelectorAll('img')).filter(function(im){return im.complete&&im.naturalWidth>=256&&im.naturalHeight>=256;});" +
             "  for(var i=imgs.length-1;i>=0;i--){" +
             "    var s=imgs[i].currentSrc||imgs[i].src||'';" +
             "    if(isAutoSaveOutputUrl(s)){downloadOutputSrc(s,'',true);return;}" +
+            "  }" +
+            "  for(var vi=vids.length-1;vi>=0;vi--){" +
+            "    var vs=getVideoSrc(vids[vi]);" +
+            "    if(isOriginalOutputUrl(vs)||vs.indexOf('blob:')===0||vs.indexOf('data:video/')===0){downloadOutputSrc(vs,'',true);return;}" +
             "  }" +
             "  for(var i=imgs.length-1;i>=0;i--){" +
             "    var s=imgs[i].currentSrc||imgs[i].src||'';" +
@@ -1500,7 +1537,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         boolean manual
     ) {
         if (fileUrl == null || fileUrl.trim().isEmpty()) return;
-        if (fileUrl.startsWith("data:image/")) {
+        if (fileUrl.startsWith("data:image/") || fileUrl.startsWith("data:video/")) {
             ioExecutor.execute(() -> persistOriginalOutputDataUrl(fileUrl, suggestedFileName, prompt, pageUrl, manual));
             return;
         }
@@ -1579,14 +1616,25 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 downloadedHashes.add(hash);
             }
 
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
-            int finalW = opts.outWidth > 0 ? opts.outWidth : 1024;
-            int finalH = opts.outHeight > 0 ? opts.outHeight : 1024;
-            if (!manual && (finalW < 256 || finalH < 256)) return;
+            boolean isVideo = mime != null && mime.toLowerCase(Locale.ROOT).startsWith("video/");
+            int finalW = isVideo ? 720 : 1024;
+            int finalH = isVideo ? 1280 : 1024;
+            if (!isVideo) {
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                finalW = opts.outWidth > 0 ? opts.outWidth : 1024;
+                finalH = opts.outHeight > 0 ? opts.outHeight : 1024;
+                if (!manual && (finalW < 256 || finalH < 256)) return;
+            }
 
-            String ext = "image/jpeg".equals(mime) ? "jpg" : "image/webp".equals(mime) ? "webp" : "png";
+            String ext = "png";
+            if ("video/webm".equals(mime)) ext = "webm";
+            else if ("video/quicktime".equals(mime)) ext = "mov";
+            else if (isVideo) ext = "mp4";
+            else if ("image/gif".equals(mime)) ext = "gif";
+            else if ("image/jpeg".equals(mime)) ext = "jpg";
+            else if ("image/webp".equals(mime)) ext = "webp";
             long now = System.currentTimeMillis();
             String itemId = "webui-" + now + "-" + hash.substring(0, 6);
 
@@ -1628,6 +1676,26 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             try (FileOutputStream fos = new FileOutputStream(imgFile)) {
                 fos.write(bytes);
                 fos.flush();
+            }
+
+            if (isVideo) {
+                MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+                try {
+                    mmr.setDataSource(imgFile.getAbsolutePath());
+                    String vw = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
+                    String vh = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
+                    if (vw != null) {
+                        int pw = Integer.parseInt(vw.trim());
+                        if (pw > 0) finalW = pw;
+                    }
+                    if (vh != null) {
+                        int ph = Integer.parseInt(vh.trim());
+                        if (ph > 0) finalH = ph;
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    try { mmr.release(); } catch (Throwable ignored) {}
+                }
             }
 
             String modelLabel = guessSourceLabel(pageUrl);
@@ -1680,7 +1748,10 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             String base = rawName.trim().replaceAll("[^a-zA-Z0-9._가-힣-]", "_");
             if (base.length() >= 3) {
                 String lower = base.toLowerCase(Locale.ROOT);
-                if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp")) {
+                if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                    || lower.endsWith(".webp") || lower.endsWith(".gif")
+                    || lower.endsWith(".mp4") || lower.endsWith(".webm")
+                    || lower.endsWith(".mov") || lower.endsWith(".m4v")) {
                     return base;
                 }
                 return base + "." + ext;
@@ -1812,6 +1883,15 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     }
 
     private String detectImageMime(byte[] bytes, String hint) {
+        if (bytes.length >= 8 && bytes[4] == 'f' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p') {
+            return "video/mp4";
+        }
+        if (bytes.length >= 4 && (bytes[0] & 0xFF) == 0x1A && (bytes[1] & 0xFF) == 0x45 && (bytes[2] & 0xFF) == 0xDF && (bytes[3] & 0xFF) == 0xA3) {
+            return "video/webm";
+        }
+        if (bytes.length >= 4 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8') {
+            return "image/gif";
+        }
         if (bytes.length >= 3 && (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xD8) {
             return "image/jpeg";
         }
@@ -1821,8 +1901,15 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         if (bytes.length >= 4 && (bytes[0] & 0xFF) == 0x89 && (bytes[1] == 'P') && (bytes[2] == 'N') && (bytes[3] == 'G')) {
             return "image/png";
         }
-        if (hint != null && hint.toLowerCase(Locale.ROOT).contains("jpeg")) return "image/jpeg";
-        if (hint != null && hint.toLowerCase(Locale.ROOT).contains("webp")) return "image/webp";
+        if (hint != null) {
+            String lh = hint.toLowerCase(Locale.ROOT);
+            if (lh.contains("video/webm")) return "video/webm";
+            if (lh.contains("video/quicktime")) return "video/quicktime";
+            if (lh.contains("video/")) return "video/mp4";
+            if (lh.contains("gif")) return "image/gif";
+            if (lh.contains("jpeg")) return "image/jpeg";
+            if (lh.contains("webp")) return "image/webp";
+        }
         return "image/png";
     }
 

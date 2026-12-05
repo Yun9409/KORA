@@ -1,7 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, Images, RefreshCw, Search, X } from 'lucide-react';
 import type { GeneratedImageItem, ImageBackendMode } from '../types/studio';
-import { loadGalleryImagesFromIdb, syncUnifiedGalleryFromNative } from '../utils/imageGalleryIdb';
+import {
+  isVideoGalleryItem,
+  loadGalleryImagesFromIdb,
+  syncUnifiedGalleryFromNative,
+} from '../utils/imageGalleryIdb';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 
 interface UnifiedGalleryPickerModalProps {
@@ -56,8 +60,9 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return images;
-    return images.filter((item) => {
+    const imageOnly = images.filter((item) => !isVideoGalleryItem(item));
+    if (!q) return imageOnly;
+    return imageOnly.filter((item) => {
       const backendLabel = BACKEND_LABELS[item.backend] || item.backend;
       return (
         item.prompt.toLowerCase().includes(q) ||

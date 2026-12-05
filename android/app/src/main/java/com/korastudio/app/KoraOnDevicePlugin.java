@@ -19,6 +19,7 @@ import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.MediaMetadataRetriever;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.BatteryManager;
@@ -5222,28 +5223,62 @@ public class KoraOnDevicePlugin extends Plugin {
                                 String fileName = meta.optString("fileName", "");
                                 File imgFile = new File(queueDir, fileName);
                                 if (imgFile.exists() && imgFile.isFile()) {
-                                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                                    try (InputStream is = new FileInputStream(imgFile)) {
-                                        byte[] buf = new byte[16384];
-                                        int n;
-                                        while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
-                                    }
-                                    String mime = meta.optString("mime", "image/png");
-                                    String b64 = android.util.Base64.encodeToString(
-                                        baos.toByteArray(),
-                                        android.util.Base64.NO_WRAP
-                                    );
+                                    String mime = meta.optString("mime", guessMediaMime(fileName));
+                                    String idVal = meta.optString("id", "webui-" + System.currentTimeMillis());
+                                    boolean isVid = (mime != null && mime.toLowerCase(Locale.ROOT).startsWith("video/"))
+                                        || isSupportedGalleryVideoName(fileName);
                                     JSObject item = new JSObject();
-                                    item.put("id", meta.optString("id", "webui-" + System.currentTimeMillis()));
-                                    item.put("dataUrl", "data:" + mime + ";base64," + b64);
-                                    item.put("prompt", meta.optString("prompt", "WebUI 브라우저에서 생성됨"));
-                                    item.put("width", meta.optInt("width", 1024));
-                                    item.put("height", meta.optInt("height", 1024));
+                                    item.put("id", idVal);
+                                    item.put("prompt", meta.optString("prompt", isVid ? "WebUI 생성 영상" : "WebUI 브라우저에서 생성됨"));
                                     item.put("model", meta.optString("model", "WebUI 브라우저"));
                                     item.put("fileName", meta.optString("publicFileName", fileName));
-                                    item.put("nativePath", meta.optString("publicFilePath", ""));
                                     item.put("sourceUrl", meta.optString("sourceUrl", ""));
                                     item.put("createdAt", meta.optString("createdAt", ""));
+                                    if (isVid) {
+                                        File vidDir = new File(getContext().getFilesDir(), "kora_gallery_videos");
+                                        if (!vidDir.exists()) vidDir.mkdirs();
+                                        String safeExt = fileName.toLowerCase(Locale.ROOT).endsWith(".webm")
+                                            ? "webm"
+                                            : fileName.toLowerCase(Locale.ROOT).endsWith(".mov")
+                                                ? "mov"
+                                                : "mp4";
+                                        File cachedVideo = new File(vidDir, idVal + "." + safeExt);
+                                        try (InputStream is = new FileInputStream(imgFile);
+                                             FileOutputStream fos = new FileOutputStream(cachedVideo)) {
+                                            byte[] buf = new byte[16384];
+                                            int n;
+                                            while ((n = is.read(buf)) != -1) fos.write(buf, 0, n);
+                                            fos.flush();
+                                        }
+                                        int[] vDims = new int[] { meta.optInt("width", 0), meta.optInt("height", 0) };
+                                        double[] vDur = new double[] { 0.0 };
+                                        String thumbDataUrl = extractVideoMetadataAndThumb(cachedVideo, vDims, vDur);
+                                        item.put("mediaType", "video");
+                                        item.put("mimeType", mime != null && !mime.isEmpty() ? mime : guessMediaMime(fileName));
+                                        item.put("thumbnailDataUrl", thumbDataUrl);
+                                        item.put("dataUrl", thumbDataUrl);
+                                        item.put("width", vDims[0] > 0 ? vDims[0] : 720);
+                                        item.put("height", vDims[1] > 0 ? vDims[1] : 1280);
+                                        if (vDur[0] > 0.0) item.put("durationSec", vDur[0]);
+                                        item.put("nativePath", cachedVideo.getAbsolutePath());
+                                    } else {
+                                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                                        try (InputStream is = new FileInputStream(imgFile)) {
+                                            byte[] buf = new byte[16384];
+                                            int n;
+                                            while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
+                                        }
+                                        String b64 = android.util.Base64.encodeToString(
+                                            baos.toByteArray(),
+                                            android.util.Base64.NO_WRAP
+                                        );
+                                        item.put("mediaType", "image");
+                                        item.put("mimeType", mime);
+                                        item.put("dataUrl", "data:" + mime + ";base64," + b64);
+                                        item.put("width", meta.optInt("width", 1024));
+                                        item.put("height", meta.optInt("height", 1024));
+                                        item.put("nativePath", meta.optString("publicFilePath", ""));
+                                    }
                                     imagesArr.put(item);
                                     imgFile.delete();
                                 }
@@ -5267,16 +5302,128 @@ public class KoraOnDevicePlugin extends Plugin {
     private static boolean isSupportedGalleryImageName(String name) {
         if (name == null) return false;
         String lower = name.toLowerCase(Locale.ROOT);
-        return (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp"))
+        return (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp") || lower.endsWith(".gif"))
             && !lower.startsWith(".");
     }
 
-    private static String guessImageMime(String name) {
+    private static boolean isSupportedGalleryVideoName(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase(Locale.ROOT);
+        return (lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mov") || lower.endsWith(".m4v"))
+            && !lower.startsWith(".");
+    }
+
+    private static boolean isSupportedGalleryMediaName(String name) {
+        return isSupportedGalleryImageName(name) || isSupportedGalleryVideoName(name);
+    }
+
+    private static String guessMediaMime(String name) {
         if (name == null) return "image/png";
         String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
+        if (lower.endsWith(".webm")) return "video/webm";
+        if (lower.endsWith(".mov")) return "video/quicktime";
+        if (lower.endsWith(".gif")) return "image/gif";
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
         if (lower.endsWith(".webp")) return "image/webp";
         return "image/png";
+    }
+
+    private static String guessImageMime(String name) {
+        return guessMediaMime(name);
+    }
+
+    private static String extractVideoMetadataAndThumb(File videoFile, int[] outDims, double[] outDurationSec) {
+        if (videoFile == null || !videoFile.exists()) return "";
+        MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+        try {
+            mmr.setDataSource(videoFile.getAbsolutePath());
+            String wStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
+            String hStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
+            String dStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            if (wStr != null) {
+                try {
+                    int w = Integer.parseInt(wStr.trim());
+                    if (w > 0) outDims[0] = w;
+                } catch (Exception ignored) {}
+            }
+            if (hStr != null) {
+                try {
+                    int h = Integer.parseInt(hStr.trim());
+                    if (h > 0) outDims[1] = h;
+                } catch (Exception ignored) {}
+            }
+            if (dStr != null) {
+                try {
+                    long ms = Long.parseLong(dStr.trim());
+                    if (ms > 0L) outDurationSec[0] = Math.round(ms / 100.0) / 10.0;
+                } catch (Exception ignored) {}
+            }
+            Bitmap frame = mmr.getFrameAtTime(100_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (frame == null) {
+                frame = mmr.getFrameAtTime(-1L);
+            }
+            if (frame != null) {
+                try {
+                    int fw = frame.getWidth();
+                    int fh = frame.getHeight();
+                    if (outDims[0] <= 0 && fw > 0) outDims[0] = fw;
+                    if (outDims[1] <= 0 && fh > 0) outDims[1] = fh;
+                    int maxSide = Math.max(fw, fh);
+                    Bitmap scaled = frame;
+                    if (maxSide > 480) {
+                        float scale = 480f / (float) maxSide;
+                        scaled = Bitmap.createScaledBitmap(
+                            frame,
+                            Math.max(48, Math.round(fw * scale)),
+                            Math.max(48, Math.round(fh * scale)),
+                            true
+                        );
+                    }
+                    try {
+                        ByteArrayOutputStream jpgOut = new ByteArrayOutputStream();
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 82, jpgOut);
+                        String b64 = android.util.Base64.encodeToString(jpgOut.toByteArray(), android.util.Base64.NO_WRAP);
+                        return "data:image/jpeg;base64," + b64;
+                    } finally {
+                        if (scaled != frame) scaled.recycle();
+                    }
+                } finally {
+                    frame.recycle();
+                }
+            }
+        } catch (Throwable ignored) {
+            // Ignore metadata/poster extraction errors
+        } finally {
+            try { mmr.release(); } catch (Throwable ignored) {}
+        }
+        return "";
+    }
+
+    private File ensureLocalVideoFile(Context ctx, ExternalGalleryCandidate cand) throws IOException {
+        if (cand.file != null && cand.file.exists() && cand.file.canRead()) {
+            return cand.file;
+        }
+        if (cand.contentUri == null) return null;
+        File vidDir = new File(ctx.getFilesDir(), "kora_gallery_videos");
+        if (!vidDir.exists()) vidDir.mkdirs();
+        String lower = cand.fileName != null ? cand.fileName.toLowerCase(Locale.ROOT) : "";
+        String ext = lower.endsWith(".webm") ? "webm" : lower.endsWith(".mov") ? "mov" : "mp4";
+        File out = new File(vidDir, cand.id + "." + ext);
+        if (out.exists() && out.length() > 0) {
+            return out;
+        }
+        try (InputStream is = ctx.getContentResolver().openInputStream(cand.contentUri);
+             FileOutputStream fos = new FileOutputStream(out)) {
+            if (is == null) return null;
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                fos.write(buf, 0, n);
+            }
+            fos.flush();
+        }
+        return out.exists() ? out : null;
     }
 
     private static String buildExternalGalleryId(String source, String fileName, long sizeBytes) {
@@ -5321,7 +5468,7 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private static final Set<String> GALLERY_SKIP_DIRS = new HashSet<>(Arrays.asList(
-        "rpgmaker_games", "kora_browser_gallery", "risu_ota", "kora_web_ota", "web_ota",
+        "rpgmaker_games", "kora_browser_gallery", "kora_gallery_videos", "risu_ota", "kora_web_ota", "web_ota",
         "models", "ditlibs", "npu", "onnx", "qnn", "tags", "cache", "code_cache",
         "temp", "tmp", "thumbnails", "thumbs", "thumb", "preview", "previews",
         "webview", "app_webview", "no_backup", "databases", "shared_prefs", "files_backup"
@@ -5343,17 +5490,19 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (!dn.startsWith(".") && !GALLERY_SKIP_DIRS.contains(dn)) {
                     collectDirectoryGalleryCandidates(child, source, depth + 1, minSizeBytes, dedup);
                 }
-            } else if (child.isFile() && isSupportedGalleryImageName(child.getName())) {
+            } else if (child.isFile() && isSupportedGalleryMediaName(child.getName())) {
                 String fnLower = child.getName().toLowerCase(Locale.ROOT);
                 if (fnLower.contains("thumb") || fnLower.contains("_icon") || fnLower.startsWith("icon_")) {
                     continue;
                 }
+                boolean isVid = isSupportedGalleryVideoName(child.getName());
+                long maxBytes = isVid ? (120L * 1024L * 1024L) : (25L * 1024L * 1024L);
                 long size = child.length();
-                if (size < minSizeBytes || size > 25L * 1024L * 1024L) continue;
+                if (size < minSizeBytes || size > maxBytes) continue;
                 String id = buildExternalGalleryId(source, child.getName(), size);
                 if (!dedup.containsKey(id)) {
                     dedup.put(id, new ExternalGalleryCandidate(
-                        id, source, child.getName(), guessImageMime(child.getName()),
+                        id, source, child.getName(), guessMediaMime(child.getName()),
                         child.lastModified(), size, 0, 0, null, child
                     ));
                 }
@@ -5520,8 +5669,97 @@ public class KoraOnDevicePlugin extends Plugin {
                     // MediaStore permission may not be granted; direct folder scan still runs below
                 }
 
+                // 1b. Scan MediaStore Video (app-owned videos via OWNER_PACKAGE_NAME or Nightmare/KoraStudio folders)
+                try {
+                    boolean hasApi29 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
+                    String pathCol = hasApi29
+                        ? MediaStore.Video.Media.RELATIVE_PATH
+                        : MediaStore.Video.Media.DATA;
+                    String myPkg = ctx.getPackageName();
+                    List<String> projList = new ArrayList<>(Arrays.asList(
+                        MediaStore.Video.Media._ID,
+                        MediaStore.Video.Media.DISPLAY_NAME,
+                        MediaStore.Video.Media.MIME_TYPE,
+                        MediaStore.Video.Media.DATE_MODIFIED,
+                        MediaStore.Video.Media.SIZE,
+                        MediaStore.Video.Media.WIDTH,
+                        MediaStore.Video.Media.HEIGHT,
+                        pathCol
+                    ));
+                    if (hasApi29) {
+                        projList.add(MediaStore.Video.Media.OWNER_PACKAGE_NAME);
+                    }
+                    String selection = hasApi29
+                        ? MediaStore.Video.Media.OWNER_PACKAGE_NAME + " = ? " +
+                          "OR LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ? " +
+                          "OR LOWER(" + MediaStore.Video.Media.DISPLAY_NAME + ") LIKE ? " +
+                          "OR LOWER(" + MediaStore.Video.Media.DISPLAY_NAME + ") LIKE ?"
+                        : "LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ? " +
+                          "OR LOWER(" + MediaStore.Video.Media.DISPLAY_NAME + ") LIKE ? " +
+                          "OR LOWER(" + MediaStore.Video.Media.DISPLAY_NAME + ") LIKE ?";
+                    String[] selectionArgs = hasApi29
+                        ? new String[] { myPkg, "%nightmare%", "%korastudio%", "nightmare%", "nm_%" }
+                        : new String[] { "%nightmare%", "%korastudio%", "nightmare%", "nm_%" };
+                    String sortOrder = MediaStore.Video.Media.DATE_MODIFIED + " DESC";
+                    try (Cursor vc = ctx.getContentResolver().query(
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                            projList.toArray(new String[0]), selection, selectionArgs, sortOrder)) {
+                        if (vc != null) {
+                            int idxId = vc.getColumnIndex(MediaStore.Video.Media._ID);
+                            int idxName = vc.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME);
+                            int idxMime = vc.getColumnIndex(MediaStore.Video.Media.MIME_TYPE);
+                            int idxMod = vc.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED);
+                            int idxSize = vc.getColumnIndex(MediaStore.Video.Media.SIZE);
+                            int idxW = vc.getColumnIndex(MediaStore.Video.Media.WIDTH);
+                            int idxH = vc.getColumnIndex(MediaStore.Video.Media.HEIGHT);
+                            int idxPath = vc.getColumnIndex(pathCol);
+                            int idxOwner = hasApi29 ? vc.getColumnIndex(MediaStore.Video.Media.OWNER_PACKAGE_NAME) : -1;
+                            int rows = 0;
+                            while (vc.moveToNext() && rows < 120) {
+                                rows++;
+                                String name = idxName >= 0 ? vc.getString(idxName) : "";
+                                if (!isSupportedGalleryVideoName(name)) continue;
+                                long size = idxSize >= 0 ? vc.getLong(idxSize) : 0L;
+                                if (size < 4096L || size > 120L * 1024L * 1024L) continue;
+                                String relPath = idxPath >= 0 && vc.getString(idxPath) != null
+                                    ? vc.getString(idxPath).toLowerCase(Locale.ROOT)
+                                    : "";
+                                if (relPath.contains("korasaved")) continue;
+                                String ownerPkg = idxOwner >= 0 && vc.getString(idxOwner) != null
+                                    ? vc.getString(idxOwner)
+                                    : "";
+                                String nameLower = name.toLowerCase(Locale.ROOT);
+                                boolean isWebUi = relPath.contains("korastudio") || nameLower.startsWith("webui");
+                                boolean isOwnedOrNightmare = relPath.contains("nightmare")
+                                    || nameLower.startsWith("nightmare")
+                                    || nameLower.startsWith("nm_")
+                                    || myPkg.equals(ownerPkg);
+                                String source = isWebUi ? "webui" : (isOwnedOrNightmare ? "nightmare" : "webui");
+                                String id = buildExternalGalleryId(source, name, size);
+                                if (dedup.containsKey(id)) continue;
+                                long mediaId = idxId >= 0 ? vc.getLong(idxId) : -1L;
+                                if (mediaId < 0L) continue;
+                                Uri contentUri = Uri.withAppendedPath(
+                                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                                    String.valueOf(mediaId)
+                                );
+                                String mime = idxMime >= 0 ? vc.getString(idxMime) : guessMediaMime(name);
+                                long modSec = idxMod >= 0 ? vc.getLong(idxMod) : 0L;
+                                int w = idxW >= 0 ? vc.getInt(idxW) : 0;
+                                int h = idxH >= 0 ? vc.getInt(idxH) : 0;
+                                dedup.put(id, new ExternalGalleryCandidate(
+                                    id, source, name, mime, modSec * 1000L, size, w, h, contentUri, null
+                                ));
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Video MediaStore permission may not be granted; direct folder scan still runs below
+                }
+
                 // 2. Direct filesystem scan for embedded Nightmare (all app-private dirs excluding Kora internals) & public folders
                 File picturesPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
+                File moviesPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES);
                 File dcimPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM);
                 File downloadsPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
                 File filesDir = ctx.getFilesDir();
@@ -5529,6 +5767,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
                 File[] nightmareDirs = new File[] {
                     new File(picturesPub, "Nightmare"),
+                    new File(moviesPub, "Nightmare"),
                     new File(dcimPub, "Nightmare"),
                     new File(downloadsPub, "Nightmare"),
                     filesDir,
@@ -5540,7 +5779,8 @@ public class KoraOnDevicePlugin extends Plugin {
 
                 File[] webuiDirs = new File[] {
                     new File(downloadsPub, "KoraStudio"),
-                    new File(picturesPub, "KoraStudio")
+                    new File(picturesPub, "KoraStudio"),
+                    new File(moviesPub, "KoraStudio")
                 };
                 for (File d : webuiDirs) {
                     collectDirectoryGalleryCandidates(d, "webui", 0, 4096L, dedup);
@@ -5558,26 +5798,47 @@ public class KoraOnDevicePlugin extends Plugin {
                         continue;
                     }
                     try {
-                        String[] outMime = new String[] { cand.mime };
-                        int[] outDims = new int[] { cand.width, cand.height };
-                        byte[] bytes = readGalleryCandidateBytes(cand, outMime, outDims);
-                        if (bytes == null || bytes.length == 0) continue;
-                        String b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP);
+                        boolean isVid = (cand.mime != null && cand.mime.toLowerCase(Locale.ROOT).startsWith("video/"))
+                            || isSupportedGalleryVideoName(cand.fileName);
                         JSObject item = new JSObject();
                         item.put("id", cand.id);
-                        item.put("dataUrl", "data:" + outMime[0] + ";base64," + b64);
-                        item.put("prompt", cand.fileName != null ? cand.fileName : ("nightmare".equals(cand.source) ? "Nightmare 생성 이미지" : "WebUI 생성 이미지"));
-                        item.put("width", outDims[0] > 0 ? outDims[0] : 1024);
-                        item.put("height", outDims[1] > 0 ? outDims[1] : 1024);
-                        item.put("model", "nightmare".equals(cand.source) ? "Nightmare" : "WebUI 브라우저");
                         item.put("source", cand.source);
                         item.put("fileName", cand.fileName != null ? cand.fileName : "");
-                        item.put("nativePath", cand.file != null ? cand.file.getAbsolutePath() : "");
                         item.put("mediaUri", cand.contentUri != null ? cand.contentUri.toString() : "");
+                        item.put("model", "nightmare".equals(cand.source) ? "Nightmare" : "WebUI 브라우저");
                         item.put("createdAt", formatIsoUtc(cand.modifiedMs));
+                        if (isVid) {
+                            File localVid = ensureLocalVideoFile(ctx, cand);
+                            if (localVid == null || !localVid.exists()) continue;
+                            int[] vDims = new int[] { cand.width, cand.height };
+                            double[] vDur = new double[] { 0.0 };
+                            String thumbDataUrl = extractVideoMetadataAndThumb(localVid, vDims, vDur);
+                            item.put("mediaType", "video");
+                            item.put("mimeType", cand.mime != null && !cand.mime.isEmpty() ? cand.mime : guessMediaMime(cand.fileName));
+                            item.put("thumbnailDataUrl", thumbDataUrl);
+                            item.put("dataUrl", thumbDataUrl);
+                            item.put("prompt", cand.fileName != null ? cand.fileName : ("nightmare".equals(cand.source) ? "Nightmare 생성 영상" : "WebUI 생성 영상"));
+                            item.put("width", vDims[0] > 0 ? vDims[0] : 720);
+                            item.put("height", vDims[1] > 0 ? vDims[1] : 1280);
+                            if (vDur[0] > 0.0) item.put("durationSec", vDur[0]);
+                            item.put("nativePath", localVid.getAbsolutePath());
+                        } else {
+                            String[] outMime = new String[] { cand.mime };
+                            int[] outDims = new int[] { cand.width, cand.height };
+                            byte[] bytes = readGalleryCandidateBytes(cand, outMime, outDims);
+                            if (bytes == null || bytes.length == 0) continue;
+                            String b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP);
+                            item.put("mediaType", "image");
+                            item.put("mimeType", outMime[0]);
+                            item.put("dataUrl", "data:" + outMime[0] + ";base64," + b64);
+                            item.put("prompt", cand.fileName != null ? cand.fileName : ("nightmare".equals(cand.source) ? "Nightmare 생성 이미지" : "WebUI 생성 이미지"));
+                            item.put("width", outDims[0] > 0 ? outDims[0] : 1024);
+                            item.put("height", outDims[1] > 0 ? outDims[1] : 1024);
+                            item.put("nativePath", cand.file != null ? cand.file.getAbsolutePath() : "");
+                        }
                         imagesArr.put(item);
                     } catch (Exception ignored) {
-                        // Skip unreadable image cleanly
+                        // Skip unreadable media cleanly
                     }
                 }
 
@@ -5629,7 +5890,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         child, source, depth + 1, targetIds, targetFileNames, deletedPublicPaths
                     );
                 }
-            } else if (child.isFile() && isSupportedGalleryImageName(child.getName())) {
+            } else if (child.isFile() && isSupportedGalleryMediaName(child.getName())) {
                 long size = child.length();
                 String id = buildExternalGalleryId(source, child.getName(), size);
                 String nameLower = child.getName().toLowerCase(Locale.ROOT);
@@ -5695,6 +5956,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
 
                 File picturesPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
+                File moviesPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES);
                 File dcimPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM);
                 File downloadsPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
                 File filesDir = ctx.getFilesDir();
@@ -5703,10 +5965,12 @@ public class KoraOnDevicePlugin extends Plugin {
                     filesDir,
                     extFilesRoot,
                     new File(picturesPub, "Nightmare"),
+                    new File(moviesPub, "Nightmare"),
                     new File(dcimPub, "Nightmare"),
                     new File(downloadsPub, "Nightmare"),
                     new File(downloadsPub, "KoraStudio"),
-                    new File(picturesPub, "KoraStudio")
+                    new File(picturesPub, "KoraStudio"),
+                    new File(moviesPub, "KoraStudio")
                 );
 
                 List<String> deletedPublicPaths = new ArrayList<>();
@@ -5804,9 +6068,10 @@ public class KoraOnDevicePlugin extends Plugin {
                     // MediaStore deletion unavailable or permission missing
                 }
 
-                // 4. Delete files in Nightmare dirs, WebUI dirs, and queued gallery dir
+                // 4. Delete files in Nightmare dirs, WebUI dirs, and queued/cached gallery dirs
                 File[] nightmareDirs = new File[] {
                     new File(picturesPub, "Nightmare"),
+                    new File(moviesPub, "Nightmare"),
                     new File(dcimPub, "Nightmare"),
                     new File(downloadsPub, "Nightmare"),
                     filesDir,
@@ -5820,13 +6085,91 @@ public class KoraOnDevicePlugin extends Plugin {
 
                 File[] webuiDirs = new File[] {
                     new File(downloadsPub, "KoraStudio"),
-                    new File(picturesPub, "KoraStudio")
+                    new File(picturesPub, "KoraStudio"),
+                    new File(moviesPub, "KoraStudio")
                 };
                 for (File d : webuiDirs) {
                     deletedFiles += deleteMatchingGalleryFilesInDir(
                         d, "webui", 0, targetIds, targetFileNames, deletedPublicPaths
                     );
                 }
+
+                File vidCacheDir = new File(filesDir, "kora_gallery_videos");
+                if (vidCacheDir.exists() && vidCacheDir.isDirectory()) {
+                    File[] vFiles = vidCacheDir.listFiles();
+                    if (vFiles != null) {
+                        for (File vf : vFiles) {
+                            String vNameLower = vf.getName().toLowerCase(Locale.ROOT);
+                            String baseId = vNameLower.replaceFirst("\\.[^.]+$", "");
+                            if (targetIds.contains(baseId) || targetFileNames.contains(vNameLower)) {
+                                if (vf.delete()) deletedFiles++;
+                            }
+                        }
+                    }
+                }
+
+                // Sweep MediaStore.Video rows owned by this app or in Nightmare/KoraStudio folders
+                try {
+                    boolean hasApi29 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
+                    String pathCol = hasApi29 ? MediaStore.Video.Media.RELATIVE_PATH : MediaStore.Video.Media.DATA;
+                    String myPkg = ctx.getPackageName();
+                    List<String> projList = new ArrayList<>(Arrays.asList(
+                        MediaStore.Video.Media._ID,
+                        MediaStore.Video.Media.DISPLAY_NAME,
+                        MediaStore.Video.Media.SIZE,
+                        pathCol
+                    ));
+                    if (hasApi29) projList.add(MediaStore.Video.Media.OWNER_PACKAGE_NAME);
+                    String selection = hasApi29
+                        ? MediaStore.Video.Media.OWNER_PACKAGE_NAME + " = ? OR LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ? OR LOWER(" + MediaStore.Video.Media.DISPLAY_NAME + ") LIKE ? OR LOWER(" + MediaStore.Video.Media.DISPLAY_NAME + ") LIKE ?"
+                        : "LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ? OR LOWER(" + MediaStore.Video.Media.DISPLAY_NAME + ") LIKE ? OR LOWER(" + MediaStore.Video.Media.DISPLAY_NAME + ") LIKE ?";
+                    String[] selectionArgs = hasApi29
+                        ? new String[] { myPkg, "%nightmare%", "%korastudio%", "nightmare%", "nm_%" }
+                        : new String[] { "%nightmare%", "%korastudio%", "nightmare%", "nm_%" };
+                    List<Uri> vidUrisToDelete = new ArrayList<>();
+                    try (Cursor vc = ctx.getContentResolver().query(
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                            projList.toArray(new String[0]), selection, selectionArgs, null)) {
+                        if (vc != null) {
+                            int idxId = vc.getColumnIndex(MediaStore.Video.Media._ID);
+                            int idxName = vc.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME);
+                            int idxSize = vc.getColumnIndex(MediaStore.Video.Media.SIZE);
+                            int idxPath = vc.getColumnIndex(pathCol);
+                            int idxOwner = hasApi29 ? vc.getColumnIndex(MediaStore.Video.Media.OWNER_PACKAGE_NAME) : -1;
+                            while (vc.moveToNext()) {
+                                String name = idxName >= 0 ? vc.getString(idxName) : "";
+                                if (name == null || name.isEmpty()) continue;
+                                String relPath = idxPath >= 0 && vc.getString(idxPath) != null
+                                    ? vc.getString(idxPath).toLowerCase(Locale.ROOT)
+                                    : "";
+                                if (relPath.contains("korasaved")) continue;
+                                long size = idxSize >= 0 ? vc.getLong(idxSize) : 0L;
+                                String ownerPkg = idxOwner >= 0 && vc.getString(idxOwner) != null ? vc.getString(idxOwner) : "";
+                                String nameLower = name.toLowerCase(Locale.ROOT);
+                                boolean isWebUi = relPath.contains("korastudio") || nameLower.startsWith("webui");
+                                boolean isNightmare = relPath.contains("nightmare") || nameLower.startsWith("nightmare") || nameLower.startsWith("nm_") || myPkg.equals(ownerPkg);
+                                String src = isWebUi ? "webui" : (isNightmare ? "nightmare" : "webui");
+                                String computedId = buildExternalGalleryId(src, name, size);
+                                String altId = buildExternalGalleryId("nightmare".equals(src) ? "webui" : "nightmare", name, size);
+                                if (targetIds.contains(computedId) || targetIds.contains(altId) || targetFileNames.contains(nameLower)) {
+                                    long mediaId = idxId >= 0 ? vc.getLong(idxId) : -1L;
+                                    if (mediaId >= 0L) {
+                                        vidUrisToDelete.add(Uri.withAppendedPath(
+                                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                                            String.valueOf(mediaId)
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for (Uri delUri : vidUrisToDelete) {
+                        if (targetMediaUris.contains(delUri.toString())) continue;
+                        try {
+                            deletedMediaRows += ctx.getContentResolver().delete(delUri, null, null);
+                        } catch (Throwable ignored) {}
+                    }
+                } catch (Throwable ignored) {}
 
                 File queueDir = new File(filesDir, WebUiBrowserActivity.GALLERY_QUEUE_DIR);
                 if (queueDir.exists() && queueDir.isDirectory()) {
@@ -5900,23 +6243,74 @@ public class KoraOnDevicePlugin extends Plugin {
                     if (obj == null) continue;
                     String dataUrl = obj.optString("dataUrl", "");
                     String fileName = obj.optString("fileName", "").trim();
-                    int commaIdx = dataUrl.indexOf(',');
-                    if (commaIdx <= 0 || commaIdx >= dataUrl.length() - 1) continue;
+                    String nativePath = obj.optString("nativePath", "").trim();
+                    String mediaUri = obj.optString("mediaUri", "").trim();
+                    String explicitMime = obj.optString("mimeType", "").trim().toLowerCase(Locale.ROOT);
 
-                    String header = dataUrl.substring(0, commaIdx).toLowerCase(Locale.ROOT);
-                    String b64 = dataUrl.substring(commaIdx + 1);
-                    byte[] bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+                    byte[] bytes = null;
+                    String header = "";
+                    boolean isVideoItem = explicitMime.startsWith("video/")
+                        || dataUrl.toLowerCase(Locale.ROOT).startsWith("data:video/")
+                        || isSupportedGalleryVideoName(fileName)
+                        || isSupportedGalleryVideoName(nativePath);
+
+                    if (!nativePath.isEmpty() && isVideoItem) {
+                        File srcFile = new File(nativePath);
+                        if (srcFile.exists() && srcFile.isFile()) {
+                            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                            try (InputStream is = new FileInputStream(srcFile)) {
+                                byte[] buf = new byte[16384];
+                                int n;
+                                while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
+                            }
+                            bytes = baos.toByteArray();
+                        }
+                    }
+                    if ((bytes == null || bytes.length == 0) && !mediaUri.isEmpty() && isVideoItem) {
+                        try (InputStream is = ctx.getContentResolver().openInputStream(Uri.parse(mediaUri))) {
+                            if (is != null) {
+                                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                                byte[] buf = new byte[16384];
+                                int n;
+                                while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
+                                bytes = baos.toByteArray();
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                    if ((bytes == null || bytes.length == 0) && !dataUrl.isEmpty()) {
+                        int commaIdx = dataUrl.indexOf(',');
+                        if (commaIdx > 0 && commaIdx < dataUrl.length() - 1) {
+                            header = dataUrl.substring(0, commaIdx).toLowerCase(Locale.ROOT);
+                            String b64 = dataUrl.substring(commaIdx + 1);
+                            bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+                        }
+                    }
                     if (bytes == null || bytes.length == 0) continue;
 
-                    String mime = "image/png";
+                    String mime = !explicitMime.isEmpty() ? explicitMime : "image/png";
                     String ext = "png";
-                    if (header.contains("image/jpeg") || header.contains("image/jpg")) {
+                    if (isVideoItem || header.contains("video/")) {
+                        if (mime.contains("webm") || header.contains("video/webm") || fileName.toLowerCase(Locale.ROOT).endsWith(".webm")) {
+                            mime = "video/webm";
+                            ext = "webm";
+                        } else if (mime.contains("quicktime") || header.contains("video/quicktime") || fileName.toLowerCase(Locale.ROOT).endsWith(".mov")) {
+                            mime = "video/quicktime";
+                            ext = "mov";
+                        } else {
+                            mime = "video/mp4";
+                            ext = "mp4";
+                        }
+                    } else if (header.contains("image/gif") || mime.contains("gif")) {
+                        mime = "image/gif";
+                        ext = "gif";
+                    } else if (header.contains("image/jpeg") || header.contains("image/jpg") || mime.contains("jpeg")) {
                         mime = "image/jpeg";
                         ext = "jpg";
-                    } else if (header.contains("image/webp")) {
+                    } else if (header.contains("image/webp") || mime.contains("webp")) {
                         mime = "image/webp";
                         ext = "webp";
                     }
+
                     String safeName = fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
                     if (safeName.isEmpty()) {
                         safeName = "kora_" + System.currentTimeMillis() + "_" + i + "." + ext;
@@ -5924,13 +6318,24 @@ public class KoraOnDevicePlugin extends Plugin {
                         safeName = safeName + "." + ext;
                     }
 
+                    boolean saveAsVideo = mime.startsWith("video/");
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         ContentValues cv = new ContentValues();
-                        cv.put(MediaStore.Images.Media.DISPLAY_NAME, safeName);
-                        cv.put(MediaStore.Images.Media.MIME_TYPE, mime);
-                        cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/KoraSaved");
-                        cv.put(MediaStore.Images.Media.IS_PENDING, 1);
-                        Uri uri = ctx.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+                        if (saveAsVideo) {
+                            cv.put(MediaStore.Video.Media.DISPLAY_NAME, safeName);
+                            cv.put(MediaStore.Video.Media.MIME_TYPE, mime);
+                            cv.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/KoraSaved");
+                            cv.put(MediaStore.Video.Media.IS_PENDING, 1);
+                        } else {
+                            cv.put(MediaStore.Images.Media.DISPLAY_NAME, safeName);
+                            cv.put(MediaStore.Images.Media.MIME_TYPE, mime);
+                            cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/KoraSaved");
+                            cv.put(MediaStore.Images.Media.IS_PENDING, 1);
+                        }
+                        Uri tableUri = saveAsVideo
+                            ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                            : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+                        Uri uri = ctx.getContentResolver().insert(tableUri, cv);
                         if (uri != null) {
                             try (OutputStream os = ctx.getContentResolver().openOutputStream(uri)) {
                                 if (os != null) {
@@ -5939,13 +6344,15 @@ public class KoraOnDevicePlugin extends Plugin {
                                 }
                             }
                             ContentValues doneCv = new ContentValues();
-                            doneCv.put(MediaStore.Images.Media.IS_PENDING, 0);
+                            doneCv.put(saveAsVideo ? MediaStore.Video.Media.IS_PENDING : MediaStore.Images.Media.IS_PENDING, 0);
                             ctx.getContentResolver().update(uri, doneCv, null, null);
                             savedCount++;
                         }
                     } else {
                         File dir = new File(
-                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                            Environment.getExternalStoragePublicDirectory(
+                                saveAsVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES
+                            ),
                             "KoraSaved"
                         );
                         if (!dir.exists()) dir.mkdirs();

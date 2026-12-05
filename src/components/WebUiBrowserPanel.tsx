@@ -10,6 +10,7 @@ import {
   Maximize2,
   Minimize2,
   Monitor,
+  Play,
   RefreshCw,
   Search,
   Smartphone,
@@ -32,7 +33,10 @@ import {
 } from '../utils/studioPersistenceIdb';
 
 import {
+  isVideoGalleryItem,
   loadGalleryImagesFromIdb,
+  resolveGalleryPosterUrl,
+  resolveGalleryVideoUrl,
   syncUnifiedGalleryFromNative,
 } from '../utils/imageGalleryIdb';
 
@@ -333,9 +337,16 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
       className={
         fullscreen
           ? 'kora-studio-canvas fixed inset-0 z-50 flex flex-col pt-[max(0.5rem,var(--safe-top))] pb-[max(0.5rem,var(--safe-bottom))] px-2 sm:px-3 gap-2.5'
-          : 'h-full overflow-y-auto px-3 sm:px-5 py-3 space-y-3'
+          : 'kora-studio-canvas w-full flex-1 min-w-0 min-h-0 overflow-y-auto overscroll-contain'
       }
     >
+      <div
+        className={
+          fullscreen
+            ? 'flex-1 flex flex-col min-h-0 gap-2.5'
+            : 'max-w-5xl w-full mx-auto px-3 sm:px-5 py-3 pb-[max(1.5rem,var(--safe-bottom))] space-y-3'
+        }
+      >
       {/* AI-Specialized Browser Control Card */}
       <section className="kora-surface rounded-2xl p-3.5 space-y-3">
         {/* Preset + AI Mode Toggles */}
@@ -606,21 +617,42 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
           </div>
           {recentGallery.length > 0 && (
             <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-              {recentGallery.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={onOpenGallery}
-                  className="kora-glass-tile w-14 h-14 rounded-xl overflow-hidden hover:border-[#3B9EFF] shrink-0"
-                  title={`${item.model} · ${item.width}×${item.height}`}
-                >
-                  <img
-                    src={item.dataUrl}
-                    alt={item.prompt}
-                    className="w-full h-full object-cover"
-                  />
-                </button>
-              ))}
+              {recentGallery.map((item) => {
+                const isVideo = isVideoGalleryItem(item);
+                const poster = resolveGalleryPosterUrl(item);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={onOpenGallery}
+                    className="kora-glass-tile relative w-14 h-14 rounded-xl overflow-hidden hover:border-[#3B9EFF] shrink-0"
+                    title={`${item.model} · ${item.width}×${item.height}`}
+                  >
+                    {isVideo && !poster ? (
+                      <video
+                        src={resolveGalleryVideoUrl(item)}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <img
+                        src={poster || item.dataUrl}
+                        alt={item.prompt}
+                        className="w-full h-full object-cover"
+                      />
+                    )}
+                    {isVideo && (
+                      <span className="absolute inset-0 flex items-center justify-center bg-black/25 pointer-events-none">
+                        <span className="w-5 h-5 rounded-full bg-black/65 text-white flex items-center justify-center">
+                          <Play className="w-2.5 h-2.5 fill-current ml-0.5" />
+                        </span>
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
         </section>
@@ -655,6 +687,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
           </div>
         )}
       </section>
+      </div>
     </div>
   );
 };

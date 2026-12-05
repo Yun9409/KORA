@@ -5,9 +5,11 @@ import {
   ChevronRight,
   Copy,
   Download,
+  Film,
   Globe,
   Images,
   Monitor,
+  Play,
   RefreshCw,
   Search,
   Sparkles,
@@ -25,7 +27,10 @@ import {
   clearAllGalleryItemsCompletely,
   deleteGalleryItemsCompletely,
   getGallerySourceCategory,
+  isVideoGalleryItem,
   loadGalleryImagesFromIdb,
+  resolveGalleryPosterUrl,
+  resolveGalleryVideoUrl,
   saveGalleryImageToIdb,
   syncUnifiedGalleryFromNative,
 } from '../utils/imageGalleryIdb';
@@ -43,6 +48,15 @@ interface UnifiedGalleryViewProps {
 }
 
 type SourceFilter = 'all' | GallerySourceType;
+type MediaFilter = 'all' | 'image' | 'video';
+
+function formatDuration(sec?: number): string {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return '';
+  const total = Math.max(1, Math.round(sec));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
 
 const SOURCE_META: Record<
   GallerySourceType,
@@ -88,6 +102,69 @@ function probeImageDimensions(dataUrl: string): Promise<{ width: number; height:
   });
 }
 
+function probeVideoFile(
+  videoUrl: string
+): Promise<{ width: number; height: number; durationSec?: number; thumbnailDataUrl?: string }> {
+  return new Promise((resolve) => {
+    const video = document.createElement('video');
+    video.preload = 'metadata';
+    video.muted = true;
+    video.playsInline = true;
+    let settled = false;
+    const finish = (res: {
+      width: number;
+      height: number;
+      durationSec?: number;
+      thumbnailDataUrl?: string;
+    }) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      video.removeAttribute('src');
+      video.load();
+      resolve(res);
+    };
+    const timer = window.setTimeout(
+      () => finish({ width: 720, height: 1280 }),
+      4500
+    );
+    video.onloadedmetadata = () => {
+      const w = video.videoWidth || 720;
+      const h = video.videoHeight || 1280;
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? Number(video.duration.toFixed(1)) : undefined;
+      try {
+        video.currentTime = Math.min(0.15, (video.duration || 1) * 0.1);
+      } catch {
+        finish({ width: w, height: h, durationSec: dur });
+      }
+    };
+    video.onseeked = () => {
+      const w = video.videoWidth || 720;
+      const h = video.videoHeight || 1280;
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? Number(video.duration.toFixed(1)) : undefined;
+      let thumb: string | undefined;
+      try {
+        const scale = Math.min(1, 480 / Math.max(w, h));
+        const cw = Math.max(64, Math.round(w * scale));
+        const ch = Math.max(64, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(video, 0, 0, cw, ch);
+          thumb = canvas.toDataURL('image/jpeg', 0.84);
+        }
+      } catch {
+        // Ignore thumbnail capture failure
+      }
+      finish({ width: w, height: h, durationSec: dur, thumbnailDataUrl: thumb });
+    };
+    video.onerror = () => finish({ width: 720, height: 1280 });
+    video.src = videoUrl;
+  });
+}
+
 export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   characters,
   activeCharId,
@@ -102,6 +179,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   const [syncing, setSyncing] = useState(false);
   const [hasMoreNative, setHasMoreNative] = useState(false);
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
+  const [mediaFilter, setMediaFilter] = useState<MediaFilter>('all');
   const [query, setQuery] = useState('');
   const [statusToast, setStatusToast] = useState<string | null>(null);
 
@@ -193,7 +271,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
           setItems(res.items);
           setHasMoreNative(res.hasMore);
           if (res.addedCount > 0) {
-            showToast(`새 이미지 ${res.addedCount}장을 불러왔습니다.`);
+            showToast(`새 미디어 ${res.addedCount}개를 불러왔습니다.`);
           } else if (!silent) {
             showToast('최신 상태입니다.');
           }
@@ -247,7 +325,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       void loadGalleryImagesFromIdb().then((latest) => {
         setItems(latest);
         if (detail?.addedCount && detail.addedCount > 0) {
-          showToast(`새 이미지 ${detail.addedCount}장을 불러왔습니다.`);
+          showToast(`새 미디어 ${detail.addedCount}개를 불러왔습니다.`);
         }
       });
     };
@@ -273,11 +351,19 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     return map;
   }, [items]);
 
+  const videoCount = useMemo(
+    () => items.filter((it) => isVideoGalleryItem(it)).length,
+    [items],
+  );
+
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
     return items.filter((item) => {
       const cat = getGallerySourceCategory(item);
       if (sourceFilter !== 'all' && cat !== sourceFilter) return false;
+      const isVid = isVideoGalleryItem(item);
+      if (mediaFilter === 'image' && isVid) return false;
+      if (mediaFilter === 'video' && !isVid) return false;
       if (!q) return true;
       return (
         (item.prompt || '').toLowerCase().includes(q) ||
@@ -286,7 +372,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
         SOURCE_META[cat].label.toLowerCase().includes(q)
       );
     });
-  }, [items, sourceFilter, query]);
+  }, [items, sourceFilter, mediaFilter, query]);
 
   const selectedIndex = useMemo(
     () => (selectedId ? filteredItems.findIndex((i) => i.id === selectedId) : -1),
@@ -311,29 +397,61 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     let added = 0;
     const imported: GeneratedImageItem[] = [];
     for (const file of Array.from(fileList)) {
-      if (!file.type.startsWith('image/')) continue;
+      const isImage = file.type.startsWith('image/');
+      const isVideo =
+        file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(file.name);
+      if (!isImage && !isVideo) continue;
       try {
         const dataUrl = await readFileAsDataUrl(file);
-        const dims = await probeImageDimensions(dataUrl);
-        const item: GeneratedImageItem = {
-          id: `import-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          dataUrl,
-          prompt: file.name,
-          negativePrompt: '',
-          width: dims.width,
-          height: dims.height,
-          steps: 0,
-          cfgScale: 0,
-          sampler: 'import',
-          seed: 0,
-          model: '가져온 이미지',
-          backend: 'custom_api',
-          source: 'import',
-          fileName: file.name,
-          createdAt: new Date().toISOString(),
-        };
-        await saveGalleryImageToIdb(item);
-        imported.push(item);
+        if (isVideo) {
+          const probe = await probeVideoFile(dataUrl);
+          const item: GeneratedImageItem = {
+            id: `import-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            dataUrl,
+            mediaType: 'video',
+            mimeType: file.type || 'video/mp4',
+            ...(probe.thumbnailDataUrl ? { thumbnailDataUrl: probe.thumbnailDataUrl } : {}),
+            ...(probe.durationSec ? { durationSec: probe.durationSec } : {}),
+            prompt: file.name,
+            negativePrompt: '',
+            width: probe.width,
+            height: probe.height,
+            steps: 0,
+            cfgScale: 0,
+            sampler: 'import',
+            seed: 0,
+            model: '가져온 영상',
+            backend: 'custom_api',
+            source: 'import',
+            fileName: file.name,
+            createdAt: new Date().toISOString(),
+          };
+          await saveGalleryImageToIdb(item);
+          imported.push(item);
+        } else {
+          const dims = await probeImageDimensions(dataUrl);
+          const item: GeneratedImageItem = {
+            id: `import-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            dataUrl,
+            mediaType: 'image',
+            mimeType: file.type || undefined,
+            prompt: file.name,
+            negativePrompt: '',
+            width: dims.width,
+            height: dims.height,
+            steps: 0,
+            cfgScale: 0,
+            sampler: 'import',
+            seed: 0,
+            model: '가져온 이미지',
+            backend: 'custom_api',
+            source: 'import',
+            fileName: file.name,
+            createdAt: new Date().toISOString(),
+          };
+          await saveGalleryImageToIdb(item);
+          imported.push(item);
+        }
         added += 1;
       } catch {
         // Skip unreadable file
@@ -341,7 +459,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     }
     if (added > 0) {
       setItems((prev) => [...imported, ...prev]);
-      showToast(`이미지 ${added}장을 추가했습니다.`);
+      showToast(`미디어 ${added}개를 추가했습니다.`);
     }
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
@@ -349,11 +467,22 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   };
 
   const getExportFileName = (item: GeneratedImageItem) => {
-    const ext = item.dataUrl.startsWith('data:image/jpeg')
-      ? 'jpg'
-      : item.dataUrl.startsWith('data:image/webp')
-        ? 'webp'
-        : 'png';
+    const mime = (item.mimeType || '').toLowerCase();
+    const urlLower = (item.dataUrl || '').toLowerCase();
+    const ext =
+      mime.includes('video/webm') || urlLower.startsWith('data:video/webm')
+        ? 'webm'
+        : mime.includes('video/quicktime') || urlLower.startsWith('data:video/quicktime')
+          ? 'mov'
+          : isVideoGalleryItem(item)
+            ? 'mp4'
+            : mime.includes('image/gif') || urlLower.startsWith('data:image/gif')
+              ? 'gif'
+              : urlLower.startsWith('data:image/jpeg')
+                ? 'jpg'
+                : urlLower.startsWith('data:image/webp')
+                  ? 'webp'
+                  : 'png';
     return item.fileName || `kora-${item.id}.${ext}`;
   };
 
@@ -415,17 +544,20 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
           items: targets.map((item) => ({
             dataUrl: item.dataUrl,
             fileName: getExportFileName(item),
+            ...(item.nativePath ? { nativePath: item.nativePath } : {}),
+            ...(item.mediaUri ? { mediaUri: item.mediaUri } : {}),
+            ...(item.mimeType ? { mimeType: item.mimeType } : {}),
           })),
         });
-        showToast(`${res.savedCount || targets.length}장을 기기 갤러리(Pictures/KoraSaved)에 저장했습니다.`);
+        showToast(`${res.savedCount || targets.length}개를 기기 갤러리(KoraSaved)에 저장했습니다.`);
       } else {
         for (const item of targets) {
           const a = document.createElement('a');
-          a.href = item.dataUrl;
+          a.href = isVideoGalleryItem(item) ? resolveGalleryVideoUrl(item) : item.dataUrl;
           a.download = getExportFileName(item);
           a.click();
         }
-        showToast(`${targets.length}장을 저장했습니다.`);
+        showToast(`${targets.length}개를 저장했습니다.`);
       }
       exitSelectionMode();
     } catch (e) {
@@ -439,16 +571,24 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     if (isNative) {
       try {
         await KoraOnDevice.saveGalleryImagesToDevice({
-          items: [{ dataUrl: item.dataUrl, fileName: getExportFileName(item) }],
+          items: [
+            {
+              dataUrl: item.dataUrl,
+              fileName: getExportFileName(item),
+              ...(item.nativePath ? { nativePath: item.nativePath } : {}),
+              ...(item.mediaUri ? { mediaUri: item.mediaUri } : {}),
+              ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+            },
+          ],
         });
-        showToast('기기 갤러리(Pictures/KoraSaved)에 저장했습니다.');
+        showToast('기기 갤러리(KoraSaved)에 저장했습니다.');
         return;
       } catch {
         // Fall through to anchor download
       }
     }
     const a = document.createElement('a');
-    a.href = item.dataUrl;
+    a.href = isVideoGalleryItem(item) ? resolveGalleryVideoUrl(item) : item.dataUrl;
     a.download = getExportFileName(item);
     a.click();
   };
@@ -497,11 +637,11 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   ];
 
   return (
-    <div className="h-full flex flex-col overflow-hidden">
+    <div className="kora-studio-canvas w-full flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,video/*"
         multiple
         className="hidden"
         onChange={(e) => void handleImportFiles(e.target.files)}
@@ -520,11 +660,11 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                   통합 갤러리
                 </h1>
                 <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-600 dark:text-slate-300">
-                  {items.length}장
+                  {items.length}개
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                Nightmare · WebUI 결과물 자동 수집
+                Nightmare · WebUI 이미지 · 영상 자동 수집
               </p>
             </div>
           </div>
@@ -592,6 +732,34 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 </button>
               );
             })}
+            {videoCount > 0 && (
+              <div className="flex items-center gap-1 pl-1.5 ml-0.5 border-l border-slate-200/70 dark:border-white/[0.08]">
+                {(
+                  [
+                    { id: 'all', label: '모든 미디어' },
+                    { id: 'image', label: '이미지' },
+                    { id: 'video', label: `영상 ${videoCount}` },
+                  ] as const
+                ).map((m) => {
+                  const active = mediaFilter === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setMediaFilter(m.id)}
+                      className={`h-8 px-2.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap flex items-center justify-center gap-1 ${
+                        active
+                          ? 'bg-indigo-500 text-white shadow-sm'
+                          : 'bg-slate-900/[0.05] dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.11]'
+                      }`}
+                    >
+                      {m.id === 'video' && <Film className="w-3 h-3 shrink-0" />}
+                      {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 flex-1 sm:flex-initial sm:w-64 min-w-[160px]">
@@ -706,10 +874,10 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
             </div>
             <div className="space-y-1">
               <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-                {items.length === 0 ? '저장된 이미지가 없습니다' : '검색 결과가 없습니다'}
+                {items.length === 0 ? '저장된 이미지 · 영상이 없습니다' : '검색 결과가 없습니다'}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Nightmare 또는 WebUI 브라우저에서 이미지를 생성하면 이곳에 모입니다.
+                Nightmare 또는 WebUI 브라우저에서 이미지나 영상을 생성하면 이곳에 모입니다.
               </p>
             </div>
             <div className="grid grid-cols-2 sm:flex items-center justify-center gap-2 pt-1 w-full sm:w-auto max-w-xs sm:max-w-none">
@@ -739,6 +907,9 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
               const cat = getGallerySourceCategory(item);
               const meta = SOURCE_META[cat];
               const isSelected = selectionMode && selectedIds.has(item.id);
+              const isVideo = isVideoGalleryItem(item);
+              const posterUrl = resolveGalleryPosterUrl(item);
+              const durLabel = formatDuration(item.durationSec);
               return (
                 <button
                   key={item.id}
@@ -792,13 +963,30 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                       : 'border-slate-200/70 dark:border-white/[0.08] hover:border-[#3B9EFF]/60'
                   }`}
                 >
-                  <img
-                    src={item.dataUrl}
-                    alt={item.prompt || '생성 이미지'}
-                    loading="lazy"
-                    draggable={false}
-                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                  />
+                  {isVideo && !posterUrl ? (
+                    <video
+                      src={resolveGalleryVideoUrl(item)}
+                      muted
+                      playsInline
+                      preload="metadata"
+                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                    />
+                  ) : (
+                    <img
+                      src={posterUrl || item.dataUrl}
+                      alt={item.prompt || (isVideo ? '생성 영상' : '생성 이미지')}
+                      loading="lazy"
+                      draggable={false}
+                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                    />
+                  )}
+                  {isVideo && (
+                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                      <span className="w-10 h-10 rounded-full bg-black/60 border border-white/35 text-white flex items-center justify-center shadow-md backdrop-blur-xs">
+                        <Play className="w-4 h-4 fill-current ml-0.5" />
+                      </span>
+                    </div>
+                  )}
                   <div className="absolute inset-x-0 top-0 p-2 flex items-center justify-between gap-1 bg-gradient-to-b from-black/60 via-black/20 to-transparent">
                     <span
                       className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md border backdrop-blur-sm ${meta.badgeClass}`}
@@ -814,6 +1002,10 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                         }`}
                       >
                         <Check className="w-3 h-3" />
+                      </span>
+                    ) : isVideo ? (
+                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-indigo-600/80 text-white font-mono">
+                        {durLabel ? `VIDEO · ${durLabel}` : 'VIDEO'}
                       </span>
                     ) : (
                       item.width > 0 &&
@@ -846,13 +1038,26 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
             className="kora-glass-modal w-full max-w-4xl max-h-[92dvh] rounded-2xl overflow-hidden flex flex-col md:flex-row"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Image Preview Pane */}
+            {/* Media Preview Pane */}
             <div className="relative flex-1 bg-black/50 flex items-center justify-center min-h-[260px] max-h-[55dvh] md:max-h-none overflow-hidden">
-              <img
-                src={selectedItem.dataUrl}
-                alt={selectedItem.prompt || '이미지'}
-                className="max-w-full max-h-full object-contain"
-              />
+              {isVideoGalleryItem(selectedItem) ? (
+                <video
+                  key={selectedItem.id}
+                  src={resolveGalleryVideoUrl(selectedItem)}
+                  poster={resolveGalleryPosterUrl(selectedItem) || undefined}
+                  controls
+                  autoPlay
+                  loop
+                  playsInline
+                  className="max-w-full max-h-full object-contain"
+                />
+              ) : (
+                <img
+                  src={selectedItem.dataUrl}
+                  alt={selectedItem.prompt || '이미지'}
+                  className="max-w-full max-h-full object-contain"
+                />
+              )}
               {selectedIndex > 0 && (
                 <button
                   type="button"
@@ -934,7 +1139,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 </div>
 
                 {/* Apply as App Wallpaper */}
-                {onSetWallpaper && (
+                {onSetWallpaper && !isVideoGalleryItem(selectedItem) && (
                   <div className="pt-2 border-t border-slate-200/60 dark:border-white/[0.08]">
                     <button
                       type="button"
@@ -951,7 +1156,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 )}
 
                 {/* Apply to Character */}
-                {characters.length > 0 && (
+                {characters.length > 0 && !isVideoGalleryItem(selectedItem) && (
                   <div className="space-y-2 pt-2 border-t border-slate-200/60 dark:border-white/[0.08]">
                     <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
                       캐릭터에 적용

@@ -361,6 +361,10 @@ export interface KoraOnDevicePlugin {
     images: Array<{
       id: string;
       dataUrl: string;
+      mediaType?: 'image' | 'video';
+      mimeType?: string;
+      thumbnailDataUrl?: string;
+      durationSec?: number;
       prompt: string;
       width: number;
       height: number;
@@ -378,6 +382,10 @@ export interface KoraOnDevicePlugin {
     images: Array<{
       id: string;
       dataUrl: string;
+      mediaType?: 'image' | 'video';
+      mimeType?: string;
+      thumbnailDataUrl?: string;
+      durationSec?: number;
       prompt: string;
       width: number;
       height: number;
@@ -408,6 +416,9 @@ export interface KoraOnDevicePlugin {
     items: Array<{
       dataUrl: string;
       fileName: string;
+      nativePath?: string;
+      mediaUri?: string;
+      mimeType?: string;
     }>;
   }): Promise<{
     ok: boolean;
