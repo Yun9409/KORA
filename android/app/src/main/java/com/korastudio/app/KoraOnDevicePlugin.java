@@ -8497,7 +8497,7 @@ public class KoraOnDevicePlugin extends Plugin {
             return;
         }
         String newExe = call.getString("exePath", null);
-        Integer newCid = call.hasOption("containerId") ? Math.max(1, safeInt(call, "containerId", 1)) : null;
+        Integer newCid = (call.getData() != null && call.getData().has("containerId") && !call.getData().isNull("containerId")) ? Math.max(1, safeInt(call, "containerId", 1)) : null;
         String newScreen = call.getString("screenSize", null);
         String newArgs = call.getString("execArgs", null);
 
