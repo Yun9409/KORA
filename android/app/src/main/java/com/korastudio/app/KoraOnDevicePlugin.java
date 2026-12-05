@@ -4546,6 +4546,7 @@ public class KoraOnDevicePlugin extends Plugin {
     public void downloadAndInstallApkUpdate(PluginCall call) {
         final String apkUrl = call.getString("apkUrl", "").trim();
         final String fileName = call.getString("fileName", "KoraStudio-update.apk").trim();
+        final String componentLabel = call.getString("componentName", "통합 네이티브 APK").trim();
         if (apkUrl.isEmpty() || !apkUrl.startsWith("https://")) {
             call.reject("보안상 HTTPS APK 다운로드 주소만 지원합니다.");
             return;
@@ -4554,11 +4555,11 @@ public class KoraOnDevicePlugin extends Plugin {
         IO_EXECUTOR.execute(() -> {
             updateActive = true;
             updateStage = "downloading";
-            updateComponent = "통합 네이티브 APK";
+            updateComponent = componentLabel.isEmpty() ? "통합 네이티브 APK" : componentLabel;
             updatePercent = 0;
             updateDownloadedBytes = 0L;
             updateTotalBytes = 0L;
-            updateMessage = "최신 통합 APK 다운로드 중...";
+            updateMessage = updateComponent + " 다운로드 중...";
             try {
                 Context ctx = getContext();
                 File updatesDir = new File(ctx.getCacheDir(), "updates");
@@ -4567,7 +4568,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (!safeName.endsWith(".apk")) safeName = safeName + ".apk";
                 File apkFile = new File(updatesDir, safeName);
 
-                downloadFileWithProgress(apkUrl, apkFile, 300000);
+                downloadFileWithProgress(apkUrl, apkFile, 600000);
                 if (!apkFile.isFile() || apkFile.length() < 1024 * 1024) {
                     throw new IOException("다운로드된 APK 파일이 손상되었거나 크기가 너무 작습니다.");
                 }
@@ -7047,6 +7048,235 @@ public class KoraOnDevicePlugin extends Plugin {
         return obj;
     }
 
+    // ==================== Windows PC Game Detection & Optional Runtime Direct Launcher ====================
+
+    private static final String[] PC_RUNTIME_PACKAGES = new String[] {
+        "com.winlator.cmod",
+        "com.winlator.glibc",
+        "com.winlator.frost",
+        "com.winlator.ludashi",
+        "com.winlator"
+    };
+    private static final String PC_RUNTIME_RECOMMENDED_VER = "Winlator CMod v13.1.1";
+    private static final String PC_RUNTIME_DOWNLOAD_URL =
+        "https://github.com/coffincolors/winlator/releases/download/cmod_v13.1/Winlator-Cmod-v13.1.1.apk";
+    private static final int PC_RUNTIME_APPROX_SIZE_MB = 667;
+
+    private static boolean isIgnoredUtilityExe(String lowerName) {
+        return lowerName.startsWith("unins")
+            || lowerName.startsWith("uninstall")
+            || lowerName.startsWith("unitycrashhandler")
+            || lowerName.startsWith("crashreport")
+            || lowerName.startsWith("vc_redist")
+            || lowerName.startsWith("vcredist")
+            || lowerName.startsWith("dxsetup")
+            || lowerName.startsWith("dotnet")
+            || lowerName.startsWith("directx")
+            || lowerName.startsWith("ue4prereq")
+            || lowerName.startsWith("ueprereq")
+            || lowerName.equals("notification_helper.exe")
+            || lowerName.equals("nacl64.exe")
+            || lowerName.equals("chromedriver.exe");
+    }
+
+    private List<File> collectPcExeCandidates(File rootDir, int maxDepth) {
+        List<File> found = new ArrayList<>();
+        collectPcExeRecursive(rootDir, 0, maxDepth, found);
+        if (found.size() <= 1) return found;
+        final String rootNameLower = rootDir != null ? rootDir.getName().toLowerCase(Locale.ROOT) : "";
+        final String rootPrefix = rootDir != null ? rootDir.getAbsolutePath() : "";
+        java.util.Collections.sort(found, (a, b) -> {
+            int depthA = countRelativeDepth(rootPrefix, a.getAbsolutePath());
+            int depthB = countRelativeDepth(rootPrefix, b.getAbsolutePath());
+            if (depthA != depthB) return Integer.compare(depthA, depthB);
+            boolean shipA = a.getName().toLowerCase(Locale.ROOT).endsWith("-shipping.exe");
+            boolean shipB = b.getName().toLowerCase(Locale.ROOT).endsWith("-shipping.exe");
+            if (shipA != shipB) return shipA ? -1 : 1;
+            boolean matchA = !rootNameLower.isEmpty() && a.getName().toLowerCase(Locale.ROOT).contains(rootNameLower);
+            boolean matchB = !rootNameLower.isEmpty() && b.getName().toLowerCase(Locale.ROOT).contains(rootNameLower);
+            if (matchA != matchB) return matchA ? -1 : 1;
+            return Long.compare(b.length(), a.length());
+        });
+        if (found.size() > 20) {
+            return new ArrayList<>(found.subList(0, 20));
+        }
+        return found;
+    }
+
+    private int countRelativeDepth(String rootPath, String filePath) {
+        if (rootPath == null || filePath == null || !filePath.startsWith(rootPath)) return 99;
+        String rel = filePath.substring(rootPath.length());
+        int count = 0;
+        for (int i = 0; i < rel.length(); i++) {
+            if (rel.charAt(i) == File.separatorChar) count++;
+        }
+        return count;
+    }
+
+    private void collectPcExeRecursive(File dir, int depth, int maxDepth, List<File> out) {
+        if (dir == null || !dir.isDirectory() || depth > maxDepth || out.size() >= 60) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            if (child.isFile()) {
+                String lower = child.getName().toLowerCase(Locale.ROOT);
+                if (lower.endsWith(".exe") && !isIgnoredUtilityExe(lower)) {
+                    out.add(child);
+                }
+            }
+        }
+        if (depth >= maxDepth) return;
+        for (File child : children) {
+            if (child.isDirectory() && !child.getName().startsWith(".")) {
+                collectPcExeRecursive(child, depth + 1, maxDepth, out);
+            }
+        }
+    }
+
+    private String detectWindowsPcEngine(File dir, List<File> exeFiles) {
+        if (dir == null || !dir.isDirectory() || exeFiles == null || exeFiles.isEmpty()) return null;
+        if (findChildIgnoreCase(dir, "UnityPlayer.dll") != null) {
+            return "WIN_UNITY";
+        }
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                String lower = child.getName().toLowerCase(Locale.ROOT);
+                if (child.isDirectory() && lower.endsWith("_data")) {
+                    return "WIN_UNITY";
+                }
+                if (child.isFile()) {
+                    if (lower.startsWith("rgss") && lower.endsWith(".dll")) return "WIN_RGSS";
+                    if (lower.endsWith(".rgss3a") || lower.endsWith(".rgss2a") || lower.endsWith(".rgssad")) return "WIN_RGSS";
+                    if (lower.endsWith(".xp3")) return "WIN_KIRIKIRI";
+                }
+            }
+        }
+        File engBin = new File(dir, "Engine/Binaries/Win64");
+        if (engBin.isDirectory()) return "WIN_UNREAL";
+        for (File exe : exeFiles) {
+            if (exe.getName().toLowerCase(Locale.ROOT).endsWith("-shipping.exe")) {
+                return "WIN_UNREAL";
+            }
+        }
+        if (findChildIgnoreCase(dir, "Data.wolf") != null
+                || new File(dir, "Data/BasicData/Game.dat").isFile()) {
+            return "WIN_WOLF";
+        }
+        File renpyDir = findChildIgnoreCase(dir, "renpy");
+        File gameDir = findChildIgnoreCase(dir, "game");
+        if (renpyDir != null && renpyDir.isDirectory() && gameDir != null && gameDir.isDirectory()) {
+            return "WIN_RENPY";
+        }
+        return "WIN_EXE";
+    }
+
+    private File findWindowsPcGameRoot(File baseDir, List<File> outExes) {
+        if (baseDir == null || !baseDir.isDirectory()) return null;
+        List<File> directExes = collectPcExeCandidates(baseDir, 1);
+        String directEngine = detectWindowsPcEngine(baseDir, directExes);
+        if (directEngine != null && !"WIN_EXE".equals(directEngine)) {
+            outExes.addAll(collectPcExeCandidates(baseDir, 3));
+            return baseDir;
+        }
+        // Check 1-level child folders for known PC engine root (e.g. extracted ZIP top folder)
+        File[] children = baseDir.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (!child.isDirectory() || child.getName().startsWith(".")) continue;
+                List<File> childExes = collectPcExeCandidates(child, 2);
+                String childEng = detectWindowsPcEngine(child, childExes);
+                if (childEng != null && (!"WIN_EXE".equals(childEng) || directExes.isEmpty())) {
+                    outExes.addAll(collectPcExeCandidates(child, 3));
+                    return child;
+                }
+            }
+        }
+        List<File> deepExes = collectPcExeCandidates(baseDir, 3);
+        if (!deepExes.isEmpty()) {
+            outExes.addAll(deepExes);
+            return baseDir;
+        }
+        return null;
+    }
+
+    private String extractPcGameCover(File gameRoot) {
+        String[] dirNames = new String[] { "", "img", "images", "assets" };
+        String[] prefixes = new String[] { "cover", "banner", "header", "title", "icon", "logo" };
+        for (String sub : dirNames) {
+            File dir = sub.isEmpty() ? gameRoot : findChildIgnoreCase(gameRoot, sub);
+            if (dir == null || !dir.isDirectory()) continue;
+            for (String pref : prefixes) {
+                File[] files = dir.listFiles();
+                if (files == null) continue;
+                for (File f : files) {
+                    if (!f.isFile()) continue;
+                    String n = f.getName().toLowerCase(Locale.ROOT);
+                    if (n.startsWith(pref) && (n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".webp"))) {
+                        String dataUrl = encodeThumbnailDataUrl(f);
+                        if (!dataUrl.isEmpty()) return dataUrl;
+                    }
+                }
+            }
+        }
+        return "";
+    }
+
+    private JSONObject inspectAndBuildPcGameJson(
+        String gameId,
+        File gameRoot,
+        String fallbackName,
+        List<File> exeFiles,
+        boolean managedCopy,
+        String managedDirPath
+    ) {
+        if (gameRoot == null || exeFiles == null || exeFiles.isEmpty()) return null;
+        String engine = detectWindowsPcEngine(gameRoot, exeFiles);
+        if (engine == null) engine = "WIN_EXE";
+        File primaryExe = exeFiles.get(0);
+        String primaryPath;
+        try {
+            primaryPath = primaryExe.getCanonicalPath();
+        } catch (Exception e) {
+            primaryPath = primaryExe.getAbsolutePath();
+        }
+        String title = fallbackName != null ? fallbackName.trim() : "";
+        if (title.isEmpty()) {
+            String baseName = primaryExe.getName().replaceFirst("(?i)\\.exe$", "");
+            title = !gameRoot.getName().isEmpty() ? gameRoot.getName() : baseName;
+        }
+        JSONArray candArr = new JSONArray();
+        for (File exe : exeFiles) {
+            try {
+                candArr.put(exe.getCanonicalPath());
+            } catch (Exception e) {
+                candArr.put(exe.getAbsolutePath());
+            }
+        }
+        JSONObject obj = new JSONObject();
+        try {
+            obj.put("id", gameId);
+            obj.put("title", title);
+            obj.put("engine", engine);
+            obj.put("locale", "");
+            obj.put("rootPath", gameRoot.getCanonicalPath());
+            obj.put("managedCopy", managedCopy);
+            obj.put("managedDirPath", managedDirPath != null ? managedDirPath : "");
+            obj.put("coverDataUrl", extractPcGameCover(gameRoot));
+            obj.put("launchUrl", "");
+            obj.put("exePath", primaryPath);
+            obj.put("pcExeCandidates", candArr);
+            obj.put("pcContainerId", 1);
+            obj.put("pcScreenSize", "1280x720");
+            obj.put("pcExecArgs", "");
+            obj.put("addedAt", System.currentTimeMillis());
+            obj.put("exists", true);
+        } catch (Exception ignored) {
+            // ignore
+        }
+        return obj;
+    }
+
     private synchronized JSONObject upsertRpgMakerGame(JSONObject entry) throws IOException {
         JSONArray reg = loadRpgMakerRegistry();
         String newRoot = entry.optString("rootPath", "");
@@ -7059,7 +7289,28 @@ public class KoraOnDevicePlugin extends Plugin {
                 try {
                     String keepId = existing.optString("id", newId);
                     entry.put("id", keepId);
-                    entry.put("launchUrl", "/rpgmaker/" + keepId + "/index.html");
+                    String curLaunch = entry.optString("launchUrl", "");
+                    if (!curLaunch.isEmpty()) {
+                        int lastSlash = curLaunch.lastIndexOf('/');
+                        String entryPage = (lastSlash >= 0 && lastSlash + 1 < curLaunch.length())
+                            ? curLaunch.substring(lastSlash + 1)
+                            : "index.html";
+                        entry.put("launchUrl", "/rpgmaker/" + keepId + "/" + entryPage);
+                    }
+                    if (entry.optString("engine", "").startsWith("WIN_")) {
+                        if (!existing.optString("exePath", "").isEmpty()) {
+                            entry.put("exePath", existing.optString("exePath"));
+                        }
+                        if (existing.optInt("pcContainerId", 0) > 0) {
+                            entry.put("pcContainerId", existing.optInt("pcContainerId", 1));
+                        }
+                        if (!existing.optString("pcScreenSize", "").isEmpty()) {
+                            entry.put("pcScreenSize", existing.optString("pcScreenSize"));
+                        }
+                        if (!existing.optString("pcExecArgs", "").isEmpty()) {
+                            entry.put("pcExecArgs", existing.optString("pcExecArgs"));
+                        }
+                    }
                     reg.put(i, entry);
                     saveRpgMakerRegistry(reg);
                     return entry;
@@ -7252,7 +7503,20 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
                 if (gameRoot == null) {
-                    call.reject("선택한 폴더에서 지원되는 웹/WASM 게임(RPG Maker MV/MZ, Unity WebGL, Godot, Ren'Py, Tyrano, Twine, Construct, GameMaker, HTML5)을 찾지 못했습니다.");
+                    // Check for Windows PC (.exe) build for optional native PC runtime launch
+                    List<File> pcExes = new ArrayList<>();
+                    File pcRoot = findWindowsPcGameRoot(pickedDir, pcExes);
+                    if (pcRoot != null && !pcExes.isEmpty()) {
+                        JSONObject pcBuilt = inspectAndBuildPcGameJson(
+                            gameId, pcRoot, pickedDir.getName(), pcExes, false, ""
+                        );
+                        if (pcBuilt != null) {
+                            JSONObject saved = upsertRpgMakerGame(pcBuilt);
+                            call.resolve(new JSObject(saved.toString()));
+                            return;
+                        }
+                    }
+                    call.reject("선택한 폴더에서 지원되는 게임(웹/WASM 또는 PC .exe)을 찾지 못했습니다.");
                     return;
                 }
                 JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, pickedDir.getName(), managedCopy, managedDirPath);
@@ -7322,8 +7586,36 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
                 if (gameRoot == null) {
+                    List<File> pcExes = new ArrayList<>();
+                    File pcRoot = findWindowsPcGameRoot(extractDir, pcExes);
+                    if (pcRoot != null && !pcExes.isEmpty()) {
+                        // PC external runtime (Winlator) cannot read KORA's private filesDir; extract to Download/KoraGames/<gameId>
+                        File publicGamesBase = new File(
+                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                            "KoraGames"
+                        );
+                        if (!publicGamesBase.exists()) publicGamesBase.mkdirs();
+                        File publicDest = new File(publicGamesBase, gameId);
+                        unzipRpgMakerStream(getContext(), uri, publicDest, chosenCharset);
+                        deleteDirRecursive(extractDir);
+                        pcExes.clear();
+                        pcRoot = findWindowsPcGameRoot(publicDest, pcExes);
+                        if (pcRoot != null && !pcExes.isEmpty()) {
+                            JSONObject pcBuilt = inspectAndBuildPcGameJson(
+                                gameId, pcRoot, fallbackTitle, pcExes, true, publicDest.getAbsolutePath()
+                            );
+                            if (pcBuilt != null) {
+                                JSONObject saved = upsertRpgMakerGame(pcBuilt);
+                                call.resolve(new JSObject(saved.toString()));
+                                return;
+                            }
+                        }
+                        deleteDirRecursive(publicDest);
+                        call.reject("공용 다운로드 폴더(Download/KoraGames)에 PC 게임을 배치하지 못했습니다. '모든 파일 접근 권한'을 확인하거나 압축을 풀어 폴더 추가를 사용해 주세요.");
+                        return;
+                    }
                     deleteDirRecursive(extractDir);
-                    call.reject("ZIP 압축 안에 지원되는 웹/WASM 게임(MV/MZ, Unity WebGL, Godot, Ren'Py, Tyrano, Twine, Construct, GameMaker, HTML5)이 없습니다.");
+                    call.reject("ZIP 압축 안에 지원되는 게임(웹/WASM 또는 PC .exe)이 없습니다.");
                     return;
                 }
                 JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, fallbackTitle, true, extractDir.getAbsolutePath());
@@ -7388,7 +7680,19 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
                 if (gameRoot == null) {
-                    call.reject("해당 경로에서 지원되는 웹/WASM 게임(MV/MZ, Unity WebGL, Godot, Ren'Py, Tyrano, Twine, Construct, GameMaker, HTML5)을 찾지 못했습니다.");
+                    List<File> pcExes = new ArrayList<>();
+                    File pcRoot = findWindowsPcGameRoot(dir, pcExes);
+                    if (pcRoot != null && !pcExes.isEmpty()) {
+                        JSONObject pcBuilt = inspectAndBuildPcGameJson(
+                            gameId, pcRoot, dir.getName(), pcExes, false, ""
+                        );
+                        if (pcBuilt != null) {
+                            JSONObject saved = upsertRpgMakerGame(pcBuilt);
+                            call.resolve(new JSObject(saved.toString()));
+                            return;
+                        }
+                    }
+                    call.reject("해당 경로에서 지원되는 게임(웹/WASM 또는 PC .exe)을 찾지 못했습니다.");
                     return;
                 }
                 JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, dir.getName(), managedCopy, managedDirPath);
@@ -7530,7 +7834,13 @@ public class KoraOnDevicePlugin extends Plugin {
                             if (!managedDir.isEmpty()) {
                                 File f = new File(managedDir);
                                 File managedRoot = getRpgMakerManagedGamesDir().getCanonicalFile();
-                                if (f.getCanonicalPath().startsWith(managedRoot.getPath() + File.separator)) {
+                                File publicGamesRoot = new File(
+                                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                                    "KoraGames"
+                                ).getCanonicalFile();
+                                String fp = f.getCanonicalPath();
+                                if (fp.startsWith(managedRoot.getPath() + File.separator)
+                                        || fp.startsWith(publicGamesRoot.getPath() + File.separator)) {
                                     deleteDirRecursive(f);
                                 }
                             }
@@ -7800,6 +8110,321 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.resolve(ret);
             } catch (Exception e) {
                 call.reject("전체화면 모드 전환 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    private static final class ResolvedPcRuntime {
+        final String packageName;
+        final String versionName;
+        final String displayName;
+        final String xServerActivityClass;
+        final boolean directLaunchSupported;
+
+        ResolvedPcRuntime(
+            String packageName,
+            String versionName,
+            String displayName,
+            String xServerActivityClass,
+            boolean directLaunchSupported
+        ) {
+            this.packageName = packageName;
+            this.versionName = versionName;
+            this.displayName = displayName;
+            this.xServerActivityClass = xServerActivityClass;
+            this.directLaunchSupported = directLaunchSupported;
+        }
+    }
+
+    private ResolvedPcRuntime resolveInstalledPcRuntime(String preferredPkg) {
+        PackageManager pm = getContext().getPackageManager();
+        List<String> candidates = new ArrayList<>();
+        if (preferredPkg != null && !preferredPkg.trim().isEmpty()) {
+            candidates.add(preferredPkg.trim());
+        }
+        for (String p : PC_RUNTIME_PACKAGES) {
+            if (!candidates.contains(p)) candidates.add(p);
+        }
+        for (String pkg : candidates) {
+            try {
+                PackageInfo info = pm.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES);
+                String ver = info.versionName != null ? info.versionName : "";
+                CharSequence labelCs = info.applicationInfo != null ? info.applicationInfo.loadLabel(pm) : pkg;
+                String displayName = labelCs != null ? labelCs.toString() : pkg;
+                String xServerClass = null;
+                boolean exported = false;
+                if (info.activities != null) {
+                    for (android.content.pm.ActivityInfo actInfo : info.activities) {
+                        if (actInfo.name != null && actInfo.name.endsWith("XServerDisplayActivity")) {
+                            xServerClass = actInfo.name;
+                            exported = actInfo.exported;
+                            break;
+                        }
+                    }
+                }
+                return new ResolvedPcRuntime(pkg, ver, displayName, xServerClass, exported && xServerClass != null);
+            } catch (PackageManager.NameNotFoundException ignored) {
+                // try next candidate package
+            } catch (Throwable ignored) {
+                // package query error
+            }
+        }
+        return null;
+    }
+
+    private static String androidPathToWineDosPath(String absPath) {
+        if (absPath == null) return "";
+        String norm = absPath.replace('\\', '/').trim();
+        File extRoot = Environment.getExternalStorageDirectory();
+        String extPrefix = extRoot != null ? extRoot.getAbsolutePath().replace('\\', '/') : "/storage/emulated/0";
+        String downloadPrefix = extPrefix + "/Download";
+        if (norm.equalsIgnoreCase(downloadPrefix) || norm.toLowerCase(Locale.ROOT).startsWith(downloadPrefix.toLowerCase(Locale.ROOT) + "/")) {
+            String rel = norm.length() > downloadPrefix.length() ? norm.substring(downloadPrefix.length() + 1) : "";
+            return "D:\\" + rel.replace('/', '\\');
+        }
+        return "Z:" + norm.replace('/', '\\');
+    }
+
+    private static String mapLocaleToWineLcAll(String koraLocale) {
+        if (koraLocale == null || koraLocale.trim().isEmpty()) return "";
+        String lower = koraLocale.trim().toLowerCase(Locale.ROOT);
+        if (lower.startsWith("ja")) return "ja_JP.UTF-8";
+        if (lower.startsWith("zh-tw") || lower.startsWith("zh_tw") || lower.startsWith("zh-hk")) return "zh_TW.UTF-8";
+        if (lower.startsWith("zh")) return "zh_CN.UTF-8";
+        if (lower.startsWith("ko")) return "ko_KR.UTF-8";
+        if (lower.startsWith("en")) return "en_US.UTF-8";
+        if (lower.startsWith("fr")) return "fr_FR.UTF-8";
+        return koraLocale.trim();
+    }
+
+    @PluginMethod
+    public void getPcRuntimeStatus(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                ResolvedPcRuntime rt = resolveInstalledPcRuntime(null);
+                JSObject ret = new JSObject();
+                ret.put("installed", rt != null);
+                ret.put("packageName", rt != null ? rt.packageName : "");
+                ret.put("versionName", rt != null ? rt.versionName : "");
+                ret.put("displayName", rt != null ? rt.displayName : "PC 게임 런타임 (미설치)");
+                ret.put("directLaunchSupported", rt != null && rt.directLaunchSupported);
+                ret.put("downloadUrl", PC_RUNTIME_DOWNLOAD_URL);
+                ret.put("recommendedVersion", PC_RUNTIME_RECOMMENDED_VER);
+                ret.put("approxSizeMb", PC_RUNTIME_APPROX_SIZE_MB);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("PC 런타임 상태 조회 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openPcRuntimeApp(PluginCall call) {
+        String prefPkg = call.getString("packageName", "");
+        ResolvedPcRuntime rt = resolveInstalledPcRuntime(prefPkg);
+        if (rt == null) {
+            call.reject("PC 게임 런타임 모듈이 설치되어 있지 않습니다.");
+            return;
+        }
+        Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(rt.packageName);
+        if (launch == null) {
+            call.reject("PC 런타임 앱 실행 인텐트를 찾을 수 없습니다.");
+            return;
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Activity act = getActivity();
+        if (act != null) {
+            act.runOnUiThread(() -> {
+                try {
+                    act.startActivity(launch);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    call.resolve(ret);
+                } catch (Throwable t) {
+                    call.reject("PC 런타임 실행 실패: " + t.getMessage());
+                }
+            });
+        } else {
+            getContext().startActivity(launch);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
+    public void uninstallPcRuntime(PluginCall call) {
+        String pkg = call.getString("packageName", "");
+        ResolvedPcRuntime rt = resolveInstalledPcRuntime(pkg);
+        String targetPkg = (pkg != null && !pkg.trim().isEmpty())
+            ? pkg.trim()
+            : (rt != null ? rt.packageName : "");
+        if (targetPkg.isEmpty()) {
+            call.reject("제거할 PC 런타임 패키지를 찾을 수 없습니다.");
+            return;
+        }
+        Intent delIntent = new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + targetPkg));
+        delIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Activity act = getActivity();
+        if (act != null) {
+            act.runOnUiThread(() -> {
+                try {
+                    act.startActivity(delIntent);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    call.resolve(ret);
+                } catch (Throwable t) {
+                    call.reject("PC 런타임 제거 화면 실행 실패: " + t.getMessage());
+                }
+            });
+        } else {
+            getContext().startActivity(delIntent);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
+    public void launchPcGame(PluginCall call) {
+        final String gameId = call.getString("gameId", "game");
+        final String title = call.getString("title", "PC Game");
+        final String exePath = call.getString("exePath", "").trim();
+        final String prefPkg = call.getString("packageName", "");
+        final int containerId = Math.max(1, safeInt(call, "containerId", 1));
+        final String screenSize = call.getString("screenSize", "1280x720");
+        final String locale = call.getString("locale", "");
+        final String execArgs = call.getString("execArgs", "");
+
+        IO_EXECUTOR.execute(() -> {
+            try {
+                if (exePath.isEmpty()) {
+                    call.reject("실행할 .exe 파일 경로가 지정되지 않았습니다.");
+                    return;
+                }
+                File exeFile = new File(exePath);
+                if (!exeFile.isFile()) {
+                    call.reject("실행 파일을 찾을 수 없습니다: " + exePath);
+                    return;
+                }
+                ResolvedPcRuntime rt = resolveInstalledPcRuntime(prefPkg);
+                if (rt == null) {
+                    call.reject("RUNTIME_NOT_INSTALLED:PC 게임 런타임 모듈이 설치되어 있지 않습니다.");
+                    return;
+                }
+                if (!rt.directLaunchSupported || rt.xServerActivityClass == null) {
+                    call.reject("설치된 PC 런타임(" + rt.packageName + ")이 직결 실행(XServerDisplayActivity)을 지원하지 않습니다. Winlator CMod 모듈을 설치해 주세요.");
+                    return;
+                }
+
+                File shortcutsDir = new File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "KoraGames/shortcuts"
+                );
+                if (!shortcutsDir.exists()) shortcutsDir.mkdirs();
+
+                String safeId = gameId.replaceAll("[^a-zA-Z0-9._-]", "_");
+                if (safeId.isEmpty()) safeId = "game";
+                File desktopFile = new File(shortcutsDir, safeId + ".desktop");
+
+                String dosPath = androidPathToWineDosPath(exeFile.getCanonicalPath());
+                // Winlator CMod StringUtils.unescape strips backslashes twice -> write 4 backslashes per separator
+                String escapedDosPath = dosPath.replace("\\", "\\\\\\\\");
+                String winePrefix = "/data/user/0/" + rt.packageName + "/files/imagefs/home/xuser/.wine";
+                String lcAll = mapLocaleToWineLcAll(locale);
+                String safeTitle = title.replace('\n', ' ').replace('\r', ' ').trim();
+                if (safeTitle.isEmpty()) safeTitle = exeFile.getName();
+
+                StringBuilder sb = new StringBuilder();
+                sb.append("[Desktop Entry]\n");
+                sb.append("Name=").append(safeTitle).append("\n");
+                sb.append("Exec=env WINEPREFIX=\"").append(winePrefix).append("\" wine ").append(escapedDosPath).append("\n");
+                sb.append("Type=Application\n");
+                sb.append("StartupNotify=true\n");
+                sb.append("container_id=").append(containerId).append("\n\n");
+                sb.append("[Extra Data]\n");
+                if (!lcAll.isEmpty()) {
+                    sb.append("lc_all=").append(lcAll).append("\n");
+                }
+                if (screenSize != null && !screenSize.trim().isEmpty()) {
+                    sb.append("screenSize=").append(screenSize.trim()).append("\n");
+                }
+                if (execArgs != null && !execArgs.trim().isEmpty()) {
+                    sb.append("execArgs=").append(execArgs.trim()).append("\n");
+                }
+
+                try (FileOutputStream fos = new FileOutputStream(desktopFile, false)) {
+                    fos.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                }
+
+                Intent intent = new Intent();
+                intent.setComponent(new android.content.ComponentName(rt.packageName, rt.xServerActivityClass));
+                intent.putExtra("shortcut_path", desktopFile.getAbsolutePath());
+                intent.putExtra("container_id", containerId);
+                intent.putExtra("shortcut_name", safeTitle);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+
+                Activity act = getActivity();
+                if (act != null) {
+                    act.runOnUiThread(() -> {
+                        try {
+                            act.startActivity(intent);
+                            JSObject ret = new JSObject();
+                            ret.put("ok", true);
+                            ret.put("shortcutPath", desktopFile.getAbsolutePath());
+                            ret.put("packageName", rt.packageName);
+                            call.resolve(ret);
+                        } catch (Throwable t) {
+                            call.reject("PC 게임 직결 실행 실패: " + t.getMessage() + " (런타임 앱에서 컨테이너 #1이 생성되었는지 확인해 주세요)");
+                        }
+                    });
+                } else {
+                    getContext().startActivity(intent);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("shortcutPath", desktopFile.getAbsolutePath());
+                    ret.put("packageName", rt.packageName);
+                    call.resolve(ret);
+                }
+            } catch (Exception e) {
+                call.reject("PC 게임 실행 준비 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void updatePcGameConfig(PluginCall call) {
+        String gameId = call.getString("gameId", "").trim();
+        if (gameId.isEmpty()) {
+            call.reject("gameId가 필요합니다.");
+            return;
+        }
+        String newExe = call.getString("exePath", null);
+        Integer newCid = call.hasOption("containerId") ? Math.max(1, safeInt(call, "containerId", 1)) : null;
+        String newScreen = call.getString("screenSize", null);
+        String newArgs = call.getString("execArgs", null);
+
+        IO_EXECUTOR.execute(() -> {
+            try {
+                synchronized (this) {
+                    JSONArray reg = loadRpgMakerRegistry();
+                    for (int i = 0; i < reg.length(); i++) {
+                        JSONObject item = reg.optJSONObject(i);
+                        if (item != null && gameId.equals(item.optString("id", ""))) {
+                            if (newExe != null && !newExe.trim().isEmpty()) item.put("exePath", newExe.trim());
+                            if (newCid != null) item.put("pcContainerId", newCid);
+                            if (newScreen != null && !newScreen.trim().isEmpty()) item.put("pcScreenSize", newScreen.trim());
+                            if (newArgs != null) item.put("pcExecArgs", newArgs);
+                            reg.put(i, item);
+                            saveRpgMakerRegistry(reg);
+                            call.resolve(new JSObject(item.toString()));
+                            return;
+                        }
+                    }
+                }
+                call.reject("해당 게임을 찾을 수 없습니다.");
+            } catch (Exception e) {
+                call.reject("PC 게임 설정 저장 실패: " + e.getMessage());
             }
         });
     }

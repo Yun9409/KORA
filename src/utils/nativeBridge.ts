@@ -267,6 +267,17 @@ export interface EmbeddedNightmareStatus {
   koreanTagCount: number;
 }
 
+export interface PcRuntimeStatus {
+  installed: boolean;
+  packageName: string;
+  versionName: string;
+  displayName: string;
+  directLaunchSupported: boolean;
+  downloadUrl: string;
+  recommendedVersion: string;
+  approxSizeMb: number;
+}
+
 export interface RpgMakerNativeGame {
   id: string;
   title: string;
@@ -280,7 +291,14 @@ export interface RpgMakerNativeGame {
     | 'TWINE'
     | 'CONSTRUCT'
     | 'GAMEMAKER'
-    | 'HTML5';
+    | 'HTML5'
+    | 'WIN_UNITY'
+    | 'WIN_UNREAL'
+    | 'WIN_RGSS'
+    | 'WIN_KIRIKIRI'
+    | 'WIN_WOLF'
+    | 'WIN_RENPY'
+    | 'WIN_EXE';
   locale?: string;
   rootPath: string;
   managedCopy: boolean;
@@ -289,6 +307,11 @@ export interface RpgMakerNativeGame {
   launchUrl: string;
   addedAt: number;
   exists?: boolean;
+  exePath?: string;
+  pcExeCandidates?: string[];
+  pcContainerId?: number;
+  pcScreenSize?: string;
+  pcExecArgs?: string;
 }
 
 export interface KoraOnDevicePlugin {
@@ -445,6 +468,26 @@ export interface KoraOnDevicePlugin {
   }>;
   listRpgMakerGames(): Promise<{ games: RpgMakerNativeGame[] }>;
   deleteRpgMakerGame(options: { id: string }): Promise<{ ok: boolean; removed: boolean }>;
+  getPcRuntimeStatus(): Promise<PcRuntimeStatus>;
+  openPcRuntimeApp(options?: { packageName?: string }): Promise<{ ok: boolean }>;
+  uninstallPcRuntime(options: { packageName: string }): Promise<{ ok: boolean }>;
+  launchPcGame(options: {
+    gameId: string;
+    title: string;
+    exePath: string;
+    packageName?: string;
+    containerId?: number;
+    screenSize?: string;
+    locale?: string;
+    execArgs?: string;
+  }): Promise<{ ok: boolean; shortcutPath: string; packageName: string }>;
+  updatePcGameConfig(options: {
+    gameId: string;
+    exePath?: string;
+    containerId?: number;
+    screenSize?: string;
+    execArgs?: string;
+  }): Promise<RpgMakerNativeGame>;
   saveLocaleConfig(options: { configJson: string }): Promise<{ ok: boolean }>;
   pickAndRepairMojibakeFolder(options: {
     sourceCharset: string;

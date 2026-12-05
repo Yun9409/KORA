@@ -5,6 +5,7 @@ import {
   ChevronRight,
   ChevronUp,
   Download,
+  ExternalLink,
   EyeOff,
   FastForward,
   FileArchive,
@@ -52,6 +53,8 @@ import {
 import {
   isNativeAndroidApp,
   KoraOnDevice,
+  type ComponentUpdateProgress,
+  type PcRuntimeStatus,
   type RpgMakerNativeGame,
 } from '../utils/nativeBridge';
 import {
@@ -137,6 +140,10 @@ function formatDateCompact(ts?: number): string {
   }
 }
 
+function isWindowsPcEngine(engine: RpgMakerGameEntry['engine']): boolean {
+  return engine.startsWith('WIN_');
+}
+
 function formatEngineLabel(engine: RpgMakerGameEntry['engine']): string {
   switch (engine) {
     case 'MZ':
@@ -159,6 +166,20 @@ function formatEngineLabel(engine: RpgMakerGameEntry['engine']): string {
       return 'GameMaker HTML5';
     case 'HTML5':
       return 'HTML5 (Electron/NW.js)';
+    case 'WIN_UNITY':
+      return 'Unity PC (.exe)';
+    case 'WIN_UNREAL':
+      return 'Unreal PC (.exe)';
+    case 'WIN_RGSS':
+      return 'RPG Maker XP/VX/Ace';
+    case 'WIN_KIRIKIRI':
+      return 'Kirikiri / KAG';
+    case 'WIN_WOLF':
+      return 'Wolf RPG';
+    case 'WIN_RENPY':
+      return "Ren'Py PC (.exe)";
+    case 'WIN_EXE':
+      return 'Windows PC (.exe)';
     default:
       return 'RPG Maker MV';
   }
@@ -175,6 +196,13 @@ const VALID_ENGINES = new Set<RpgMakerGameEntry['engine']>([
   'CONSTRUCT',
   'GAMEMAKER',
   'HTML5',
+  'WIN_UNITY',
+  'WIN_UNREAL',
+  'WIN_RGSS',
+  'WIN_KIRIKIRI',
+  'WIN_WOLF',
+  'WIN_RENPY',
+  'WIN_EXE',
 ]);
 
 function nativeToEntry(g: RpgMakerNativeGame, prev?: RpgMakerGameEntry): RpgMakerGameEntry {
@@ -187,11 +215,16 @@ function nativeToEntry(g: RpgMakerNativeGame, prev?: RpgMakerGameEntry): RpgMake
     source: 'native',
     rootPath: g.rootPath,
     managedCopy: Boolean(g.managedCopy),
-    launchUrl: g.launchUrl || `/rpgmaker/${g.id}/index.html`,
+    launchUrl: g.launchUrl || (engine.startsWith('WIN_') ? '' : `/rpgmaker/${g.id}/index.html`),
     coverDataUrl: g.coverDataUrl || prev?.coverDataUrl || '',
     addedAt: g.addedAt || prev?.addedAt || Date.now(),
     lastPlayedAt: prev?.lastPlayedAt,
     exists: g.exists !== false,
+    exePath: g.exePath ?? prev?.exePath,
+    pcExeCandidates: g.pcExeCandidates ?? prev?.pcExeCandidates,
+    pcContainerId: g.pcContainerId ?? prev?.pcContainerId,
+    pcScreenSize: g.pcScreenSize ?? prev?.pcScreenSize,
+    pcExecArgs: g.pcExecArgs ?? prev?.pcExecArgs,
   };
 }
 
@@ -221,6 +254,81 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   const [manualPathInput, setManualPathInput] = useState('/storage/emulated/0/Download/');
   const [guideOpen, setGuideOpen] = useState<boolean | null>(null);
   const [vnPadEnabled, setVnPadEnabled] = useState(false);
+
+  // Optional PC (.exe) Runtime state (zero storage impact unless user installs it)
+  const [pcRuntime, setPcRuntime] = useState<PcRuntimeStatus | null>(null);
+  const [pcRuntimeLoading, setPcRuntimeLoading] = useState(false);
+  const [pcDownloading, setPcDownloading] = useState(false);
+  const [pcProgress, setPcProgress] = useState<ComponentUpdateProgress | null>(null);
+  const [pcConfigOpenId, setPcConfigOpenId] = useState<string | null>(null);
+
+  const refreshPcRuntimeStatus = useCallback(async () => {
+    if (!isAndroid) return null;
+    setPcRuntimeLoading(true);
+    try {
+      const res = await KoraOnDevice.getPcRuntimeStatus();
+      setPcRuntime(res);
+      return res;
+    } catch {
+      return null;
+    } finally {
+      setPcRuntimeLoading(false);
+    }
+  }, [isAndroid]);
+
+  useEffect(() => {
+    if (isAndroid) {
+      void refreshPcRuntimeStatus();
+    }
+  }, [isAndroid, refreshPcRuntimeStatus]);
+
+  useEffect(() => {
+    if (!pcDownloading || !isAndroid) return;
+    const timer = window.setInterval(() => {
+      KoraOnDevice.getComponentUpdateProgress()
+        .then((p) => setPcProgress(p))
+        .catch(() => {});
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [pcDownloading, isAndroid]);
+
+  const handleInstallPcRuntime = useCallback(async () => {
+    if (!isAndroid) return;
+    setStatusNotice(null);
+    const cur = pcRuntime || (await refreshPcRuntimeStatus());
+    if (!cur?.downloadUrl) return;
+    setPcDownloading(true);
+    setPcProgress({
+      active: true,
+      stage: 'downloading',
+      component: 'PC 게임 런타임 모듈',
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: (cur.approxSizeMb || 667) * 1024 * 1024,
+      message: 'PC 게임 런타임 모듈 다운로드 중...',
+    });
+    try {
+      const res = await KoraOnDevice.downloadAndInstallApkUpdate({
+        apkUrl: cur.downloadUrl,
+        fileName: 'Winlator-Cmod-v13.1.1.apk',
+        componentName: 'PC 게임 런타임 모듈 (Winlator CMod)',
+      });
+      setStatusNotice({
+        kind: 'info',
+        text: res.needsInstallPermission
+          ? '알 수 없는 앱 설치 권한을 허용한 뒤 다시 눌러 주세요.'
+          : 'PC 게임 런타임 설치 창이 열렸습니다. 설치를 마친 후 [상태 새로고침]을 눌러 주세요.',
+      });
+      window.setTimeout(() => void refreshPcRuntimeStatus(), 2500);
+    } catch (err) {
+      setStatusNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'PC 런타임 모듈 설치에 실패했습니다.',
+      });
+    } finally {
+      setPcDownloading(false);
+    }
+  }, [isAndroid, pcRuntime, refreshPcRuntimeStatus]);
 
   // Active game runner state
   const [activeGame, setActiveGame] = useState<RpgMakerGameEntry | null>(null);
@@ -939,6 +1047,53 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
         saveRpgMakerLibrary(next);
         return next;
       });
+
+      if (isWindowsPcEngine(game.engine)) {
+        if (!isAndroid) {
+          setStatusNotice({
+            kind: 'error',
+            text: 'Windows PC (.exe) 게임 직결 실행은 Android 기기에서 선택형 PC 런타임 모듈을 설치하면 사용할 수 있습니다.',
+          });
+          return;
+        }
+        const rt = pcRuntime?.installed ? pcRuntime : await refreshPcRuntimeStatus();
+        if (!rt?.installed) {
+          setStatusNotice({
+            kind: 'error',
+            text: 'PC 게임 런타임 모듈이 아직 설치되지 않았습니다. 위 런타임 바 또는 [모듈 관리]에서 선택 설치(~667 MB) 후 바로 실행할 수 있습니다.',
+          });
+          return;
+        }
+        if (!game.exePath) {
+          setStatusNotice({
+            kind: 'error',
+            text: '실행할 .exe 파일이 선택되지 않았습니다. 카드의 PC 실행 설정에서 실행 파일을 지정해 주세요.',
+          });
+          return;
+        }
+        const effectiveProfile = resolveEffectiveLocaleProfile(localeConfig, game.id);
+        setBusyMessage(`"${game.title}" PC 런타임 직결 실행 중...`);
+        try {
+          await KoraOnDevice.launchPcGame({
+            gameId: game.id,
+            title: game.title,
+            exePath: game.exePath,
+            packageName: rt.packageName,
+            containerId: game.pcContainerId || 1,
+            screenSize: game.pcScreenSize || '1280x720',
+            locale: effectiveProfile?.locale || '',
+            execArgs: game.pcExecArgs || '',
+          });
+        } catch (err) {
+          setStatusNotice({
+            kind: 'error',
+            text: err instanceof Error ? err.message : String(err),
+          });
+        } finally {
+          setBusyMessage('');
+        }
+        return;
+      }
 
       if (game.source === 'native') {
         const url = game.launchUrl || `/rpgmaker/${game.id}/index.html`;
@@ -2115,7 +2270,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 <span>게임 플레이어</span>
               </h1>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300/90">
-                MV · MZ · Unity WebGL · Godot · Ren&apos;Py · Tyrano · HTML5
+                웹·WASM 내장 실행 + 선택형 PC(.exe) 런타임 직결 실행
               </p>
             </div>
 
@@ -2257,19 +2412,19 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 </p>
                 <ul className="space-y-1.5 text-slate-700 dark:text-slate-300">
                   <li>
-                    <strong className="text-emerald-700 dark:text-emerald-300">• 바로 실행 가능 (웹 · WebGL/WASM 엔진):</strong>{' '}
+                    <strong className="text-emerald-700 dark:text-emerald-300">• 기본 내장 실행 (추가 용량 0 MB · 웹/WASM):</strong>{' '}
                     <strong>RPG Maker MV/MZ</strong> (<code className="font-mono text-[11px]">www/index.html</code>, <code className="font-mono text-[11px]">rmmz_core.js</code>),{' '}
-                    <strong>Unity WebGL</strong> (<code className="font-mono text-[11px]">Build/*.wasm/.data/.unityweb</code> · <code className="font-mono text-[11px]">.gz/.br</code> 압축 포함),{' '}
+                    <strong>Unity WebGL</strong> (<code className="font-mono text-[11px]">Build/*.wasm/.data/.unityweb</code> · <code className="font-mono text-[11px]">.gz/.br</code> 포함),{' '}
                     <strong>Godot Web</strong> (<code className="font-mono text-[11px]">.pck + .wasm</code>),{' '}
                     <strong>Ren&apos;Py Web</strong> (<code className="font-mono text-[11px]">renpy-pre.js</code>),{' '}
-                    <strong>TyranoScript · TyranoBuilder</strong> (<code className="font-mono text-[11px]">tyrano/</code> 및 <code className="font-mono text-[11px]">app.asar</code> 자동 추출),{' '}
-                    <strong>Twine · Construct 2/3 · GameMaker HTML5 · GDevelop · GB Studio · Electron/NW.js</strong> (<code className="font-mono text-[11px]">package.nw</code> 포함)
+                    <strong>Tyrano · Twine · Construct · GameMaker HTML5 · Electron/NW.js</strong> (<code className="font-mono text-[11px]">app.asar / package.nw</code> 포함)
                   </li>
-                  <li className="text-slate-600 dark:text-slate-400">
-                    <strong className="text-rose-600 dark:text-rose-300">• 미지원 (Windows 네이티브 PC 전용 빌드):</strong>{' '}
-                    Unity PC(<code className="font-mono text-[11px]">UnityPlayer.dll</code> + <code className="font-mono text-[11px]">_Data</code>), Unreal Engine,
-                    RPG Maker XP/VX/VX Ace(<code className="font-mono text-[11px]">.rgss*</code>), 키리키리(<code className="font-mono text-[11px]">.xp3</code>), Wolf RPG, Ren&apos;Py PC판 등
-                    웹이 아닌 순수 x86 Windows <code className="font-mono text-[11px]">.exe</code> 빌드 (WebGL/웹 빌드 내보내기를 사용하면 바로 실행됩니다)
+                  <li className="text-slate-600 dark:text-slate-300">
+                    <strong className="text-amber-600 dark:text-amber-300">• 선택형 PC 런타임 모듈 (필요할 때만 설치 · 윈도우 창 없이 직결 실행):</strong>{' '}
+                    <strong>Unity PC</strong> (<code className="font-mono text-[11px]">UnityPlayer.dll</code>), <strong>Unreal Engine</strong>,
+                    <strong>RPG Maker XP/VX/VX Ace</strong> (<code className="font-mono text-[11px]">.rgss*</code>),{' '}
+                    <strong>키리키리</strong> (<code className="font-mono text-[11px]">.xp3</code>), <strong>Wolf RPG</strong>, <strong>Ren&apos;Py PC</strong> 등{' '}
+                    Windows <code className="font-mono text-[11px]">.exe</code> 게임을 폴더/ZIP으로 등록하면 바탕화면 없이 바로 전체화면으로 실행합니다. (미설치 시 KORA 용량 0 MB)
                   </li>
                 </ul>
               </div>
@@ -2324,6 +2479,103 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             </div>
           )}
 
+          {/* Optional PC (.exe) Runtime Status Bar (shown when PC games exist or runtime not installed) */}
+          {isAndroid && (games.some((g) => isWindowsPcEngine(g.engine)) || (pcRuntime && !pcRuntime.installed)) && (
+            <div className="kora-glass-tile rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-bold text-slate-900 dark:text-white">
+                    PC 게임 런타임 (Windows .exe 직결)
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                      pcRuntime?.installed
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                        : 'bg-slate-200/80 dark:bg-white/10 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {pcRuntime?.installed
+                      ? `설치됨${pcRuntime.versionName ? ` · ${pcRuntime.versionName}` : ''}`
+                      : '미설치 · KORA 용량 0 MB'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {pcRuntime?.installed
+                    ? '등록한 PC 게임을 윈도우 바탕화면 없이 바로 전체화면 실행합니다. (최초 실행 전 컨테이너 #1을 1회만 준비해 주세요)'
+                    : 'PC(.exe) 게임이 필요할 때만 선택적으로 설치할 수 있으며, 설치하지 않으면 용량을 전혀 차지하지 않습니다.'}
+                </p>
+                {pcDownloading && pcProgress && (
+                  <div className="pt-1 space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                      <span className="truncate">{pcProgress.message || '다운로드 중...'}</span>
+                      <span>
+                        {pcProgress.percent}% ({Math.round((pcProgress.downloadedBytes || 0) / (1024 * 1024))} /{' '}
+                        {Math.round((pcProgress.totalBytes || 0) / (1024 * 1024)) || pcRuntime?.approxSizeMb || 667} MB)
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-[#3B9EFF] transition-all duration-300"
+                        style={{ width: `${Math.min(100, Math.max(2, pcProgress.percent || 0))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                {!pcRuntime?.installed ? (
+                  <button
+                    type="button"
+                    disabled={pcDownloading}
+                    onClick={() => void handleInstallPcRuntime()}
+                    className="kora-btn-primary kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                    <span>{pcDownloading ? '다운로드 중...' : `선택 설치 (~${pcRuntime?.approxSizeMb || 667} MB)`}</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void KoraOnDevice.openPcRuntimeApp({ packageName: pcRuntime.packageName }).catch((e) =>
+                          setStatusNotice({ kind: 'error', text: e instanceof Error ? e.message : String(e) })
+                        )
+                      }
+                      className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      <span>컨테이너 준비</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void KoraOnDevice.uninstallPcRuntime({ packageName: pcRuntime.packageName }).catch((e) =>
+                          setStatusNotice({ kind: 'error', text: e instanceof Error ? e.message : String(e) })
+                        )
+                      }
+                      className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-300 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>제거</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  disabled={pcRuntimeLoading}
+                  onClick={() => void refreshPcRuntimeStatus()}
+                  className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                  aria-label="PC 런타임 상태 새로고침"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${pcRuntimeLoading ? 'animate-spin' : ''}`} />
+                  <span>새로고침</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Busy Progress or Status Notice */}
           {busyMessage && (
             <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-4 py-3 text-xs sm:text-sm font-medium text-emerald-700 dark:text-emerald-300 flex items-center gap-2.5">
@@ -2361,7 +2613,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="게임 제목 또는 엔진(MV, MZ, Unity, Godot, Ren'Py, Tyrano, HTML5) 검색..."
+              placeholder="게임 제목 또는 엔진(MV, MZ, Unity, Unreal, RGSS, Kirikiri, HTML5) 검색..."
               className="kora-surface w-full min-h-[46px] pl-11 pr-4 rounded-2xl text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#3B9EFF]/40"
             />
           </div>
@@ -2381,8 +2633,8 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               </h2>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
                 압축을 푼 게임 폴더(<strong>폴더 추가</strong>) 또는{' '}
-                <code className="font-mono text-xs">.zip</code> 파일(<strong>ZIP 가져오기</strong>)을 선택하면
-                MV · MZ · Unity WebGL · Godot · Ren&apos;Py Web · Tyrano · Twine · HTML5 게임을 바로 실행할 수 있습니다.
+                <code className="font-mono text-xs">.zip</code> 파일을 선택하면 웹/WASM 게임은 내장 실행하고,
+                PC(.exe) 게임도 선택형 런타임으로 윈도우 창 없이 바로 실행할 수 있습니다.
               </p>
             </div>
             {games.length === 0 && (
@@ -2415,17 +2667,19 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               const effectiveLoc = resolveEffectiveLocaleProfile(localeConfig, game.id);
               const overrideVal = localeConfig.gameOverrides[game.id] || '__default__';
               const cardAccent =
-                game.engine === 'UNITY'
+                game.engine === 'UNITY' || game.engine === 'WIN_UNITY'
                   ? '#F59E0B'
-                  : game.engine === 'GODOT'
+                  : game.engine === 'WIN_UNREAL' || game.engine === 'GODOT'
                     ? '#38BDF8'
-                    : game.engine === 'RENPY'
+                    : game.engine === 'RENPY' || game.engine === 'WIN_RENPY' || game.engine === 'WIN_KIRIKIRI'
                       ? '#EC4899'
-                      : game.engine === 'TYRANO' || game.engine === 'TWINE'
+                      : game.engine === 'TYRANO' || game.engine === 'TWINE' || game.engine === 'WIN_WOLF'
                         ? '#8B5CF6'
-                        : game.engine === 'HTML5' || game.engine === 'CONSTRUCT' || game.engine === 'GAMEMAKER'
-                          ? '#3B9EFF'
-                          : '#10B981';
+                        : game.engine === 'WIN_EXE'
+                          ? '#F97316'
+                          : game.engine === 'HTML5' || game.engine === 'CONSTRUCT' || game.engine === 'GAMEMAKER'
+                            ? '#3B9EFF'
+                            : '#10B981';
               const metaParts = [
                 formatEngineLabel(game.engine),
                 effectiveLoc ? effectiveLoc.locale : '시스템 기본',
@@ -2501,6 +2755,98 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                           </option>
                         ))}
                       </select>
+                      {isWindowsPcEngine(game.engine) && (
+                        <div className="space-y-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPcConfigOpenId((prev) => (prev === game.id ? null : game.id))
+                            }
+                            className="kora-btn-glass w-full min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+                          >
+                            <Wrench className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              PC 실행 설정 · {game.pcScreenSize || '1280x720'} · 컨테이너 #{game.pcContainerId || 1}
+                            </span>
+                          </button>
+                          {pcConfigOpenId === game.id && (
+                            <div className="rounded-xl p-2.5 bg-slate-100/70 dark:bg-white/[0.04] border border-slate-300/60 dark:border-white/10 space-y-2 text-[11px]">
+                              {game.pcExeCandidates && game.pcExeCandidates.length > 0 && (
+                                <div className="space-y-1">
+                                  <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                    실행 파일 (.exe)
+                                  </span>
+                                  <select
+                                    value={game.exePath || game.pcExeCandidates[0]}
+                                    onChange={async (e) => {
+                                      const nextExe = e.target.value;
+                                      const updated = await KoraOnDevice.updatePcGameConfig({
+                                        gameId: game.id,
+                                        exePath: nextExe,
+                                      });
+                                      upsertGameState(nativeToEntry(updated, game));
+                                    }}
+                                    className="kora-input w-full h-[34px] px-2 rounded-lg text-[11px] text-slate-900 dark:text-slate-100"
+                                  >
+                                    {game.pcExeCandidates.map((cand) => (
+                                      <option key={cand} value={cand}>
+                                        {cand.split(/[/\\]/).pop() || cand}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              )}
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <div className="space-y-1">
+                                  <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                    해상도
+                                  </span>
+                                  <select
+                                    value={game.pcScreenSize || '1280x720'}
+                                    onChange={async (e) => {
+                                      const nextRes = e.target.value;
+                                      const updated = await KoraOnDevice.updatePcGameConfig({
+                                        gameId: game.id,
+                                        screenSize: nextRes,
+                                      });
+                                      upsertGameState(nativeToEntry(updated, game));
+                                    }}
+                                    className="kora-input w-full h-[34px] px-2 rounded-lg text-[11px] text-slate-900 dark:text-slate-100"
+                                  >
+                                    <option value="1280x720">1280x720 (HD)</option>
+                                    <option value="1600x900">1600x900</option>
+                                    <option value="1920x1080">1920x1080 (FHD)</option>
+                                    <option value="960x544">960x544 (고성능)</option>
+                                  </select>
+                                </div>
+                                <div className="space-y-1">
+                                  <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                    컨테이너 ID
+                                  </span>
+                                  <select
+                                    value={String(game.pcContainerId || 1)}
+                                    onChange={async (e) => {
+                                      const nextCid = Number(e.target.value) || 1;
+                                      const updated = await KoraOnDevice.updatePcGameConfig({
+                                        gameId: game.id,
+                                        containerId: nextCid,
+                                      });
+                                      upsertGameState(nativeToEntry(updated, game));
+                                    }}
+                                    className="kora-input w-full h-[34px] px-2 rounded-lg text-[11px] text-slate-900 dark:text-slate-100"
+                                  >
+                                    {[1, 2, 3, 4].map((cid) => (
+                                      <option key={cid} value={String(cid)}>
+                                        컨테이너 #{cid}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                       {game.exists === false && (
                         <p className="text-xs text-rose-500 font-medium">
                           원본 폴더를 찾을 수 없습니다 (경로 이동 또는 삭제됨)

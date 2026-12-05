@@ -974,6 +974,61 @@ const PHRASES: PhraseMap = {
   '라이트': ['Light', 'ライト', '浅色', 'Clair'],
   '다크': ['Dark', 'ダーク', '深色', 'Sombre'],
   '홈': ['Home', 'ホーム', '主页', 'Accueil'],
+
+  // Optional Native PC Game Runtime Module & Direct Launch UI
+  '선택형 네이티브 런타임 모듈': ['Optional Native Runtime Modules', '選択式ネイティブランタイム', '可选原生运行库模块', 'Modules d’exécution natifs optionnels'],
+  '미설치 시 KORA 용량 0 MB': ['0 MB in KORA when not installed', '未インストール時は容量 0 MB', '未安装时 KORA 占用 0 MB', '0 Mo dans KORA si non installé'],
+  'PC 게임 런타임 (Windows .exe)': ['PC Game Runtime (Windows .exe)', 'PCゲームランタイム (Windows .exe)', 'PC 游戏运行库 (Windows .exe)', 'Moteur de jeu PC (Windows .exe)'],
+  'Unity PC · Unreal · RGSS · 키리키리 · Wolf RPG 직결 실행': [
+    'Direct launch for Unity PC · Unreal · RGSS · Kirikiri · Wolf RPG',
+    'Unity PC・Unreal・RGSS・吉里吉里・Wolf RPG を直接起動',
+    '直连启动 Unity PC · Unreal · RGSS · 吉里吉里 · Wolf RPG',
+    'Lancement direct Unity PC · Unreal · RGSS · Kirikiri · Wolf RPG',
+  ],
+  '미설치 · 0 MB': ['Not Installed · 0 MB', '未導入 · 0 MB', '未安装 · 0 MB', 'Non installé · 0 Mo'],
+  '미설치 · KORA 용량 0 MB': ['Not Installed · 0 MB in KORA', '未導入 · KORA容量 0 MB', '未安装 · KORA 占用 0 MB', 'Non installé · 0 Mo'],
+  '런타임 다운로드 중...': ['Downloading runtime...', 'ランタイムをダウンロード中...', '正在下载运行库...', 'Téléchargement du moteur...'],
+  '초기 컨테이너 준비 (1회)': ['Prepare Initial Container (1x)', '初期コンテナ準備（初回のみ）', '准备初始容器（仅需一次）', 'Préparer le conteneur (1x)'],
+  '제거 (용량 회수)': ['Uninstall (Reclaim Space)', 'アンインストール（容量解放）', '卸载（释放空间）', 'Désinstaller (Libérer l’espace)'],
+  '상태 새로고침': ['Refresh Status', '状態を更新', '刷新状态', 'Actualiser l’état'],
+  'Android 기기에서 선택 설치 및 제거가 가능합니다.': [
+    'Optional install and uninstall are available on Android.',
+    'Android端末で任意インストール・削除が可能です。',
+    '可在 Android 设备上按需安装或卸载。',
+    'Installation et désinstallation optionnelles disponibles sur Android.',
+  ],
+  '웹·WASM 내장 실행 + 선택형 PC(.exe) 런타임 직결 실행': [
+    'Built-in Web/WASM Engine + Optional Direct PC (.exe) Runtime',
+    '内蔵 Web/WASM 実行 ＋ 選択式 PC(.exe) 直接起動',
+    '内置 Web/WASM 运行 + 可选 PC (.exe) 运行库直连启动',
+    'Moteur Web/WASM intégré + Exécution directe PC (.exe)',
+  ],
+  'PC 게임 런타임 (Windows .exe 직결)': ['PC Game Runtime (Direct Windows .exe)', 'PCゲームランタイム (Windows .exe直結)', 'PC 游戏运行库（Windows .exe 直连）', 'Moteur de jeu PC (Direct .exe)'],
+  '등록한 PC 게임을 윈도우 바탕화면 없이 바로 전체화면 실행합니다. (최초 실행 전 컨테이너 #1을 1회만 준비해 주세요)': [
+    'Launches registered PC games straight to fullscreen with no Windows desktop. (Initialize Container #1 once before first run)',
+    '登録したPCゲームをWindowsデスクトップ画面なしで直接フルスクリーン起動します。（初回のみコンテナ#1を準備してください）',
+    '无需进入 Windows 桌面，直接全屏启动已登记的 PC 游戏。（首次运行前请先初始化容器 #1）',
+    'Lance les jeux PC en plein écran sans bureau Windows. (Préparez le conteneur #1 une fois avant le 1er lancement)',
+  ],
+  'PC(.exe) 게임이 필요할 때만 선택적으로 설치할 수 있으며, 설치하지 않으면 용량을 전혀 차지하지 않습니다.': [
+    'Install only when you want to play PC (.exe) games — takes 0 MB when not installed.',
+    'PC(.exe)ゲームが必要な場合のみ任意で導入でき、未導入時は容量を一切消費しません。',
+    '仅在需要运行 PC (.exe) 游戏时按需安装，不安装则完全不占用空间。',
+    'Installez uniquement pour les jeux PC (.exe) — 0 Mo occupés sinon.',
+  ],
+  '컨테이너 준비': ['Setup Container', 'コンテナ準備', '准备容器', 'Préparer conteneur'],
+  '제거': ['Remove', '削除', '移除', 'Retirer'],
+  '게임 제목 또는 엔진(MV, MZ, Unity, Unreal, RGSS, Kirikiri, HTML5) 검색...': [
+    'Search title or engine (MV, MZ, Unity, Unreal, RGSS, Kirikiri, HTML5)...',
+    'タイトル・エンジン (MV, MZ, Unity, Unreal, RGSS, Kirikiri, HTML5) を検索...',
+    '搜索名称或引擎 (MV, MZ, Unity, Unreal, RGSS, Kirikiri, HTML5)...',
+    'Rechercher titre ou moteur (MV, MZ, Unity, Unreal, RGSS, Kirikiri, HTML5)...',
+  ],
+  '실행 파일 (.exe)': ['Executable (.exe)', '実行ファイル (.exe)', '可执行文件 (.exe)', 'Exécutable (.exe)'],
+  '해상도': ['Resolution', '解像度', '分辨率', 'Résolution'],
+  '컨테이너 ID': ['Container ID', 'コンテナ ID', '容器 ID', 'ID du conteneur'],
+  '960x544 (고성능)': ['960x544 (Performance)', '960x544 (高性能)', '960x544 (高性能)', '960x544 (Perf.)'],
+  'PC 런타임 상태 새로고침': ['Refresh PC runtime status', 'PCランタイム状態更新', '刷新 PC 运行库状态', 'Actualiser état moteur PC'],
 };
 
 const EXACT_MAP = new Map<string, [string, string, string, string]>(Object.entries(PHRASES));
@@ -1329,6 +1384,41 @@ const PATTERN_RULES: PatternRule[] = [
     regex: /^의상\s*(\d+)$/,
     render: (m, idx) =>
       [`Outfit ${m[1]}`, `衣装 ${m[1]}`, `服装 ${m[1]}`, `Tenue ${m[1]}`][idx],
+  },
+  {
+    regex: /^설치됨(?:\s*·\s*(.+))?$/,
+    render: (m, idx) =>
+      [
+        `Installed${m[1] ? ` · ${m[1]}` : ''}`,
+        `導入済み${m[1] ? ` · ${m[1]}` : ''}`,
+        `已安装${m[1] ? ` · ${m[1]}` : ''}`,
+        `Installé${m[1] ? ` · ${m[1]}` : ''}`,
+      ][idx],
+  },
+  {
+    regex: /^선택\s*설치\s*\((.+)\)$/,
+    render: (m, idx) =>
+      [
+        `Optional Install (${m[1]})`,
+        `任意インストール (${m[1]})`,
+        `可选安装 (${m[1]})`,
+        `Installation optionnelle (${m[1]})`,
+      ][idx],
+  },
+  {
+    regex: /^PC\s*실행\s*설정\s*·\s*([^\s·]+)\s*·\s*컨테이너\s*#(\d+)$/,
+    render: (m, idx) =>
+      [
+        `PC Launch Config · ${m[1]} · Container #${m[2]}`,
+        `PC起動設定 · ${m[1]} · コンテナ #${m[2]}`,
+        `PC 启动设置 · ${m[1]} · 容器 #${m[2]}`,
+        `Config PC · ${m[1]} · Conteneur #${m[2]}`,
+      ][idx],
+  },
+  {
+    regex: /^컨테이너\s*#(\d+)$/,
+    render: (m, idx) =>
+      [`Container #${m[1]}`, `コンテナ #${m[1]}`, `容器 #${m[1]}`, `Conteneur #${m[1]}`][idx],
   },
 ];
 

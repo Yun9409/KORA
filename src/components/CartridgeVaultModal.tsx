@@ -1,11 +1,14 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Download,
+  ExternalLink,
   FolderPlus,
+  Gamepad2,
   Globe,
   Package,
   Plus,
+  RefreshCw,
   Trash2,
   Upload,
   X,
@@ -18,6 +21,12 @@ import {
 } from '../utils/cartridgeStore';
 import { normalizeUrl } from '../utils/localBackends';
 import { useOverlayBackHandler } from '../utils/backNavigation';
+import {
+  isNativeAndroidApp,
+  KoraOnDevice,
+  type ComponentUpdateProgress,
+  type PcRuntimeStatus,
+} from '../utils/nativeBridge';
 import { CartridgeIcon } from './CartridgeIcon';
 
 interface CartridgeVaultModalProps {
@@ -75,6 +84,74 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const isAndroid = isNativeAndroidApp();
+  const [pcRuntime, setPcRuntime] = useState<PcRuntimeStatus | null>(null);
+  const [pcRuntimeLoading, setPcRuntimeLoading] = useState(false);
+  const [pcDownloading, setPcDownloading] = useState(false);
+  const [pcProgress, setPcProgress] = useState<ComponentUpdateProgress | null>(null);
+
+  const refreshPcRuntime = useCallback(async () => {
+    if (!isAndroid) return;
+    setPcRuntimeLoading(true);
+    try {
+      const res = await KoraOnDevice.getPcRuntimeStatus();
+      setPcRuntime(res);
+    } catch {
+      // ignore on unsupported WebView
+    } finally {
+      setPcRuntimeLoading(false);
+    }
+  }, [isAndroid]);
+
+  useEffect(() => {
+    if (open && isAndroid) {
+      void refreshPcRuntime();
+    }
+  }, [open, isAndroid, refreshPcRuntime]);
+
+  useEffect(() => {
+    if (!pcDownloading || !isAndroid) return;
+    const timer = window.setInterval(() => {
+      KoraOnDevice.getComponentUpdateProgress()
+        .then((p) => setPcProgress(p))
+        .catch(() => {});
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [pcDownloading, isAndroid]);
+
+  const handleInstallPcRuntime = async () => {
+    if (!isAndroid || !pcRuntime?.downloadUrl) return;
+    setErrorMsg(null);
+    setNotice(null);
+    setPcDownloading(true);
+    setPcProgress({
+      active: true,
+      stage: 'downloading',
+      component: 'PC 게임 런타임 모듈',
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: (pcRuntime.approxSizeMb || 667) * 1024 * 1024,
+      message: 'PC 게임 런타임 모듈 다운로드 준비 중...',
+    });
+    try {
+      const res = await KoraOnDevice.downloadAndInstallApkUpdate({
+        apkUrl: pcRuntime.downloadUrl,
+        fileName: 'Winlator-Cmod-v13.1.1.apk',
+        componentName: 'PC 게임 런타임 모듈 (Winlator CMod)',
+      });
+      if (res.needsInstallPermission) {
+        setNotice('알 수 없는 앱 설치 권한을 허용한 뒤 다시 눌러 주세요.');
+      } else {
+        setNotice('설치 화면이 열렸습니다. 설치 완료 후 [상태 새로고침]을 눌러 주세요.');
+      }
+      window.setTimeout(() => void refreshPcRuntime(), 2500);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'PC 런타임 모듈 다운로드에 실패했습니다.');
+    } finally {
+      setPcDownloading(false);
+    }
+  };
 
   useOverlayBackHandler(open, onClose);
 
@@ -306,6 +383,138 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                       </div>
                     </div>
                   ))}
+
+                  {/* Optional Native Runtime Modules (Zero Bloat Unless Explicitly Installed) */}
+                  <div className="pt-4 mt-2 border-t border-slate-200/80 dark:border-white/[0.08] space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                        선택형 네이티브 런타임 모듈
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        미설치 시 KORA 용량 0 MB
+                      </span>
+                    </div>
+
+                    <div className="kora-glass-tile rounded-2xl p-3.5 space-y-2.5">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="kora-module-icon-box w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border text-amber-500">
+                            <Gamepad2 className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                              PC 게임 런타임 (Windows .exe)
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Unity PC · Unreal · RGSS · 키리키리 · Wolf RPG 직결 실행
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                            pcRuntime?.installed
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                              : 'bg-slate-200/80 dark:bg-white/10 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {pcRuntime?.installed
+                            ? `설치됨${pcRuntime.versionName ? ` · ${pcRuntime.versionName}` : ''}`
+                            : '미설치 · 0 MB'}
+                        </span>
+                      </div>
+
+                      {pcDownloading && pcProgress && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                            <span className="truncate">{pcProgress.message || '다운로드 중...'}</span>
+                            <span>
+                              {pcProgress.percent}% (
+                              {Math.round((pcProgress.downloadedBytes || 0) / (1024 * 1024))} /{' '}
+                              {Math.round((pcProgress.totalBytes || 0) / (1024 * 1024)) ||
+                                pcRuntime?.approxSizeMb ||
+                                667}{' '}
+                              MB)
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
+                            <div
+                              className="h-full bg-[#3B9EFF] transition-all duration-300"
+                              style={{ width: `${Math.min(100, Math.max(2, pcProgress.percent || 0))}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {isAndroid ? (
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          {!pcRuntime?.installed ? (
+                            <button
+                              type="button"
+                              disabled={pcDownloading}
+                              onClick={() => void handleInstallPcRuntime()}
+                              className="kora-btn-primary kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                            >
+                              <Download className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {pcDownloading
+                                  ? '런타임 다운로드 중...'
+                                  : `선택 설치 (~${pcRuntime?.approxSizeMb || 667} MB)`}
+                              </span>
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void KoraOnDevice.openPcRuntimeApp({
+                                    packageName: pcRuntime.packageName,
+                                  }).catch((e) =>
+                                    setErrorMsg(e instanceof Error ? e.message : String(e))
+                                  )
+                                }
+                                className="kora-btn-primary kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                <span>초기 컨테이너 준비 (1회)</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void KoraOnDevice.uninstallPcRuntime({
+                                    packageName: pcRuntime.packageName,
+                                  })
+                                    .then(() => {
+                                      setNotice('제거 확인 후 [상태 새로고침]을 눌러 주세요.');
+                                      window.setTimeout(() => void refreshPcRuntime(), 2500);
+                                    })
+                                    .catch((e) =>
+                                      setErrorMsg(e instanceof Error ? e.message : String(e))
+                                    )
+                                }
+                                className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-300 flex items-center justify-center gap-1.5"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>제거 (용량 회수)</span>
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            disabled={pcRuntimeLoading}
+                            onClick={() => void refreshPcRuntime()}
+                            className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${pcRuntimeLoading ? 'animate-spin' : ''}`} />
+                            <span>상태 새로고침</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Android 기기에서 선택 설치 및 제거가 가능합니다.
+                        </p>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
 

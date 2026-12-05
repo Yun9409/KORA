@@ -692,7 +692,14 @@ export type RpgMakerEngine =
   | 'TWINE'
   | 'CONSTRUCT'
   | 'GAMEMAKER'
-  | 'HTML5';
+  | 'HTML5'
+  | 'WIN_UNITY'
+  | 'WIN_UNREAL'
+  | 'WIN_RGSS'
+  | 'WIN_KIRIKIRI'
+  | 'WIN_WOLF'
+  | 'WIN_RENPY'
+  | 'WIN_EXE';
 
 export interface RpgMakerGameEntry {
   id: string;
@@ -710,6 +717,16 @@ export interface RpgMakerGameEntry {
   addedAt: number;
   lastPlayedAt?: number;
   exists?: boolean;
+  /** Selected Windows .exe path (only for WIN_* PC builds) */
+  exePath?: string;
+  /** Discovered .exe candidates inside the game folder */
+  pcExeCandidates?: string[];
+  /** Target Winlator/PC runtime container ID (default 1) */
+  pcContainerId?: number;
+  /** Screen resolution passed to Winlator direct launch (e.g. '1280x720') */
+  pcScreenSize?: string;
+  /** Extra CLI args passed to the Windows executable */
+  pcExecArgs?: string;
 }
 
 export interface RpgMakerPlayerPrefs {
