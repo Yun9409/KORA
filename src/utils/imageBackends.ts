@@ -3235,6 +3235,9 @@ export async function buildScenePromptFromChat(
   options: {
     charName: string;
     charAppearance?: string;
+    fixedAppearance?: string;
+    selectedOutfitName?: string;
+    selectedOutfitPrompt?: string;
     recentDialogue: string;
   }
 ): Promise<string> {
@@ -3249,16 +3252,25 @@ export async function buildScenePromptFromChat(
     ((settings.activeLlmRuntime === 'llama_native' || settings.activeLlmRuntime === 'litert_native') &&
       Boolean(settings.activeLocalModelId));
 
+  const fixedAppearance = options.fixedAppearance?.trim() || '';
+  const selectedOutfit = (options.selectedOutfitPrompt || options.selectedOutfitName || '').trim();
+
   if (hasLlmConfigured && cleanDialogue) {
     try {
       const preferNatural =
         settings.imageBackend === 'openrouter' || settings.imageBackend === 'custom_api';
       const sysPrompt = preferNatural
-        ? 'You are an expert visual scene director for multimodal image generation models (Nano Banana, GPT Image, Imagen, FLUX.2). Read the character profile and latest chat scene, then output ONE concise, vivid English visual description capturing the exact current moment: character appearance, expression, pose, clothing, camera framing, lighting, and background. Output ONLY the English visual prompt with zero commentary or markdown.'
-        : 'You are an expert visual scene prompt generator for anime/illustration diffusion models (Nightmare, ComfyUI, Forge, NovelAI V5, Illustrious XL, MOSS-Image, FLUX.2). Read the character profile and latest chat scene, then output ONE concise, vivid comma-separated English visual prompt/tags describing the current moment: character appearance, facial expression, pose, clothing, lighting, camera framing, and background. Output ONLY the English visual prompt/tags with zero explanation or markdown.';
+        ? 'You are an expert visual scene director for multimodal image generation models (Nano Banana, GPT Image, Imagen, FLUX.2). Read the character profile and latest chat scene, then output ONE concise, vivid English visual description capturing the exact current moment: character appearance, expression, pose, clothing, camera framing, lighting, and background. When Fixed Physical Appearance or Selected Outfit is provided, strictly include and preserve those exact traits and outfit details without contradicting them. Output ONLY the English visual prompt with zero commentary or markdown.'
+        : 'You are an expert visual scene prompt generator for anime/illustration diffusion models (Nightmare, ComfyUI, Forge, NovelAI V5, Illustrious XL, MOSS-Image, FLUX.2). Read the character profile and latest chat scene, then output ONE concise, vivid comma-separated English visual prompt/tags describing the current moment: character appearance, facial expression, pose, clothing, lighting, camera framing, and background. When Fixed Physical Appearance or Selected Outfit is provided, strictly preserve those exact visual tags/traits and clothing without contradicting them. Output ONLY the English visual prompt/tags with zero explanation or markdown.';
       const userMsg = [
         `Character: ${options.charName}`,
-        options.charAppearance
+        fixedAppearance
+          ? `Fixed Physical Appearance (MUST preserve): ${fixedAppearance.slice(0, 500)}`
+          : '',
+        selectedOutfit
+          ? `Selected Outfit (${options.selectedOutfitName || 'Active'}): ${selectedOutfit.slice(0, 400)}`
+          : '',
+        !fixedAppearance && options.charAppearance
           ? `Appearance/Traits: ${options.charAppearance.slice(0, 400)}`
           : '',
         `Current Scene:\n${cleanDialogue}`,
@@ -3279,7 +3291,15 @@ export async function buildScenePromptFromChat(
     }
   }
 
-  // Fallback: clean direct scene prompt using character name + recent dialogue excerpt
+  // Fallback: clean direct scene prompt using character name + fixed appearance + selected outfit + dialogue
   const excerpt = cleanDialogue.slice(0, 260);
-  return `${options.charName}, cinematic anime illustration scene, ${excerpt}`;
+  return [
+    options.charName,
+    fixedAppearance,
+    selectedOutfit,
+    'cinematic anime illustration scene',
+    excerpt,
+  ]
+    .filter(Boolean)
+    .join(', ');
 }

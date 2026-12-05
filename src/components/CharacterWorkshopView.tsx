@@ -12,6 +12,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Shirt,
   Sliders,
   Sparkles,
   Square,
@@ -2273,6 +2274,148 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   ))}
                 </div>
               )}
+            </section>
+
+            {/* Fixed Visual Appearance & Manual Outfit Switcher (Image-Gen Only, Excluded from Chat) */}
+            <section className="kora-surface rounded-2xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Shirt className="w-4 h-4 text-pink-500" />
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    이미지 전용 외형 · 의상 목록
+                  </h3>
+                </div>
+                <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-pink-500/10 text-pink-700 dark:text-pink-300 border border-pink-500/20">
+                  대화 프롬프트 제외
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                아래 외형과 의상은 채팅 LLM 컨텍스트에 포함되지 않고, 채팅 중 [장면 생성] 시 이미지 프롬프트에만 반영됩니다.
+              </p>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  고정 외형 (머리색 · 눈동자 · 체형 · 인상)
+                </label>
+                <textarea
+                  value={activeChar.visualAppearance || ''}
+                  onChange={(e) => updateCharField({ visualAppearance: e.target.value })}
+                  rows={3}
+                  placeholder="예: silver long hair, crimson eyes, slender build, calm expression (영문/태그 권장)"
+                  className="kora-input w-full rounded-xl p-3 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div className="pt-1 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    의상 목록 ({(activeChar.visualOutfits || []).length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prev = activeChar.visualOutfits || [];
+                      const nextId = `outfit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                      const next = [
+                        ...prev,
+                        { id: nextId, name: `의상 ${prev.length + 1}`, prompt: '' },
+                      ];
+                      updateCharField({
+                        visualOutfits: next,
+                        activeOutfitId:
+                          activeChar.activeOutfitId && activeChar.activeOutfitId !== '__none__'
+                            ? activeChar.activeOutfitId
+                            : nextId,
+                      });
+                    }}
+                    className="kora-btn px-3 py-1.5 rounded-xl text-xs font-medium flex items-center justify-center gap-1 text-slate-800 dark:text-slate-100"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>의상 추가</span>
+                  </button>
+                </div>
+
+                {(activeChar.visualOutfits || []).length === 0 ? (
+                  <p className="text-xs text-slate-400 dark:text-slate-500 py-2">
+                    등록된 의상이 없습니다. 의상을 추가하면 채팅 중 이미지 생성 시 원하는 의상으로 수동 전환할 수 있습니다.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {(activeChar.visualOutfits || []).map((outfit, idx) => {
+                      const resolvedActiveId =
+                        activeChar.activeOutfitId === '__none__'
+                          ? '__none__'
+                          : activeChar.activeOutfitId || activeChar.visualOutfits?.[0]?.id || '';
+                      const isSelected = resolvedActiveId === outfit.id;
+                      return (
+                        <div
+                          key={outfit.id}
+                          className={`rounded-xl p-3 border space-y-2 transition-colors ${
+                            isSelected
+                              ? 'border-pink-500/40 bg-pink-500/5'
+                              : 'border-slate-300/60 dark:border-white/10 bg-white/40 dark:bg-white/[0.02]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => updateCharField({ activeOutfitId: outfit.id })}
+                              className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                                isSelected
+                                  ? 'bg-pink-500 text-white'
+                                  : 'bg-slate-200/70 dark:bg-white/10 text-slate-700 dark:text-slate-300'
+                              }`}
+                            >
+                              {isSelected ? '현재 착용' : '착용 선택'}
+                            </button>
+                            <input
+                              type="text"
+                              value={outfit.name}
+                              onChange={(e) => {
+                                const next = [...(activeChar.visualOutfits || [])];
+                                next[idx] = { ...outfit, name: e.target.value };
+                                updateCharField({ visualOutfits: next });
+                              }}
+                              placeholder="의상 이름 (예: 교복, 드레스)"
+                              className="kora-input flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs text-slate-900 dark:text-slate-100"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = (activeChar.visualOutfits || []).filter(
+                                  (o) => o.id !== outfit.id
+                                );
+                                updateCharField({
+                                  visualOutfits: next,
+                                  activeOutfitId:
+                                    activeChar.activeOutfitId === outfit.id
+                                      ? next[0]?.id || ''
+                                      : activeChar.activeOutfitId,
+                                });
+                              }}
+                              className="shrink-0 p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10"
+                              aria-label="의상 삭제"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <textarea
+                            value={outfit.prompt}
+                            onChange={(e) => {
+                              const next = [...(activeChar.visualOutfits || [])];
+                              next[idx] = { ...outfit, prompt: e.target.value };
+                              updateCharField({ visualOutfits: next });
+                            }}
+                            rows={2}
+                            placeholder="의상 프롬프트 / 태그 (예: navy blazer, pleated skirt, white ribbon)"
+                            className="kora-input w-full rounded-xl p-2.5 text-xs text-slate-900 dark:text-slate-100"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </section>
 
             {/* Character Image Assets (Unified Gallery + Local Files) */}

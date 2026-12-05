@@ -110,6 +110,13 @@ export function guessRpgMime(fileName: string): string {
   if (lower.endsWith('.bmp')) return 'image/bmp';
   if (lower.endsWith('.cur')) return 'image/x-icon';
   if (
+    lower.endsWith('.unityweb') ||
+    lower.endsWith('.data') ||
+    lower.endsWith('.pck') ||
+    lower.endsWith('.mem') ||
+    lower.endsWith('.gb') ||
+    lower.endsWith('.gbc') ||
+    lower.endsWith('.rpa') ||
     lower.endsWith('.rpgmvp') ||
     lower.endsWith('.rpgmvo') ||
     lower.endsWith('.rpgmvm') ||
@@ -251,17 +258,18 @@ async function expandElectronAsarIfNeeded(
 
 function detectRootAndEngine(
   entries: Array<{ path: string; blob: Blob }>
-): { rootPrefix: string; engine: RpgMakerEngine } | null {
+): { rootPrefix: string; engine: RpgMakerEngine; entryFile?: string } | null {
   const lowerSet = new Set(entries.map((e) => e.path.toLowerCase()));
   const indexCandidates = entries
     .map((e) => e.path)
-    .filter((p) => /(^|\/)index\.html$/i.test(p))
+    .filter((p) => /(^|\/)index\.html?$/i.test(p))
     .sort((a, b) => a.split('/').length - b.split('/').length);
 
-  // Pass 1: Specific known engines (MZ, MV, TyranoScript/TyranoBuilder)
+  // Pass 1: Specific known engines (MZ, MV, TyranoScript/TyranoBuilder, Unity WebGL, Godot, Ren'Py, Construct, GameMaker)
   for (const idxPath of indexCandidates) {
-    const prefix = idxPath.slice(0, idxPath.length - 'index.html'.length);
+    const prefix = idxPath.replace(/[^/]+$/i, '');
     const lp = prefix.toLowerCase();
+    const prefixFiles = Array.from(lowerSet).filter((p) => p.startsWith(lp));
     if (lowerSet.has(`${lp}js/rmmz_core.js`)) {
       return { rootPrefix: prefix, engine: 'MZ' };
     }
@@ -269,22 +277,53 @@ function detectRootAndEngine(
       return { rootPrefix: prefix, engine: 'MV' };
     }
     if (lowerSet.has(`${lp}data/system.json`) && lowerSet.has(`${lp}js/main.js`)) {
-      const hasLibs = Array.from(lowerSet).some((p) => p.startsWith(`${lp}js/libs/`));
+      const hasLibs = prefixFiles.some((p) => p.startsWith(`${lp}js/libs/`));
       return { rootPrefix: prefix, engine: hasLibs ? 'MV' : 'MZ' };
     }
     if (
       lowerSet.has(`${lp}tyrano/tyrano.js`) ||
       lowerSet.has(`${lp}tyrano/libs.js`) ||
       lowerSet.has(`${lp}data/system/config.tjs`) ||
-      Array.from(lowerSet).some((p) => p.startsWith(`${lp}tyrano/`))
+      prefixFiles.some((p) => p.startsWith(`${lp}tyrano/`))
     ) {
       return { rootPrefix: prefix, engine: 'TYRANO' };
     }
+    if (
+      prefixFiles.some(
+        (p) =>
+          p.startsWith(`${lp}build/`) &&
+          /\.(?:loader\.js|framework\.js(?:\.gz|\.br)?|wasm(?:\.gz|\.br)?|data(?:\.gz|\.br)?|unityweb)$/i.test(p)
+      ) ||
+      prefixFiles.some((p) => p.startsWith(`${lp}templatedata/`))
+    ) {
+      return { rootPrefix: prefix, engine: 'UNITY' };
+    }
+    if (prefixFiles.some((p) => p.slice(lp.length).indexOf('/') === -1 && p.endsWith('.pck'))) {
+      return { rootPrefix: prefix, engine: 'GODOT' };
+    }
+    if (
+      lowerSet.has(`${lp}renpy-pre.js`) ||
+      lowerSet.has(`${lp}renpy.wasm`) ||
+      lowerSet.has(`${lp}renpy.js`)
+    ) {
+      return { rootPrefix: prefix, engine: 'RENPY' };
+    }
+    if (
+      lowerSet.has(`${lp}c3runtime.js`) ||
+      lowerSet.has(`${lp}c2runtime.js`) ||
+      lowerSet.has(`${lp}scripts/c3runtime.js`) ||
+      lowerSet.has(`${lp}scripts/c3main.js`)
+    ) {
+      return { rootPrefix: prefix, engine: 'CONSTRUCT' };
+    }
+    if (prefixFiles.some((p) => p.startsWith(`${lp}html5game/`))) {
+      return { rootPrefix: prefix, engine: 'GAMEMAKER' };
+    }
   }
 
-  // Pass 2: Generic NW.js / Electron HTML5 game builds (`package.json`, `resources/app/`, or `www/` with assets)
+  // Pass 2: Generic NW.js / Electron / GDevelop / GB Studio / Canvas HTML5 game builds
   for (const idxPath of indexCandidates) {
-    const prefix = idxPath.slice(0, idxPath.length - 'index.html'.length);
+    const prefix = idxPath.replace(/[^/]+$/i, '');
     const lp = prefix.toLowerCase();
     const looksPackaged =
       lowerSet.has(`${lp}package.json`) ||
@@ -293,11 +332,35 @@ function detectRootAndEngine(
         (p) =>
           p.startsWith(`${lp}data/`) ||
           p.startsWith(`${lp}js/`) ||
-          p.startsWith(`${lp}assets/`)
+          p.startsWith(`${lp}assets/`) ||
+          p.startsWith(`${lp}scripts/`) ||
+          p.startsWith(`${lp}rom/`) ||
+          p.startsWith(`${lp}engine/`) ||
+          p.startsWith(`${lp}media/`) ||
+          p.startsWith(`${lp}images/`)
       );
     if (looksPackaged) {
       return { rootPrefix: prefix, engine: 'HTML5' };
     }
+  }
+
+  // Pass 3: Standalone HTML file (e.g. Twine .html or single-file HTML5 build)
+  const standaloneHtmls = entries
+    .map((e) => e.path)
+    .filter((p) => {
+      const base = (p.split('/').pop() || '').toLowerCase();
+      return (
+        /\.(html?)$/i.test(base) &&
+        !/^(readme|manual|license|changelog|credits)\./i.test(base)
+      );
+    })
+    .sort((a, b) => a.split('/').length - b.split('/').length);
+  if (standaloneHtmls.length > 0) {
+    const pick = standaloneHtmls[0];
+    const slash = pick.lastIndexOf('/');
+    const prefix = slash >= 0 ? pick.slice(0, slash + 1) : '';
+    const entryFile = slash >= 0 ? pick.slice(slash + 1) : pick;
+    return { rootPrefix: prefix, engine: 'HTML5', entryFile };
   }
 
   return null;
@@ -368,11 +431,12 @@ async function finalizeWebGameImport(
   const detected = detectRootAndEngine(entries);
   if (!detected) {
     throw new Error(
-      '지원되는 게임을 찾지 못했습니다. (RPG Maker MV/MZ, TyranoScript/TyranoBuilder, 또는 Electron/NW.js HTML5 게임 폴더/ZIP을 선택해 주세요)'
+      '지원되는 웹/WASM 게임을 찾지 못했습니다. (RPG Maker MV/MZ, Unity WebGL, Godot, Ren\'Py, Tyrano, Twine, Construct, GameMaker, HTML5 게임 폴더/ZIP을 선택해 주세요)'
     );
   }
 
-  const { rootPrefix, engine } = detected;
+  const { rootPrefix, entryFile } = detected;
+  let engine = detected.engine;
   const gameFiles: RawGameFile[] = [];
   const lowerMap = new Map<string, Blob>();
 
@@ -380,11 +444,16 @@ async function finalizeWebGameImport(
     if (!item.path.startsWith(rootPrefix)) continue;
     const relPath = item.path.slice(rootPrefix.length);
     if (!relPath || relPath.endsWith('/')) continue;
-    const mime = guessRpgMime(relPath);
+    const lowerRel = relPath.toLowerCase();
+    const normalizedRel =
+      entryFile && lowerRel === entryFile.toLowerCase() && !lowerMap.has('index.html')
+        ? 'index.html'
+        : relPath;
+    const mime = guessRpgMime(normalizedRel);
     const typedBlob =
       item.blob.type === mime ? item.blob : new Blob([item.blob], { type: mime });
-    gameFiles.push({ relPath, blob: typedBlob, mime });
-    lowerMap.set(relPath.toLowerCase(), typedBlob);
+    gameFiles.push({ relPath: normalizedRel, blob: typedBlob, mime });
+    lowerMap.set(normalizedRel.toLowerCase(), typedBlob);
   }
 
   // Also keep non-binary sibling files next to www/ (e.g. lng.txt, package.json, config.ini)
@@ -428,6 +497,34 @@ async function finalizeWebGameImport(
       }
     }
   } else {
+    // Refine engine from index.html snippet (Unity/Godot/Ren'Py/Twine)
+    const idxBlob = lowerMap.get('index.html');
+    if (idxBlob && engine === 'HTML5') {
+      try {
+        const htmlSnippet = await idxBlob.slice(0, 65536).text();
+        if (htmlSnippet.includes('createUnityInstance') || htmlSnippet.includes('UnityLoader')) {
+          engine = 'UNITY';
+        } else if (htmlSnippet.includes('new Engine(') || htmlSnippet.includes('GODOT_CONFIG')) {
+          engine = 'GODOT';
+        } else if (/renpy/i.test(htmlSnippet)) {
+          engine = 'RENPY';
+        } else if (/<tw-storydata/i.test(htmlSnippet)) {
+          engine = 'TWINE';
+        }
+      } catch {
+        // ignore
+      }
+    }
+    // Twine <tw-storydata name="..."> title extraction
+    if (idxBlob && engine === 'TWINE') {
+      try {
+        const htmlSnippet = await idxBlob.slice(0, 32768).text();
+        const tm = htmlSnippet.match(/<tw-storydata[^>]+name=["']([^"']+)["']/i);
+        if (tm && tm[1] && tm[1].trim()) title = tm[1].trim();
+      } catch {
+        // ignore
+      }
+    }
     // TyranoScript Config.tjs title extraction
     const configTjs = lowerMap.get('data/system/config.tjs');
     if (configTjs) {
@@ -443,12 +540,16 @@ async function finalizeWebGameImport(
     }
     // Fallback: index.html <title> or package.json productName/name
     if (!title || title === fallbackTitle.trim()) {
-      const idxBlob = lowerMap.get('index.html');
       if (idxBlob) {
         try {
-          const htmlText = await idxBlob.text();
+          const htmlText = await idxBlob.slice(0, 32768).text();
           const tm = htmlText.match(/<title[^>]*>([^<]+)<\/title>/i);
-          if (tm && tm[1] && tm[1].trim() && !/^loading|tyranoscript$/i.test(tm[1].trim())) {
+          if (
+            tm &&
+            tm[1] &&
+            tm[1].trim() &&
+            !/^(loading|tyranoscript|ren'py web|unity webgl player)$/i.test(tm[1].trim())
+          ) {
             title = tm[1].trim();
           }
         } catch {
@@ -469,7 +570,19 @@ async function finalizeWebGameImport(
   }
 
   if (!title) {
-    title = engine === 'TYRANO' ? 'TyranoScript 게임' : engine === 'HTML5' ? 'HTML5 게임' : 'RPG Maker 게임';
+    const engineNames: Record<RpgMakerEngine, string> = {
+      MV: 'RPG Maker MV 게임',
+      MZ: 'RPG Maker MZ 게임',
+      TYRANO: 'TyranoScript 게임',
+      UNITY: 'Unity WebGL 게임',
+      GODOT: 'Godot Web 게임',
+      RENPY: "Ren'Py Web 게임",
+      TWINE: 'Twine 인터랙티브 픽션',
+      CONSTRUCT: 'Construct HTML5 게임',
+      GAMEMAKER: 'GameMaker HTML5 게임',
+      HTML5: 'HTML5 게임',
+    };
+    title = engineNames[engine] || '웹 게임';
   }
 
   let coverDataUrl = '';
@@ -498,7 +611,15 @@ async function finalizeWebGameImport(
     }
   }
   if (!coverDataUrl) {
-    const iconBlob = lowerMap.get('icon/icon.png') || lowerMap.get('icon.png');
+    const iconBlob =
+      lowerMap.get('icon/icon.png') ||
+      lowerMap.get('icons/icon-512.png') ||
+      lowerMap.get('icons/icon-256.png') ||
+      lowerMap.get('templatedata/unity-logo-dark.png') ||
+      lowerMap.get('web-presplash.jpg') ||
+      lowerMap.get('web-presplash.png') ||
+      lowerMap.get('web-icon.png') ||
+      lowerMap.get('icon.png');
     if (iconBlob) {
       coverDataUrl = await blobToSmallCoverDataUrl(iconBlob);
     }

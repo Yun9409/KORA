@@ -1653,6 +1653,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         })
         .join('\n');
 
+      const activeOutfit =
+        activeChar.activeOutfitId === '__none__'
+          ? null
+          : (activeChar.visualOutfits || []).find((o) => o.id === activeChar.activeOutfitId) ||
+            activeChar.visualOutfits?.[0] ||
+            null;
+
       // Ensure local LLM is loaded if prompt extraction will use local LLM, then schedule idle unload
       const scenePrompt = await runWithLocalLlmLifecycle(
         settings,
@@ -1663,6 +1670,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             charAppearance: [activeChar.description, activeChar.personality]
               .filter(Boolean)
               .join('\n'),
+            fixedAppearance: activeChar.visualAppearance?.trim() || undefined,
+            selectedOutfitName: activeOutfit?.name,
+            selectedOutfitPrompt: activeOutfit?.prompt?.trim() || undefined,
             recentDialogue: recentSlice || targetMsg.content.slice(0, 400),
           }),
         { onStatus: (msg) => setSceneGenStatus(msg) }
@@ -3415,6 +3425,70 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           <option value="">ComfyChair 현재 편집 JSON</option>
                         )}
                       </select>
+                    </div>
+                  )}
+
+                  {((activeChar.visualOutfits && activeChar.visualOutfits.length > 0) ||
+                    activeChar.visualAppearance?.trim()) && (
+                    <div className="pt-2 border-t border-slate-200/60 dark:border-white/10 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          장면 의상 선택
+                        </span>
+                        {activeChar.visualAppearance?.trim() && (
+                          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-pink-500/10 text-pink-600 dark:text-pink-300">
+                            고정 외형 적용
+                          </span>
+                        )}
+                      </div>
+                      {(activeChar.visualOutfits || []).length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {(activeChar.visualOutfits || []).map((outfit, idx) => {
+                            const resolvedId =
+                              activeChar.activeOutfitId === '__none__'
+                                ? '__none__'
+                                : activeChar.activeOutfitId ||
+                                  activeChar.visualOutfits?.[0]?.id ||
+                                  '';
+                            const isSelected = resolvedId === outfit.id;
+                            return (
+                              <button
+                                key={outfit.id}
+                                type="button"
+                                onClick={() =>
+                                  onUpdateCharacter({
+                                    ...activeChar,
+                                    activeOutfitId: outfit.id,
+                                  })
+                                }
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                                  isSelected
+                                    ? 'bg-pink-500/15 border-pink-500/50 text-pink-700 dark:text-pink-200'
+                                    : 'border-slate-300/60 dark:border-white/10 text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                {outfit.name || `의상 ${idx + 1}`}
+                              </button>
+                            );
+                          })}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateCharacter({
+                                ...activeChar,
+                                activeOutfitId: '__none__',
+                              })
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                              activeChar.activeOutfitId === '__none__'
+                                ? 'bg-slate-600/20 border-slate-500/50 text-slate-900 dark:text-white'
+                                : 'border-slate-300/60 dark:border-white/10 text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            의상 미지정
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
 

@@ -296,12 +296,24 @@ export interface CharacterCard {
   customModuleToggleSpec?: string;
   moduleToggles?: PresetToggle[];
   moduleToggleValues?: Record<string, string>;
+  /** Image-generation-only fixed physical appearance (excluded from chat LLM prompts). */
+  visualAppearance?: string;
+  /** Image-generation-only manual-switch outfit list (excluded from chat LLM prompts). */
+  visualOutfits?: CharacterVisualOutfit[];
+  /** Currently selected outfit ID in visualOutfits, or '__none__' when omitted. */
+  activeOutfitId?: string;
   largePortrait?: boolean;
   removedQuotes?: boolean;
   hideAllImages?: boolean;
   maxHistoryMessages?: number;
   responseLang: '한국어' | 'English' | '日本語' | '简体中文' | '자동 (원문 유지)';
   auxStatusMode: 'aux' | 'main' | 'off';
+}
+
+export interface CharacterVisualOutfit {
+  id: string;
+  name: string;
+  prompt: string;
 }
 
 export interface RisuPromptBlock {
@@ -670,7 +682,17 @@ export interface LtmSettings {
   includeCharToCharInSolo: boolean;
 }
 
-export type RpgMakerEngine = 'MV' | 'MZ' | 'TYRANO' | 'HTML5';
+export type RpgMakerEngine =
+  | 'MV'
+  | 'MZ'
+  | 'TYRANO'
+  | 'UNITY'
+  | 'GODOT'
+  | 'RENPY'
+  | 'TWINE'
+  | 'CONSTRUCT'
+  | 'GAMEMAKER'
+  | 'HTML5';
 
 export interface RpgMakerGameEntry {
   id: string;

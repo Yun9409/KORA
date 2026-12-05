@@ -56,10 +56,29 @@
     return 'default';
   })();
 
+  var DECLARED_ENGINE = window.__KORA_GAME_ENGINE__ ? String(window.__KORA_GAME_ENGINE__) : 'unknown';
+  var IS_GENERIC_WEB_ENGINE =
+    DECLARED_ENGINE === 'TYRANO' ||
+    DECLARED_ENGINE === 'UNITY' ||
+    DECLARED_ENGINE === 'GODOT' ||
+    DECLARED_ENGINE === 'RENPY' ||
+    DECLARED_ENGINE === 'TWINE' ||
+    DECLARED_ENGINE === 'CONSTRUCT' ||
+    DECLARED_ENGINE === 'GAMEMAKER' ||
+    DECLARED_ENGINE === 'HTML5';
+  var SKIP_NODE_NWJS_SHIM =
+    DECLARED_ENGINE === 'UNITY' ||
+    DECLARED_ENGINE === 'GODOT' ||
+    DECLARED_ENGINE === 'RENPY' ||
+    DECLARED_ENGINE === 'TWINE' ||
+    DECLARED_ENGINE === 'CONSTRUCT' ||
+    DECLARED_ENGINE === 'GAMEMAKER';
+
   // 0A-2. Node.js / NW.js Compatibility Shim for PC-targeted RPG Maker MV/MZ & TyranoScript builds
   // Fixes games whose js/rpg_managers.js or PC-only plugins call require('fs'), require('path'),
   // require('nw.gui'), process.mainModule.filename, or Buffer at top level without checking browser mode.
-  (function installNodeNwjsCompatShim() {
+  // Skipped for WASM/Emscripten engines (Unity, Godot, Ren'Py, Construct, GameMaker, Twine) so they stay in browser mode.
+  if (!SKIP_NODE_NWJS_SHIM) (function installNodeNwjsCompatShim() {
     try {
       if (typeof window.global === 'undefined') {
         window.global = window;
@@ -1129,11 +1148,10 @@
   })();
 
   var SAVE_PREFIX = 'kora_rm_' + GAME_ID + ':';
-  var DECLARED_ENGINE = window.__KORA_GAME_ENGINE__ ? String(window.__KORA_GAME_ENGINE__) : 'unknown';
 
-  // 0B. Per-game localStorage isolation for TyranoScript / HTML5 games (before game scripts run)
+  // 0B. Per-game localStorage isolation for non-MV/MZ Web/WASM games (before game scripts run)
   (function installGenericStorageIsolation() {
-    if (DECLARED_ENGINE !== 'TYRANO' && DECLARED_ENGINE !== 'HTML5') return;
+    if (!IS_GENERIC_WEB_ENGINE) return;
     try {
       var ls = window.localStorage;
       if (!ls) return;
@@ -2786,7 +2804,7 @@
     var isReady =
       (window.SceneManager && window.Graphics) ||
       Boolean(window.TYRANO && window.TYRANO.kag) ||
-      (DECLARED_ENGINE === 'HTML5' && document.readyState === 'complete');
+      (IS_GENERIC_WEB_ENGINE && document.readyState === 'complete');
 
     if (!state.readyPosted && isReady) {
       state.readyPosted = true;
@@ -2802,7 +2820,7 @@
   // Zero-delay early hook triggers: intercept dynamic <script> additions (MZ main.js) and
   // static <script> parsing (MV index.html) so PluginManager & StorageManager are hooked
   // synchronously BEFORE plugins.js or Scene_Boot ever runs!
-  (function installZeroDelayScriptObserver() {
+  if (!SKIP_NODE_NWJS_SHIM) (function installZeroDelayScriptObserver() {
     try {
       function inspectAddedScript(node) {
         if (!node || node.nodeType !== 1 || String(node.tagName).toUpperCase() !== 'SCRIPT') return;
@@ -2856,7 +2874,7 @@
       state.readyPosted &&
       ((pluginManagerHooked && storageHooked && speedHooked && messageHooked && cheatHooked) ||
         tyranoObserverHooked ||
-        DECLARED_ENGINE === 'HTML5')
+        IS_GENERIC_WEB_ENGINE)
     ) {
       window.clearInterval(hookInterval);
     }
@@ -2875,7 +2893,7 @@
 
   // 5G. Boot Watchdog & Safe Auto-Recovery for silent "Now Loading..." stalls (Scene_Boot AND initial Scene_Title)
   (function installBootWatchdog() {
-    if (DECLARED_ENGINE === 'TYRANO' || DECLARED_ENGINE === 'HTML5') return;
+    if (IS_GENERIC_WEB_ENGINE) return;
     var bootStartMs = Date.now();
     var effekseerFallbackTried = false;
     var stallReported = false;

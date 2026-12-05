@@ -270,7 +270,17 @@ export interface EmbeddedNightmareStatus {
 export interface RpgMakerNativeGame {
   id: string;
   title: string;
-  engine: 'MV' | 'MZ' | 'TYRANO' | 'HTML5';
+  engine:
+    | 'MV'
+    | 'MZ'
+    | 'TYRANO'
+    | 'UNITY'
+    | 'GODOT'
+    | 'RENPY'
+    | 'TWINE'
+    | 'CONSTRUCT'
+    | 'GAMEMAKER'
+    | 'HTML5';
   locale?: string;
   rootPath: string;
   managedCopy: boolean;

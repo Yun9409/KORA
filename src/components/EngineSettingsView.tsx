@@ -1129,7 +1129,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   >
                     {APP_LANGUAGE_OPTIONS.map((opt) => (
                       <option key={opt.code} value={opt.code}>
-                        {opt.nativeLabel} — {opt.koreanLabel}
+                        {normalizeAppLanguage(settings.language) === 'ko'
+                          ? `${opt.nativeLabel} — ${opt.koreanLabel}`
+                          : opt.nativeLabel}
                       </option>
                     ))}
                   </select>

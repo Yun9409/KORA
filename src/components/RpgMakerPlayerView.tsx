@@ -145,6 +145,18 @@ function formatEngineLabel(engine: RpgMakerGameEntry['engine']): string {
       return 'RPG Maker MV';
     case 'TYRANO':
       return 'TyranoScript';
+    case 'UNITY':
+      return 'Unity WebGL';
+    case 'GODOT':
+      return 'Godot Web';
+    case 'RENPY':
+      return "Ren'Py Web";
+    case 'TWINE':
+      return 'Twine HTML';
+    case 'CONSTRUCT':
+      return 'Construct HTML5';
+    case 'GAMEMAKER':
+      return 'GameMaker HTML5';
     case 'HTML5':
       return 'HTML5 (Electron/NW.js)';
     default:
@@ -152,11 +164,21 @@ function formatEngineLabel(engine: RpgMakerGameEntry['engine']): string {
   }
 }
 
+const VALID_ENGINES = new Set<RpgMakerGameEntry['engine']>([
+  'MV',
+  'MZ',
+  'TYRANO',
+  'UNITY',
+  'GODOT',
+  'RENPY',
+  'TWINE',
+  'CONSTRUCT',
+  'GAMEMAKER',
+  'HTML5',
+]);
+
 function nativeToEntry(g: RpgMakerNativeGame, prev?: RpgMakerGameEntry): RpgMakerGameEntry {
-  const engine: RpgMakerGameEntry['engine'] =
-    g.engine === 'MZ' || g.engine === 'TYRANO' || g.engine === 'HTML5'
-      ? g.engine
-      : 'MV';
+  const engine: RpgMakerGameEntry['engine'] = VALID_ENGINES.has(g.engine) ? g.engine : 'MV';
   return {
     id: g.id,
     title: g.title || prev?.title || '게임',
@@ -967,7 +989,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   const handlePickFolder = useCallback(async () => {
     setStatusNotice(null);
     if (isAndroid) {
-      setBusyMessage('폴더에서 지원 게임 빌드(MV·MZ·Tyrano·HTML5) 분석 중...');
+      setBusyMessage('폴더에서 지원 웹/WASM 게임 빌드(MV·MZ·Unity·Godot·Ren\'Py·Tyrano·HTML5) 분석 중...');
       try {
         const res = await KoraOnDevice.pickRpgMakerFolder();
         const entry = nativeToEntry(res);
@@ -1313,7 +1335,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   if (activeGame && runnerSrc) {
     const activeLocale = resolveEffectiveLocaleProfile(localeConfig, activeGame.id);
     const isVnTouchEngine =
-      activeGame.engine === 'TYRANO' || activeGame.engine === 'HTML5';
+      activeGame.engine !== 'MV' && activeGame.engine !== 'MZ';
     const isPadVisible = isVnTouchEngine ? vnPadEnabled : prefs.showGamepad;
 
     return (
@@ -2093,7 +2115,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 <span>게임 플레이어</span>
               </h1>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300/90">
-                MV · MZ · Tyrano · HTML5 · 치트 · 번역
+                MV · MZ · Unity WebGL · Godot · Ren&apos;Py · Tyrano · HTML5
               </p>
             </div>
 
@@ -2235,18 +2257,19 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 </p>
                 <ul className="space-y-1.5 text-slate-700 dark:text-slate-300">
                   <li>
-                    <strong className="text-emerald-700 dark:text-emerald-300">• 실행 가능:</strong>{' '}
-                    <strong>RPG Maker MV</strong> (<code className="font-mono text-[11px]">www/index.html</code>),{' '}
-                    <strong>RPG Maker MZ</strong> (<code className="font-mono text-[11px]">js/rmmz_core.js</code>),{' '}
-                    <strong>TyranoScript · TyranoBuilder</strong> (<code className="font-mono text-[11px]">tyrano/</code> 및 PC <code className="font-mono text-[11px]">.exe</code> 내부{' '}
-                    <code className="font-mono text-[11px]">resources/app</code> · <code className="font-mono text-[11px]">app.asar</code> 자동 추출 포함),{' '}
-                    <strong>NW.js · Electron HTML5 게임</strong> (<code className="font-mono text-[11px]">index.html + package.json</code>)
+                    <strong className="text-emerald-700 dark:text-emerald-300">• 바로 실행 가능 (웹 · WebGL/WASM 엔진):</strong>{' '}
+                    <strong>RPG Maker MV/MZ</strong> (<code className="font-mono text-[11px]">www/index.html</code>, <code className="font-mono text-[11px]">rmmz_core.js</code>),{' '}
+                    <strong>Unity WebGL</strong> (<code className="font-mono text-[11px]">Build/*.wasm/.data/.unityweb</code> · <code className="font-mono text-[11px]">.gz/.br</code> 압축 포함),{' '}
+                    <strong>Godot Web</strong> (<code className="font-mono text-[11px]">.pck + .wasm</code>),{' '}
+                    <strong>Ren&apos;Py Web</strong> (<code className="font-mono text-[11px]">renpy-pre.js</code>),{' '}
+                    <strong>TyranoScript · TyranoBuilder</strong> (<code className="font-mono text-[11px]">tyrano/</code> 및 <code className="font-mono text-[11px]">app.asar</code> 자동 추출),{' '}
+                    <strong>Twine · Construct 2/3 · GameMaker HTML5 · GDevelop · GB Studio · Electron/NW.js</strong> (<code className="font-mono text-[11px]">package.nw</code> 포함)
                   </li>
                   <li className="text-slate-600 dark:text-slate-400">
-                    <strong className="text-rose-600 dark:text-rose-300">• 미지원 (PC 에뮬레이터 필요):</strong>{' '}
-                    RPG Maker XP/VX/VX Ace(<code className="font-mono text-[11px]">.rgss*</code>), Unity, Unreal,
-                    키리키리(Kirikiri <code className="font-mono text-[11px]">.xp3</code>), Wolf RPG, BGI/Artemis 등
-                    웹 엔진이 아닌 순수 Windows 네이티브 <code className="font-mono text-[11px]">.exe</code> 빌드
+                    <strong className="text-rose-600 dark:text-rose-300">• 미지원 (Windows 네이티브 PC 전용 빌드):</strong>{' '}
+                    Unity PC(<code className="font-mono text-[11px]">UnityPlayer.dll</code> + <code className="font-mono text-[11px]">_Data</code>), Unreal Engine,
+                    RPG Maker XP/VX/VX Ace(<code className="font-mono text-[11px]">.rgss*</code>), 키리키리(<code className="font-mono text-[11px]">.xp3</code>), Wolf RPG, Ren&apos;Py PC판 등
+                    웹이 아닌 순수 x86 Windows <code className="font-mono text-[11px]">.exe</code> 빌드 (WebGL/웹 빌드 내보내기를 사용하면 바로 실행됩니다)
                   </li>
                 </ul>
               </div>
@@ -2338,7 +2361,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="게임 제목 또는 엔진(MV, MZ, Tyrano, HTML5) 검색..."
+              placeholder="게임 제목 또는 엔진(MV, MZ, Unity, Godot, Ren'Py, Tyrano, HTML5) 검색..."
               className="kora-surface w-full min-h-[46px] pl-11 pr-4 rounded-2xl text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#3B9EFF]/40"
             />
           </div>
@@ -2359,7 +2382,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
                 압축을 푼 게임 폴더(<strong>폴더 추가</strong>) 또는{' '}
                 <code className="font-mono text-xs">.zip</code> 파일(<strong>ZIP 가져오기</strong>)을 선택하면
-                MV · MZ · TyranoScript · Electron/NW.js HTML5 게임을 바로 실행할 수 있습니다.
+                MV · MZ · Unity WebGL · Godot · Ren&apos;Py Web · Tyrano · Twine · HTML5 게임을 바로 실행할 수 있습니다.
               </p>
             </div>
             {games.length === 0 && (
@@ -2392,11 +2415,17 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               const effectiveLoc = resolveEffectiveLocaleProfile(localeConfig, game.id);
               const overrideVal = localeConfig.gameOverrides[game.id] || '__default__';
               const cardAccent =
-                game.engine === 'TYRANO'
-                  ? '#8B5CF6'
-                  : game.engine === 'HTML5'
-                    ? '#3B9EFF'
-                    : '#10B981';
+                game.engine === 'UNITY'
+                  ? '#F59E0B'
+                  : game.engine === 'GODOT'
+                    ? '#38BDF8'
+                    : game.engine === 'RENPY'
+                      ? '#EC4899'
+                      : game.engine === 'TYRANO' || game.engine === 'TWINE'
+                        ? '#8B5CF6'
+                        : game.engine === 'HTML5' || game.engine === 'CONSTRUCT' || game.engine === 'GAMEMAKER'
+                          ? '#3B9EFF'
+                          : '#10B981';
               const metaParts = [
                 formatEngineLabel(game.engine),
                 effectiveLoc ? effectiveLoc.locale : '시스템 기본',

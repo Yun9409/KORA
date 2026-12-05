@@ -683,6 +683,276 @@ const PHRASES: PhraseMap = {
   '정상': ['Normal', '正常', '正常', 'Normal'],
   '배터리': ['Battery', 'バッテリー', '电池', 'Batterie'],
   '확보': ['freed', '解放', '已释放', 'libérés'],
+  '장기기억(LTM)': ['Long-Term Memory (LTM)', '長期記憶 (LTM)', '长期记忆 (LTM)', 'Mémoire (LTM)'],
+
+  // App Settings, Chat Styling, Inference, Sampling, Diagnostics & Backup (Exhaustive)
+  'ChatML (Qwen / Yi / Hermes 표준)': ['ChatML (Qwen / Yi / Hermes Standard)', 'ChatML（Qwen / Yi / Hermes標準）', 'ChatML（Qwen / Yi / Hermes 标准）', 'ChatML (Standard Qwen / Yi / Hermes)'],
+  '버전 정보 확인 대기': ['Waiting to check versions', 'バージョン確認待ち', '等待检查版本信息', 'En attente de vérification'],
+  'RisuP 프리셋 파일을 읽지 못했습니다.': ['Failed to read the RisuP preset file.', 'RisuPプリセットを読み込めませんでした。', '无法读取 RisuP 预设文件。', 'Impossible de lire le préréglage RisuP.'],
+  '백업 파일을 읽지 못했습니다.': ['Failed to read backup file.', 'バックアップファイルを読み込めませんでした。', '无法读取备份文件。', 'Impossible de lire le fichier de sauvegarde.'],
+  '구성요소 최신 버전 확인 중...': ['Checking latest component versions...', 'コンポーネントの最新バージョンを確認中...', '正在检查组件最新版本...', 'Vérification des dernières versions...'],
+  '구성요소 자동 업데이트 확인 중 오류가 발생했습니다.': ['Error checking component updates.', 'アップデート確認中にエラーが発生しました。', '检查组件自动更新时出错。', 'Erreur lors de la vérification des mises à jour.'],
+  '알 수 없는 앱 설치 권한을 허용한 뒤 다시 눌러 주세요.': ['Allow "Install unknown apps" permission and try again.', '提供元不明のアプリのインストールを許可して再試行してください。', '请允许安装未知应用权限后重试。', 'Autorisez les applis inconnues puis réessayez.'],
+  '통합 APK 다운로드/설치 실행에 실패했습니다.': ['Failed to download or launch the unified APK installer.', '統合APKのダウンロード/インストールに失敗しました。', '统合 APK 下载/安装启动失败。', 'Échec du téléchargement/installation de l’APK.'],
+  '내장 버전 복원에 실패했습니다.': ['Failed to restore built-in version.', '内蔵バージョンの復元に失敗しました。', '恢复内置版本失败。', 'Échec de la restauration de la version intégrée.'],
+  '웹 UI · 게임 플레이어 · RisuAI · 태그 사전을 OTA로 즉시 업데이트합니다.': ['Instantly updates Web UI, Game Player, RisuAI, and Tag Dictionary via OTA.', 'Web UI・ゲームプレイヤー・RisuAI・タグ辞書をOTAで即時更新します。', '通过 OTA 即时更新 Web UI、游戏播放器、RisuAI 与标签词典。', 'Met à jour instantanément l’interface Web, le lecteur de jeux, RisuAI et les tags via OTA.'],
+  '최신 버전 확인 · 적용 중...': ['Checking & applying latest version...', '最新バージョン確認・適用中...', '正在检查并应用最新版本...', 'Vérification et application...'],
+  'APK 다운로드 중...': ['Downloading APK...', 'APKダウンロード中...', '正在下载 APK...', 'Téléchargement de l’APK...'],
+  '다운로드 중...': ['Downloading...', 'ダウンロード中...', '下载中...', 'Téléchargement...'],
+  '업데이트 완료': ['Updated', '更新完了', '已更新', 'À jour'],
+  '최신': ['Latest', '最新', '最新', 'À jour'],
+  '신규 APK 준비됨': ['New APK Ready', '新APK準備完了', '新 APK 已就绪', 'Nouvel APK prêt'],
+  '외부 업스트림 참고': ['External Upstream Ref', '外部アップストリーム参照', '外部上游参考', 'Référence externe'],
+  '확인 대기': ['Pending Check', '確認待ち', '等待检查', 'En attente'],
+  '복원 중...': ['Restoring...', '復元中...', '恢复中...', 'Restauration...'],
+  '통합 구성요소 매니페스트 JSON URL': ['Unified Components Manifest JSON URL', '統合コンポーネントマニフェストJSON URL', '统一组件清单 JSON URL', 'URL JSON du manifeste des composants'],
+  '사용자 지정 배경 적용 중': ['Custom wallpaper applied', 'カスタム壁紙適用中', '已应用自定义壁纸', 'Fond d’écran personnalisé actif'],
+  '기본 배경': ['Default wallpaper', '既定の背景', '默认背景', 'Fond par défaut'],
+  '기기 갤러리': ['Device Gallery', '端末ギャラリー', '设备相册', 'Galerie appareil'],
+  '초기화': ['Reset', 'リセット', '重置', 'Réinitialiser'],
+  '끄면 Enter는 줄바꿈, 전송 버튼 사용': ['When off, Enter inserts a newline; use Send button.', 'オフ時はEnterで改行し、送信ボタンを使用します。', '关闭后按 Enter 换行，点击发送按钮发送。', 'Désactivé : Entrée insère un saut de ligne.'],
+  '실시간 답변 출력에 맞춰 화면 따라가기': ['Keep view pinned to latest streamed response.', 'リアルタイムの応答生成に合わせて画面を追従します。', '随实时回复输出自动滚动画面。', 'Suit l’affichage en temps réel pendant la génération.'],
+  '응답 시작 시 추론 내용을 바로 펼쳐 표시': ['Automatically expand <think> blocks when generation starts.', '応答開始時に推論内容を展開表示します。', '回复开始时自动展开推理内容。', 'Déplie automatiquement les blocs de réflexion.'],
+  '각 대사 상단에 생성 시각 표시': ['Display generation timestamp above each message.', '各メッセージ上部に生成時刻を表示します。', '在每条消息上方显示生成时间。', 'Affiche l’heure au-dessus de chaque message.'],
+  '캐릭터 답변 옆에 사용된 모델명 표시': ['Show the model used beside character replies.', 'キャラクター応答の横に使用モデル名を表示します。', '在角色回复旁显示使用的模型名称。', 'Affiche le modèle utilisé à côté de la réponse.'],
+  '실수로 대화를 지우지 않도록 확인 창 표시': ['Ask confirmation before deleting messages.', '誤削除を防ぐため確認ダイアログを表示します。', '防止误删对话时弹出确认提示。', 'Demande confirmation avant de supprimer un message.'],
+  '일반 · *별표* · "큰 따옴표" · \'작은 따옴표\' 색상 구분 활성': ['Normal · *Action* · "Dialogue" · \'Thought\' colors active', '通常・*動作*・"セリフ"・\'心の声\' 色分け有効', '常规 · *动作* · "对话" · \'内心\' 分色已启用', 'Couleurs Normal · *Action* · "Dialogue" · \'Pensée\' actives'],
+  '색상 구분 비활성': ['Color differentiation disabled', '文字色分け無効', '文字分色已禁用', 'Différenciation des couleurs désactivée'],
+  '출력 색상 구분': ['Differentiate Output Colors', '出力文字を色分け', '启用输出分色', 'Différencier les couleurs de sortie'],
+  '내 입력에도 적용': ['Apply to My Messages Too', '自分の入力にも適用', '也应用于我的输入', 'Appliquer aussi à mes messages'],
+  '*별표* 기울임': ['Italicize *Asterisk* Text', '*アスタリスク*を斜体表示', '*星号* 文本斜体显示', 'Mettre *astérisques* en italique'],
+  'RisuAI 스타일 프리셋': ['RisuAI Style Presets', 'RisuAI スタイルプリセット', 'RisuAI 风格预设', 'Préréglages de style RisuAI'],
+  '기본값 복원': ['Restore Defaults', '既定に戻す', '恢复默认', 'Rétablir défauts'],
+  'RisuAI 클래식': ['RisuAI Classic', 'RisuAI クラシック', 'RisuAI 经典', 'RisuAI Classique'],
+  'RisuAI 모노 소프트': ['RisuAI Mono Soft', 'RisuAI モノソフト', 'RisuAI 柔光单色', 'RisuAI Mono Doux'],
+  '웜 노블 (야간 독서)': ['Warm Novel (Night Reading)', 'ウォームノベル（夜間読書）', '暖色小说（夜间阅读）', 'Roman Chaud (Lecture nuit)'],
+  '라이트 노블 (밝은 테마)': ['Light Novel (Bright Theme)', 'ライトノベル（明テーマ）', '浅色小说（明亮主题）', 'Roman Clair (Thème clair)'],
+  '대사 하늘빛 · 속마음 앰버 · *지문* 슬레이트': ['Dialogue Sky · Thought Amber · *Narration* Slate', 'セリフ水色・心の声アンバー・*描写*スレート', '对话天蓝 · 内心琥珀 · *动作* 岩灰', 'Dialogue Ciel · Pensée Ambre · *Action* Ardoise'],
+  '대사 순백 · 속마음 라벤더 · *지문* 은회색': ['Dialogue White · Thought Lavender · *Narration* Silver', 'セリフ純白・心の声ラベンダー・*描写*銀灰', '对话纯白 · 内心薰衣草 · *动作* 银灰', 'Dialogue Blanc · Pensée Lavande · *Action* Argent'],
+  '대사 로즈코랄 · 속마음 골드 · *지문* 웜그레이': ['Dialogue Rose · Thought Gold · *Narration* Warm Gray', 'セリフローズ・心の声ゴールド・*描写*ウォームグレー', '对话玫瑰 · 内心金色 · *动作* 暖灰', 'Dialogue Rose · Pensée Or · *Action* Gris chaud'],
+  '대사 딥블루 · 속마음 앰버브라운 · *지문* 슬레이트': ['Dialogue Deep Blue · Thought Amber Brown · *Narration* Slate', 'セリフディープブルー・心の声ブラウン・*描写*スレート', '对话深蓝 · 内心棕褐 · *动作* 岩灰', 'Dialogue Bleu profond · Pensée Brun · *Action* Ardoise'],
+  '비우면 테마 기본색': ['Leave empty for theme default', '空欄でテーマ既定色', '留空则使用主题默认色', 'Vide = couleur du thème'],
+  '예: *고개를 끄덕인다*': ['e.g. *nods softly*', '例: *静かに頷く*', '例：*轻轻点头*', 'Ex. : *hoche la tête*'],
+  '"큰 따옴표" (대사 · 「」)': ['"Double Quotes" (Dialogue · 「」)', '"二重引用符"（セリフ・「」）', '"双引号"（对话 · 「」）', '"Guillemets" (Dialogue · 「」)'],
+  '예: "여기서 기다리고 있었어."': ['e.g. "I was waiting right here."', '例: "ここで待っていたよ。"', '例："我一直在这里等你。"', 'Ex. : "Je t’attendais ici."'],
+  "'작은 따옴표' (속마음 · 『』)": ["'Single Quotes' (Inner Thought · 『』)", "'一重引用符'（心の声・『』）", "'单引号'（内心独白 · 『』）", "'Apostrophes' (Pensées · 『』)"],
+  "예: '조금 긴장되는데...'": ["e.g. 'I'm a bit nervous...'", "例: '少し緊張するな...'", "例：'有点紧张啊...'", "Ex. : 'Je suis un peu nerveux...'"],
+  '실시간 채팅 출력 미리보기 (1:1 · 그룹 채팅 공통 적용)': ['Live Chat Output Preview (Applies to 1:1 & Group Chat)', 'リアルタイム表示プレビュー（1対1・グループ共通）', '实时聊天输出预览（适用于 1对1 与群聊）', 'Aperçu en direct (1:1 & Groupe)'],
+  '창밖으로 빗방울이 잔잔하게 떨어졌다. *그녀는 천천히 고개를 들어 미소 지었다.* "오래 기다렸지? 이제 바로 시작하자." \'오늘 대화는 꼭 기억해 두어야겠어.\' **중요한 약속**이었다.': [
+    'Raindrops fell gently outside the window. *She slowly lifted her gaze and smiled.* "Did I keep you waiting? Let\'s begin right away." \'I must remember today\'s conversation.\' It was an **important promise**.',
+    '窓の外では雨粒が静かに落ちていた。*彼女はゆっくり顔を上げて微笑んだ。* "待たせたね？さあ始めよう。" \'今日の会話は覚えておこう。\' **大切な約束**だった。',
+    '窗外雨点轻轻落下。*她缓缓抬起头微笑。* "久等了吧？我们现在就开始吧。" \'今天的对话一定要牢牢记住。\' 这是一个**重要的约定**。',
+    'La pluie tombait doucement dehors. *Elle leva lentement les yeux et sourit.* "Tu as attendu longtemps ? Commençons tout de suite." \'Je dois retenir cette conversation.\' C’était une **promesse importante**.',
+  ],
+  '*우산을 접어두며* "괜찮아, 나도 방금 도착했어." \'생각보다 일찍 만났네.\'': [
+    '*Folding the umbrella* "It\'s fine, I just got here too." \'We met earlier than expected.\'',
+    '*傘を閉じながら* "大丈夫、私も今着いたところ。" \'思ったより早く会えたな。\'',
+    '*收起雨伞* "没关系，我也刚到。" \'比想象中更早见面呢。\'',
+    '*Repliant son parapluie* "Pas de souci, je viens aussi d’arriver." \'On s’est retrouvés plus tôt que prévu.\'',
+  ],
+  '모델 미선택': ['No model selected', 'モデル未選択', '未选择模型', 'Aucun modèle sélectionné'],
+  '엔드포인트 미설정': ['Endpoint not configured', 'エンドポイント未設定', '未设置端点', 'Point d’accès non défini'],
+  'API 엔드포인트 URL (모든 OpenAI 호환 / 리버스 프록시 / 자체 서버 주소 입력 가능)': ['API Endpoint URL (Any OpenAI-compatible, Reverse Proxy, or Custom Server)', 'API エンドポイント URL（OpenAI互換・リバースプロキシ対応）', 'API 端点 URL（兼容所有 OpenAI 接口 / 反向代理 / 自建服务）', 'URL du point d’accès API (Compatible OpenAI / Proxy / Serveur local)'],
+  '추가 헤더 닫기': ['Hide Custom Headers', '追加ヘッダーを閉じる', '收起附加请求头', 'Masquer en-têtes'],
+  '커스텀 헤더 / 프리셋 저장': ['Custom Headers / Save Preset', 'カスタムヘッダー / 保存', '自定义请求头 / 保存预设', 'En-têtes / Sauver préréglage'],
+  '추가 커스텀 HTTP 헤더 JSON (선택 · 특수 게이트웨이/프록시용)': ['Additional Custom HTTP Headers JSON (Optional · Proxy/Gateway)', '追加HTTPヘッダー JSON（任意）', '附加自定义 HTTP 请求头 JSON（可选）', 'En-têtes HTTP personnalisés JSON (Optionnel)'],
+  '프리셋 저장': ['Save Preset', 'プリセット保存', '保存预设', 'Enregistrer préréglage'],
+  'API 키 (OpenRouter / Bearer 토큰)': ['API Key (OpenRouter / Bearer Token)', 'API キー（OpenRouter / Bearer）', 'API 密钥（OpenRouter / Bearer 令牌）', 'Clé API (OpenRouter / Jeton Bearer)'],
+  '기기에 안전하게 저장': ['Stored securely on device', '端末内に安全に保存', '安全保存在本机设备中', 'Stockée localement en sécurité'],
+  '토큰 숨기기': ['Hide Token', 'トークンを隠す', '隐藏密钥', 'Masquer jeton'],
+  '토큰 보기': ['Show Token', 'トークンを表示', '显示密钥', 'Afficher jeton'],
+  '먼저 위에서 [연결 확인 · 모델 목록 불러오기]를 눌러주세요': ['Click [Test Connection & Fetch Models] above first', '先に上の [接続確認・モデル一覧取得] を押してください', '请先点击上方的 [测试连接并拉取模型列表]', 'Cliquez d’abord sur [Tester & Récupérer modèles]'],
+  '또는 모델 ID 직접 입력 (예: google/gemini-3.1-pro-preview, anthropic/claude-sonnet-4.5, deepseek/deepseek-v3.2)': ['Or enter model ID manually (e.g. google/gemini-3.1-pro-preview, deepseek/deepseek-v3.2)', 'またはモデルIDを直接入力（例: google/gemini-3.1-pro-preview）', '或直接输入模型 ID（如 google/gemini-3.1-pro-preview）', 'Ou saisir l’ID du modèle manuellement'],
+  'Lite Chat · 그룹 채팅 · 캐릭터 공방에 공통 적용되는 ': ['Global preset shared by Lite Chat, Group Chat, and Workshop (', 'Lite Chat・グループ・キャラ工房に共通適用される ', '适用于 Lite Chat、群聊与角色工坊的通用 ', 'Préréglage partagé pour Lite Chat, Groupe et Atelier ('],
+  " 프리셋입니다. 로컬 모델 컨텍스트가 부족할 때는 '사용 안 함'으로 끌 수 있습니다.": ['). Disable with "None" to save local model context.', ' プリセットです。ローカルモデルのコンテキスト節約時は無効にできます。', ' 预设。本地模型上下文不足时可选择关闭。', '). Désactivez pour économiser le contexte local.'],
+  '.risup 가져오기': ['Import .risup', '.risup 取込', '导入 .risup', 'Importer .risup'],
+  '새 프리셋': ['New Preset', '新規プリセット', '新建预设', 'Nouveau préréglage'],
+  '프리셋 끄기': ['Disable Preset', 'プリセットOFF', '关闭预设', 'Désactiver'],
+  '현재 프리셋이 비활성화되어 Lite Chat · 그룹 채팅 · 캐릭터 공방에 프리셋 프롬프트 및 샘플링 덮어쓰기가 주입되지 않습니다.': ['Preset is disabled. Prompt blocks and sampling overrides are not injected into Lite Chat, Group Chat, or Workshop.', 'プリセットは無効です。チャットや工房にプロンプトやサンプリング設定は注入されません。', '当前预设已禁用，不会向 Lite Chat、群聊或工坊注入提示词与采样覆盖。', 'Préréglage désactivé : aucune instruction ni échantillonnage injecté.'],
+  '프리셋 이름': ['Preset Name', 'プリセット名', '预设名称', 'Nom du préréglage'],
+  '샘플링 전역 반영': ['Apply Sampling Globally', 'サンプリングを全体反映', '同步采样至全局', 'Appliquer échantillonnage globalement'],
+  '시스템 템플릿 (System Prompt)': ['System Prompt Template', 'システムプロンプト', '系统模板 (System Prompt)', 'Modèle Système (System Prompt)'],
+  '글로벌 노트 · 포스트 히스토리 (Post-History)': ['Global Note · Post-History', 'グローバルノート・Post-History', '全局注释 · 后置历史 (Post-History)', 'Note globale · Post-historique'],
+  '프리셋 토글 옵션': ['Preset Toggle Options', 'プリセットトグル設定', '预设开关选项', 'Options des bascules'],
+  '커스텀 API': ['Custom API', 'カスタム API', '自定义 API', 'API personnalisée'],
+  'NovelAI V5 / V4.5 Persistent API 토큰': ['NovelAI V5 / V4.5 Persistent API Token', 'NovelAI V5 / V4.5 Persistent トークン', 'NovelAI V5 / V4.5 持久 API 令牌', 'Jeton API persistant NovelAI V5 / V4.5'],
+  'WebUI Forge / A1111 주소 · 인증 토큰 (선택)': ['WebUI Forge / A1111 URL & Auth Key (Optional)', 'WebUI Forge / A1111 URL・認証キー（任意）', 'WebUI Forge / A1111 地址与密钥（可选）', 'URL WebUI Forge / A1111 & Clé (Optionnel)'],
+  '192.168.0.10:7860 (프로토콜 생략 가능)': ['192.168.0.10:7860 (protocol optional)', '192.168.0.10:7860（プロトコル省略可）', '192.168.0.10:7860（可省略协议）', '192.168.0.10:7860 (sans protocole ok)'],
+  'Forge 인증 키 (선택)': ['Forge Auth Key (Optional)', 'Forge 認証キー（任意）', 'Forge 认证密钥（可选）', 'Clé d’auth Forge (Optionnel)'],
+  'ComfyUI 주소 · 인증 토큰 (선택)': ['ComfyUI URL & Auth Key (Optional)', 'ComfyUI URL・認証キー（任意）', 'ComfyUI 地址与密钥（可选）', 'URL ComfyUI & Clé (Optionnel)'],
+  '100.119.78.6:8188 (프로토콜 생략 가능)': ['100.119.78.6:8188 (protocol optional)', '100.119.78.6:8188（プロトコル省略可）', '100.119.78.6:8188（可省略协议）', '100.119.78.6:8188 (sans protocole ok)'],
+  'ComfyUI 인증 키 (선택)': ['ComfyUI Auth Key (Optional)', 'ComfyUI 認証キー（任意）', 'ComfyUI 认证密钥（可选）', 'Clé d’auth ComfyUI (Optionnel)'],
+  '기타 커스텀 이미지 API (OpenAI · Together · Gemini REST · 사설 서버)': ['Other Custom Image API (OpenAI · Together · Gemini · Self-hosted)', 'その他カスタム画像 API（OpenAI・Gemini等）', '其他自定义图像 API（OpenAI · Together · Gemini 等）', 'Autre API Image (OpenAI · Together · Gemini · Privé)'],
+  'api.openai.com/v1/images/generations (프로토콜 생략 가능)': ['api.openai.com/v1/images/generations (protocol optional)', 'api.openai.com/v1/images/generations（プロトコル省略可）', 'api.openai.com/v1/images/generations（可省略协议）', 'api.openai.com/v1/images/generations'],
+  '커스텀 이미지 API 키 (Bearer / Gemini 키)': ['Custom Image API Key (Bearer / Gemini Key)', 'カスタム画像 API キー', '自定义图像 API 密钥', 'Clé API Image personnalisée'],
+  '기본 모델 ID (예: gpt-image-2.6-sunburst)': ['Default Model ID (e.g. gpt-image-2.6-sunburst)', '既定モデル ID（例: gpt-image-2.6-sunburst）', '默认模型 ID（如 gpt-image-2.6-sunburst）', 'ID modèle par défaut'],
+  'Hugging Face 토큰 (비공개/게이트 LLM 다운로드용 · 선택)': ['Hugging Face Token (Gated/Private LLMs · Optional)', 'Hugging Face トークン（限定モデル用・任意）', 'Hugging Face 令牌（受限/私有模型 · 可选）', 'Jeton Hugging Face (Modèles privés · Optionnel)'],
+  '이미지 API 연결 확인 중...': ['Checking image backend connection...', '画像APIの接続を確認中...', '正在检查图像 API 连接...', 'Vérification connexion image...'],
+  'Hexagon NPU · Vulkan GPU 자동 가속 (GPU 레이어 -1 = 자동)': ['Hexagon NPU · Vulkan GPU auto acceleration (GPU layers -1 = Auto)', 'Hexagon NPU・Vulkan GPU 自動加速（GPU層 -1 = 自動）', 'Hexagon NPU · Vulkan GPU 自动加速（GPU 层 -1 = 自动）', 'Accélération auto Hexagon NPU · Vulkan GPU (couches -1 = Auto)'],
+  'LiteRT-LM (.litertlm / .task) 가속기 백엔드': ['LiteRT-LM (.litertlm / .task) Accelerator Backend', 'LiteRT-LM (.litertlm / .task) アクセラレータ', 'LiteRT-LM (.litertlm / .task) 加速后端', 'Accélérateur LiteRT-LM (.litertlm / .task)'],
+  'GPU 우선 (자동 CPU 폴백)': ['GPU First (Auto CPU Fallback)', 'GPU 優先（自動 CPU フォールバック）', 'GPU 优先（自动回退 CPU）', 'GPU prioritaire (repli CPU auto)'],
+  'CPU 전용 (호환성 우선)': ['CPU Only (Compatibility First)', 'CPU のみ（互換性優先）', '仅 CPU（兼容性优先）', 'CPU uniquement (compatibilité)'],
+  '컨텍스트 크기 직접 입력': ['Enter context size', 'コンテキストサイズ直接入力', '手动输入上下文大小', 'Saisir la taille du contexte'],
+  '컨텍스트 초과 방지 · 응답 공간 확보': ['Context Overflow Guard & Reply Reserve', 'コンテキスト超過防止・応答枠確保', '防上下文溢出 · 预留回复空间', 'Protection contexte & réserve de réponse'],
+  '최근 전송 대화 수 (이전 대화는 LTM으로 기억)': ['Recent Messages Sent (Older saved in LTM)', '直近送信メッセージ数（以前はLTM記憶）', '最近发送对话数（更早由 LTM 记忆）', 'Messages récents envoyés (anciens en LTM)'],
+  '10 (5왕복)': ['10 (5 turns)', '10 (5往復)', '10 (5 轮)', '10 (5 tours)'],
+  '16 (8왕복)': ['16 (8 turns)', '16 (8往復)', '16 (8 轮)', '16 (8 tours)'],
+  '20 (10왕복·기본)': ['20 (10 turns·Default)', '20 (10往復・既定)', '20 (10 轮·默认)', '20 (10 tours·Défaut)'],
+  '30 (15왕복)': ['30 (15 turns)', '30 (15往復)', '30 (15 轮)', '30 (15 tours)'],
+  '전체(-1)': ['All (-1)', 'すべて (-1)', '全部 (-1)', 'Tout (-1)'],
+  '최근 전송 대화 수': ['Recent messages to send', '直近送信メッセージ数', '最近发送对话数', 'Messages récents à envoyer'],
+  '최근 N개 대화만 직접 전송하고, 그 이전 대화는 장기기억(LTM) 요약으로 읽어 컨텍스트와 속도를 최적화합니다.': ['Sends only the latest N messages directly and injects earlier history via LTM summaries for speed and context.', '直近N件のみを直接送信し、それ以前は長期記憶(LTM)要約で読み込んで高速化します。', '仅直接发送最近 N 条消息，更早对话通过长期记忆 (LTM) 摘要读取，兼顾速度与上下文。', 'N’envoie directement que les N derniers messages et résume l’historique antérieur via LTM.'],
+  '응답 예약 토큰 (출력 잘림 방지)': ['Reserved Reply Tokens (Prevent Cutoff)', '応答予約トークン（途切れ防止）', '回复预留 Token（防止截断）', 'Jetons réservés à la réponse'],
+  '응답 예약 토큰': ['Reserved reply tokens', '応答予約トークン', '回复预留 Token', 'Jetons de réponse réservés'],
+  '컨텍스트 초과 시 처리 방식': ['When Context Exceeds Limit', 'コンテキスト超過時の処理', '上下文超限时处理方式', 'En cas de dépassement'],
+  '오래된 대화 정리 (권장)': ['Trim Oldest Turns (Recommended)', '古い会話を整理（推奨）', '精简旧对话（推荐）', 'Élaguer anciens échanges (Rec.)'],
+  '시스템까지 압축': ['Compact System Prompt Too', 'システムまで圧縮', '连同系统提示压缩', 'Compacter jusqu’au système'],
+  '자동 정리 끄기': ['Disable Auto-Trim', '自動整理オフ', '关闭自动精简', 'Désactiver l’élagage auto'],
+  '오프닝(첫 대사) 항상 유지': ['Always Keep First Greeting', '最初のセリフを常に保持', '始终保留开场白（首句）', 'Toujours garder le message d’accueil'],
+  '기본 꺼짐 · 캐릭터 설명·성격·시나리오는 시스템 프롬프트에 항상 유지되며, 첫인사는 오래된 대화와 함께 자연스럽게 제외됩니다': ['Default OFF · Character sheet & scenario stay pinned in system prompt while opening greeting ages out naturally.', '既定オフ · キャラ設定やシナリオは常に保持され、最初の挨拶は古い会話と共に自然に除外されます。', '默认关闭 · 角色设定与场景始终保留在系统提示中，开场白会随旧对话自然移出。', 'Désactivé par défaut · Fiche et scénario restent épinglés ; l’accueil expire naturellement.'],
+  'V 캐시 양자화 사용 시 Auto 또는 ON 필수': ['Requires Auto or ON when using V-cache quantization', 'Vキャッシュ量子化時は Auto または ON 必須', '使用 V 缓存量化时需设为 Auto 或 ON', 'Auto ou ON requis pour la quant. V'],
+  'Auto (자동)': ['Auto', 'Auto (自動)', 'Auto (自动)', 'Auto'],
+  'ON (강제 활성)': ['ON (Force)', 'ON (強制有効)', 'ON (强制启用)', 'ON (Forcé)'],
+  'OFF (비활성)': ['OFF (Disabled)', 'OFF (無効)', 'OFF (禁用)', 'OFF (Désactivé)'],
+  'RoPE Freq Scale (0=자동)': ['RoPE Freq Scale (0=Auto)', 'RoPE Freq Scale (0=自動)', 'RoPE 频率缩放 (0=自动)', 'RoPE Freq Scale (0=Auto)'],
+  'RoPE Freq Base (0 = 모델 기본값 유지)': ['RoPE Freq Base (0 = Keep Model Default)', 'RoPE Freq Base (0 = モデル既定値維持)', 'RoPE 频率基数 (0 = 保持模型默认)', 'RoPE Freq Base (0 = défaut modèle)'],
+  '빠른 로드 · OS 페이지 캐시 공유': ['Fast load · Shares OS page cache', '高速ロード・OSページキャッシュ共有', '快速加载 · 共享系统页缓存', 'Chargement rapide · Cache OS partagé'],
+  '스와핑 방지 (여유 RAM 충분할 때만)': ['Prevent swapping (only with ample free RAM)', 'スワップ防止（十分な空きRAMがある場合）', '防止换页（仅在可用内存充足时启用）', 'Évite le swap (si RAM libre suffisante)'],
+  '컨텍스트 초과 시 앞부분 자동 이동': ['Automatically shift early tokens when context fills', 'コンテキスト超過時に先頭部分を自動シフト', '上下文满时自动前移早期内容', 'Décale le début quand le contexte est plein'],
+  '매 턴 캐릭터 시트 재연산 생략': ['Skip recomputing static character sheet every turn', '毎ターンのキャラ設定再計算を省略', '跳过每轮重复计算角色卡静态内容', 'Évite de recalculer la fiche à chaque tour'],
+  '로컬 엔진 재시작 중...': ['Restarting local engine...', 'ローカルエンジン再起動中...', '正在重启本地引擎...', 'Redémarrage du moteur local...'],
+  '챗 템플릿 · 추론': ['Chat Template · Reasoning', 'チャットテンプレート・推論', '对话模板 · 推理', 'Modèle de chat · Raisonnement'],
+  'Jinja2 챗 템플릿 엔진 활성화 (--jinja)': ['Enable Jinja2 Template Engine (--jinja)', 'Jinja2 テンプレートエンジン有効化 (--jinja)', '启用 Jinja2 对话模板引擎 (--jinja)', 'Activer moteur Jinja2 (--jinja)'],
+  'Qwen3, Gemma 3/4, Llama 3.3, DeepSeek 등 최신 GGUF 포맷 정확도 향상': ['Improves formatting accuracy for Qwen3, Gemma 3/4, Llama 3.3, DeepSeek, etc.', 'Qwen3 / Gemma 3/4 / Llama 3.3 / DeepSeek 等の最新GGUF精度を向上', '提升 Qwen3、Gemma 3/4、Llama 3.3、DeepSeek 等新 GGUF 模型格式精度', 'Améliore la précision pour Qwen3, Gemma 3/4, Llama 3.3, DeepSeek'],
+  'llama.cpp 챗 템플릿 (--chat-template)': ['llama.cpp Chat Template (--chat-template)', 'llama.cpp チャットテンプレート (--chat-template)', 'llama.cpp 对话模板 (--chat-template)', 'Modèle llama.cpp (--chat-template)'],
+  '커스텀 Jinja2 챗 템플릿 (--chat-template-file로 전달)': ['Custom Jinja2 Template (passed via --chat-template-file)', 'カスタムJinja2テンプレート（--chat-template-file）', '自定义 Jinja2 模板（通过 --chat-template-file 传递）', 'Modèle Jinja2 (--chat-template-file)'],
+  '시스템 프롬프트 역할 전달 방식': ['System Prompt Role Mode', 'システムプロンプトの役割送信方式', '系统提示角色传递方式', 'Mode de rôle système'],
+  '첫 user 메시지에 병합 (구형 Gemma 등 system 미지원 모델용)': ['Merge into first user message (Legacy Gemma, etc.)', '初回 user メッセージに統合（旧型Gemma向け）', '合并到首条 user 消息（兼容旧版 Gemma 等）', 'Fusionner au 1er message user (anciens modèles)'],
+  '추론/Thinking 허용 (enable_thinking)': ['Allow Thinking (enable_thinking)', '推論 / Thinking 許可 (enable_thinking)', '允许思考/推理 (enable_thinking)', 'Autoriser Thinking (enable_thinking)'],
+  'Qwen3 / Unsloth 모델의 <think> 추론 제어': ['Controls <think> reasoning on Qwen3 / Unsloth models', 'Qwen3 / Unsloth モデルの <think> 推論制御', '控制 Qwen3 / Unsloth 模型的 <think> 推理过程', 'Contrôle la réflexion <think> (Qwen3 / Unsloth)'],
+  '다중 턴 사칭 자동 차단': ['Auto-block Multi-Turn Impersonation', '複数ターンなりすまし自動遮断', '自动拦截多轮代写/越权续写', 'Bloquer l’usurpation multi-tours'],
+  '<|im_end|>, <end_of_turn> 자동 중단어 주입': ['Injects <|im_end|> and <end_of_turn> stop tokens', '<|im_end|> や <end_of_turn> を自動停止語として注入', '自动注入 <|im_end|>、<end_of_turn> 停止词', 'Injecte les jetons d’arrêt <|im_end|>, <end_of_turn>'],
+  'Reasoning Effort (API / 추론 강도)': ['Reasoning Effort (API / Intensity)', '推論強度 (Reasoning Effort)', '推理强度 (Reasoning Effort)', 'Effort de raisonnement (API)'],
+  '끔': ['Off', 'オフ', '关闭', 'Désactivé'],
+  '낮음': ['Low', '低', '低', 'Faible'],
+  '중간': ['Medium', '中', '中', 'Moyen'],
+  '높음': ['High', '高', '高', 'Élevé'],
+  '기본 샘플링': ['Basic Sampling', '基本サンプリング', '基础采样参数', 'Échantillonnage de base'],
+  '샘플링 기본값으로 초기화': ['Reset sampling to defaults', 'サンプリングを既定値に戻す', '将采样重置为默认值', 'Réinitialiser l’échantillonnage'],
+  '최대 출력 토큰 (-1 = 제한없음)': ['Max Output Tokens (-1 = Unlimited)', '最大出力トークン (-1 = 無制限)', '最大输出 Token (-1 = 无限制)', 'Jetons max en sortie (-1 = Illimité)'],
+  '제한없음(-1)': ['Unlimited (-1)', '無制限 (-1)', '无限制 (-1)', 'Illimité (-1)'],
+  '제한없음 (-1)': ['Unlimited (-1)', '無制限 (-1)', '无限制 (-1)', 'Illimité (-1)'],
+  '칸의 숫자를 모두 지우고 원하는 값을 자유롭게 입력할 수 있습니다. -1을 입력하면 출력 길이 제한을 두지 않습니다.': ['Clear the field to enter any number freely. Enter -1 for unlimited output length.', '数値を消して任意の値を入力できます。-1で出力長制限なしになります。', '清空数字后可自由输入任意值；输入 -1 表示不限制输出长度。', 'Effacez le champ pour saisir une valeur librement (-1 = sans limite).'],
+  '-1 (제한없음)': ['-1 (Unlimited)', '-1 (無制限)', '-1 (无限制)', '-1 (Illimité)'],
+  '최대 출력 토큰': ['Max output tokens', '最大出力トークン', '最大输出 Token', 'Jetons de sortie max'],
+  'Top-K (0=비활성)': ['Top-K (0=Off)', 'Top-K (0=無効)', 'Top-K (0=禁用)', 'Top-K (0=Inactif)'],
+  'Min-P (Unsloth 권장 0.05)': ['Min-P (Unsloth Rec. 0.05)', 'Min-P (Unsloth推奨 0.05)', 'Min-P (Unsloth 推荐 0.05)', 'Min-P (Rec. Unsloth 0.05)'],
+  'Typical-P (1=비활성)': ['Typical-P (1=Off)', 'Typical-P (1=無効)', 'Typical-P (1=禁用)', 'Typical-P (1=Inactif)'],
+  'Top-N-Sigma (-1=비활성)': ['Top-N-Sigma (-1=Off)', 'Top-N-Sigma (-1=無効)', 'Top-N-Sigma (-1=禁用)', 'Top-N-Sigma (-1=Inactif)'],
+  'Penalty 범위 (-1=전체)': ['Penalty Range (-1=All)', 'ペナルティ範囲 (-1=全体)', '惩罚范围 (-1=全部)', 'Portée pénalité (-1=Tout)'],
+  '시드 (Seed, -1=랜덤)': ['Seed (-1=Random)', 'シード値 (-1=ランダム)', '随机种子 (-1=随机)', 'Graine (-1=Aléatoire)'],
+  '고급 샘플링': ['Advanced Sampling', '詳細サンプリング', '高级采样参数', 'Échantillonnage avancé'],
+  'Dynamic Temperature (동적 온도)': ['Dynamic Temperature', '動的温度 (Dynatemp)', '动态温度 (Dynatemp)', 'Température dynamique'],
+  'Dynatemp 범위 (0=비활성)': ['Dynatemp Range (0=Off)', 'Dynatemp 範囲 (0=無効)', 'Dynatemp 范围 (0=禁用)', 'Plage Dynatemp (0=Inactif)'],
+  'Dynatemp 지수 (Exponent)': ['Dynatemp Exponent', 'Dynatemp 指数', 'Dynatemp 指数', 'Exposant Dynatemp'],
+  'DRY 반복 억제 샘플러 (문장·클리셰 복붙 방지 · 권장 배수 0.8)': ['DRY Repetition Penalty (Prevents clichés · Rec. 0.8)', 'DRY 反復抑制（重複表現防止・推奨倍率 0.8）', 'DRY 重复抑制采样（防车轱辘话 · 推荐 0.8）', 'Pénalité DRY (Anti-répétition · Rec. 0.8)'],
+  'DRY 배수 (0=비활성)': ['DRY Multiplier (0=Off)', 'DRY 倍率 (0=無効)', 'DRY 倍率 (0=禁用)', 'Multiplicateur DRY (0=Inactif)'],
+  '허용 길이 (Allowed Len)': ['Allowed Length', '許容長 (Allowed Len)', '允许长度 (Allowed Len)', 'Longueur autorisée'],
+  '탐색 범위 (-1=전체)': ['Search Range (-1=All)', '探索範囲 (-1=全体)', '搜索范围 (-1=全部)', 'Portée de recherche (-1=Tout)'],
+  'XTC 창의성 샘플러 (뻔한 토큰 제거)': ['XTC Creativity Sampler (Exclude Top Choices)', 'XTC 創造性サンプラー', 'XTC 创意采样器（排除常见词）', 'Échantillonneur créatif XTC'],
+  '확률 (0=비활성)': ['Probability (0=Off)', '確率 (0=無効)', '概率 (0=禁用)', 'Probabilité (0=Inactif)'],
+  '임계값 (Threshold)': ['Threshold', 'しきい値 (Threshold)', '阈值 (Threshold)', 'Seuil (Threshold)'],
+  'Mirostat 엔트로피 제어': ['Mirostat Entropy Control', 'Mirostat エントロピー制御', 'Mirostat 熵控制', 'Contrôle d’entropie Mirostat'],
+  '모드': ['Mode', 'モード', '模式', 'Mode'],
+  'llama.cpp 샘플러 실행 순서 (세미콜론 `;` 구분)': ['llama.cpp Sampler Order (separated by `;`)', 'llama.cpp サンプラー実行順（`;` 区切り）', 'llama.cpp 采样器执行顺序（分号 `;` 分隔）', 'Ordre des échantillonneurs llama.cpp (`;`)'],
+  '추가 중단 문자열 (줄바꿈으로 구분)': ['Extra Stop Strings (One per line)', '追加停止文字列（改行区切り）', '附加停止词（每行一个）', 'Chaînes d’arrêt (une par ligne)'],
+  '토큰을 실시간 수신해 대기 시간과 프리징 최소화': ['Stream tokens in real time to minimize latency and UI stalls.', 'トークンを逐次受信し待ち時間やフリーズを最小限に抑えます。', '实时接收 Token，大幅减少等待时间与卡顿。', 'Reçoit les jetons en temps réel pour réduire la latence.'],
+  'Adreno COOPMAT 비활성화 · 1토큰 검증 실패 시 CPU 자동 전환': ['Disables Adreno COOPMAT · Auto-falls back to CPU if 1-token self-check fails.', 'Adreno COOPMAT 無効化・検証失敗時はCPUへ自動フォールバック。', '禁用 Adreno COOPMAT · 单 Token 校验失败时自动切换 CPU。', 'Désactive Adreno COOPMAT · Repli auto vers CPU si échec.'],
+  'llama.cpp 추론 분리 포맷 (--reasoning-format)': ['llama.cpp Reasoning Format (--reasoning-format)', 'llama.cpp 推論分離フォーマット', 'llama.cpp 推理分离格式 (--reasoning-format)', 'Format de raisonnement (--reasoning-format)'],
+  'DeepSeek 분리 (권장)': ['DeepSeek Split (Recommended)', 'DeepSeek 分離（推奨）', 'DeepSeek 分离（推荐）', 'Séparation DeepSeek (Rec.)'],
+  '원문 <think> 유지': ['Keep Raw <think>', '原文 <think> 保持', '保留原始 <think>', 'Garder <think> brut'],
+  '서버 기본값': ['Server Default', 'サーバー既定', '服务器默认', 'Défaut serveur'],
+  'llama.cpp 실시간 상태 · 출력 로그': ['llama.cpp Live Status · Output Logs', 'llama.cpp リアルタイム状態・出力ログ', 'llama.cpp 实时状态 · 运行日志', 'État temps réel · Journaux llama.cpp'],
+  '현재 실행 중인 llama-server 없음': ['No llama-server currently running', '現在実行中の llama-server はありません', '当前没有正在运行的 llama-server', 'Aucun llama-server actif'],
+  '(출력 로그 없음)': ['(No output logs)', '（出力ログなし）', '（暂无输出日志）', '(Aucun journal)'],
+  '백업 · 데이터': ['Backup · Data', 'バックアップ・データ', '备份 · 数据', 'Sauvegarde · Données'],
+  '기본 영구 저장': ['Default Persistent Storage', '基本永続保存', '默认持久保存', 'Stockage persistant standard'],
+  '영구 보호 활성': ['Persistent Protection Active', '永続保護アクティブ', '持久保护已激活', 'Protection persistante active'],
+  'RisuAI DB · 1:1 및 그룹 채팅 기록 · 장기기억(LTM) · 캐릭터 카드·에셋·로어북 · 세계관 · 프리셋·페르소나 · 통합 갤러리 · RPG Maker·Tyrano 게임·세이브 · 커스텀 CSV · 모듈 · API 키': [
+    'RisuAI DB · 1:1 & Group Chats · Long-Term Memory (LTM) · Character Cards/Assets/Lorebooks · Worldviews · Presets/Personas · Unified Gallery · Games & Saves · Custom CSV · Modules · API Keys',
+    'RisuAI DB・チャット履歴・長期記憶(LTM)・キャラ/ロアブック・世界観・プリセット・ギャラリー・ゲーム/セーブ・CSV・APIキー',
+    'RisuAI DB · 单聊与群聊记录 · 长期记忆 (LTM) · 角色卡/素材/设定集 · 世界观 · 预设/人设 · 统一图库 · 游戏与存档 · CSV · 模块 · API 密钥',
+    'RisuAI DB · Chats 1:1 & Groupe · Mémoire LTM · Cartes/Assets/Lorebooks · Univers · Préréglages/Personas · Galerie · Jeux/Sauvegardes · CSV · Modules · Clés API',
+  ],
+  'HTTP 응답/이미지 디스크 캐시 · 웹 Cache Storage · 세션 임시 데이터 · 설치 완료된 업데이트 APK 임시 파일': [
+    'HTTP/Image disk cache · Web Cache Storage · Session temp data · Completed OTA APK installers',
+    'HTTP/画像ディスクキャッシュ・Web Cache Storage・一時データ・インストール済み更新APK',
+    'HTTP/图像磁盘缓存 · Web Cache Storage · 会话临时数据 · 已安装的更新 APK 临时文件',
+    'Cache disque HTTP/Images · Cache Storage Web · Données temporaires · APK de mise à jour installés',
+  ],
+  'JSON 백업 내보내기 (토큰 제외)': ['Export JSON Backup (Excl. Tokens)', 'JSON バックアップ書き出し（キー除外）', '导出 JSON 备份（不含密钥）', 'Exporter sauvegarde JSON (sans clés)'],
+  'JSON 백업 복원': ['Restore JSON Backup', 'JSON バックアップ復元', '从 JSON 备份恢复', 'Restaurer sauvegarde JSON'],
+  '전체 대화 기록 초기화': ['Clear All Chat History', '全チャット履歴を削除', '清空全部聊天记录', 'Tout effacer l’historique'],
+  '캐시 삭제 중...': ['Clearing cache...', 'キャッシュ削除中...', '正在清理缓存...', 'Nettoyage du cache...'],
+  '캐시만 삭제': ['Clear Cache Only', 'キャッシュのみ削除', '仅清理缓存', 'Vider le cache uniquement'],
+  '배경화면 선택': ['Select Wallpaper', '壁紙を選択', '选择壁纸', 'Choisir un fond d’écran'],
+  '통합 갤러리에서 배경으로 쓸 이미지를 선택하세요': ['Pick an image from Unified Gallery as wallpaper', '統合ギャラリーから壁紙にする画像を選択してください', '从统一图库中选择一张图片作为壁纸', 'Sélectionnez une image de la galerie unifiée'],
+
+  // Character Workshop Visual Appearance & Manual Outfit Switcher
+  '이미지 전용 외형 · 의상 목록': ['Image-Only Appearance & Outfits', '画像専用の外見・衣装リスト', '仅图像专用外观 · 服装列表', 'Apparence & Tenues (Image uniquement)'],
+  '대화 프롬프트 제외': ['Excluded from Chat Prompt', 'チャットプロンプト除外', '不计入对话提示词', 'Exclu du prompt de chat'],
+  '아래 외형과 의상은 채팅 LLM 컨텍스트에 포함되지 않고, 채팅 중 [장면 생성] 시 이미지 프롬프트에만 반영됩니다.': [
+    'Appearance and outfits below are excluded from chat LLM prompts and used only for [Generate Scene] image generation.',
+    '以下の外見と衣装はチャットLLMには送信されず、[シーン生成]の画像プロンプトにのみ反映されます。',
+    '下方外观和服装不会计入聊天大模型上下文，仅在聊天中点击 [生成场景] 时用于图像提示词。',
+    'L’apparence et les tenues ci-dessous sont exclues du LLM de chat et utilisées uniquement pour [Générer scène].',
+  ],
+  '고정 외형 (머리색 · 눈동자 · 체형 · 인상)': ['Fixed Appearance (Hair · Eyes · Build · Features)', '固定外見（髪色・瞳・体型・印象）', '固定外观（发色 · 瞳色 · 体型 · 特征）', 'Apparence fixe (Cheveux · Yeux · Silhouette · Traits)'],
+  '예: silver long hair, crimson eyes, slender build, calm expression (영문/태그 권장)': [
+    'e.g. silver long hair, crimson eyes, slender build, calm expression (English tags recommended)',
+    '例: silver long hair, crimson eyes, slender build, calm expression（英語/タグ推奨）',
+    '例：silver long hair, crimson eyes, slender build, calm expression（推荐英文标签）',
+    'Ex. : silver long hair, crimson eyes, slender build (anglais/tags recommandés)',
+  ],
+  '의상 추가': ['Add Outfit', '衣装を追加', '添加服装', 'Ajouter tenue'],
+  '등록된 의상이 없습니다. 의상을 추가하면 채팅 중 이미지 생성 시 원하는 의상으로 수동 전환할 수 있습니다.': [
+    'No outfits yet. Add outfits to manually switch clothing during in-chat scene generation.',
+    '登録された衣装がありません。追加するとチャット中の画像生成で衣装を手動切替できます。',
+    '暂无已登记服装。添加后可在聊天生成场景图时手动切换服装。',
+    'Aucune tenue enregistrée. Ajoutez des tenues pour les changer lors de la génération d’image.',
+  ],
+  '현재 착용': ['Equipped', '着用中', '当前穿着', 'Équipée'],
+  '착용 선택': ['Select', '着用選択', '选择穿着', 'Choisir'],
+  '의상 이름 (예: 교복, 드레스)': ['Outfit name (e.g. School Uniform, Dress)', '衣装名（例: 制服、ドレス）', '服装名称（如：校服、礼服）', 'Nom de la tenue (ex. Uniforme, Robe)'],
+  '의상 삭제': ['Delete outfit', '衣装を削除', '删除服装', 'Supprimer la tenue'],
+  '의상 프롬프트 / 태그 (예: navy blazer, pleated skirt, white ribbon)': [
+    'Outfit prompt / tags (e.g. navy blazer, pleated skirt, white ribbon)',
+    '衣装プロンプト/タグ（例: navy blazer, pleated skirt, white ribbon）',
+    '服装提示词 / 标签（如：navy blazer, pleated skirt, white ribbon）',
+    'Prompt / tags de tenue (ex. navy blazer, pleated skirt)',
+  ],
+  '장면 의상 선택': ['Scene Outfit', 'シーン衣装', '场景服装选择', 'Tenue de scène'],
+  '고정 외형 적용': ['Fixed Appearance Active', '固定外見適用中', '已启用固定外观', 'Apparence fixe active'],
+  '의상 미지정': ['No Outfit (Follow Scene)', '衣装指定なし', '不指定服装', 'Aucune tenue'],
+
+  // Extra On-Device & Game Player Labels
+  'MV · MZ · Unity WebGL · Godot · Ren\'Py · Tyrano · HTML5': [
+    "MV · MZ · Unity WebGL · Godot · Ren'Py · Tyrano · HTML5",
+    "MV · MZ · Unity WebGL · Godot · Ren'Py · Tyrano · HTML5",
+    "MV · MZ · Unity WebGL · Godot · Ren'Py · Tyrano · HTML5",
+    "MV · MZ · Unity WebGL · Godot · Ren'Py · Tyrano · HTML5",
+  ],
+  '게임 제목 또는 엔진(MV, MZ, Unity, Godot, Ren\'Py, Tyrano, HTML5) 검색...': [
+    "Search title or engine (MV, MZ, Unity, Godot, Ren'Py, Tyrano, HTML5)...",
+    "タイトルやエンジン (MV, MZ, Unity, Godot, Ren'Py, Tyrano, HTML5) を検索...",
+    "搜索游戏名称或引擎 (MV, MZ, Unity, Godot, Ren'Py, Tyrano, HTML5)...",
+    "Rechercher titre ou moteur (MV, MZ, Unity, Godot, Ren'Py, Tyrano, HTML5)...",
+  ],
+  '등록된 게임이 아직 없습니다': ['No Games Added Yet', '登録されたゲームはまだありません', '暂未添加任何游戏', 'Aucun jeu ajouté'],
+  '시스템 기본': ['System Default', 'システム既定', '系统默认', 'Système par défaut'],
+  '앱 보관': ['App Storage', 'アプリ内保存', '应用内托管', 'Stockage appli'],
+  '브라우저 보관': ['Browser Storage', 'ブラウザ保存', '浏览器存储', 'Stockage navigateur'],
+  '외부 폴더': ['External Folder', '外部フォルダ', '外部目录', 'Dossier externe'],
 
   // Generic UI Words (applied only on whole Hangul word boundaries)
   '닫기': ['Close', '閉じる', '关闭', 'Fermer'],
@@ -787,8 +1057,10 @@ const PATTERN_RULES: PatternRule[] = [
   },
   {
     regex: /^기본\s*툴:\s*(.+)$/,
-    render: (m, idx) =>
-      [`Default Tool: ${m[1]}`, `既定ツール: ${m[1]}`, `默认工具: ${m[1]}`, `Outil par défaut : ${m[1]}`][idx],
+    render: (m, idx, lang) => {
+      const rest = translateKoreanText(m[1], lang);
+      return [`Default Tool: ${rest}`, `既定ツール: ${rest}`, `默认工具: ${rest}`, `Outil par défaut : ${rest}`][idx];
+    },
   },
   {
     regex: /^테마:\s*(.+)$/,
@@ -820,6 +1092,243 @@ const PATTERN_RULES: PatternRule[] = [
         `已加载 ${m[2]} 个新媒体。`,
         `${m[2]} nouveaux médias chargés.`,
       ][idx],
+  },
+  {
+    regex: /^글자\s*(\d+)px\s*·\s*줄간격\s*([\d.]+)\s*·\s*(.+)$/,
+    render: (m, idx, lang) => {
+      const sendMode = m[3].includes('버튼')
+        ? ['Send Button', 'ボタン送信', '按钮发送', 'Bouton Envoyer'][idx]
+        : m[3].includes('Enter')
+          ? ['Enter to Send', 'Enter送信', 'Enter 发送', 'Entrée pour envoyer'][idx]
+          : translateKoreanText(m[3], lang);
+      return [
+        `Font ${m[1]}px · Line ${m[2]} · ${sendMode}`,
+        `文字 ${m[1]}px · 行間 ${m[2]} · ${sendMode}`,
+        `字号 ${m[1]}px · 行距 ${m[2]} · ${sendMode}`,
+        `Texte ${m[1]}px · Interligne ${m[2]} · ${sendMode}`,
+      ][idx];
+    },
+  },
+  {
+    regex: /^앱\s*v([^\s·]+)\s*·\s*RPG Maker\s*([^\s·]+)\s*·\s*RisuAI\s*(.+)$/,
+    render: (m, idx) => {
+      const builtIn = ['Built-in', '内蔵', '内置', 'Intégré'][idx];
+      const rpg = m[2] === '내장' ? builtIn : m[2];
+      const risu = m[3] === '내장' ? builtIn : m[3];
+      return [
+        `App v${m[1]} · RPG Maker ${rpg} · RisuAI ${risu}`,
+        `アプリ v${m[1]} · RPG Maker ${rpg} · RisuAI ${risu}`,
+        `应用 v${m[1]} · RPG Maker ${rpg} · RisuAI ${risu}`,
+        `Appli v${m[1]} · RPG Maker ${rpg} · RisuAI ${risu}`,
+      ][idx];
+    },
+  },
+  {
+    regex: /^통합\s*APK\s*설치\s*\((.+)\)$/,
+    render: (m, idx) => {
+      const latest = ['Latest', '最新', '最新', 'Dernière'][idx];
+      const ver = m[1] === 'v최신' ? latest : m[1];
+      return [
+        `Install Unified APK (${ver})`,
+        `統合 APK をインストール (${ver})`,
+        `安装统合 APK (${ver})`,
+        `Installer l’APK unifié (${ver})`,
+      ][idx];
+    },
+  },
+  {
+    regex: /^사용자\s*서체:\s*(.+)$/,
+    render: (m, idx) =>
+      [
+        `Custom Font: ${m[1]}`,
+        `カスタムフォント: ${m[1]}`,
+        `自定义字体: ${m[1]}`,
+        `Police personnalisée : ${m[1]}`,
+      ][idx],
+  },
+  {
+    regex: /^활성:\s*(.+?)\s*\(([^)]+)\)\s*·\s*보유\s*(\d+)개$/,
+    render: (m, idx) =>
+      [
+        `Active: ${m[1]} (${m[2]}) · ${m[3]} saved`,
+        `有効: ${m[1]} (${m[2]}) · 保有 ${m[3]}件`,
+        `启用: ${m[1]} (${m[2]}) · 共 ${m[3]} 个`,
+        `Actif : ${m[1]} (${m[2]}) · ${m[3]} enregistrés`,
+      ][idx],
+  },
+  {
+    regex: /^사용\s*안\s*함\s*\(프리셋\s*미적용\s*·\s*보유\s*(\d+)개\)$/,
+    render: (m, idx) =>
+      [
+        `Disabled (No preset · ${m[1]} saved)`,
+        `無効（プリセット未適用・保有 ${m[1]}件）`,
+        `已停用（未应用预设 · 共 ${m[1]} 个）`,
+        `Désactivé (Aucun préréglage · ${m[1]} enregistrés)`,
+      ][idx],
+  },
+  {
+    regex: /^프롬프트\s*블록\s*(\d+)\s*·\s*토글\s*(\d+)\s*·\s*정규식\s*(\d+)$/,
+    render: (m, idx) =>
+      [
+        `Prompt Blocks ${m[1]} · Toggles ${m[2]} · Regex ${m[3]}`,
+        `プロンプトブロック ${m[1]} · トグル ${m[2]} · 正規表現 ${m[3]}`,
+        `提示词块 ${m[1]} · 开关 ${m[2]} · 正则 ${m[3]}`,
+        `Blocs ${m[1]} · Bascules ${m[2]} · Regex ${m[3]}`,
+      ][idx],
+  },
+  {
+    regex: /^키\s*입력\s*확인됨\s*\((.+?)\s*·\s*(\d+)자\)$/,
+    render: (m, idx) =>
+      [
+        `Key detected (${m[1]} · ${m[2]} chars)`,
+        `キー入力確認済み (${m[1]} · ${m[2]}文字)`,
+        `密钥已识别 (${m[1]} · ${m[2]} 字符)`,
+        `Clé détectée (${m[1]} · ${m[2]} car.)`,
+      ][idx],
+  },
+  {
+    regex: /^현재\s*선택된\s*이미지\s*엔진\(([^)]+)\)\s*연결\s*확인$/,
+    render: (m, idx) =>
+      [
+        `Test Active Image Engine (${m[1]})`,
+        `選択中の画像エンジン(${m[1]})の接続テスト`,
+        `测试当前图像引擎 (${m[1]}) 连接`,
+        `Tester le moteur d’image actif (${m[1]})`,
+      ][idx],
+  },
+  {
+    regex: /^컨텍스트\s*(\d+)\s*·\s*KV\(([^)]+)\)\s*·\s*FA\s*(.+)$/,
+    render: (m, idx) =>
+      [
+        `Context ${m[1]} · KV(${m[2]}) · FA ${m[3]}`,
+        `コンテキスト ${m[1]} · KV(${m[2]}) · FA ${m[3]}`,
+        `上下文 ${m[1]} · KV(${m[2]}) · FA ${m[3]}`,
+        `Contexte ${m[1]} · KV(${m[2]}) · FA ${m[3]}`,
+      ][idx],
+  },
+  {
+    regex: /^실행\s*중:\s*(.+)$/,
+    render: (m, idx) =>
+      [`Running: ${m[1]}`, `実行中: ${m[1]}`, `运行中: ${m[1]}`, `Actif : ${m[1]}`][idx],
+  },
+  {
+    regex: /^실행\s*중\s*\(([^)]+)\)\s*·\s*(.+)$/,
+    render: (m, idx) =>
+      [
+        `Running (${m[1]}) · ${m[2]}`,
+        `実行中 (${m[1]}) · ${m[2]}`,
+        `运行中 (${m[1]}) · ${m[2]}`,
+        `En cours (${m[1]}) · ${m[2]}`,
+      ][idx],
+  },
+  {
+    regex: /^예상\s*KV\s*캐시\s*점유:\s*약\s*([\d,]+)\s*MB$/,
+    render: (m, idx) =>
+      [
+        `Est. KV Cache: ~${m[1]} MB`,
+        `推定KVキャッシュ: 約 ${m[1]} MB`,
+        `预计 KV 缓存占用: 约 ${m[1]} MB`,
+        `Cache KV estimé : ~${m[1]} Mo`,
+      ][idx],
+  },
+  {
+    regex: /^입력\s*허용\s*약\s*([\d,]+)\s*tok\s*·\s*응답\s*예약\s*([\d,]+)\s*tok$/,
+    render: (m, idx) =>
+      [
+        `Input budget ~${m[1]} tok · Reply reserve ${m[2]} tok`,
+        `入力上限 約 ${m[1]} tok · 応答枠 ${m[2]} tok`,
+        `输入上限约 ${m[1]} tok · 回复预留 ${m[2]} tok`,
+        `Entrée ~${m[1]} tok · Réserve réponse ${m[2]} tok`,
+      ][idx],
+  },
+  {
+    regex: /^최근\s*(\d+)개\s*\((\d+)왕복\)$/,
+    render: (m, idx) =>
+      [
+        `Last ${m[1]} (${m[2]} turns)`,
+        `直近 ${m[1]}件 (${m[2]}往復)`,
+        `最近 ${m[1]} 条 (${m[2]} 轮)`,
+        `${m[1]} derniers (${m[2]} tours)`,
+      ][idx],
+  },
+  {
+    regex: /^변경된\s*로더·KV\s*캐시\s*설정으로\s*(.+?)\s*재적용$/,
+    render: (m, idx) =>
+      [
+        `Apply Loader & KV Settings to ${m[1]}`,
+        `変更した設定を ${m[1]} に再適用`,
+        `应用加载器与 KV 设置并重启 ${m[1]}`,
+        `Appliquer réglages à ${m[1]}`,
+      ][idx],
+  },
+  {
+    regex: /^템플릿:\s*(.+?)\s*·\s*Jinja\s*(ON|OFF)\s*·\s*Thinking\s*(ON|OFF)$/,
+    render: (m, idx) =>
+      [
+        `Template: ${m[1]} · Jinja ${m[2]} · Thinking ${m[3]}`,
+        `テンプレート: ${m[1]} · Jinja ${m[2]} · Thinking ${m[3]}`,
+        `模板: ${m[1]} · Jinja ${m[2]} · Thinking ${m[3]}`,
+        `Modèle : ${m[1]} · Jinja ${m[2]} · Thinking ${m[3]}`,
+      ][idx],
+  },
+  {
+    regex: /^최대\s*토큰:\s*(.+)$/,
+    render: (m, idx, lang) => {
+      const rest = translateKoreanText(m[1], lang);
+      return [
+        `Max Tokens: ${rest}`,
+        `最大トークン: ${rest}`,
+        `最大 Token: ${rest}`,
+        `Jetons max : ${rest}`,
+      ][idx];
+    },
+  },
+  {
+    regex: /^SSE\s*(ON|OFF)\s*·\s*대기\s*(\d+)s\s*·\s*Vulkan\s*안전모드\s*(ON|OFF)$/,
+    render: (m, idx) =>
+      [
+        `SSE ${m[1]} · Timeout ${m[2]}s · Vulkan Safe ${m[3]}`,
+        `SSE ${m[1]} · 待機 ${m[2]}s · Vulkanセーフ ${m[3]}`,
+        `SSE ${m[1]} · 超时 ${m[2]}s · Vulkan 安全 ${m[3]}`,
+        `SSE ${m[1]} · Délai ${m[2]}s · Mode sûr Vulkan ${m[3]}`,
+      ][idx],
+  },
+  {
+    regex: /^대화\s*(\d+)건\s*·\s*등록\s*모델\s*(\d+)개\s*·\s*상한선\s*없음$/,
+    render: (m, idx) =>
+      [
+        `${m[1]} chats · ${m[2]} models · Unlimited`,
+        `会話 ${m[1]}件 · 登録モデル ${m[2]}件 · 上限なし`,
+        `${m[1]} 条对话 · ${m[2]} 个模型 · 无上限`,
+        `${m[1]} chats · ${m[2]} modèles · Illimité`,
+      ][idx],
+  },
+  {
+    regex: /^사용\s*중\s*([\d.]+)\s*MB(?:\s*·\s*(.+))?$/,
+    render: (m, idx, lang) => {
+      const suffix = m[2] ? translateKoreanText(m[2], lang) : '';
+      return [
+        `Used ${m[1]} MB${suffix ? ` · ${suffix}` : ''}`,
+        `使用中 ${m[1]} MB${suffix ? ` · ${suffix}` : ''}`,
+        `已用 ${m[1]} MB${suffix ? ` · ${suffix}` : ''}`,
+        `Utilisé ${m[1]} Mo${suffix ? ` · ${suffix}` : ''}`,
+      ][idx];
+    },
+  },
+  {
+    regex: /^의상\s*목록\s*\((\d+)\)$/,
+    render: (m, idx) =>
+      [
+        `Outfits (${m[1]})`,
+        `衣装リスト (${m[1]})`,
+        `服装列表 (${m[1]})`,
+        `Tenues (${m[1]})`,
+      ][idx],
+  },
+  {
+    regex: /^의상\s*(\d+)$/,
+    render: (m, idx) =>
+      [`Outfit ${m[1]}`, `衣装 ${m[1]}`, `服装 ${m[1]}`, `Tenue ${m[1]}`][idx],
   },
 ];
 
@@ -911,7 +1420,21 @@ function isAttrExempt(el: Element | null): boolean {
   return Boolean(el.closest('[data-no-i18n="true"], [contenteditable="true"]'));
 }
 
-function processTextNode(node: Text, lang: AppLanguage): void {
+function getContiguousTextRun(node: Text): Text[] {
+  let first: Node = node;
+  while (first.previousSibling && first.previousSibling.nodeType === Node.TEXT_NODE) {
+    first = first.previousSibling;
+  }
+  const run: Text[] = [];
+  let cur: Node | null = first;
+  while (cur && cur.nodeType === Node.TEXT_NODE) {
+    run.push(cur as Text);
+    cur = cur.nextSibling;
+  }
+  return run;
+}
+
+function processSingleTextNode(node: Text, lang: AppLanguage): void {
   const parent = node.parentElement;
   if (!parent || isTextNodeExempt(parent)) return;
 
@@ -940,6 +1463,71 @@ function processTextNode(node: Text, lang: AppLanguage): void {
   lastAppliedTextMap.set(node, translated);
   if (translated !== node.nodeValue) {
     node.nodeValue = translated;
+  }
+}
+
+function processTextRun(run: Text[], lang: AppLanguage): void {
+  if (run.length === 0) return;
+  if (run.length === 1) {
+    processSingleTextNode(run[0], lang);
+    return;
+  }
+  const parent = run[0].parentElement;
+  if (!parent || isTextNodeExempt(parent)) return;
+
+  if (lang === 'ko') {
+    for (const node of run) {
+      const saved = originalTextMap.get(node);
+      if (saved !== undefined && node.nodeValue !== saved) {
+        node.nodeValue = saved;
+      }
+      lastAppliedTextMap.delete(node);
+    }
+    return;
+  }
+
+  const hasAnyRelevant = run.some(
+    (node) => HAS_HANGUL_RE.test(node.nodeValue || '') || originalTextMap.has(node)
+  );
+  if (!hasAnyRelevant) return;
+
+  for (const node of run) {
+    const curVal = node.nodeValue || '';
+    const lastApplied = lastAppliedTextMap.get(node);
+    if (!originalTextMap.has(node)) {
+      originalTextMap.set(node, curVal);
+    } else if (lastApplied !== undefined && curVal !== lastApplied) {
+      // React updated this specific sibling node (e.g. counter number or label fragment)
+      originalTextMap.set(node, curVal);
+    }
+  }
+
+  const joinedSource = run
+    .map((node) => originalTextMap.get(node) ?? node.nodeValue ?? '')
+    .join('');
+
+  if (!HAS_HANGUL_RE.test(joinedSource)) {
+    for (const node of run) {
+      const orig = originalTextMap.get(node) ?? node.nodeValue ?? '';
+      if (node.nodeValue !== orig) {
+        node.nodeValue = orig;
+      }
+      lastAppliedTextMap.delete(node);
+    }
+    return;
+  }
+
+  const translated = translateKoreanText(joinedSource, lang);
+  lastAppliedTextMap.set(run[0], translated);
+  if (run[0].nodeValue !== translated) {
+    run[0].nodeValue = translated;
+  }
+  for (let i = 1; i < run.length; i++) {
+    const tail = run[i];
+    lastAppliedTextMap.set(tail, '');
+    if (tail.nodeValue !== '') {
+      tail.nodeValue = '';
+    }
   }
 }
 
@@ -992,7 +1580,7 @@ function processElementAttrs(el: Element, lang: AppLanguage): void {
 
 function walkSubtree(root: Node, lang: AppLanguage): void {
   if (root.nodeType === Node.TEXT_NODE) {
-    processTextNode(root as Text, lang);
+    processTextRun(getContiguousTextRun(root as Text), lang);
     return;
   }
   if (root.nodeType !== Node.ELEMENT_NODE) return;
@@ -1004,10 +1592,16 @@ function walkSubtree(root: Node, lang: AppLanguage): void {
     el,
     NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT
   );
+  const visitedTextNodes = new Set<Text>();
   let cur: Node | null = walker.nextNode();
   while (cur) {
     if (cur.nodeType === Node.TEXT_NODE) {
-      processTextNode(cur as Text, lang);
+      const txt = cur as Text;
+      if (!visitedTextNodes.has(txt)) {
+        const run = getContiguousTextRun(txt);
+        for (const n of run) visitedTextNodes.add(n);
+        processTextRun(run, lang);
+      }
     } else if (cur.nodeType === Node.ELEMENT_NODE) {
       processElementAttrs(cur as Element, lang);
     }
@@ -1044,11 +1638,39 @@ export function applyDomI18nLanguage(lang: AppLanguage): void {
     if (isApplying || currentLang === 'ko') return;
     isApplying = true;
     try {
+      const seenHeads = new Set<Text>();
       for (const m of mutations) {
         if (m.type === 'characterData' && m.target.nodeType === Node.TEXT_NODE) {
-          processTextNode(m.target as Text, currentLang);
+          const run = getContiguousTextRun(m.target as Text);
+          if (!seenHeads.has(run[0])) {
+            seenHeads.add(run[0]);
+            processTextRun(run, currentLang);
+          }
         } else if (m.type === 'childList') {
-          m.addedNodes.forEach((n) => walkSubtree(n, currentLang));
+          m.addedNodes.forEach((n) => {
+            if (n.nodeType === Node.TEXT_NODE) {
+              const run = getContiguousTextRun(n as Text);
+              if (!seenHeads.has(run[0])) {
+                seenHeads.add(run[0]);
+                processTextRun(run, currentLang);
+              }
+            } else {
+              walkSubtree(n, currentLang);
+            }
+          });
+          if (m.addedNodes.length === 0 && m.removedNodes.length > 0 && m.target.nodeType === Node.ELEMENT_NODE) {
+            let c: Node | null = m.target.firstChild;
+            while (c) {
+              if (c.nodeType === Node.TEXT_NODE) {
+                const run = getContiguousTextRun(c as Text);
+                if (!seenHeads.has(run[0])) {
+                  seenHeads.add(run[0]);
+                  processTextRun(run, currentLang);
+                }
+              }
+              c = c.nextSibling;
+            }
+          }
         } else if (m.type === 'attributes' && m.target.nodeType === Node.ELEMENT_NODE) {
           processElementAttrs(m.target as Element, currentLang);
         }

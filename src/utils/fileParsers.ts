@@ -518,6 +518,23 @@ function normalizeCharacterJson(
 
   const extensions = (data.extensions || raw.extensions || {}) as Record<string, unknown>;
   const risuai = (extensions.risuai || {}) as Record<string, unknown>;
+  const koraVisual = (extensions.kora_visual || {}) as Record<string, unknown>;
+  const parsedVisualOutfits = Array.isArray(koraVisual.visualOutfits)
+    ? koraVisual.visualOutfits
+        .map((item, idx) => {
+          if (!item || typeof item !== 'object') return null;
+          const rec = item as Record<string, unknown>;
+          const name = String(rec.name ?? '').trim();
+          const prompt = String(rec.prompt ?? '');
+          if (!name && !prompt.trim()) return null;
+          return {
+            id: String(rec.id || `outfit_${idx + 1}`),
+            name: name || `의상 ${idx + 1}`,
+            prompt,
+          };
+        })
+        .filter((x): x is { id: string; name: string; prompt: string } => Boolean(x))
+    : undefined;
   const extDepthPrompt = (extensions.depth_prompt || risuai.depth_prompt) as
     | { depth?: number; prompt?: string }
     | undefined;
@@ -643,6 +660,16 @@ function normalizeCharacterJson(
     moduleToggleValues:
       Object.keys(parsedModuleToggles.initialValues).length > 0
         ? parsedModuleToggles.initialValues
+        : undefined,
+    visualAppearance:
+      typeof koraVisual.visualAppearance === 'string' && koraVisual.visualAppearance
+        ? koraVisual.visualAppearance
+        : undefined,
+    visualOutfits:
+      parsedVisualOutfits && parsedVisualOutfits.length > 0 ? parsedVisualOutfits : undefined,
+    activeOutfitId:
+      typeof koraVisual.activeOutfitId === 'string' && koraVisual.activeOutfitId
+        ? koraVisual.activeOutfitId
         : undefined,
     largePortrait: Boolean(risuai.largePortrait),
     removedQuotes: Boolean(risuai.removedQuotes),

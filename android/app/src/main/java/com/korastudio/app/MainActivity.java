@@ -1376,19 +1376,32 @@ public class MainActivity extends BridgeActivity {
                 return makeRpg404Response();
             }
 
-            String mime = guessMimeType(target.getName());
-            String encoding = isTextMime(mime) ? "UTF-8" : null;
+            String fileNameLower = target.getName().toLowerCase(Locale.ROOT);
+            String contentEncoding = null;
+            String mimeBaseName = target.getName();
+            if (fileNameLower.endsWith(".gz")) {
+                contentEncoding = "gzip";
+                mimeBaseName = target.getName().substring(0, target.getName().length() - 3);
+            } else if (fileNameLower.endsWith(".br")) {
+                contentEncoding = "br";
+                mimeBaseName = target.getName().substring(0, target.getName().length() - 3);
+            }
+            String mime = guessMimeType(mimeBaseName);
+            String encoding = (contentEncoding == null && isTextMime(mime)) ? "UTF-8" : null;
             Map<String, String> headers = new HashMap<>();
             headers.put("Cache-Control", "no-cache");
             headers.put("Access-Control-Allow-Origin", "*");
+            if (contentEncoding != null) {
+                headers.put("Content-Encoding", contentEncoding);
+            }
 
             JSONObject localeProfile = getEffectiveLocaleProfile(gameId);
             String targetCharset = localeProfile != null && localeProfile.optBoolean("transcodeFiles", false)
                 ? localeProfile.optString("charset", "UTF-8")
                 : "UTF-8";
 
-            // Auto-inject Kora RPG Maker MV/MZ/Tyrano Runtime Bridge + Locale Emulator profile at top of <head>
-            if ("text/html".equals(mime) && target.getName().equalsIgnoreCase("index.html")) {
+            // Auto-inject Kora Runtime Bridge + Locale Emulator profile at top of <head> for root entry HTML
+            if ("text/html".equals(mime) && contentEncoding == null && !relPath.contains("/")) {
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 try (InputStream is = new FileInputStream(target)) {
                     byte[] buf = new byte[8192];
@@ -1398,7 +1411,8 @@ public class MainActivity extends BridgeActivity {
                 byte[] htmlBytes = transcodeToUtf8IfNeeded(baos.toByteArray(), targetCharset, false);
                 String html = new String(htmlBytes, StandardCharsets.UTF_8);
                 String safeGameIdJson = JSONObject.quote(gameId);
-                String safeEngineJson = JSONObject.quote(rpgEngineById.getOrDefault(gameId, "MV"));
+                String declaredEngine = rpgEngineById.getOrDefault(gameId, "MV");
+                String safeEngineJson = JSONObject.quote(declaredEngine);
                 String localeJson = localeProfile != null
                     ? localeProfile.toString().replace("</", "<\\/")
                     : "null";
@@ -1422,7 +1436,7 @@ public class MainActivity extends BridgeActivity {
                         html = bridgeTag + html;
                     }
                 }
-                if (!html.contains("__koraTryHook")) {
+                if (("MV".equals(declaredEngine) || "MZ".equals(declaredEngine)) && !html.contains("__koraTryHook")) {
                     Matcher mainMatcher = MAIN_JS_SCRIPT_TAG_PATTERN.matcher(html);
                     if (mainMatcher.find()) {
                         String preMainHook = "<script>window.__koraTryHook&&window.__koraTryHook();</script>";
@@ -1442,9 +1456,10 @@ public class MainActivity extends BridgeActivity {
             }
 
             // Transparent non-UTF-8 (Shift-JIS / GBK / Big5 / EUC-KR) to UTF-8 transcoding
-            // Skip core engine libraries (pixi.js, rpg_*.js, rmmz_*.js) to guarantee zero JS syntax corruption
+            // Skip compressed assets (.gz/.br) and core engine libraries to guarantee zero binary/JS corruption
             boolean isJs = "application/javascript".equals(mime);
-            if (isTextMime(mime)
+            if (contentEncoding == null
+                && isTextMime(mime)
                 && !"UTF-8".equalsIgnoreCase(targetCharset)
                 && !isCoreEngineScript(relPath)
                 && target.length() <= 16L * 1024L * 1024L) {
@@ -1542,6 +1557,7 @@ public class MainActivity extends BridgeActivity {
         if (lower.endsWith(".png")) return "image/png";
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
         if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".avif")) return "image/avif";
         if (lower.endsWith(".gif")) return "image/gif";
         if (lower.endsWith(".ico")) return "image/x-icon";
         if (lower.endsWith(".woff2")) return "font/woff2";
@@ -1558,7 +1574,9 @@ public class MainActivity extends BridgeActivity {
         if (lower.endsWith(".mp4")) return "video/mp4";
         if (lower.endsWith(".bmp")) return "image/bmp";
         if (lower.endsWith(".cur")) return "image/x-icon";
-        if (lower.endsWith(".rpgmvp") || lower.endsWith(".rpgmvo") || lower.endsWith(".rpgmvm")
+        if (lower.endsWith(".unityweb") || lower.endsWith(".data") || lower.endsWith(".pck")
+            || lower.endsWith(".mem") || lower.endsWith(".gb") || lower.endsWith(".gbc") || lower.endsWith(".rpa")
+            || lower.endsWith(".rpgmvp") || lower.endsWith(".rpgmvo") || lower.endsWith(".rpgmvm")
             || lower.endsWith(".png_") || lower.endsWith(".ogg_") || lower.endsWith(".m4a_")) {
             return "application/octet-stream";
         }

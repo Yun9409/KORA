@@ -63,6 +63,15 @@ function buildCharacterCardV2Payload(card: CharacterCard) {
           defaultVariables: card.defaultVariables || '',
           replaceGlobalNote: card.replaceGlobalNote || '',
         },
+        ...(card.visualAppearance || (card.visualOutfits && card.visualOutfits.length > 0) || card.activeOutfitId
+          ? {
+              kora_visual: {
+                visualAppearance: card.visualAppearance || '',
+                visualOutfits: card.visualOutfits || [],
+                activeOutfitId: card.activeOutfitId || '',
+              },
+            }
+          : {}),
       },
     },
   };

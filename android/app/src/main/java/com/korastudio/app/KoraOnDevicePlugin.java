@@ -6419,9 +6419,67 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
+    private String readHeadText(File file, int maxBytes) {
+        if (file == null || !file.isFile()) return "";
+        try (InputStream is = new FileInputStream(file)) {
+            byte[] buf = new byte[Math.min(Math.max(1024, maxBytes), 131072)];
+            int total = 0;
+            while (total < buf.length) {
+                int n = is.read(buf, total, buf.length - total);
+                if (n <= 0) break;
+                total += n;
+            }
+            return new String(buf, 0, total, StandardCharsets.UTF_8);
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private File findGameEntryHtml(File gameRoot) {
+        if (gameRoot == null || !gameRoot.isDirectory()) return null;
+        File idx = findChildIgnoreCase(gameRoot, "index.html");
+        if (idx != null && idx.isFile()) return idx;
+        File[] children = gameRoot.listFiles();
+        if (children == null) return null;
+        List<File> htmls = new ArrayList<>();
+        for (File child : children) {
+            if (!child.isFile()) continue;
+            String n = child.getName().toLowerCase(Locale.ROOT);
+            if (!n.endsWith(".html") && !n.endsWith(".htm")) continue;
+            if (n.startsWith("readme") || n.startsWith("manual") || n.startsWith("license")
+                    || n.startsWith("changelog") || n.startsWith("credits")) {
+                continue;
+            }
+            htmls.add(child);
+        }
+        if (htmls.size() == 1) return htmls.get(0);
+        for (File h : htmls) {
+            String n = h.getName().toLowerCase(Locale.ROOT);
+            if ("game.html".equals(n) || "play.html".equals(n) || "start.html".equals(n)) {
+                return h;
+            }
+        }
+        return null;
+    }
+
+    private boolean dirHasExtensionMatch(File dir, String[] suffixes) {
+        if (dir == null || !dir.isDirectory()) return false;
+        File[] children = dir.listFiles();
+        if (children == null) return false;
+        for (File child : children) {
+            if (!child.isFile()) continue;
+            String n = child.getName().toLowerCase(Locale.ROOT);
+            for (String sfx : suffixes) {
+                if (n.endsWith(sfx)) return true;
+            }
+        }
+        return false;
+    }
+
     private String detectRpgMakerEngine(File gameRoot) {
         if (gameRoot == null || !gameRoot.isDirectory()) return null;
-        if (!new File(gameRoot, "index.html").isFile() && findChildIgnoreCase(gameRoot, "index.html") == null) {
+        File entryHtml = findGameEntryHtml(gameRoot);
+        if (entryHtml == null) {
             return null;
         }
         // 1. RPG Maker MZ / MV
@@ -6447,14 +6505,72 @@ public class KoraOnDevicePlugin extends Plugin {
                 return "TYRANO";
             }
         }
-        // 3. Generic NW.js / Electron HTML5 Visual Novel & Indie PC builds
+
+        String htmlHead = readHeadText(entryHtml, 65536);
+
+        // 3. Unity WebGL (`Build/` with loader/wasm/data/unityweb or `TemplateData/` or `createUnityInstance`)
+        File buildDir = findChildIgnoreCase(gameRoot, "Build");
+        File templateDataDir = findChildIgnoreCase(gameRoot, "TemplateData");
+        boolean unityBuildMatch = dirHasExtensionMatch(buildDir, new String[] {
+            ".loader.js", ".framework.js", ".framework.js.gz", ".framework.js.br",
+            ".wasm", ".wasm.gz", ".wasm.br", ".data", ".data.gz", ".data.br", ".unityweb"
+        });
+        if (unityBuildMatch
+                || (templateDataDir != null && templateDataDir.isDirectory())
+                || htmlHead.contains("createUnityInstance")
+                || htmlHead.contains("UnityLoader")) {
+            return "UNITY";
+        }
+
+        // 4. Godot Web Export (`.pck` + `.wasm`/Engine)
+        boolean hasPck = dirHasExtensionMatch(gameRoot, new String[] { ".pck" });
+        boolean hasWasm = dirHasExtensionMatch(gameRoot, new String[] { ".wasm" });
+        if (hasPck || (hasWasm && (htmlHead.contains("new Engine(") || htmlHead.contains("GODOT_CONFIG")))) {
+            return "GODOT";
+        }
+
+        // 5. Ren'Py Web Export
+        if (findChildIgnoreCase(gameRoot, "renpy-pre.js") != null
+                || findChildIgnoreCase(gameRoot, "renpy.wasm") != null
+                || findChildIgnoreCase(gameRoot, "renpy.js") != null
+                || (findChildIgnoreCase(gameRoot, "game.zip") != null && htmlHead.toLowerCase(Locale.ROOT).contains("renpy"))) {
+            return "RENPY";
+        }
+
+        // 6. Construct 2 / 3 HTML5 Export
+        File scriptsDir = findChildIgnoreCase(gameRoot, "scripts");
+        if (findChildIgnoreCase(gameRoot, "c3runtime.js") != null
+                || findChildIgnoreCase(gameRoot, "c2runtime.js") != null
+                || (scriptsDir != null && (findChildIgnoreCase(scriptsDir, "c3runtime.js") != null
+                    || findChildIgnoreCase(scriptsDir, "c3main.js") != null))) {
+            return "CONSTRUCT";
+        }
+
+        // 7. GameMaker HTML5 Export
+        File gmDir = findChildIgnoreCase(gameRoot, "html5game");
+        if (gmDir != null && gmDir.isDirectory()) {
+            return "GAMEMAKER";
+        }
+
+        // 8. Twine Interactive Fiction (standalone or folder `.html`)
+        if (htmlHead.toLowerCase(Locale.ROOT).contains("<tw-storydata")) {
+            return "TWINE";
+        }
+
+        // 9. Generic NW.js / Electron / GDevelop / GB Studio / Phaser / PixiJS / Bitsy HTML5 Builds
         boolean hasPkg = findChildIgnoreCase(gameRoot, "package.json") != null;
         boolean hasAssets = (dataDir != null && dataDir.isDirectory())
             || (jsDir != null && jsDir.isDirectory())
-            || (findChildIgnoreCase(gameRoot, "assets") != null);
+            || (scriptsDir != null && scriptsDir.isDirectory())
+            || (findChildIgnoreCase(gameRoot, "assets") != null)
+            || (findChildIgnoreCase(gameRoot, "rom") != null)
+            || (findChildIgnoreCase(gameRoot, "engine") != null)
+            || (findChildIgnoreCase(gameRoot, "media") != null)
+            || (findChildIgnoreCase(gameRoot, "images") != null);
         String dirName = gameRoot.getName().toLowerCase(Locale.ROOT);
         boolean isKnownContainer = "app".equals(dirName) || "www".equals(dirName) || "app_asar".equals(dirName);
-        if (hasPkg || (isKnownContainer && hasAssets)) {
+        String htmlLower = htmlHead.toLowerCase(Locale.ROOT);
+        if (hasPkg || (isKnownContainer && hasAssets) || (hasAssets && (htmlLower.contains("<canvas") || htmlLower.contains("<script")))) {
             return "HTML5";
         }
         return null;
@@ -6492,6 +6608,57 @@ public class KoraOnDevicePlugin extends Plugin {
             if (found != null) return found;
         }
         return null;
+    }
+
+    private File findPackageNw(File baseDir, int maxDepth) {
+        if (baseDir == null || !baseDir.isDirectory() || maxDepth < 0) return null;
+        File direct = findChildIgnoreCase(baseDir, "package.nw");
+        if (direct != null && direct.isFile()) return direct;
+        if (maxDepth == 0) return null;
+        File[] children = baseDir.listFiles();
+        if (children == null) return null;
+        for (File child : children) {
+            if (!child.isDirectory() || child.getName().startsWith(".")) continue;
+            File found = findPackageNw(child, maxDepth - 1);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private void extractZipFile(File zipFile, File destDir) throws IOException {
+        deleteDirContents(destDir);
+        destDir.mkdirs();
+        File canonicalDest = destDir.getCanonicalFile();
+        String destPrefix = canonicalDest.getPath() + File.separator;
+        byte[] buf = new byte[65536];
+        try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(zipFile), 65536))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                String rawName = entry.getName();
+                if (rawName == null || rawName.isEmpty()) continue;
+                String normName = rawName.replace('\\', '/');
+                while (normName.startsWith("/")) normName = normName.substring(1);
+                if (normName.isEmpty() || normName.contains("../")) {
+                    zis.closeEntry();
+                    continue;
+                }
+                File outFile = new File(canonicalDest, normName).getCanonicalFile();
+                if (!outFile.getPath().startsWith(destPrefix) && !outFile.equals(canonicalDest)) {
+                    throw new IOException("잘못된 압축 경로가 감지되었습니다: " + normName);
+                }
+                if (entry.isDirectory() || normName.endsWith("/")) {
+                    outFile.mkdirs();
+                } else {
+                    File parent = outFile.getParentFile();
+                    if (parent != null && !parent.exists()) parent.mkdirs();
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        int len;
+                        while ((len = zis.read(buf)) > 0) fos.write(buf, 0, len);
+                    }
+                }
+                zis.closeEntry();
+            }
+        }
     }
 
     private static int readUint32Le(byte[] b, int off) {
@@ -6739,9 +6906,31 @@ public class KoraOnDevicePlugin extends Plugin {
                 return encodeThumbnailDataUrl(iconPng);
             }
         }
-        File rootIcon = findChildIgnoreCase(gameRoot, "icon.png");
-        if (rootIcon != null && rootIcon.isFile()) {
-            return encodeThumbnailDataUrl(rootIcon);
+        File iconsDir = findChildIgnoreCase(gameRoot, "icons");
+        if (iconsDir != null && iconsDir.isDirectory()) {
+            for (String icName : new String[] { "icon-512.png", "icon-256.png", "icon-128.png" }) {
+                File f = findChildIgnoreCase(iconsDir, icName);
+                if (f != null && f.isFile()) return encodeThumbnailDataUrl(f);
+            }
+        }
+        File templateDir = findChildIgnoreCase(gameRoot, "TemplateData");
+        if (templateDir != null && templateDir.isDirectory()) {
+            for (String tdName : new String[] { "unity-logo-dark.png", "unity-logo-light.png", "favicon.ico" }) {
+                File f = findChildIgnoreCase(templateDir, tdName);
+                if (f != null && f.isFile() && !tdName.endsWith(".ico")) return encodeThumbnailDataUrl(f);
+            }
+        }
+        for (String splashName : new String[] { "web-presplash.jpg", "web-presplash.png", "web-icon.png", "icon.png" }) {
+            File f = findChildIgnoreCase(gameRoot, splashName);
+            if (f != null && f.isFile()) return encodeThumbnailDataUrl(f);
+        }
+        File[] rootFiles = gameRoot.listFiles();
+        if (rootFiles != null) {
+            for (File f : rootFiles) {
+                if (f.isFile() && f.getName().toLowerCase(Locale.ROOT).endsWith(".icon.png")) {
+                    return encodeThumbnailDataUrl(f);
+                }
+            }
         }
         return "";
     }
@@ -6750,6 +6939,8 @@ public class KoraOnDevicePlugin extends Plugin {
         String engine = detectRpgMakerEngine(gameRoot);
         if (engine == null) return null;
 
+        File entryHtml = findGameEntryHtml(gameRoot);
+        String entryFileName = entryHtml != null ? entryHtml.getName() : "index.html";
         String gameTitle = fallbackName != null ? fallbackName.trim() : "";
         String locale = "";
         String title1Name = "";
@@ -6788,23 +6979,32 @@ public class KoraOnDevicePlugin extends Plugin {
                     } catch (Exception ignored) {}
                 }
             }
-            // Fallback: index.html <title> or package.json productName/name
-            if (gameTitle.isEmpty() || gameTitle.equals(fallbackName != null ? fallbackName.trim() : "")) {
-                File idxFile = findChildIgnoreCase(gameRoot, "index.html");
-                if (idxFile != null && idxFile.isFile()) {
-                    try {
-                        String html = readFileUtf8(idxFile);
-                        java.util.regex.Matcher m = java.util.regex.Pattern
-                            .compile("<title[^>]*>([^<]+)</title>", java.util.regex.Pattern.CASE_INSENSITIVE)
-                            .matcher(html);
-                        if (m.find() && m.group(1) != null) {
-                            String t = m.group(1).trim();
-                            if (!t.isEmpty() && !t.equalsIgnoreCase("Loading") && !t.equalsIgnoreCase("TyranoScript")) {
-                                gameTitle = t;
-                            }
+            // Twine `<tw-storydata name="...">` or entry HTML `<title>` or package.json productName/name
+            if ("TWINE".equals(engine) && entryHtml != null) {
+                try {
+                    String htmlSnippet = readHeadText(entryHtml, 32768);
+                    java.util.regex.Matcher tm = java.util.regex.Pattern
+                        .compile("<tw-storydata[^>]+name=[\"']([^\"']+)[\"']", java.util.regex.Pattern.CASE_INSENSITIVE)
+                        .matcher(htmlSnippet);
+                    if (tm.find() && tm.group(1) != null && !tm.group(1).trim().isEmpty()) {
+                        gameTitle = tm.group(1).trim();
+                    }
+                } catch (Exception ignored) {}
+            }
+            if ((gameTitle.isEmpty() || gameTitle.equals(fallbackName != null ? fallbackName.trim() : "")) && entryHtml != null) {
+                try {
+                    String html = readHeadText(entryHtml, 32768);
+                    java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("<title[^>]*>([^<]+)</title>", java.util.regex.Pattern.CASE_INSENSITIVE)
+                        .matcher(html);
+                    if (m.find() && m.group(1) != null) {
+                        String t = m.group(1).trim();
+                        if (!t.isEmpty() && !t.equalsIgnoreCase("Loading") && !t.equalsIgnoreCase("TyranoScript")
+                                && !t.equalsIgnoreCase("Ren'Py Web") && !t.equalsIgnoreCase("Unity WebGL Player")) {
+                            gameTitle = t;
                         }
-                    } catch (Exception ignored) {}
-                }
+                    }
+                } catch (Exception ignored) {}
             }
             File pkgFile = findChildIgnoreCase(gameRoot, "package.json");
             if (pkgFile != null && pkgFile.isFile() && (gameTitle.isEmpty() || gameTitle.equals(fallbackName != null ? fallbackName.trim() : ""))) {
@@ -6838,7 +7038,7 @@ public class KoraOnDevicePlugin extends Plugin {
             obj.put("managedCopy", managedCopy);
             obj.put("managedDirPath", managedDirPath != null ? managedDirPath : "");
             obj.put("coverDataUrl", coverDataUrl);
-            obj.put("launchUrl", "/rpgmaker/" + gameId + "/index.html");
+            obj.put("launchUrl", "/rpgmaker/" + gameId + "/" + entryFileName);
             obj.put("addedAt", System.currentTimeMillis());
             obj.put("exists", true);
         } catch (Exception ignored) {
@@ -7037,7 +7237,22 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
                 if (gameRoot == null) {
-                    call.reject("선택한 폴더에서 지원되는 게임(RPG Maker MV/MZ, TyranoScript/TyranoBuilder, Electron/NW.js HTML5)을 찾지 못했습니다.");
+                    // Check for packed NW.js `package.nw` archive
+                    File pkgNwFile = findPackageNw(pickedDir, 2);
+                    if (pkgNwFile != null) {
+                        File extractDir = new File(getRpgMakerManagedGamesDir(), gameId);
+                        extractZipFile(pkgNwFile, extractDir);
+                        gameRoot = findRpgMakerGameRoot(extractDir, 3);
+                        if (gameRoot != null) {
+                            managedCopy = true;
+                            managedDirPath = extractDir.getAbsolutePath();
+                        } else {
+                            deleteDirRecursive(extractDir);
+                        }
+                    }
+                }
+                if (gameRoot == null) {
+                    call.reject("선택한 폴더에서 지원되는 웹/WASM 게임(RPG Maker MV/MZ, Unity WebGL, Godot, Ren'Py, Tyrano, Twine, Construct, GameMaker, HTML5)을 찾지 못했습니다.");
                     return;
                 }
                 JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, pickedDir.getName(), managedCopy, managedDirPath);
@@ -7099,8 +7314,16 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
                 if (gameRoot == null) {
+                    File pkgNwFile = findPackageNw(extractDir, 3);
+                    if (pkgNwFile != null) {
+                        File nwOut = new File(extractDir, "nw_pkg");
+                        extractZipFile(pkgNwFile, nwOut);
+                        gameRoot = findRpgMakerGameRoot(nwOut, 3);
+                    }
+                }
+                if (gameRoot == null) {
                     deleteDirRecursive(extractDir);
-                    call.reject("ZIP 압축 안에 지원되는 게임(RPG Maker MV/MZ, TyranoScript, Electron/NW.js HTML5)이 없습니다.");
+                    call.reject("ZIP 압축 안에 지원되는 웹/WASM 게임(MV/MZ, Unity WebGL, Godot, Ren'Py, Tyrano, Twine, Construct, GameMaker, HTML5)이 없습니다.");
                     return;
                 }
                 JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, fallbackTitle, true, extractDir.getAbsolutePath());
@@ -7151,7 +7374,21 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
                 if (gameRoot == null) {
-                    call.reject("해당 경로에서 지원되는 게임(RPG Maker MV/MZ, TyranoScript, Electron/NW.js HTML5)을 찾지 못했습니다.");
+                    File pkgNwFile = findPackageNw(dir, 2);
+                    if (pkgNwFile != null) {
+                        File extractDir = new File(getRpgMakerManagedGamesDir(), gameId);
+                        extractZipFile(pkgNwFile, extractDir);
+                        gameRoot = findRpgMakerGameRoot(extractDir, 3);
+                        if (gameRoot != null) {
+                            managedCopy = true;
+                            managedDirPath = extractDir.getAbsolutePath();
+                        } else {
+                            deleteDirRecursive(extractDir);
+                        }
+                    }
+                }
+                if (gameRoot == null) {
+                    call.reject("해당 경로에서 지원되는 웹/WASM 게임(MV/MZ, Unity WebGL, Godot, Ren'Py, Tyrano, Twine, Construct, GameMaker, HTML5)을 찾지 못했습니다.");
                     return;
                 }
                 JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, dir.getName(), managedCopy, managedDirPath);
