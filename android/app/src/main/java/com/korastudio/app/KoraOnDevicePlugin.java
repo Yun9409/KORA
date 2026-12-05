@@ -170,6 +170,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String liteRtActiveBackend = "";
     private volatile int liteRtLoadedMaxTokens = 0;
     private volatile boolean liteRtHasVision = false;
+    private volatile boolean liteRtSpeculativeEnabled = false;
     private volatile ServerSocket liteRtHttpServer = null;
     private volatile int liteRtHttpPort = 8080;
 
@@ -1330,6 +1331,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("liteRtBackend", liteRtReady ? liteRtActiveBackend : "");
                 ret.put("liteRtMaxTokens", liteRtReady ? liteRtLoadedMaxTokens : 0);
                 ret.put("liteRtHasVision", liteRtReady && liteRtHasVision);
+                ret.put("liteRtSpeculative", liteRtReady && liteRtSpeculativeEnabled);
                 ret.put("freeStorageGB", freeGB);
                 ret.put("totalStorageGB", totalGB);
                 populateHardwareMetrics(ret, mem);
@@ -3110,6 +3112,31 @@ public class KoraOnDevicePlugin extends Plugin {
         return out;
     }
 
+    private static boolean setLiteRtSpeculativeDecoding(boolean enabled) {
+        try {
+            Class<?> expCls = Class.forName("com.google.ai.edge.litertlm.ExperimentalFlags");
+            Object target = null;
+            try {
+                Field instField = expCls.getField("INSTANCE");
+                instField.setAccessible(true);
+                target = instField.get(null);
+            } catch (Throwable ignored) {}
+            try {
+                Method setter = expCls.getMethod("setEnableSpeculativeDecoding", boolean.class);
+                setter.setAccessible(true);
+                setter.invoke(target, enabled);
+                return true;
+            } catch (Throwable ignored) {}
+            try {
+                Field flagField = expCls.getField("enableSpeculativeDecoding");
+                flagField.setAccessible(true);
+                flagField.setBoolean(target, enabled);
+                return true;
+            } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
     @PluginMethod
     public void loadLiteRtModel(PluginCall call) {
         String modelPath = call.getString("modelPath", "");
@@ -3157,23 +3184,39 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (!cacheDir.exists()) cacheDir.mkdirs();
 
                         // Free-RAM-headroom-aware maxNumTokens up to 65,536 with automatic stepwise OOM fallback.
+                        // Gemma 4 / ring2048 sliding-window checkpoints use far less KV-cache RAM than uniform-attention models.
                         long availRamBytes = readRealMemoryStats().availBytes;
                         final int requestedTokens = Math.max(1024, Math.min(65536, maxTokens));
                         int initialTokens = requestedTokens;
+                        String lowerModelName = modelFile.getName().toLowerCase(Locale.ROOT);
+                        boolean isRingOrGemma4 = lowerModelName.contains("ring")
+                            || lowerModelName.contains("gemma-4")
+                            || lowerModelName.contains("gemma4")
+                            || lowerModelName.contains("swa");
                         if (availRamBytes > 0L && modelBytes > 0L) {
                             long freeAfterModel = availRamBytes - modelBytes;
                             final long MB = 1024L * 1024L;
                             final long GB = 1024L * MB;
-                            if (freeAfterModel < 600L * MB) {
-                                initialTokens = Math.min(initialTokens, 2048);
-                            } else if (freeAfterModel < 1024L * MB) {
-                                initialTokens = Math.min(initialTokens, 4096);
-                            } else if (freeAfterModel < 1638L * MB) {
-                                initialTokens = Math.min(initialTokens, 8192);
-                            } else if (freeAfterModel < 2252L * MB) {
-                                initialTokens = Math.min(initialTokens, 16384);
-                            } else if (freeAfterModel < 3L * GB) {
-                                initialTokens = Math.min(initialTokens, 32768);
+                            if (isRingOrGemma4) {
+                                if (freeAfterModel < 450L * MB) {
+                                    initialTokens = Math.min(initialTokens, 4096);
+                                } else if (freeAfterModel < 900L * MB) {
+                                    initialTokens = Math.min(initialTokens, 16384);
+                                } else if (freeAfterModel < 1400L * MB) {
+                                    initialTokens = Math.min(initialTokens, 32768);
+                                }
+                            } else {
+                                if (freeAfterModel < 600L * MB) {
+                                    initialTokens = Math.min(initialTokens, 2048);
+                                } else if (freeAfterModel < 1024L * MB) {
+                                    initialTokens = Math.min(initialTokens, 4096);
+                                } else if (freeAfterModel < 1638L * MB) {
+                                    initialTokens = Math.min(initialTokens, 8192);
+                                } else if (freeAfterModel < 2252L * MB) {
+                                    initialTokens = Math.min(initialTokens, 16384);
+                                } else if (freeAfterModel < 3L * GB) {
+                                    initialTokens = Math.min(initialTokens, 32768);
+                                }
                             }
                         }
 
@@ -3181,50 +3224,85 @@ public class KoraOnDevicePlugin extends Plugin {
                         Engine loaded = null;
                         int loadedMaxTokens = initialTokens;
                         boolean loadedHasVision = false;
+                        boolean loadedSpeculative = false;
                         String actualBackend = wantGpu ? "GPU" : "CPU";
                         String gpuError = null;
-                        boolean[] visionAttempts = enableVision ? new boolean[] { true, false } : new boolean[] { false };
+                        final int VISION_NONE = 0;
+                        final int VISION_CPU = 1;
+                        final int VISION_GPU = 2;
+                        // Prioritize CPU vision backend alongside GPU LLM (matching validated Gemma 4 64K + MTP + Vision config).
+                        int[] gpuVisionModes = enableVision
+                            ? new int[] { VISION_CPU, VISION_GPU, VISION_NONE }
+                            : new int[] { VISION_NONE };
+                        boolean[] cpuVisionAttempts = enableVision ? new boolean[] { true, false } : new boolean[] { false };
+                        int visionThreads = Math.max(1, threads);
 
                         if (wantGpu) {
                             int[] gpuLadder = buildLiteRtTokenLadder(initialTokens, Math.min(initialTokens, 2048));
                             for (int tryTokens : gpuLadder) {
-                                for (boolean tryVision : visionAttempts) {
-                                    Engine gpuEngine = null;
-                                    try {
-                                        EngineConfig gpuCfg = new EngineConfig(
-                                            modelFile.getAbsolutePath(),
-                                            new Backend.GPU(),
-                                            tryVision ? new Backend.GPU() : null,
-                                            null,
-                                            tryTokens,
-                                            null,
-                                            cacheDir.getAbsolutePath()
-                                        );
-                                        gpuEngine = new Engine(gpuCfg);
-                                        gpuEngine.initialize();
-                                        loaded = gpuEngine;
-                                        loadedMaxTokens = tryTokens;
-                                        loadedHasVision = tryVision;
-                                        actualBackend = tryTokens < requestedTokens
-                                            ? ("GPU (" + tryTokens + "ctx 자동조정)")
-                                            : "GPU";
-                                        break;
-                                    } catch (Throwable gpuEx) {
-                                        gpuError = gpuEx.getMessage() != null ? gpuEx.getMessage() : gpuEx.getClass().getSimpleName();
-                                        // CRITICAL: Always close partially initialized GPU engine to prevent native OpenCL/Vulkan buffer leak!
-                                        if (gpuEngine != null) {
-                                            try { gpuEngine.close(); } catch (Throwable ignored) {}
-                                        }
-                                        System.runFinalization();
-                                        System.gc();
-                                        try { Thread.sleep(250L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                                for (int visionMode : gpuVisionModes) {
+                                    Backend visionBackend = null;
+                                    if (visionMode == VISION_CPU) {
+                                        visionBackend = new Backend.CPU(visionThreads, null);
+                                    } else if (visionMode == VISION_GPU) {
+                                        visionBackend = new Backend.GPU();
                                     }
+                                    boolean[] specAttempts = new boolean[] { true, false };
+                                    for (boolean trySpec : specAttempts) {
+                                        boolean specApplied = false;
+                                        if (trySpec) {
+                                            specApplied = setLiteRtSpeculativeDecoding(true);
+                                            if (!specApplied) {
+                                                // ExperimentalFlags not exposed in this SDK build; fall through to standard load once.
+                                                continue;
+                                            }
+                                        } else {
+                                            setLiteRtSpeculativeDecoding(false);
+                                        }
+                                        Engine gpuEngine = null;
+                                        try {
+                                            EngineConfig gpuCfg = new EngineConfig(
+                                                modelFile.getAbsolutePath(),
+                                                new Backend.GPU(),
+                                                visionBackend,
+                                                null,
+                                                tryTokens,
+                                                null,
+                                                cacheDir.getAbsolutePath()
+                                            );
+                                            gpuEngine = new Engine(gpuCfg);
+                                            gpuEngine.initialize();
+                                            loaded = gpuEngine;
+                                            loadedMaxTokens = tryTokens;
+                                            loadedHasVision = (visionMode != VISION_NONE);
+                                            loadedSpeculative = specApplied;
+                                            StringBuilder label = new StringBuilder("GPU");
+                                            if (visionMode == VISION_CPU) label.append(" + CPU비전");
+                                            else if (visionMode == VISION_GPU) label.append(" + GPU비전");
+                                            if (specApplied) label.append(" · MTP");
+                                            if (tryTokens < requestedTokens) label.append(" (").append(tryTokens).append("ctx 자동조정)");
+                                            actualBackend = label.toString();
+                                            break;
+                                        } catch (Throwable gpuEx) {
+                                            gpuError = gpuEx.getMessage() != null ? gpuEx.getMessage() : gpuEx.getClass().getSimpleName();
+                                            // CRITICAL: Always close partially initialized GPU engine to prevent native OpenCL/Vulkan buffer leak!
+                                            if (gpuEngine != null) {
+                                                try { gpuEngine.close(); } catch (Throwable ignored) {}
+                                            }
+                                            setLiteRtSpeculativeDecoding(false);
+                                            System.runFinalization();
+                                            System.gc();
+                                            try { Thread.sleep(250L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                                        }
+                                    }
+                                    if (loaded != null) break;
                                 }
                                 if (loaded != null) break;
                             }
                         }
 
                         if (loaded == null) {
+                            setLiteRtSpeculativeDecoding(false);
                             int cpuStart = wantGpu ? Math.min(initialTokens, 16384) : initialTokens;
                             int[] cpuLadder = buildLiteRtTokenLadder(cpuStart, 1024);
                             Throwable lastCpuEx = null;
@@ -3233,7 +3311,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                 int tryThreads = (tryTokens <= 2048 && idx > 0)
                                     ? Math.max(1, Math.min(4, threads))
                                     : Math.max(1, threads);
-                                for (boolean tryVision : visionAttempts) {
+                                for (boolean tryVision : cpuVisionAttempts) {
                                     Engine cpuEngine = null;
                                     try {
                                         EngineConfig cpuCfg = new EngineConfig(
@@ -3250,6 +3328,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                         loaded = cpuEngine;
                                         loadedMaxTokens = tryTokens;
                                         loadedHasVision = tryVision;
+                                        loadedSpeculative = false;
                                         actualBackend = wantGpu
                                             ? ("CPU (GPU 폴백 · " + tryTokens + "ctx)")
                                             : (tryTokens < requestedTokens ? ("CPU (" + tryTokens + "ctx 자동조정)") : "CPU");
@@ -3277,6 +3356,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         liteRtActiveBackend = actualBackend;
                         liteRtLoadedMaxTokens = loadedMaxTokens;
                         liteRtHasVision = loadedHasVision;
+                        liteRtSpeculativeEnabled = loadedSpeculative;
 
                         // Expose OpenAI-compatible local endpoint at 127.0.0.1:8080/v1 so embedded official RisuAI can use LiteRT-LM directly!
                         startLiteRtHttpBridge(8080);
@@ -3289,6 +3369,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         ret.put("maxTokens", loadedMaxTokens);
                         ret.put("requestedMaxTokens", requestedTokens);
                         ret.put("hasVision", loadedHasVision);
+                        ret.put("speculativeDecoding", loadedSpeculative);
                         ret.put("baseUrl", "http://127.0.0.1:" + liteRtHttpPort + "/v1");
                         if (gpuError != null) {
                             ret.put("fallbackNote", gpuError);
@@ -3330,6 +3411,7 @@ public class KoraOnDevicePlugin extends Plugin {
             liteRtActiveBackend = "";
             liteRtLoadedMaxTokens = 0;
             liteRtHasVision = false;
+            liteRtSpeculativeEnabled = false;
             if (conv != null) {
                 try {
                     conv.cancelProcess();
@@ -3744,6 +3826,25 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
+    private Message buildLiteRtUserMessage(String text, List<byte[]> images) {
+        String safeText = text != null ? text : "";
+        if (images != null && !images.isEmpty() && liteRtHasVision) {
+            Object contentsObj = buildLiteRtMultimodalContents(safeText, images);
+            if (contentsObj instanceof Contents) {
+                try {
+                    Method userContentsMethod = Message.Companion.getClass().getMethod("user", Contents.class);
+                    Object built = userContentsMethod.invoke(Message.Companion, contentsObj);
+                    if (built instanceof Message) {
+                        return (Message) built;
+                    }
+                } catch (Throwable ignored) {
+                    // Fallback to plain text Message if SDK overload differs
+                }
+            }
+        }
+        return Message.Companion.user(safeText);
+    }
+
     private String sendLiteRtConversation(
         Conversation conv,
         String fallbackText,
@@ -3751,18 +3852,55 @@ public class KoraOnDevicePlugin extends Plugin {
         String requestId
     ) throws Exception {
         Object contentsPayload = buildLiteRtMultimodalContents(fallbackText, images);
+        Message messagePayload = buildLiteRtUserMessage(fallbackText, images);
 
         if (requestId != null && !requestId.isEmpty()) {
             try {
                 Class<?> cbCls = Class.forName("com.google.ai.edge.litertlm.MessageCallback");
                 Method asyncMethod = null;
-                Object payloadArg = contentsPayload != null ? contentsPayload : fallbackText;
-                for (Method m : conv.getClass().getMethods()) {
-                    if (!"sendMessageAsync".equals(m.getName())) continue;
-                    Class<?>[] pts = m.getParameterTypes();
-                    if (pts.length == 2 && pts[1].isAssignableFrom(cbCls) && pts[0].isAssignableFrom(payloadArg.getClass())) {
-                        asyncMethod = m;
-                        break;
+                Object payloadArg = fallbackText;
+                if (contentsPayload != null) {
+                    // Prefer Message.user(Contents) overload first on litertlm 0.19+, then Contents.of(...)
+                    for (Method m : conv.getClass().getMethods()) {
+                        if (!"sendMessageAsync".equals(m.getName())) continue;
+                        Class<?>[] pts = m.getParameterTypes();
+                        if (pts.length == 2 && pts[1].isAssignableFrom(cbCls) && pts[0].isAssignableFrom(messagePayload.getClass())) {
+                            asyncMethod = m;
+                            payloadArg = messagePayload;
+                            break;
+                        }
+                    }
+                    if (asyncMethod == null) {
+                        for (Method m : conv.getClass().getMethods()) {
+                            if (!"sendMessageAsync".equals(m.getName())) continue;
+                            Class<?>[] pts = m.getParameterTypes();
+                            if (pts.length == 2 && pts[1].isAssignableFrom(cbCls) && pts[0].isAssignableFrom(contentsPayload.getClass())) {
+                                asyncMethod = m;
+                                payloadArg = contentsPayload;
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    for (Method m : conv.getClass().getMethods()) {
+                        if (!"sendMessageAsync".equals(m.getName())) continue;
+                        Class<?>[] pts = m.getParameterTypes();
+                        if (pts.length == 2 && pts[1].isAssignableFrom(cbCls) && pts[0].isAssignableFrom(String.class)) {
+                            asyncMethod = m;
+                            payloadArg = fallbackText;
+                            break;
+                        }
+                    }
+                    if (asyncMethod == null) {
+                        for (Method m : conv.getClass().getMethods()) {
+                            if (!"sendMessageAsync".equals(m.getName())) continue;
+                            Class<?>[] pts = m.getParameterTypes();
+                            if (pts.length == 2 && pts[1].isAssignableFrom(cbCls) && pts[0].isAssignableFrom(messagePayload.getClass())) {
+                                asyncMethod = m;
+                                payloadArg = messagePayload;
+                                break;
+                            }
+                        }
                     }
                 }
                 if (asyncMethod != null) {
@@ -3796,7 +3934,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                 }
                                 return null;
                             }
-                            if ("onDone".equals(mName)) {
+                            if ("onDone".equals(mName) || "onComplete".equals(mName)) {
                                 latch.countDown();
                                 return null;
                             }
@@ -3834,6 +3972,14 @@ public class KoraOnDevicePlugin extends Plugin {
 
         if (contentsPayload != null) {
             try {
+                for (Method m : conv.getClass().getMethods()) {
+                    if (!"sendMessage".equals(m.getName())) continue;
+                    Class<?>[] pts = m.getParameterTypes();
+                    if (pts.length == 1 && pts[0].isAssignableFrom(messagePayload.getClass())) {
+                        Object reply = m.invoke(conv, messagePayload);
+                        return reply != null ? String.valueOf(reply).trim() : "";
+                    }
+                }
                 for (Method m : conv.getClass().getMethods()) {
                     if (!"sendMessage".equals(m.getName())) continue;
                     Class<?>[] pts = m.getParameterTypes();
@@ -3893,14 +4039,15 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (content.isEmpty()) {
                     content = obj.optString("content", "").trim();
                 }
-                if (content.isEmpty()) continue;
+                List<byte[]> msgImages = "user".equals(role) ? extractMessageImages(obj) : Collections.emptyList();
+                if (content.isEmpty() && msgImages.isEmpty()) continue;
 
                 if ("assistant".equals(role) || "model".equals(role)) {
                     initialMessages.add(Message.Companion.model(content));
                 } else if ("system".equals(role)) {
                     initialMessages.add(Message.Companion.system(content));
                 } else {
-                    initialMessages.add(Message.Companion.user(content));
+                    initialMessages.add(buildLiteRtUserMessage(content, msgImages));
                 }
             }
 
@@ -3987,14 +4134,15 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (content.isEmpty()) {
                             content = obj.optString("content", "").trim();
                         }
-                        if (content.isEmpty()) continue;
+                        List<byte[]> msgImages = "user".equals(role) ? extractMessageImages(obj) : Collections.emptyList();
+                        if (content.isEmpty() && msgImages.isEmpty()) continue;
 
                         if ("assistant".equals(role) || "model".equals(role)) {
                             initialMessages.add(Message.Companion.model(content));
                         } else if ("system".equals(role)) {
                             initialMessages.add(Message.Companion.system(content));
                         } else {
-                            initialMessages.add(Message.Companion.user(content));
+                            initialMessages.add(buildLiteRtUserMessage(content, msgImages));
                         }
                     }
 

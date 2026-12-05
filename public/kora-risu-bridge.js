@@ -5,7 +5,7 @@
  * 1) Rewrites RisuAI root-relative static fetches (/lua/, /token/, /icon/, etc.) to /risu/...
  * 2) Provides window.userScriptFetch backed by Kora Studio's native CapacitorHttp / fetch,
  *    bypassing risuai.xyz/proxy2 and browser CORS limits for OpenRouter, OpenAI, Anthropic,
- *    Google Gemini, Ollama, LM Studio, and Kora's embedded llama.cpp + LiteRT-LM (127.0.0.1:8080/v1).
+ *    Google Gemini, Ollama, LM Studio, and embedded Nightmare SDAPI (127.0.0.1:8820).
  * 3) Neutralizes RisuAI Service Worker registration so it never conflicts with Kora Studio.
  */
 (function () {
@@ -450,7 +450,7 @@
     var loopback = isLoopbackUrl(targetUrl);
     var wantStream = isLikelyStreamingRequest(headers, body);
 
-    // Coordinate local 127.0.0.1:8080 (LLM) & 127.0.0.1:8820 (Nightmare) lifecycle with parent Kora Studio
+    // Coordinate embedded Nightmare SDAPI (127.0.0.1:8820) lifecycle with parent Kora Studio
     var releaseLocalEndpoint = null;
     if (loopback) {
       try {
@@ -653,8 +653,7 @@
 
   // Expose lightweight runtime status for parent Kora Studio
   window.__koraRisuBridge = {
-    version: '1.3.0',
-    localOpenAiUrl: 'http://127.0.0.1:8080/v1/chat/completions',
+    version: '1.4.0',
     flushNow: flushRisuDbNow,
     setLanguage: applyRisuLanguage,
   };

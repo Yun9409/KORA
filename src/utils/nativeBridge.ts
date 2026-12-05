@@ -67,6 +67,7 @@ export interface OnDeviceEngineStatus {
   liteRtBackend: string;
   liteRtMaxTokens?: number;
   liteRtHasVision?: boolean;
+  liteRtSpeculative?: boolean;
   freeStorageGB: number;
   totalStorageGB: number;
   freeRamGB: number;
@@ -174,6 +175,7 @@ export interface LoadLiteRtResult {
   maxTokens?: number;
   requestedMaxTokens?: number;
   hasVision?: boolean;
+  speculativeDecoding?: boolean;
   fallbackNote?: string;
 }
 

@@ -1038,18 +1038,15 @@ export default function App() {
     };
   }, [activeCharId, activeTab, storageHydrated]);
 
-  // Register parent-side local endpoint coordinator for embedded RisuAI iframe (127.0.0.1:8080 & 8820)
+  // Register parent-side local endpoint coordinator for embedded RisuAI iframe (127.0.0.1:8820 Nightmare SDAPI)
   const latestSettingsRef = useRef(settings);
   latestSettingsRef.current = settings;
-  const latestModelsRef = useRef(models);
-  latestModelsRef.current = models;
 
   useEffect(() => {
     window.__koraPrepareLocalEndpoint = (url: string) =>
       prepareLocalEndpointForExternalClient(
         url,
-        latestSettingsRef.current,
-        latestModelsRef.current
+        latestSettingsRef.current
       );
     return () => {
       delete window.__koraPrepareLocalEndpoint;
@@ -1765,9 +1762,7 @@ export default function App() {
             <RisuFullMiniApp
               isActive={activeTab === 'risu'}
               settings={settings}
-              models={models}
               onUpdateSettings={updateSettings}
-              onOpenModelsApp={() => navigateToTab('models')}
               onOpenLiteChat={() => navigateToTab('chat')}
             />
           </div>

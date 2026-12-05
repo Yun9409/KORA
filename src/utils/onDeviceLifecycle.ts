@@ -499,16 +499,15 @@ export async function reloadLocalLlmWithLifecycle(
 }
 
 /**
- * Coordinates embedded local endpoints (127.0.0.1:8080 LLM & 127.0.0.1:8820 Nightmare)
+ * Coordinates embedded local Nightmare SDAPI endpoint (127.0.0.1:8820)
  * for external/iframe clients such as the embedded RisuAI mini-app so:
- * - Local LLM requests cancel idle-unload timers, auto-load the selected local model if unloaded,
- *   and keep the server alive until the response/stream finishes.
  * - Local Nightmare SDAPI requests cleanly unload competing LLMs and wake Nightmare's API server.
+ * - Local LLM port 8080 is intentionally disconnected from RisuAI so RisuAI operates purely with APIs/Nightmare.
  */
 export async function prepareLocalEndpointForExternalClient(
   rawUrl: string,
-  settings: EngineSettings,
-  models: LocalModel[]
+  _settings?: EngineSettings,
+  _models?: LocalModel[]
 ): Promise<() => void> {
   if (!isNativeAndroidApp() || !rawUrl) {
     return () => {};
@@ -524,35 +523,6 @@ export async function prepareLocalEndpointForExternalClient(
     return () => {};
   }
   const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
-
-  if (port === '8080') {
-    ensureVisibilityUnloadHook();
-    cancelLocalLlmIdleUnload();
-    activeLlmRequests += 1;
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      activeLlmRequests = Math.max(0, activeLlmRequests - 1);
-      if (activeLlmRequests === 0) {
-        const idleSec =
-          typeof settings.llmIdleUnloadSec === 'number' ? settings.llmIdleUnloadSec : 60;
-        scheduleLocalLlmIdleUnload(idleSec);
-      }
-    };
-
-    try {
-      if (
-        settings.activeLlmRuntime === 'llama_native' ||
-        settings.activeLlmRuntime === 'litert_native'
-      ) {
-        await ensureLocalLlmLoaded(settings, models);
-      }
-    } catch {
-      // Allow the request to proceed (e.g. user manually started an external/other server on 8080)
-    }
-    return release;
-  }
 
   if (port === '8820') {
     try {
