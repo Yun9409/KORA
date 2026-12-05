@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Download,
@@ -98,9 +98,41 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
   const [newRelType, setNewRelType] = useState<LtmRelationType>('trust');
   const [newRelLabel, setNewRelLabel] = useState('');
 
-  // SVG Pan & Zoom state
+  // SVG Pan & Zoom state (1-finger pan + 2-finger pinch zoom + mouse wheel zoom)
+  const MIN_ZOOM = 0.45;
+  const MAX_ZOOM = 3.2;
+  const clampZoom = (z: number) => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(z.toFixed(3))));
+  const clampPan = (x: number, y: number) => ({
+    x: Math.max(-420, Math.min(420, x)),
+    y: Math.max(-300, Math.min(300, y)),
+  });
+
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const zoomRef = useRef(1);
+  const panRef = useRef({ x: 0, y: 0 });
+  zoomRef.current = zoom;
+  panRef.current = pan;
+
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{
+    active: boolean;
+    startDist: number;
+    startZoom: number;
+    startMidX: number;
+    startMidY: number;
+    startPanX: number;
+    startPanY: number;
+  }>({
+    active: false,
+    startDist: 1,
+    startZoom: 1,
+    startMidX: 0,
+    startMidY: 0,
+    startPanX: 0,
+    startPanY: 0,
+  });
   const dragRef = useRef<{
     active: boolean;
     startX: number;
@@ -283,29 +315,151 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
     }
   };
 
+  const getSvgRenderScale = (svg: SVGSVGElement | null) => {
+    if (!svg) return 1;
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width || !rect.height) return 1;
+    return Math.min(rect.width / graph.width, rect.height / graph.height) || 1;
+  };
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const curZoom = zoomRef.current;
+      const curPan = panRef.current;
+      const factor = Math.exp(-e.deltaY * 0.0015);
+      const nextZoom = clampZoom(curZoom * factor);
+      if (nextZoom === curZoom) return;
+      const rect = svg.getBoundingClientRect();
+      const renderScale = Math.min(rect.width / graph.width, rect.height / graph.height) || 1;
+      const cx = (e.clientX - (rect.left + rect.width / 2)) / renderScale;
+      const cy = (e.clientY - (rect.top + rect.height / 2)) / renderScale;
+      const nextPan = clampPan(
+        curPan.x + cx / nextZoom - cx / curZoom,
+        curPan.y + cy / nextZoom - cy / curZoom
+      );
+      zoomRef.current = nextZoom;
+      panRef.current = nextPan;
+      setZoom(nextZoom);
+      setPan(nextPan);
+    };
+    svg.addEventListener('wheel', handleWheel, { passive: false });
+    return () => svg.removeEventListener('wheel', handleWheel);
+  }, [graph.width, graph.height, filteredMemories.length]);
+
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointersRef.current.size >= 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      const dist = Math.max(12, Math.hypot(dx, dy));
+      dragRef.current.active = false;
+      pinchRef.current = {
+        active: true,
+        startDist: dist,
+        startZoom: zoomRef.current,
+        startMidX: (pts[0].x + pts[1].x) / 2,
+        startMidY: (pts[0].y + pts[1].y) / 2,
+        startPanX: panRef.current.x,
+        startPanY: panRef.current.y,
+      };
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture failures
+      }
+      return;
+    }
+
     if ((e.target as HTMLElement)?.dataset?.starInteractive === 'true') return;
     dragRef.current = {
       active: true,
       startX: e.clientX,
       startY: e.clientY,
-      origX: pan.x,
-      origY: pan.y,
+      origX: panRef.current.x,
+      origY: panRef.current.y,
     };
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore capture failures
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (pinchRef.current.active && activePointersRef.current.size >= 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      const dist = Math.max(12, Math.hypot(dx, dy));
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+
+      const nextZoom = clampZoom(
+        pinchRef.current.startZoom * (dist / pinchRef.current.startDist)
+      );
+      const rect = e.currentTarget.getBoundingClientRect();
+      const renderScale = getSvgRenderScale(e.currentTarget);
+      const cx0 = (pinchRef.current.startMidX - (rect.left + rect.width / 2)) / renderScale;
+      const cy0 = (pinchRef.current.startMidY - (rect.top + rect.height / 2)) / renderScale;
+      const cx1 = (midX - (rect.left + rect.width / 2)) / renderScale;
+      const cy1 = (midY - (rect.top + rect.height / 2)) / renderScale;
+
+      const nextPan = clampPan(
+        pinchRef.current.startPanX + cx1 / nextZoom - cx0 / pinchRef.current.startZoom,
+        pinchRef.current.startPanY + cy1 / nextZoom - cy0 / pinchRef.current.startZoom
+      );
+      zoomRef.current = nextZoom;
+      panRef.current = nextPan;
+      setZoom(nextZoom);
+      setPan(nextPan);
+      return;
+    }
+
     if (!dragRef.current.active) return;
-    const dx = (e.clientX - dragRef.current.startX) / zoom;
-    const dy = (e.clientY - dragRef.current.startY) / zoom;
-    setPan({
-      x: Math.max(-320, Math.min(320, dragRef.current.origX + dx)),
-      y: Math.max(-220, Math.min(220, dragRef.current.origY + dy)),
-    });
+    const renderScale = getSvgRenderScale(e.currentTarget);
+    const scale = renderScale * zoomRef.current;
+    const dx = (e.clientX - dragRef.current.startX) / (scale || 1);
+    const dy = (e.clientY - dragRef.current.startY) / (scale || 1);
+    const nextPan = clampPan(dragRef.current.origX + dx, dragRef.current.origY + dy);
+    panRef.current = nextPan;
+    setPan(nextPan);
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release failures
+    }
+
+    if (activePointersRef.current.size < 2) {
+      pinchRef.current.active = false;
+    }
+
+    if (activePointersRef.current.size === 1) {
+      const [remaining] = Array.from(activePointersRef.current.values());
+      dragRef.current = {
+        active: true,
+        startX: remaining.x,
+        startY: remaining.y,
+        origX: panRef.current.x,
+        origY: panRef.current.y,
+      };
+      return;
+    }
+
     dragRef.current.active = false;
   };
 
@@ -646,13 +800,13 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                   상호작용 별자리 그래프
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  별을 누르면 해당 3~5턴 기억의 상세 내용과 관계가 열립니다 · 드래그로 이동
+                  별을 누르면 해당 3~5턴 기억의 상세 내용과 관계가 열립니다 · 드래그 이동 · 두 손가락 핀치 줌
                 </p>
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setZoom((z) => Math.min(2.1, Number((z + 0.2).toFixed(2))))}
+                  onClick={() => setZoom((z) => clampZoom(z + 0.25))}
                   className="kora-btn-glass h-8 w-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-200"
                   aria-label="확대"
                 >
@@ -660,7 +814,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setZoom((z) => Math.max(0.65, Number((z - 0.2).toFixed(2))))}
+                  onClick={() => setZoom((z) => clampZoom(z - 0.25))}
                   className="kora-btn-glass h-8 w-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-200"
                   aria-label="축소"
                 >
@@ -694,6 +848,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                 </div>
               ) : (
                 <svg
+                  ref={svgRef}
                   viewBox={`0 0 ${graph.width} ${graph.height}`}
                   className="w-full h-full touch-none cursor-grab active:cursor-grabbing"
                   onPointerDown={handlePointerDown}

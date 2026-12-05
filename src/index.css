@@ -37,89 +37,67 @@
 
   :root {
 
-    /* Max-Translucency Convex Liquid Glass — Light */
-    --kora-bg: #DCEAF9;
-    --kora-header: rgba(255, 255, 255, 0.14);
+    /* Crisp Frosted Liquid Glass — Light */
+    --kora-bg: #EEF3FA;
+    --kora-header: rgba(255, 255, 255, 0.80);
     --kora-surface:
       radial-gradient(
         ellipse 115% 58% at 50% -14%,
-        rgba(255, 255, 255, 0.44) 0%,
-        rgba(255, 255, 255, 0.10) 46%,
-        transparent 74%
+        rgba(255, 255, 255, 0.88) 0%,
+        rgba(255, 255, 255, 0.42) 48%,
+        transparent 76%
       ),
       linear-gradient(
         165deg,
-        rgba(255, 255, 255, 0.16) 0%,
-        rgba(255, 255, 255, 0.03) 50%,
-        rgba(224, 242, 255, 0.14) 100%
+        rgba(255, 255, 255, 0.82) 0%,
+        rgba(248, 251, 255, 0.74) 55%,
+        rgba(238, 246, 255, 0.80) 100%
       );
     --kora-surface-modal:
       radial-gradient(
         ellipse 110% 50% at 50% -10%,
-        rgba(255, 255, 255, 0.68) 0%,
-        rgba(255, 255, 255, 0.22) 55%,
+        rgba(255, 255, 255, 0.94) 0%,
+        rgba(255, 255, 255, 0.56) 55%,
         transparent 80%
       ),
       linear-gradient(
         160deg,
-        rgba(255, 255, 255, 0.56) 0%,
-        rgba(235, 246, 255, 0.38) 100%
+        rgba(255, 255, 255, 0.90) 0%,
+        rgba(244, 249, 255, 0.86) 100%
       );
-    --kora-surface-subtle: rgba(255, 255, 255, 0.12);
-    --kora-border: rgba(255, 255, 255, 0.72);
-    --kora-border-outer: rgba(15, 23, 42, 0.07);
-    --kora-border-hover: rgba(59, 158, 255, 0.62);
+    --kora-surface-subtle: rgba(255, 255, 255, 0.72);
+    --kora-border: rgba(15, 23, 42, 0.11);
+    --kora-border-outer: rgba(15, 23, 42, 0.08);
+    --kora-border-hover: rgba(37, 99, 235, 0.45);
     --kora-surface-glow: #3B9EFF;
-    /* Convex 3D glass rim + dome sheen + subtle underside curvature */
+    /* Refined 3D glass rim + dome sheen without washed-out glare */
     --kora-highlight:
-      inset 0 1.5px 1px rgba(255, 255, 255, 0.94),
-      inset 0 10px 20px -12px rgba(255, 255, 255, 0.65),
-      inset 1px 0 1px rgba(255, 255, 255, 0.52),
-      inset -1px 0 1px rgba(255, 255, 255, 0.34),
-      inset 0 -1.5px 2px rgba(255, 255, 255, 0.54),
-      inset 0 -12px 22px -12px rgba(59, 158, 255, 0.14);
+      inset 0 1px 0 rgba(255, 255, 255, 0.96),
+      inset 0 8px 16px -12px rgba(255, 255, 255, 0.85),
+      inset 0 -1px 1px rgba(15, 23, 42, 0.04);
     --kora-shadow:
-      0 2px 5px rgba(15, 23, 42, 0.05),
-      0 14px 32px -14px rgba(30, 64, 175, 0.20),
-      0 22px 44px -22px rgba(59, 158, 255, 0.18);
+      0 2px 6px rgba(15, 23, 42, 0.06),
+      0 10px 24px -12px rgba(30, 58, 138, 0.12);
     --kora-shadow-hover:
-      0 6px 16px rgba(15, 23, 42, 0.08),
-      0 22px 44px -14px rgba(30, 64, 175, 0.28),
-      0 28px 54px -22px rgba(59, 158, 255, 0.24);
+      0 6px 14px rgba(15, 23, 42, 0.09),
+      0 16px 32px -12px rgba(30, 58, 138, 0.18);
     --kora-glass-btn:
-      radial-gradient(
-        ellipse 110% 60% at 50% -15%,
-        rgba(255, 255, 255, 0.56) 0%,
-        transparent 70%
-      ),
       linear-gradient(
         180deg,
-        rgba(255, 255, 255, 0.24) 0%,
-        rgba(255, 255, 255, 0.06) 65%,
-        rgba(220, 240, 255, 0.18) 100%
+        rgba(255, 255, 255, 0.86) 0%,
+        rgba(244, 248, 255, 0.78) 100%
       );
     --kora-glass-btn-hover:
-      radial-gradient(
-        ellipse 110% 60% at 50% -15%,
-        rgba(255, 255, 255, 0.72) 0%,
-        transparent 70%
-      ),
       linear-gradient(
         180deg,
-        rgba(255, 255, 255, 0.38) 0%,
-        rgba(255, 255, 255, 0.14) 65%,
-        rgba(210, 236, 255, 0.28) 100%
+        rgba(255, 255, 255, 0.96) 0%,
+        rgba(235, 244, 255, 0.90) 100%
       );
     --kora-glass-pill:
-      radial-gradient(
-        ellipse 120% 65% at 50% -20%,
-        rgba(255, 255, 255, 0.78) 0%,
-        transparent 72%
-      ),
       linear-gradient(
         180deg,
-        rgba(255, 255, 255, 0.42) 0%,
-        rgba(226, 242, 255, 0.20) 100%
+        rgba(255, 255, 255, 0.92) 0%,
+        rgba(238, 246, 255, 0.82) 100%
       );
   }
 
@@ -213,17 +191,16 @@
   /* Optional Glass Opacity Presets for High-Wallpaper / High-Readability Preference */
   :root[data-glass-mode="balanced"] {
     --kora-surface:
-      radial-gradient(ellipse 115% 58% at 50% -14%, rgba(255, 255, 255, 0.54) 0%, transparent 74%),
-      linear-gradient(165deg, rgba(255, 255, 255, 0.34) 0%, rgba(235, 246, 255, 0.24) 100%);
+      linear-gradient(165deg, rgba(255, 255, 255, 0.88) 0%, rgba(244, 249, 255, 0.82) 100%);
     --kora-surface-modal:
-      linear-gradient(160deg, rgba(255, 255, 255, 0.78) 0%, rgba(235, 246, 255, 0.62) 100%);
+      linear-gradient(160deg, rgba(255, 255, 255, 0.94) 0%, rgba(244, 249, 255, 0.90) 100%);
   }
 
   :root[data-glass-mode="solid"] {
     --kora-surface:
-      linear-gradient(165deg, rgba(255, 255, 255, 0.72) 0%, rgba(242, 248, 255, 0.62) 100%);
+      linear-gradient(165deg, rgba(255, 255, 255, 0.96) 0%, rgba(248, 251, 255, 0.94) 100%);
     --kora-surface-modal:
-      linear-gradient(160deg, rgba(255, 255, 255, 0.92) 0%, rgba(242, 248, 255, 0.86) 100%);
+      linear-gradient(160deg, rgba(255, 255, 255, 0.98) 0%, rgba(248, 251, 255, 0.96) 100%);
   }
 
   .dark[data-glass-mode="balanced"] {
@@ -298,10 +275,10 @@
   pointer-events: none;
   background-color: var(--kora-bg);
   background-image:
-    radial-gradient(circle 480px at 12% 10%, rgba(59, 158, 255, 0.24), transparent 70%),
-    radial-gradient(circle 440px at 88% 22%, rgba(139, 92, 246, 0.18), transparent 70%),
-    radial-gradient(circle 460px at 20% 82%, rgba(56, 189, 248, 0.20), transparent 72%),
-    radial-gradient(circle 420px at 84% 88%, rgba(99, 102, 241, 0.16), transparent 72%);
+    radial-gradient(circle 460px at 12% 10%, rgba(59, 130, 246, 0.13), transparent 70%),
+    radial-gradient(circle 420px at 88% 22%, rgba(99, 102, 241, 0.10), transparent 70%),
+    radial-gradient(circle 440px at 20% 82%, rgba(56, 189, 248, 0.11), transparent 72%),
+    radial-gradient(circle 400px at 84% 88%, rgba(79, 70, 229, 0.09), transparent 72%);
 }
 
 .dark .kora-ambient-backdrop {
@@ -470,25 +447,18 @@
   }
 }
 
-/* Max-Translucency Convex Sub-Card / List Row / Code Panel inside Glass Surfaces */
+/* Frosted Sub-Card / List Row / Code Panel inside Glass Surfaces */
 .kora-glass-tile {
   background:
-    radial-gradient(
-      ellipse 100% 50% at 50% -12%,
-      rgba(255, 255, 255, 0.36) 0%,
-      transparent 70%
-    ),
     linear-gradient(
       165deg,
-      rgba(255, 255, 255, 0.22) 0%,
-      rgba(255, 255, 255, 0.06) 60%,
-      rgba(215, 238, 255, 0.14) 100%
+      rgba(255, 255, 255, 0.82) 0%,
+      rgba(244, 248, 255, 0.72) 100%
     );
-  border: 1px solid rgba(255, 255, 255, 0.62);
+  border: 1px solid rgba(15, 23, 42, 0.10);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.84),
-    inset 0 -1px 0 rgba(59, 158, 255, 0.14),
-    0 4px 12px -6px rgba(15, 23, 42, 0.08);
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 2px 8px -4px rgba(15, 23, 42, 0.06);
 }
 
 .dark .kora-glass-tile {
@@ -673,7 +643,7 @@
   transform: scale(0.982);
 }
 
-/* Max-Translucency Convex Liquid Glass Module Tile with Subtle Bottom Up-Light */
+/* Liquid Glass Module Tile with Restrained Accent Under-Light */
 .kora-cartridge {
   position: relative;
   overflow: hidden;
@@ -681,66 +651,59 @@
   border: 1px solid var(--kora-border);
   box-shadow:
     var(--kora-highlight),
-    inset 0 -16px 28px -14px color-mix(in srgb, var(--pack-accent, #3B9EFF) 28%, transparent),
+    inset 0 -10px 18px -14px color-mix(in srgb, var(--pack-accent, #3B9EFF) 14%, transparent),
     0 0 0 0.5px var(--kora-border-outer),
     var(--kora-shadow);
-  backdrop-filter: blur(14px) saturate(190%);
-  -webkit-backdrop-filter: blur(14px) saturate(190%);
+  backdrop-filter: blur(14px) saturate(165%);
+  -webkit-backdrop-filter: blur(14px) saturate(165%);
   transition:
     border-color 200ms cubic-bezier(0.16, 1, 0.3, 1),
     box-shadow 200ms cubic-bezier(0.16, 1, 0.3, 1),
     transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* Soft convex bottom up-light + corner icon caustic refracting through the glass belly */
+/* Gentle corner icon tint + restrained bottom edge reflection */
 .kora-cartridge::before {
   content: "";
   position: absolute;
   inset: 0;
   pointer-events: none;
-  opacity: 0.92;
+  opacity: 0.72;
   background:
     radial-gradient(
-      circle 96px at 18% 18%,
-      color-mix(in srgb, var(--pack-accent, #3B9EFF) 16%, transparent) 0%,
-      transparent 72%
+      circle 86px at 18% 18%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 8%, transparent) 0%,
+      transparent 70%
     ),
     radial-gradient(
-      ellipse 64% 34% at 50% 102%,
-      color-mix(in srgb, var(--pack-accent, #3B9EFF) 30%, transparent) 0%,
+      ellipse 56% 24% at 50% 104%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 12%, transparent) 0%,
       transparent 72%
-    ),
-    radial-gradient(
-      ellipse 96% 70% at 50% 112%,
-      color-mix(in srgb, var(--pack-accent, #3B9EFF) 20%, transparent) 0%,
-      color-mix(in srgb, var(--pack-accent, #3B9EFF) 7%, transparent) 46%,
-      transparent 78%
     );
   transition: opacity 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .dark .kora-cartridge::before {
-  opacity: 0.96;
+  opacity: 0.78;
   background:
     radial-gradient(
-      circle 104px at 18% 18%,
-      color-mix(in srgb, var(--pack-accent, #3B9EFF) 20%, transparent) 0%,
+      circle 92px at 18% 18%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 11%, transparent) 0%,
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 58% 28% at 50% 104%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 18%, transparent) 0%,
       transparent 72%
     ),
     radial-gradient(
-      ellipse 68% 38% at 50% 102%,
-      color-mix(in srgb, var(--pack-accent, #3B9EFF) 38%, transparent) 0%,
-      transparent 72%
-    ),
-    radial-gradient(
-      ellipse 98% 72% at 50% 112%,
-      color-mix(in srgb, var(--pack-accent, #3B9EFF) 24%, transparent) 0%,
-      color-mix(in srgb, var(--pack-accent, #3B9EFF) 9%, transparent) 46%,
-      transparent 78%
+      ellipse 86% 48% at 50% 112%,
+      color-mix(in srgb, var(--pack-accent, #3B9EFF) 11%, transparent) 0%,
+      transparent 75%
     );
 }
 
-/* Convex 3D glass dome specular highlight along upper curvature */
+/* Crisp glass dome specular highlight along upper curvature */
 .kora-cartridge::after {
   content: "";
   position: absolute;
@@ -748,92 +711,114 @@
   pointer-events: none;
   background:
     radial-gradient(
-      ellipse 90% 42% at 50% -12%,
-      rgba(255, 255, 255, 0.40) 0%,
-      rgba(255, 255, 255, 0.08) 46%,
+      ellipse 90% 38% at 50% -14%,
+      rgba(255, 255, 255, 0.38) 0%,
+      rgba(255, 255, 255, 0.06) 46%,
       transparent 78%
-    ),
-    linear-gradient(
-      138deg,
-      rgba(255, 255, 255, 0.18) 0%,
-      rgba(255, 255, 255, 0.025) 24%,
-      transparent 44%
     );
-  opacity: 0.80;
+  opacity: 0.65;
   transition: opacity 200ms ease;
 }
 
 .dark .kora-cartridge::after {
   background:
     radial-gradient(
-      ellipse 90% 42% at 50% -12%,
-      rgba(255, 255, 255, 0.17) 0%,
-      rgba(210, 236, 255, 0.032) 46%,
+      ellipse 90% 38% at 50% -14%,
+      rgba(255, 255, 255, 0.11) 0%,
+      rgba(210, 236, 255, 0.02) 46%,
       transparent 78%
     ),
     linear-gradient(
       138deg,
-      rgba(255, 255, 255, 0.095) 0%,
-      rgba(255, 255, 255, 0.015) 24%,
+      rgba(255, 255, 255, 0.065) 0%,
+      rgba(255, 255, 255, 0.01) 24%,
       transparent 44%
     );
 }
 
 .kora-cartridge:hover {
-  border-color: color-mix(in srgb, var(--pack-accent, #3B9EFF) 48%, rgba(255, 255, 255, 0.46));
+  border-color: color-mix(in srgb, var(--pack-accent, #3B9EFF) 40%, var(--kora-border));
   box-shadow:
     var(--kora-highlight),
-    inset 0 -18px 32px -12px color-mix(in srgb, var(--pack-accent, #3B9EFF) 38%, transparent),
+    inset 0 -12px 20px -12px color-mix(in srgb, var(--pack-accent, #3B9EFF) 20%, transparent),
     var(--kora-shadow-hover),
-    0 10px 28px -14px color-mix(in srgb, var(--pack-accent, #3B9EFF) 36%, transparent);
-  transform: translateY(-2.5px);
+    0 8px 20px -14px color-mix(in srgb, var(--pack-accent, #3B9EFF) 22%, transparent);
+  transform: translateY(-2px);
 }
 
 .kora-cartridge:hover::before,
 .kora-cartridge:hover::after {
-  opacity: 1;
+  opacity: 0.95;
 }
 
 .kora-cartridge:active {
-  transform: scale(0.976);
+  transform: scale(0.978);
 }
 
-/* Soft Curved Meniscus Under-Light along the Bottom Glass Edge */
+/* Soft Accent Line along the Bottom Edge (non-glaring) */
 .kora-bottom-light-bar {
   position: absolute;
-  left: 13%;
-  right: 13%;
+  left: 20%;
+  right: 20%;
   bottom: 0;
-  height: 2.5px;
+  height: 2px;
   border-radius: 9999px;
   pointer-events: none;
   z-index: 20;
   background: linear-gradient(
     90deg,
     transparent 0%,
-    color-mix(in srgb, var(--pack-accent, #3B9EFF) 62%, transparent) 18%,
-    color-mix(in srgb, var(--pack-accent, #3B9EFF) 80%, #FFFFFF 20%) 50%,
-    color-mix(in srgb, var(--pack-accent, #3B9EFF) 62%, transparent) 82%,
+    color-mix(in srgb, var(--pack-accent, #3B9EFF) 48%, transparent) 22%,
+    color-mix(in srgb, var(--pack-accent, #3B9EFF) 76%, #FFFFFF 12%) 50%,
+    color-mix(in srgb, var(--pack-accent, #3B9EFF) 48%, transparent) 78%,
     transparent 100%
   );
   box-shadow:
-    0 -2px 11px 1px color-mix(in srgb, var(--pack-accent, #3B9EFF) 48%, transparent),
-    0 -8px 24px 2px color-mix(in srgb, var(--pack-accent, #3B9EFF) 22%, transparent);
-  opacity: 0.84;
+    0 -1px 5px 0 color-mix(in srgb, var(--pack-accent, #3B9EFF) 22%, transparent),
+    0 -4px 12px 0 color-mix(in srgb, var(--pack-accent, #3B9EFF) 10%, transparent);
+  opacity: 0.72;
   transition: opacity 220ms ease, left 220ms ease, right 220ms ease, box-shadow 220ms ease;
 }
 
 .dark .kora-bottom-light-bar {
   box-shadow:
-    0 -2px 13px 1.5px color-mix(in srgb, var(--pack-accent, #3B9EFF) 60%, transparent),
-    0 -11px 30px 3px color-mix(in srgb, var(--pack-accent, #3B9EFF) 30%, transparent);
-  opacity: 0.9;
+    0 -1px 7px 0 color-mix(in srgb, var(--pack-accent, #3B9EFF) 34%, transparent),
+    0 -5px 14px 1px color-mix(in srgb, var(--pack-accent, #3B9EFF) 14%, transparent);
+  opacity: 0.78;
 }
 
 .group:hover .kora-bottom-light-bar {
-  left: 6%;
-  right: 6%;
-  opacity: 0.98;
+  left: 12%;
+  right: 12%;
+  opacity: 0.92;
+}
+
+/* High-contrast icon medallion across both Light and Dark glass tiles */
+.kora-module-icon-box {
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--pack-accent, #3B9EFF) 14%, #FFFFFF 86%),
+    color-mix(in srgb, var(--pack-accent, #3B9EFF) 9%, #F8FAFC 91%)
+  );
+  border-color: color-mix(in srgb, var(--pack-accent, #3B9EFF) 34%, rgba(15, 23, 42, 0.12));
+  color: color-mix(in srgb, var(--pack-accent, #3B9EFF) 80%, #0F172A 20%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 2px 6px -2px rgba(15, 23, 42, 0.08);
+}
+
+.dark .kora-module-icon-box {
+  background: radial-gradient(
+    circle at 28% 22%,
+    color-mix(in srgb, var(--pack-accent, #3B9EFF) 24%, transparent) 0%,
+    color-mix(in srgb, var(--pack-accent, #3B9EFF) 10%, transparent) 64%,
+    color-mix(in srgb, var(--pack-accent, #3B9EFF) 5%, transparent) 100%
+  );
+  border-color: color-mix(in srgb, var(--pack-accent, #3B9EFF) 40%, transparent);
+  color: var(--pack-accent, #3B9EFF);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 4px 10px -6px color-mix(in srgb, var(--pack-accent, #3B9EFF) 55%, transparent);
 }
 
 /* Liquid Glass Active Capsule (convex sliding nav / tab pill) */
@@ -976,13 +961,13 @@
   transform: scale(0.97);
 }
 
-/* Ultra-Clear Recessed Glass Input & Select */
+/* Crisp Recessed Glass Input & Select */
 .kora-input {
-  background-color: var(--kora-surface-subtle);
-  border: 1px solid rgba(15, 23, 42, 0.10);
+  background-color: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(15, 23, 42, 0.14);
   box-shadow:
     inset 0 1px 2px rgba(15, 23, 42, 0.04),
-    0 1px 0 rgba(255, 255, 255, 0.55);
+    0 1px 0 rgba(255, 255, 255, 0.72);
   transition:
     border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
     box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1),

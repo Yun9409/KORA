@@ -400,28 +400,19 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                     className="relative z-10 flex-1 text-left p-4 pb-5 flex flex-col justify-between min-h-[138px] sm:min-h-[150px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#3B9EFF] disabled:cursor-default"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div
-                        className="w-11 h-11 rounded-[14px] flex items-center justify-center shrink-0 border transition-transform duration-200 ease-out group-hover:scale-105"
-                        style={{
-                          background: `radial-gradient(circle at 28% 22%, ${pack.accent}38 0%, ${pack.accent}16 62%, ${pack.accent}09 100%)`,
-                          borderColor: `${pack.accent}52`,
-                          boxShadow: `inset 0 1px 0 rgba(255,255,255,0.28), 0 6px 16px -8px ${pack.accent}88`,
-                          color: pack.accent,
-                        }}
-                      >
+                      <div className="kora-module-icon-box w-11 h-11 rounded-[14px] flex items-center justify-center shrink-0 border transition-transform duration-200 ease-out group-hover:scale-105">
                         <CartridgeIcon
                           icon={pack.icon}
-                          className="w-[22px] h-[22px] drop-shadow-[0_0_6px_currentColor]"
+                          className="w-[22px] h-[22px]"
                         />
                       </div>
 
                       <div className="flex items-center gap-1.5 mt-0.5 shrink-0">
                         <span
                           aria-hidden="true"
-                          className="w-1.5 h-1.5 rounded-full opacity-75"
+                          className="w-1.5 h-1.5 rounded-full opacity-65"
                           style={{
                             backgroundColor: pack.accent,
-                            boxShadow: `0 0 6px ${pack.accent}`,
                           }}
                         />
                         <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">

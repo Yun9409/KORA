@@ -606,6 +606,20 @@
     // Ignore
   }
 
+  // Sync Kora Studio app language to embedded RisuAI (ko | cn | en)
+  function applyRisuLanguage(rawLang) {
+    try {
+      if (rawLang && window.localStorage) {
+        window.localStorage.setItem('kora_app_language', String(rawLang));
+      }
+      if (typeof window.__koraSetRisuLanguage === 'function') {
+        window.__koraSetRisuLanguage(String(rawLang || ''));
+      }
+    } catch (e) {
+      // Ignore storage / iframe timing errors
+    }
+  }
+
   // Trigger immediate RisuAI DB flush whenever parent switches tabs or app backgrounds
   function flushRisuDbNow() {
     try {
@@ -622,6 +636,8 @@
       if (!ev || ev.origin !== window.location.origin) return;
       if (ev.data && ev.data.type === 'kora:flush-risu') {
         flushRisuDbNow();
+      } else if (ev.data && ev.data.type === 'kora:set-language') {
+        applyRisuLanguage(ev.data.language);
       }
     });
     window.addEventListener('pagehide', flushRisuDbNow);
@@ -637,8 +653,9 @@
 
   // Expose lightweight runtime status for parent Kora Studio
   window.__koraRisuBridge = {
-    version: '1.2.0',
+    version: '1.3.0',
     localOpenAiUrl: 'http://127.0.0.1:8080/v1/chat/completions',
     flushNow: flushRisuDbNow,
+    setLanguage: applyRisuLanguage,
   };
 })();

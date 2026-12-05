@@ -270,6 +270,60 @@ if (patchCount < 5) {
   console.warn('[patch-risuai] Warning: fewer than 5 patches matched globalApi.svelte.ts; upstream layout may have changed.');
 }
 
+// 6h. Sync RisuAI UI language with Kora Studio's selected app language (`kora_app_language` in shared localStorage)
+const databasePath = path.join(risuDir, 'src', 'ts', 'storage', 'database.svelte.ts');
+if (fs.existsSync(databasePath)) {
+  let dbCode = fs.readFileSync(databasePath, 'utf8');
+  let dbPatched = false;
+  const changeLangCallRegex = /changeLanguage\s*\(\s*data\.language\s*\)/;
+  if (changeLangCallRegex.test(dbCode) && !dbCode.includes('__koraSetRisuLanguage')) {
+    const langHelper = `
+function koraMapAppLangToRisu(raw: string | null | undefined): string {
+    const v = String(raw || '').trim().toLowerCase();
+    if (v.startsWith('ko')) return 'ko';
+    if (v.startsWith('zh') || v === 'cn') return 'cn';
+    if (v.startsWith('en') || v.startsWith('ja') || v.startsWith('fr')) return 'en';
+    return '';
+}
+`;
+    dbCode = dbCode.replace(
+      changeLangCallRegex,
+      `(() => {
+        try {
+            const koraLang = koraMapAppLangToRisu(window.localStorage?.getItem('kora_app_language'));
+            if (koraLang) {
+                data.language = koraLang;
+            }
+        } catch {}
+        changeLanguage(data.language);
+    })()`
+    );
+    dbCode = `${langHelper}\n${dbCode}\n
+try {
+    (window as any).__koraSetRisuLanguage = (rawLang: string) => {
+        const mapped = koraMapAppLangToRisu(rawLang);
+        if (!mapped) return false;
+        try { window.localStorage?.setItem('kora_app_language', rawLang); } catch {}
+        try {
+            changeLanguage(mapped);
+            const cur = typeof getDatabase === 'function' ? getDatabase() : null;
+            if (cur && cur.language !== mapped) {
+                cur.language = mapped;
+                if (typeof setDatabase === 'function') setDatabase(cur);
+            }
+            return true;
+        } catch {
+            return false;
+        }
+    };
+} catch {}
+`;
+    fs.writeFileSync(databasePath, dbCode, 'utf8');
+    dbPatched = true;
+  }
+  console.log(`[patch-risuai] database.svelte.ts Kora language sync: ${dbPatched ? 'applied' : 'skipped'}`);
+}
+
 // 7. Rewrite hardcoded root-relative static image paths (/logo*, /icon/*, /welcome/*, etc.) in Svelte/TS files to /risu/*
 const srcRoot = path.join(risuDir, 'src');
 let rewrittenStaticFiles = 0;

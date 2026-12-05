@@ -771,8 +771,37 @@ import java.net.URL
  */
 object KoraBridge {
 
+    private fun syncSavedLocale(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences("kora_locale_sync", Context.MODE_PRIVATE)
+        val tag = prefs.getString("nightmare_locale", "")?.trim().orEmpty()
+        if (tag.isEmpty()) return
+        runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                val lm = context.getSystemService(android.app.LocaleManager::class.java)
+                if (lm != null && lm.applicationLocales.toLanguageTags() != tag) {
+                    lm.applicationLocales = android.os.LocaleList.forLanguageTags(tag)
+                }
+            }
+        }
+        runCatching {
+            val delegateCls = Class.forName("androidx.appcompat.app.AppCompatDelegate")
+            val listCompatCls = Class.forName("androidx.core.os.LocaleListCompat")
+            val forTags = listCompatCls.getMethod("forLanguageTags", String::class.java)
+            val localeList = forTags.invoke(null, tag)
+            val getLocales = delegateCls.getMethod("getApplicationLocales")
+            val curObj = getLocales.invoke(null)
+            val toTags = listCompatCls.getMethod("toLanguageTags")
+            val curTag = toTags.invoke(curObj) as? String ?: ""
+            if (curTag != tag) {
+                val setLocales = delegateCls.getMethod("setApplicationLocales", listCompatCls)
+                setLocales.invoke(null, localeList)
+            }
+        }
+    }
+
     @JvmStatic
     fun openStudio(context: Context) {
+        syncSavedLocale(context)
         val intent = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }

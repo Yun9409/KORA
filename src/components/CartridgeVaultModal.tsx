@@ -245,15 +245,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                       className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <div
-                          className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border"
-                          style={{
-                            background: `radial-gradient(circle at 28% 22%, ${pack.accent}34 0%, ${pack.accent}14 65%, ${pack.accent}08 100%)`,
-                            borderColor: `${pack.accent}48`,
-                            boxShadow: `inset 0 1px 0 rgba(255,255,255,0.22), 0 4px 12px -6px ${pack.accent}70`,
-                            color: pack.accent,
-                          }}
-                        >
+                        <div className="kora-module-icon-box w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border">
                           <CartridgeIcon icon={pack.icon} className="w-5 h-5" />
                         </div>
                         <div className="min-w-0">

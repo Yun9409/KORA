@@ -450,6 +450,9 @@ export interface KoraOnDevicePlugin {
   setImmersiveMode(options: {
     enabled: boolean;
   }): Promise<{ ok: boolean; enabled: boolean }>;
+  setAppLocale(options: {
+    language: string;
+  }): Promise<{ ok: boolean; language: string; nightmareLocale: string }>;
   addListener?(
     eventName: 'liteRtChunk',
     listenerFunc: (event: { requestId?: string; delta?: string }) => void

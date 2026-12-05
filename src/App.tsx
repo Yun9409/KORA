@@ -976,11 +976,19 @@ export default function App() {
     return () => mq.removeListener(onChange);
   }, [settings.theme]);
 
-  // Sync app-wide UI language (KO default, plus EN / JA / ZH / FR)
+  // Sync app-wide UI language (KO default, plus EN / JA / ZH / FR) + RisuAI / Nightmare locales
   useEffect(() => {
     const lang = normalizeAppLanguage(settings.language);
     setAppLanguage(lang);
     applyDomI18nLanguage(lang);
+    try {
+      window.localStorage.setItem('kora_app_language', lang);
+    } catch {
+      // Ignore storage restriction
+    }
+    if (isNativeAndroidApp()) {
+      void KoraOnDevice.setAppLocale({ language: lang }).catch(() => undefined);
+    }
   }, [settings.language]);
 
   // On-demand CharX/PNG asset hydration: load heavy base64 assets ONLY for the active character
@@ -1515,7 +1523,7 @@ export default function App() {
     <div className="relative flex flex-col h-[100dvh] w-full overflow-hidden text-[#111318] dark:text-[#ECEFF4]">
       {/* Fixed Ambient Backdrop or Custom Wallpaper Layer */}
       {wallpaper.dataUrl ? (
-        <div aria-hidden="true" className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-[#DCEAF9] dark:bg-[#020409]">
+        <div aria-hidden="true" className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-[#EEF3FA] dark:bg-[#020409]">
           <img
             src={wallpaper.dataUrl}
             alt=""

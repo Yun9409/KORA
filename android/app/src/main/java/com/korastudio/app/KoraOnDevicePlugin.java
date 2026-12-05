@@ -3,6 +3,7 @@ package com.korastudio.app;
 import android.Manifest;
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.LocaleManager;
 import android.app.WallpaperManager;
 import android.content.ComponentCallbacks2;
 import android.content.ComponentName;
@@ -10,6 +11,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -24,6 +26,7 @@ import android.os.Build;
 import android.os.Debug;
 import android.os.Environment;
 import android.os.HardwarePropertiesManager;
+import android.os.LocaleList;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.os.StatFs;
@@ -36,8 +39,10 @@ import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebView;
 import androidx.activity.result.ActivityResult;
+import androidx.appcompat.app.AppCompatDelegate;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
+import androidx.core.os.LocaleListCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -4887,6 +4892,69 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             }
         });
+    }
+
+    @PluginMethod
+    public void setAppLocale(PluginCall call) {
+        Context ctx = getActivity() != null ? getActivity() : getContext();
+        if (ctx == null) {
+            call.reject("안드로이드 컨텍스트를 찾을 수 없습니다.");
+            return;
+        }
+        String raw = call.getString("language", "ko");
+        String norm = raw == null ? "ko" : raw.trim().toLowerCase(java.util.Locale.ROOT);
+        String appLang;
+        if (norm.startsWith("en")) appLang = "en";
+        else if (norm.startsWith("ja")) appLang = "ja";
+        else if (norm.startsWith("zh")) appLang = "zh";
+        else if (norm.startsWith("fr")) appLang = "fr";
+        else appLang = "ko";
+
+        // Embedded Nightmare ships locales ko, en, ja, zh, ru (with Korean as base values/).
+        // Map fr -> en so French users see English instead of falling back to Korean.
+        String nightmareLocale = "fr".equals(appLang) ? "en" : appLang;
+
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext()
+                    .getSharedPreferences("kora_locale_sync", Context.MODE_PRIVATE);
+            prefs.edit()
+                    .putString("app_locale", appLang)
+                    .putString("nightmare_locale", nightmareLocale)
+                    .apply();
+        } catch (Throwable ignored) {}
+
+        final String targetTag = nightmareLocale;
+        Runnable applyLocale = () -> {
+            try {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    LocaleManager lm = ctx.getSystemService(LocaleManager.class);
+                    if (lm != null) {
+                        String cur = lm.getApplicationLocales().toLanguageTags();
+                        if (!targetTag.equals(cur)) {
+                            lm.setApplicationLocales(LocaleList.forLanguageTags(targetTag));
+                        }
+                    }
+                }
+                LocaleListCompat desired = LocaleListCompat.forLanguageTags(targetTag);
+                String currentCompat = AppCompatDelegate.getApplicationLocales().toLanguageTags();
+                if (!targetTag.equals(currentCompat)) {
+                    AppCompatDelegate.setApplicationLocales(desired);
+                }
+            } catch (Throwable ignored) {}
+        };
+
+        Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(applyLocale);
+        } else {
+            applyLocale.run();
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("language", appLang);
+        ret.put("nightmareLocale", nightmareLocale);
+        call.resolve(ret);
     }
 
     @PluginMethod

@@ -52,6 +52,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
   const isNative = isNativeAndroidApp();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const prevActiveRef = useRef<boolean>(isActive);
+  const prevLanguageRef = useRef<string | undefined>(settings.language);
   const [bundleStatus, setBundleStatus] = useState<'checking' | 'ready' | 'missing'>(
     isNative ? 'ready' : 'checking'
   );
@@ -75,6 +76,41 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
       // Ignore cross-frame timing errors during reload
     }
   }, []);
+
+  const syncRisuLanguage = useCallback(() => {
+    const lang = settings.language || 'ko';
+    try {
+      window.localStorage.setItem('kora_app_language', lang);
+    } catch {
+      // Ignore
+    }
+    try {
+      const win = iframeRef.current?.contentWindow as
+        | (Window & { __koraSetRisuLanguage?: (l: string) => boolean })
+        | null
+        | undefined;
+      if (!win) return;
+      if (typeof win.__koraSetRisuLanguage === 'function') {
+        win.__koraSetRisuLanguage(lang);
+      }
+      win.postMessage(
+        { type: 'kora:set-language', language: lang },
+        window.location.origin
+      );
+    } catch {
+      // Ignore cross-frame timing errors during reload
+    }
+  }, [settings.language]);
+
+  useEffect(() => {
+    const prevLang = prevLanguageRef.current;
+    prevLanguageRef.current = settings.language;
+    syncRisuLanguage();
+    if (prevLang !== undefined && prevLang !== settings.language) {
+      flushRisuIframe();
+      setReloadNonce((n) => n + 1);
+    }
+  }, [flushRisuIframe, settings.language, syncRisuLanguage]);
 
   useEffect(() => {
     return registerGlobalFlushHook(flushRisuIframe);
@@ -635,6 +671,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
         ref={iframeRef}
         key={reloadNonce}
         src={`/risu/index.html?v=${reloadNonce}`}
+        onLoad={syncRisuLanguage}
         title="RisuAI"
         allow="clipboard-read; clipboard-write; microphone"
         className="flex-1 w-full h-full border-0 bg-[#1c1c1e]"
