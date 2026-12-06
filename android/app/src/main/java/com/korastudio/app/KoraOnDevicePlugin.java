@@ -10771,21 +10771,65 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
+    private boolean extractAssetBinaryIfChanged(Context ctx, String assetName, File outFile) {
+        byte[] assetBytes;
+        try (InputStream is = ctx.getAssets().open(assetName);
+             ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) {
+                baos.write(buf, 0, n);
+            }
+            assetBytes = baos.toByteArray();
+        } catch (Throwable assetMissing) {
+            return outFile.isFile() && outFile.length() > 1024;
+        }
+        if (assetBytes.length < 1024) return false;
+
+        boolean needsWrite = !outFile.isFile() || outFile.length() != assetBytes.length;
+        if (!needsWrite) {
+            try {
+                byte[] disk = readAllBytesBounded(outFile, assetBytes.length + 1);
+                if (disk.length != assetBytes.length) {
+                    needsWrite = true;
+                } else {
+                    for (int i = 0; i < assetBytes.length; i++) {
+                        if (disk[i] != assetBytes[i]) {
+                            needsWrite = true;
+                            break;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+                needsWrite = true;
+            }
+        }
+        if (needsWrite) {
+            try (FileOutputStream fos = new FileOutputStream(outFile, false)) {
+                fos.write(assetBytes);
+            } catch (Throwable ignored) {
+                // Existing exe may already be running inside an open Wine session
+            }
+        }
+        return outFile.isFile() && outFile.length() > 1024;
+    }
+
     private File stageWineImeBridge() {
         try {
             File imeDir = new File(getPcManagedGamesDir(), "ime");
             if (!imeDir.exists()) imeDir.mkdirs();
             ensureNoMediaFile(imeDir, false);
 
-            // Clean up any stale queued payloads from earlier sessions
+            // Clean up any stale queued payloads or old cheat/heartbeat files from earlier sessions
             long nowMs = System.currentTimeMillis();
             File[] existing = imeDir.listFiles();
             if (existing != null) {
                 for (File f : existing) {
                     if (f == null || !f.isFile()) continue;
                     String name = f.getName();
-                    if ((name.startsWith("msg_") && (name.endsWith(".bin") || name.endsWith(".tmp")))
-                        && (nowMs - f.lastModified() > 5000L)) {
+                    boolean isStaleMsg = name.startsWith("msg_") && (name.endsWith(".bin") || name.endsWith(".tmp"));
+                    boolean isStaleIpc = name.startsWith("cheat_cmd.") || name.startsWith("cheat_res.") || name.startsWith("bridge_status.");
+                    if ((isStaleMsg || isStaleIpc) && (nowMs - f.lastModified() > 5000L)) {
                         //noinspection ResultOfMethodCallIgnored
                         f.delete();
                     }
@@ -10795,45 +10839,9 @@ public class KoraOnDevicePlugin extends Plugin {
             Context ctx = getContext();
             if (ctx == null) return imeDir;
 
-            byte[] bridgeBytes;
-            try (InputStream is = ctx.getAssets().open("kora_ime_bridge.exe");
-                 ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = is.read(buf)) > 0) {
-                    baos.write(buf, 0, n);
-                }
-                bridgeBytes = baos.toByteArray();
-            } catch (Throwable assetMissing) {
-                File already = new File(imeDir, "kora_ime_bridge.exe");
-                return already.isFile() && already.length() > 1024 ? imeDir : null;
-            }
-
-            if (bridgeBytes.length < 1024) return null;
-            File outExe = new File(imeDir, "kora_ime_bridge.exe");
-            boolean needsWrite = !outExe.isFile() || outExe.length() != bridgeBytes.length;
-            if (!needsWrite) {
-                // Quick header/tail verification in case size matched an older build
-                byte[] disk = readAllBytesBounded(outExe, bridgeBytes.length + 1);
-                if (disk.length != bridgeBytes.length) {
-                    needsWrite = true;
-                } else {
-                    for (int i = 0; i < bridgeBytes.length; i++) {
-                        if (disk[i] != bridgeBytes[i]) {
-                            needsWrite = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (needsWrite) {
-                try (FileOutputStream fos = new FileOutputStream(outExe, false)) {
-                    fos.write(bridgeBytes);
-                } catch (Throwable ignored) {
-                    // Existing exe may already be running inside an open Wine session
-                }
-            }
-            return outExe.isFile() && outExe.length() > 1024 ? imeDir : null;
+            boolean has64 = extractAssetBinaryIfChanged(ctx, "kora_ime_bridge64.exe", new File(imeDir, "kora_ime_bridge64.exe"));
+            boolean has32 = extractAssetBinaryIfChanged(ctx, "kora_ime_bridge.exe", new File(imeDir, "kora_ime_bridge.exe"));
+            return (has64 || has32) ? imeDir : null;
         } catch (Throwable ignored) {
             return null;
         }
@@ -10891,8 +10899,17 @@ public class KoraOnDevicePlugin extends Plugin {
             String imeDosDir = androidPathToWineDosPath(imeCanonDir);
             String imeZDir = "Z:" + imeCanonDir.replace('\\', '/').replace('/', '\\');
             bat.append("set \"KORA_IME_DIR=").append(escapeBatValue(imeDosDir)).append("\"\r\n");
-            bat.append("if not exist \"%KORA_IME_DIR%\\kora_ime_bridge.exe\" set \"KORA_IME_DIR=").append(escapeBatValue(imeZDir)).append("\"\r\n");
-            bat.append("if exist \"%KORA_IME_DIR%\\kora_ime_bridge.exe\" start \"\" \"%KORA_IME_DIR%\\kora_ime_bridge.exe\" \"%KORA_IME_DIR%\"\r\n");
+            bat.append("if not exist \"%KORA_IME_DIR%\\kora_ime_bridge64.exe\" if not exist \"%KORA_IME_DIR%\\kora_ime_bridge.exe\" set \"KORA_IME_DIR=").append(escapeBatValue(imeZDir)).append("\"\r\n");
+            bat.append("set \"KORA_BRIDGE_EXE=kora_ime_bridge.exe\"\r\n");
+            bat.append("if exist \"%KORA_IME_DIR%\\kora_ime_bridge64.exe\" (\r\n");
+            bat.append("  if exist \"%WINDIR%\\syswow64\" set \"KORA_BRIDGE_EXE=kora_ime_bridge64.exe\"\r\n");
+            bat.append("  if /i \"%PROCESSOR_ARCHITECTURE%\"==\"AMD64\" set \"KORA_BRIDGE_EXE=kora_ime_bridge64.exe\"\r\n");
+            bat.append("  if /i \"%PROCESSOR_ARCHITEW6432%\"==\"AMD64\" set \"KORA_BRIDGE_EXE=kora_ime_bridge64.exe\"\r\n");
+            bat.append(")\r\n");
+            bat.append("if exist \"%KORA_IME_DIR%\\%KORA_BRIDGE_EXE%\" (\r\n");
+            bat.append("  cd /d \"%KORA_IME_DIR%\"\r\n");
+            bat.append("  start \"\" \"%KORA_BRIDGE_EXE%\" \"%KORA_IME_DIR%\"\r\n");
+            bat.append(")\r\n");
         }
 
         bat.append("set \"KORA_GAME_DIR=").append(escapeBatValue(gameDosDir)).append("\"\r\n");

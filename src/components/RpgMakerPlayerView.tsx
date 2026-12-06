@@ -2539,15 +2539,15 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                   </span>
                   {pcRuntime?.installed && pcRuntime?.imeOverlayGranted && (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30">
-                      한글 입력 도우미 켜짐
+                      한글·치트 도우미 켜짐
                     </span>
                   )}
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                   {pcRuntime?.installed
                     ? pcRuntime.imeOverlayGranted
-                      ? 'PC 게임 실행 시 화면에 [한] 플로팅 버튼이 함께 표시되어 한국어를 바로 입력할 수 있습니다.'
-                      : '등록한 PC 게임을 바로 전체화면 실행합니다. 게임 내 한글 입력을 쓰려면 [한글 입력 허용]을 1회 켜 주세요.'
+                      ? 'PC 게임 실행 시 화면에 [한] 플로팅 버튼이 함께 표시되어 한글 입력과 실시간 메모리 치트를 바로 사용할 수 있습니다.'
+                      : '등록한 PC 게임을 바로 전체화면 실행합니다. 게임 내 한글 입력과 실시간 치트를 쓰려면 [한글·치트 허용]을 1회 켜 주세요.'
                     : 'PC(.exe) 게임이 필요할 때만 선택적으로 설치할 수 있으며, 설치하지 않으면 용량을 전혀 차지하지 않습니다.'}
                 </p>
                 {pcDownloading && pcProgress && (
@@ -2589,7 +2589,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                         className="kora-btn-primary kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
                       >
                         <Keyboard className="w-3.5 h-3.5 shrink-0" />
-                        <span>한글 입력 허용</span>
+                        <span>한글·치트 허용</span>
                       </button>
                     )}
                     <button
