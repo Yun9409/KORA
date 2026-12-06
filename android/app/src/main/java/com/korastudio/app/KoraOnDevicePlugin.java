@@ -70,6 +70,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PushbackInputStream;
+import java.io.RandomAccessFile;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -9745,6 +9746,599 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
+    private static final class StagedWineCjkFonts {
+        final File fontsDir;
+        final String fontFileName;
+        final String regFileName;
+        final String fingerprint;
+
+        StagedWineCjkFonts(File fontsDir, String fontFileName, String regFileName, String fingerprint) {
+            this.fontsDir = fontsDir;
+            this.fontFileName = fontFileName;
+            this.regFileName = regFileName;
+            this.fingerprint = fingerprint;
+        }
+    }
+
+    private static File findAndroidCjkFontFile() {
+        String[] priorityPaths = new String[] {
+            "/system/fonts/NotoSansCJK-Regular.ttc",
+            "/system/fonts/NotoSansCJK.ttc",
+            "/system/fonts/SEC-CJK-Regular.ttc",
+            "/system/fonts/MiSansCJK.ttc",
+            "/system/fonts/NotoSerifCJK-Regular.ttc",
+            "/system/fonts/NotoSansCJKjp-Regular.otf",
+            "/system/fonts/NotoSansCJKkr-Regular.otf",
+            "/system/fonts/NotoSansCJKsc-Regular.otf",
+            "/system/fonts/DroidSansFallbackFull.ttf",
+            "/system/fonts/DroidSansFallback.ttf"
+        };
+        for (String path : priorityPaths) {
+            File f = new File(path);
+            if (f.isFile() && f.canRead() && f.length() >= 512_000L) {
+                return f;
+            }
+        }
+
+        File best = null;
+        int bestScore = -1;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                Set<android.graphics.fonts.Font> avail = android.graphics.fonts.SystemFonts.getAvailableFonts();
+                for (android.graphics.fonts.Font font : avail) {
+                    if (font == null) continue;
+                    File f = font.getFile();
+                    if (f == null || !f.isFile() || !f.canRead()) continue;
+                    int score = scoreCjkFontCandidate(f, font.getStyle().getWeight(), font.getStyle().getSlant());
+                    if (score > bestScore) {
+                        bestScore = score;
+                        best = f;
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Fall back to /system/fonts scan
+            }
+        }
+        if (best != null) return best;
+
+        File sysFontsDir = new File("/system/fonts");
+        File[] files = sysFontsDir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f == null || !f.isFile() || !f.canRead()) continue;
+                int score = scoreCjkFontCandidate(f, 400, 0);
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = f;
+                }
+            }
+        }
+        return best;
+    }
+
+    private static int scoreCjkFontCandidate(File f, int weight, int slant) {
+        String lower = f.getName().toLowerCase(Locale.ROOT);
+        if (!lower.endsWith(".ttc") && !lower.endsWith(".otf") && !lower.endsWith(".ttf")) {
+            return -1;
+        }
+        long len = f.length();
+        if (len < 512_000L) return -1;
+        if (lower.contains("emoji") || lower.contains("color") || lower.contains("symbol") || lower.contains("math")) {
+            return -1;
+        }
+        int score = 0;
+        if (lower.contains("notosanscjk")) score += 500;
+        else if (lower.contains("cjk") && lower.contains("sans")) score += 450;
+        else if (lower.contains("cjk")) score += 400;
+        else if (lower.contains("fallback")) score += 300;
+        else if (lower.contains("notosansjp") || lower.contains("notosanskr") || lower.contains("notosanssc")) score += 260;
+        else if (len >= 4_000_000L) score += 180;
+        else return -1;
+
+        if (lower.endsWith(".ttc")) score += 40;
+        if (lower.contains("regular") || (!lower.contains("bold") && !lower.contains("light") && !lower.contains("thin") && !lower.contains("black") && !lower.contains("medium"))) {
+            score += 30;
+        }
+        if (lower.contains("serif")) score -= 25;
+        if (weight == 400) score += 20;
+        if (slant == 0) score += 10;
+        if (len >= 10_000_000L) score += 30;
+        return score;
+    }
+
+    private static List<String> extractOpenTypeFamilyNames(File fontFile) {
+        LinkedHashSet<String> names = new LinkedHashSet<>();
+        try (RandomAccessFile raf = new RandomAccessFile(fontFile, "r")) {
+            long fileLen = raf.length();
+            if (fileLen < 12) return new ArrayList<>();
+            int tag = raf.readInt();
+            if (tag == 0x74746366) { // 'ttcf' TrueType Collection
+                raf.readInt(); // major/minor version
+                int numFonts = raf.readInt();
+                if (numFonts > 0 && numFonts <= 64) {
+                    long[] offsets = new long[numFonts];
+                    for (int i = 0; i < numFonts; i++) {
+                        offsets[i] = raf.readInt() & 0xFFFFFFFFL;
+                    }
+                    for (long offset : offsets) {
+                        String fam = readSfntFamilyName(raf, fileLen, offset);
+                        if (fam != null && !fam.isEmpty()) {
+                            names.add(fam);
+                        }
+                    }
+                }
+            } else {
+                String fam = readSfntFamilyName(raf, fileLen, 0L);
+                if (fam != null && !fam.isEmpty()) {
+                    names.add(fam);
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fall back to filename heuristics
+        }
+        return new ArrayList<>(names);
+    }
+
+    private static String readSfntFamilyName(RandomAccessFile raf, long fileLen, long sfntOffset) throws IOException {
+        if (sfntOffset < 0 || sfntOffset + 12 > fileLen) return null;
+        raf.seek(sfntOffset);
+        raf.readInt(); // sfntVersion
+        int numTables = raf.readUnsignedShort();
+        raf.skipBytes(6); // searchRange, entrySelector, rangeShift
+        if (numTables <= 0 || numTables > 128) return null;
+
+        long nameTableOffset = -1L;
+        long nameTableLength = 0L;
+        for (int i = 0; i < numTables; i++) {
+            if (raf.getFilePointer() + 16 > fileLen) break;
+            int tblTag = raf.readInt();
+            raf.readInt(); // checksum
+            long tblOffset = raf.readInt() & 0xFFFFFFFFL;
+            long tblLength = raf.readInt() & 0xFFFFFFFFL;
+            if (tblTag == 0x6E616D65) { // 'name'
+                nameTableOffset = tblOffset;
+                nameTableLength = tblLength;
+                break;
+            }
+        }
+        if (nameTableOffset < 0 || nameTableOffset + 6 > fileLen) return null;
+
+        raf.seek(nameTableOffset);
+        raf.readUnsignedShort(); // format
+        int count = raf.readUnsignedShort();
+        int stringOffset = raf.readUnsignedShort();
+        if (count <= 0 || count > 2048) return null;
+
+        String bestWinEn = null;
+        String bestWinAny = null;
+        String bestMac = null;
+        long storageBase = nameTableOffset + stringOffset;
+
+        for (int i = 0; i < count; i++) {
+            long recPos = nameTableOffset + 6L + (i * 12L);
+            if (recPos + 12 > fileLen) break;
+            raf.seek(recPos);
+            int platformId = raf.readUnsignedShort();
+            int encodingId = raf.readUnsignedShort();
+            int languageId = raf.readUnsignedShort();
+            int nameId = raf.readUnsignedShort();
+            int length = raf.readUnsignedShort();
+            int offset = raf.readUnsignedShort();
+
+            if (nameId != 1 || length <= 0 || length > 512) continue;
+            long strPos = storageBase + offset;
+            if (strPos < 0 || strPos + length > fileLen || (nameTableLength > 0 && offset + length > nameTableLength)) {
+                continue;
+            }
+            if (platformId == 3 && (encodingId == 1 || encodingId == 10)) {
+                byte[] buf = new byte[length];
+                raf.seek(strPos);
+                raf.readFully(buf);
+                String decoded = new String(buf, StandardCharsets.UTF_16BE).trim();
+                if (decoded.isEmpty()) continue;
+                if (languageId == 0x0409) {
+                    bestWinEn = decoded;
+                    break;
+                } else if (bestWinAny == null) {
+                    bestWinAny = decoded;
+                }
+            } else if (platformId == 1 && encodingId == 0 && bestMac == null) {
+                byte[] buf = new byte[length];
+                raf.seek(strPos);
+                raf.readFully(buf);
+                String decoded = new String(buf, StandardCharsets.US_ASCII).trim();
+                if (!decoded.isEmpty()) {
+                    bestMac = decoded;
+                }
+            }
+        }
+        if (bestWinEn != null) return bestWinEn;
+        if (bestWinAny != null) return bestWinAny;
+        return bestMac;
+    }
+
+    private static String pickCjkFaceByRegion(List<String> faces, String regionToken, String fallback) {
+        String tokenLower = regionToken.toLowerCase(Locale.ROOT);
+        for (String face : faces) {
+            String lower = face.toLowerCase(Locale.ROOT);
+            if (lower.contains("mono")) continue;
+            if (lower.endsWith(" " + tokenLower) || lower.contains(" " + tokenLower + " ") || lower.contains("cjk " + tokenLower) || lower.contains("cjk" + tokenLower)) {
+                return face;
+            }
+        }
+        for (String face : faces) {
+            if (!face.toLowerCase(Locale.ROOT).contains("mono")) {
+                return face;
+            }
+        }
+        return faces.isEmpty() ? fallback : faces.get(0);
+    }
+
+    private static String escapeRegString(String value) {
+        if (value == null) return "";
+        return value.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    private static String encodeRegMultiSzHex(List<String> entries) {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        for (String entry : entries) {
+            if (entry == null || entry.isEmpty()) continue;
+            byte[] utf16 = entry.getBytes(StandardCharsets.UTF_16LE);
+            baos.write(utf16, 0, utf16.length);
+            baos.write(0);
+            baos.write(0);
+        }
+        baos.write(0);
+        baos.write(0);
+        byte[] all = baos.toByteArray();
+        StringBuilder sb = new StringBuilder(all.length * 3 + 32);
+        for (int i = 0; i < all.length; i++) {
+            if (i > 0) {
+                sb.append(',');
+                if (i % 24 == 0) {
+                    sb.append("\\\r\n  ");
+                }
+            }
+            sb.append(String.format(Locale.ROOT, "%02x", all[i] & 0xFF));
+        }
+        return sb.toString();
+    }
+
+    private static String escapeBatValue(String value) {
+        if (value == null) return "";
+        return value.replace("%", "%%");
+    }
+
+    private StagedWineCjkFonts stageWineCjkFontPack(String locale) {
+        try {
+            File srcFont = findAndroidCjkFontFile();
+            if (srcFont == null || !srcFont.isFile()) return null;
+
+            File fontsDir = new File(getPcManagedGamesDir(), "fonts");
+            if (!fontsDir.exists()) fontsDir.mkdirs();
+            ensureNoMediaFile(fontsDir, false);
+
+            String fontFileName = srcFont.getName();
+            File stagedFont = new File(fontsDir, fontFileName);
+            if (!stagedFont.isFile() || stagedFont.length() != srcFont.length()) {
+                File tmp = new File(fontsDir, fontFileName + ".tmp");
+                try (InputStream in = new FileInputStream(srcFont);
+                     OutputStream out = new FileOutputStream(tmp, false)) {
+                    byte[] buf = new byte[128 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                }
+                if (stagedFont.exists()) stagedFont.delete();
+                if (!tmp.renameTo(stagedFont)) {
+                    try (InputStream in = new FileInputStream(tmp);
+                         OutputStream out = new FileOutputStream(stagedFont, false)) {
+                        byte[] buf = new byte[128 * 1024];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            out.write(buf, 0, n);
+                        }
+                    }
+                    tmp.delete();
+                }
+            }
+
+            List<String> extractedFaces = extractOpenTypeFamilyNames(stagedFont);
+            String defaultFace = fontFileName.toLowerCase(Locale.ROOT).contains("notosanscjk")
+                ? "Noto Sans CJK JP"
+                : fontFileName.replaceFirst("\\.[^.]+$", "");
+            String jpFace = pickCjkFaceByRegion(extractedFaces, "jp", defaultFace);
+            String krFace = pickCjkFaceByRegion(extractedFaces, "kr", jpFace);
+            String scFace = pickCjkFaceByRegion(extractedFaces, "sc", jpFace);
+            String tcFace = pickCjkFaceByRegion(extractedFaces, "tc", scFace);
+
+            String locLower = locale != null ? locale.trim().toLowerCase(Locale.ROOT) : "";
+            String localeTag;
+            String primaryFace;
+            List<String> orderedSystemLinkFaces = new ArrayList<>();
+            if (locLower.startsWith("ko")) {
+                localeTag = "ko";
+                primaryFace = krFace;
+                orderedSystemLinkFaces.add(krFace);
+                orderedSystemLinkFaces.add(jpFace);
+                orderedSystemLinkFaces.add(scFace);
+                orderedSystemLinkFaces.add(tcFace);
+            } else if (locLower.startsWith("zh-tw") || locLower.startsWith("zh_tw") || locLower.startsWith("zh-hk")) {
+                localeTag = "zhtw";
+                primaryFace = tcFace;
+                orderedSystemLinkFaces.add(tcFace);
+                orderedSystemLinkFaces.add(jpFace);
+                orderedSystemLinkFaces.add(krFace);
+                orderedSystemLinkFaces.add(scFace);
+            } else if (locLower.startsWith("zh")) {
+                localeTag = "zhcn";
+                primaryFace = scFace;
+                orderedSystemLinkFaces.add(scFace);
+                orderedSystemLinkFaces.add(jpFace);
+                orderedSystemLinkFaces.add(krFace);
+                orderedSystemLinkFaces.add(tcFace);
+            } else {
+                localeTag = "ja";
+                primaryFace = jpFace;
+                orderedSystemLinkFaces.add(jpFace);
+                orderedSystemLinkFaces.add(krFace);
+                orderedSystemLinkFaces.add(scFace);
+                orderedSystemLinkFaces.add(tcFace);
+            }
+
+            LinkedHashSet<String> systemLinkEntries = new LinkedHashSet<>();
+            for (String fName : orderedSystemLinkFaces) {
+                if (fName != null && !fName.isEmpty()) {
+                    systemLinkEntries.add(fontFileName + "," + fName);
+                }
+            }
+            if (systemLinkEntries.isEmpty()) {
+                systemLinkEntries.add(fontFileName);
+            }
+
+            LinkedHashMap<String, String> cjkMap = new LinkedHashMap<>();
+            // Japanese Gothic / Sans
+            cjkMap.put("MS Gothic", jpFace);
+            cjkMap.put("MS PGothic", jpFace);
+            cjkMap.put("MS UI Gothic", jpFace);
+            cjkMap.put("Meiryo", jpFace);
+            cjkMap.put("Meiryo UI", jpFace);
+            cjkMap.put("Yu Gothic", jpFace);
+            cjkMap.put("Yu Gothic UI", jpFace);
+            cjkMap.put("Yu Gothic Medium", jpFace);
+            cjkMap.put("Yu Gothic Light", jpFace);
+            cjkMap.put("BIZ UDGothic", jpFace);
+            cjkMap.put("BIZ UDPGothic", jpFace);
+            cjkMap.put("Hiragino Kaku Gothic ProN", jpFace);
+            cjkMap.put("Hiragino Sans", jpFace);
+            cjkMap.put("ＭＳ ゴシック", jpFace);
+            cjkMap.put("ＭＳ Ｐゴシック", jpFace);
+            cjkMap.put("メイリオ", jpFace);
+            cjkMap.put("游ゴシック", jpFace);
+            cjkMap.put("游ゴシック Medium", jpFace);
+            cjkMap.put("ヒラギノ角ゴシック", jpFace);
+            // Japanese Serif / Mincho
+            cjkMap.put("MS Mincho", jpFace);
+            cjkMap.put("MS PMincho", jpFace);
+            cjkMap.put("Yu Mincho", jpFace);
+            cjkMap.put("ＭＳ 明朝", jpFace);
+            cjkMap.put("ＭＳ Ｐ明朝", jpFace);
+            cjkMap.put("游明朝", jpFace);
+            // Korean
+            cjkMap.put("Malgun Gothic", krFace);
+            cjkMap.put("Malgun Gothic Semilight", krFace);
+            cjkMap.put("Gulim", krFace);
+            cjkMap.put("GulimChe", krFace);
+            cjkMap.put("Dotum", krFace);
+            cjkMap.put("DotumChe", krFace);
+            cjkMap.put("Batang", krFace);
+            cjkMap.put("BatangChe", krFace);
+            cjkMap.put("Gungsuh", krFace);
+            cjkMap.put("GungsuhChe", krFace);
+            cjkMap.put("맑은 고딕", krFace);
+            cjkMap.put("굴림", krFace);
+            cjkMap.put("굴림체", krFace);
+            cjkMap.put("돋움", krFace);
+            cjkMap.put("돋움체", krFace);
+            cjkMap.put("바탕", krFace);
+            cjkMap.put("바탕체", krFace);
+            cjkMap.put("궁서", krFace);
+            cjkMap.put("궁서체", krFace);
+            // Simplified Chinese
+            cjkMap.put("SimSun", scFace);
+            cjkMap.put("NSimSun", scFace);
+            cjkMap.put("SimHei", scFace);
+            cjkMap.put("Microsoft YaHei", scFace);
+            cjkMap.put("Microsoft YaHei UI", scFace);
+            cjkMap.put("FangSong", scFace);
+            cjkMap.put("KaiTi", scFace);
+            cjkMap.put("宋体", scFace);
+            cjkMap.put("新宋体", scFace);
+            cjkMap.put("黑体", scFace);
+            cjkMap.put("微软雅黑", scFace);
+            // Traditional Chinese
+            cjkMap.put("Microsoft JhengHei", tcFace);
+            cjkMap.put("Microsoft JhengHei UI", tcFace);
+            cjkMap.put("PMingLiU", tcFace);
+            cjkMap.put("MingLiU", tcFace);
+            cjkMap.put("DFKai-SB", tcFace);
+            cjkMap.put("微軟正黑體", tcFace);
+            cjkMap.put("新細明體", tcFace);
+            cjkMap.put("細明體", tcFace);
+            // Universal Unicode fallback
+            cjkMap.put("Arial Unicode MS", primaryFace);
+
+            String[] latinLinkTargets = new String[] {
+                "Arial",
+                "Liberation Sans",
+                "DejaVu Sans",
+                "Segoe UI",
+                "Tahoma",
+                "Verdana",
+                "Times New Roman",
+                "Liberation Serif",
+                "Courier New",
+                "Liberation Mono",
+                "Lucida Sans Unicode",
+                "Microsoft Sans Serif",
+                "MS Sans Serif",
+                "MS Shell Dlg",
+                "MS Shell Dlg 2",
+                "Noto Sans",
+                "Roboto",
+                "Calibri",
+                "Cambria",
+                "Consolas",
+                "Trebuchet MS",
+                "Georgia",
+                "Comic Sans MS"
+            };
+
+            StringBuilder reg = new StringBuilder(16384);
+            reg.append("Windows Registry Editor Version 5.00\r\n\r\n");
+
+            reg.append("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts]\r\n");
+            LinkedHashSet<String> registeredFaces = new LinkedHashSet<>(extractedFaces);
+            registeredFaces.add(jpFace);
+            registeredFaces.add(krFace);
+            registeredFaces.add(scFace);
+            registeredFaces.add(tcFace);
+            for (String face : registeredFaces) {
+                if (face == null || face.isEmpty()) continue;
+                reg.append("\"").append(escapeRegString(face)).append(" (TrueType)\"=\"")
+                    .append(escapeRegString(fontFileName)).append("\"\r\n");
+            }
+            reg.append("\"MS Gothic & MS UI Gothic & MS PGothic (TrueType)\"=\"").append(escapeRegString(fontFileName)).append("\"\r\n");
+            reg.append("\"Meiryo & Meiryo Italic & Meiryo UI & Meiryo UI Italic (TrueType)\"=\"").append(escapeRegString(fontFileName)).append("\"\r\n");
+            reg.append("\"Yu Gothic Regular & Yu Gothic UI Semilight (TrueType)\"=\"").append(escapeRegString(fontFileName)).append("\"\r\n");
+            reg.append("\"Malgun Gothic (TrueType)\"=\"").append(escapeRegString(fontFileName)).append("\"\r\n");
+            reg.append("\"Gulim & GulimChe & Dotum & DotumChe (TrueType)\"=\"").append(escapeRegString(fontFileName)).append("\"\r\n");
+            reg.append("\"SimSun & NSimSun (TrueType)\"=\"").append(escapeRegString(fontFileName)).append("\"\r\n");
+            reg.append("\"Microsoft YaHei & Microsoft YaHei UI (TrueType)\"=\"").append(escapeRegString(fontFileName)).append("\"\r\n\r\n");
+
+            reg.append("[HKEY_CURRENT_USER\\Software\\Wine\\Fonts\\Replacements]\r\n");
+            for (Map.Entry<String, String> e : cjkMap.entrySet()) {
+                reg.append("\"").append(escapeRegString(e.getKey())).append("\"=\"")
+                    .append(escapeRegString(e.getValue())).append("\"\r\n");
+            }
+            reg.append("\r\n");
+
+            reg.append("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes]\r\n");
+            for (Map.Entry<String, String> e : cjkMap.entrySet()) {
+                reg.append("\"").append(escapeRegString(e.getKey())).append("\"=\"")
+                    .append(escapeRegString(e.getValue())).append("\"\r\n");
+            }
+            reg.append("\r\n");
+
+            String multiSzHex = encodeRegMultiSzHex(new ArrayList<>(systemLinkEntries));
+            reg.append("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontLink\\SystemLink]\r\n");
+            for (String latinFont : latinLinkTargets) {
+                reg.append("\"").append(escapeRegString(latinFont)).append("\"=hex(7):")
+                    .append(multiSzHex).append("\r\n");
+            }
+            reg.append("\r\n");
+
+            byte[] regUtf16 = reg.toString().getBytes(StandardCharsets.UTF_16LE);
+            CRC32 crc = new CRC32();
+            crc.update(fontFileName.getBytes(StandardCharsets.UTF_8));
+            crc.update(Long.toString(stagedFont.length()).getBytes(StandardCharsets.UTF_8));
+            crc.update(regUtf16);
+            String fingerprint = String.format(Locale.ROOT, "%08x", crc.getValue());
+
+            String regFileName = "kora_cjk_fonts_" + localeTag + ".reg";
+            File regFile = new File(fontsDir, regFileName);
+            int expectedRegBytes = regUtf16.length + 2;
+            boolean needWriteReg = !regFile.isFile() || regFile.length() != expectedRegBytes;
+            if (!needWriteReg) {
+                try {
+                    byte[] existing = new byte[expectedRegBytes];
+                    try (FileInputStream fis = new FileInputStream(regFile)) {
+                        int readTotal = 0;
+                        while (readTotal < expectedRegBytes) {
+                            int r = fis.read(existing, readTotal, expectedRegBytes - readTotal);
+                            if (r <= 0) break;
+                            readTotal += r;
+                        }
+                        if (readTotal != expectedRegBytes || (existing[0] != (byte) 0xFF) || (existing[1] != (byte) 0xFE)) {
+                            needWriteReg = true;
+                        } else {
+                            for (int i = 0; i < regUtf16.length; i++) {
+                                if (existing[i + 2] != regUtf16[i]) {
+                                    needWriteReg = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    needWriteReg = true;
+                }
+            }
+            if (needWriteReg) {
+                try (FileOutputStream fos = new FileOutputStream(regFile, false)) {
+                    fos.write(0xFF);
+                    fos.write(0xFE);
+                    fos.write(regUtf16);
+                }
+            }
+
+            return new StagedWineCjkFonts(fontsDir, fontFileName, regFileName, fingerprint);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private File writePcGameLauncherBatch(
+        File shortcutsDir,
+        String safeId,
+        File exeFile,
+        String execArgs,
+        StagedWineCjkFonts cjkFonts
+    ) throws IOException {
+        File batFile = new File(shortcutsDir, "launch_" + safeId + ".bat");
+        File canonExeFile = exeFile.getCanonicalFile();
+        File parentDir = canonExeFile.getParentFile();
+        String canonDir = parentDir != null ? parentDir.getAbsolutePath() : "";
+        String gameDosDir = androidPathToWineDosPath(canonDir);
+        String gameZDir = "Z:" + canonDir.replace('\\', '/').replace('/', '\\');
+        String fontsCanonDir = cjkFonts.fontsDir.getCanonicalPath();
+        String fontsDosDir = androidPathToWineDosPath(fontsCanonDir);
+        String fontsZDir = "Z:" + fontsCanonDir.replace('\\', '/').replace('/', '\\');
+        String trimmedArgs = execArgs != null ? execArgs.trim() : "";
+
+        StringBuilder bat = new StringBuilder(1024);
+        bat.append("@echo off\r\n");
+        bat.append("chcp 65001 >nul 2>&1\r\n");
+        bat.append("set \"KORA_FONT_DIR=").append(escapeBatValue(fontsDosDir)).append("\"\r\n");
+        bat.append("if not exist \"%KORA_FONT_DIR%\" set \"KORA_FONT_DIR=").append(escapeBatValue(fontsZDir)).append("\"\r\n");
+        bat.append("if not exist \"%WINDIR%\\Fonts\" mkdir \"%WINDIR%\\Fonts\" >nul 2>&1\r\n");
+        bat.append("if not exist \"%WINDIR%\\Fonts\\").append(escapeBatValue(cjkFonts.fontFileName)).append("\" (\r\n");
+        bat.append("  copy /Y \"%KORA_FONT_DIR%\\").append(escapeBatValue(cjkFonts.fontFileName))
+            .append("\" \"%WINDIR%\\Fonts\\").append(escapeBatValue(cjkFonts.fontFileName)).append("\" >nul 2>&1\r\n");
+        bat.append(")\r\n");
+        bat.append("set \"KORA_MARK=%WINDIR%\\Fonts\\.kora_cjk_v1_").append(cjkFonts.fingerprint).append(".ok\"\r\n");
+        bat.append("if not exist \"%KORA_MARK%\" (\r\n");
+        bat.append("  \"%WINDIR%\\regedit.exe\" /s \"%KORA_FONT_DIR%\\").append(escapeBatValue(cjkFonts.regFileName)).append("\" >nul 2>&1\r\n");
+        bat.append("  if errorlevel 1 reg.exe import \"%KORA_FONT_DIR%\\").append(escapeBatValue(cjkFonts.regFileName)).append("\" >nul 2>&1\r\n");
+        bat.append("  if exist \"%WINDIR%\\Fonts\\").append(escapeBatValue(cjkFonts.fontFileName)).append("\" echo ok>\"%KORA_MARK%\"\r\n");
+        bat.append(")\r\n");
+        bat.append("set \"KORA_GAME_DIR=").append(escapeBatValue(gameDosDir)).append("\"\r\n");
+        bat.append("if not exist \"%KORA_GAME_DIR%\" set \"KORA_GAME_DIR=").append(escapeBatValue(gameZDir)).append("\"\r\n");
+        bat.append("cd /d \"%KORA_GAME_DIR%\"\r\n");
+        bat.append("start \"\" \"").append(escapeBatValue(canonExeFile.getName())).append("\"");
+        if (!trimmedArgs.isEmpty()) {
+            bat.append(" ").append(trimmedArgs);
+        }
+        bat.append("\r\n");
+        bat.append("exit /b 0\r\n");
+
+        try (FileOutputStream fos = new FileOutputStream(batFile, false)) {
+            fos.write(bat.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        return batFile;
+    }
+
     @PluginMethod
     public void launchPcGame(PluginCall call) {
         final String gameId = call.getString("gameId", "game");
@@ -9785,9 +10379,23 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (safeId.isEmpty()) safeId = "game";
                 File desktopFile = new File(shortcutsDir, safeId + ".desktop");
 
-                String dosPath = androidPathToWineDosPath(exeFile.getCanonicalPath());
+                String launchTargetDosPath = androidPathToWineDosPath(exeFile.getCanonicalPath());
+                String effectiveExecArgs = execArgs != null ? execArgs.trim() : "";
+
+                StagedWineCjkFonts cjkFonts = stageWineCjkFontPack(locale);
+                if (cjkFonts != null) {
+                    try {
+                        File batFile = writePcGameLauncherBatch(shortcutsDir, safeId, exeFile, effectiveExecArgs, cjkFonts);
+                        String batDosPath = androidPathToWineDosPath(batFile.getCanonicalPath());
+                        launchTargetDosPath = "C:\\windows\\system32\\cmd.exe";
+                        effectiveExecArgs = "/c " + (batDosPath.contains(" ") ? "\"" + batDosPath + "\"" : batDosPath);
+                    } catch (Throwable ignored) {
+                        // Fall back to direct executable launch if batch generation fails
+                    }
+                }
+
                 // Winlator CMod StringUtils.unescape strips backslashes twice -> write 4 backslashes per separator
-                String escapedDosPath = dosPath.replace("\\", "\\\\\\\\");
+                String escapedDosPath = launchTargetDosPath.replace("\\", "\\\\\\\\");
                 String winePrefix = "/data/user/0/" + rt.packageName + "/files/imagefs/home/xuser/.wine";
                 String lcAll = mapLocaleToWineLcAll(locale);
                 String safeTitle = title.replace('\n', ' ').replace('\r', ' ').trim();
@@ -9807,8 +10415,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (screenSize != null && !screenSize.trim().isEmpty()) {
                     sb.append("screenSize=").append(screenSize.trim()).append("\n");
                 }
-                if (execArgs != null && !execArgs.trim().isEmpty()) {
-                    sb.append("execArgs=").append(execArgs.trim()).append("\n");
+                if (!effectiveExecArgs.isEmpty()) {
+                    sb.append("execArgs=").append(effectiveExecArgs).append("\n");
                 }
 
                 try (FileOutputStream fos = new FileOutputStream(desktopFile, false)) {
