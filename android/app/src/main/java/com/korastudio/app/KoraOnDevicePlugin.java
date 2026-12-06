@@ -6821,16 +6821,29 @@ public class KoraOnDevicePlugin extends Plugin {
             throw new IOException(String.format(Locale.US, "게임 압축 파일 용량(%.2f GB)이 최대 허용 용량(5 GB)을 초과합니다.", sizeGb));
         }
         Charset[] defaultCharsets = buildZipCandidateCharsets("auto");
-        try {
-            extractZipUsingZipFile(zipFile, destDir, defaultCharsets);
-            return;
-        } catch (IOException zipFileErr) {
-            // Try 64-bit FileChannel ZIP64 extractor before falling back to streaming ZipInputStream
+        boolean preferChannel64 = zipFile != null && zipFile.length() >= 1800L * 1024L * 1024L;
+        if (preferChannel64) {
             try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(zipFile, "r")) {
                 extractZipUsingChannel64(raf.getChannel(), destDir, defaultCharsets);
                 return;
-            } catch (IOException ignoredChannelErr) {
-                // Fall back to streaming ZipInputStream if EOCD/Central Directory is non-standard
+            } catch (IOException channelErr) {
+                if (isFatalArchiveExtractionError(channelErr)) throw channelErr;
+            }
+        }
+        try {
+            extractZipUsingZipFile(zipFile, destDir, defaultCharsets);
+            return;
+        } catch (Throwable zipFileErr) {
+            if (zipFileErr instanceof IOException && isFatalArchiveExtractionError((IOException) zipFileErr)) {
+                throw (IOException) zipFileErr;
+            }
+            if (!preferChannel64) {
+                try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(zipFile, "r")) {
+                    extractZipUsingChannel64(raf.getChannel(), destDir, defaultCharsets);
+                    return;
+                } catch (IOException channelErr) {
+                    if (isFatalArchiveExtractionError(channelErr)) throw channelErr;
+                }
             }
         }
         deleteDirContents(destDir);
@@ -7721,8 +7734,65 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
+    private static boolean isFatalArchiveExtractionError(IOException err) {
+        if (err == null) return false;
+        String msg = err.getMessage();
+        if (msg == null) return false;
+        String lower = msg.toLowerCase(Locale.ROOT);
+        return lower.contains("enospc")
+            || lower.contains("no space")
+            || msg.contains("저장 공간이 부족")
+            || msg.contains("최대 허용 용량")
+            || msg.contains("7z 압축")
+            || msg.contains("RAR 압축")
+            || msg.contains("암호화된 ZIP")
+            || msg.contains("지원하지 않는 ZIP 압축 방식");
+    }
+
+    private static void checkMagicBytesForUnsupportedArchive(byte[] head, int len) throws IOException {
+        if (head == null || len < 4) return;
+        if (len >= 6
+                && (head[0] & 0xFF) == 0x37 && (head[1] & 0xFF) == 0x7A
+                && (head[2] & 0xFF) == 0xBC && (head[3] & 0xFF) == 0xAF
+                && (head[4] & 0xFF) == 0x27 && (head[5] & 0xFF) == 0x1C) {
+            throw new IOException("7z 압축 파일은 직접 해제를 지원하지 않습니다. 압축을 풀어 [폴더 추가]로 등록하거나 .zip으로 다시 압축해 주세요.");
+        }
+        if ((head[0] & 0xFF) == 0x52 && (head[1] & 0xFF) == 0x61
+                && (head[2] & 0xFF) == 0x72 && (head[3] & 0xFF) == 0x21) {
+            throw new IOException("RAR 압축 파일은 직접 해제를 지원하지 않습니다. 압축을 풀어 [폴더 추가]로 등록하거나 .zip으로 다시 압축해 주세요.");
+        }
+    }
+
+    private static void checkDiskSpaceForExtraction(File destDir, long requiredBytes) throws IOException {
+        if (destDir == null || requiredBytes <= 0L) return;
+        try {
+            File probe = destDir;
+            while (probe != null && !probe.exists()) {
+                probe = probe.getParentFile();
+            }
+            if (probe == null) return;
+            StatFs stat = new StatFs(probe.getAbsolutePath());
+            long availBytes = stat.getAvailableBytes();
+            long marginBytes = 128L * 1024L * 1024L;
+            if (availBytes > 0L && availBytes < requiredBytes + marginBytes) {
+                double availGb = availBytes / (1024.0 * 1024.0 * 1024.0);
+                double needGb = (requiredBytes + marginBytes) / (1024.0 * 1024.0 * 1024.0);
+                throw new IOException(String.format(
+                    Locale.US,
+                    "기기 저장 공간이 부족합니다 (여유 %.2f GB / 압축 해제 필요 약 %.2f GB). 여유 공간을 확보하거나 압축을 풀어 [폴더 추가]로 바로 실행해 주세요.",
+                    availGb,
+                    needGb
+                ));
+            }
+        } catch (IOException io) {
+            throw io;
+        } catch (Throwable ignored) {
+            // Skip pre-check if StatFs is unavailable
+        }
+    }
+
     /**
-     * Pure 64-bit FileChannel ZIP / ZIP64 random-access extractor (supports up to 5 GB+ directly from File or SAF FD).
+     * Pure 64-bit FileChannel ZIP / ZIP64 random-access extractor (supports up to 5 GB directly from File or SAF FD).
      */
     private void extractZipUsingChannel64(java.nio.channels.FileChannel ch, File destDir, Charset[] charsets) throws IOException {
         long fileSize = ch.size();
@@ -7734,6 +7804,10 @@ public class KoraOnDevicePlugin extends Plugin {
             throw new IOException(String.format(Locale.US, "게임 압축 파일 용량(%.2f GB)이 최대 허용 용량(5 GB)을 초과합니다. 압축을 풀어 [폴더 추가]로 등록해 주세요.", sizeGb));
         }
 
+        byte[] headSig = new byte[8];
+        int headRead = readChannelAt(ch, 0L, headSig, 0, Math.min(8, (int) Math.min(fileSize, 8L)));
+        checkMagicBytesForUnsupportedArchive(headSig, headRead);
+
         int tailLen = (int) Math.min(fileSize, 65558L);
         byte[] tail = new byte[tailLen];
         if (readChannelAt(ch, fileSize - tailLen, tail, 0, tailLen) < 22) {
@@ -7741,6 +7815,7 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         int eocdRel = -1;
+        int fallbackEocdRel = -1;
         for (int i = tailLen - 22; i >= 0; i--) {
             if (readUint32LeLong(tail, i) == 0x06054b50L) {
                 int commentLen = readUint16Le(tail, i + 20);
@@ -7748,23 +7823,39 @@ public class KoraOnDevicePlugin extends Plugin {
                     eocdRel = i;
                     break;
                 }
+                if (fallbackEocdRel < 0) {
+                    long candSize = readUint32LeLong(tail, i + 12);
+                    long candOffset = readUint32LeLong(tail, i + 16);
+                    if (candSize == 0xFFFFFFFFL || candOffset == 0xFFFFFFFFL
+                            || (candSize > 0L && candOffset + candSize <= fileSize)) {
+                        fallbackEocdRel = i;
+                    }
+                }
             }
         }
+        if (eocdRel < 0) eocdRel = fallbackEocdRel;
         if (eocdRel < 0) {
             throw new IOException("ZIP 중앙 디렉터리(EOCD)를 찾을 수 없습니다.");
         }
 
         long cdSize = readUint32LeLong(tail, eocdRel + 12);
         long cdOffset = readUint32LeLong(tail, eocdRel + 16);
-        long totalEntries = readUint16Le(tail, eocdRel + 10);
 
         int locatorRel = eocdRel - 20;
-        if (locatorRel >= 0 && readUint32LeLong(tail, locatorRel) == 0x07064b50L) {
+        if (locatorRel < 0 || readUint32LeLong(tail, locatorRel) != 0x07064b50L) {
+            locatorRel = -1;
+            for (int i = Math.min(eocdRel - 20, tailLen - 20); i >= 0; i--) {
+                if (readUint32LeLong(tail, i) == 0x07064b50L) {
+                    locatorRel = i;
+                    break;
+                }
+            }
+        }
+        if (locatorRel >= 0) {
             long zip64EocdOffset = readInt64Le(tail, locatorRel + 8);
             if (zip64EocdOffset >= 0L && zip64EocdOffset + 56L <= fileSize) {
                 byte[] z64 = new byte[56];
                 if (readChannelAt(ch, zip64EocdOffset, z64, 0, 56) == 56 && readUint32LeLong(z64, 0) == 0x06064b50L) {
-                    totalEntries = readInt64Le(z64, 32);
                     cdSize = readInt64Le(z64, 40);
                     cdOffset = readInt64Le(z64, 48);
                 }
@@ -7781,8 +7872,10 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         List<Zip64CdEntry> parsedEntries = new ArrayList<>();
+        long totalUncompBytes = 0L;
         int pos = 0;
-        while (pos + 46 <= cdBuf.length && parsedEntries.size() < totalEntries + 4L) {
+        // Do NOT cap at 16-bit EOCD totalEntries (which wraps at 65,535 in large multi-GB games!)
+        while (pos + 46 <= cdBuf.length) {
             if (readUint32LeLong(cdBuf, pos) != 0x02014b50L) break;
             int flags = readUint16Le(cdBuf, pos + 8);
             int method = readUint16Le(cdBuf, pos + 10);
@@ -7825,6 +7918,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             }
 
+            if (uncompSize > 0L) {
+                totalUncompBytes += uncompSize;
+            }
             byte[] rawName = Arrays.copyOfRange(cdBuf, nameStart, extraStart);
             parsedEntries.add(new Zip64CdEntry(rawName, (flags & 0x0800) != 0, method, compSize, uncompSize, localHeaderOffset));
             pos = nextPos;
@@ -7833,6 +7929,8 @@ public class KoraOnDevicePlugin extends Plugin {
         if (parsedEntries.isEmpty()) {
             throw new IOException("ZIP 안에 추출할 항목이 없습니다.");
         }
+
+        checkDiskSpaceForExtraction(destDir, totalUncompBytes);
 
         Charset chosenCharset = charsets.length > 0 ? charsets[0] : StandardCharsets.UTF_8;
         for (Charset cs : charsets) {
@@ -7860,6 +7958,7 @@ public class KoraOnDevicePlugin extends Plugin {
         byte[] lfhBuf = new byte[30];
         byte[] inBuf = new byte[131072];
         byte[] outBuf = new byte[131072];
+        final byte[] dummyZero = new byte[] { 0 };
 
         for (Zip64CdEntry e : parsedEntries) {
             String rawName = new String(e.rawName, e.utf8Flag ? StandardCharsets.UTF_8 : chosenCharset);
@@ -7874,6 +7973,9 @@ public class KoraOnDevicePlugin extends Plugin {
             }
             if (normName.endsWith("/")) {
                 outFile.mkdirs();
+                continue;
+            }
+            if (outFile.isDirectory()) {
                 continue;
             }
             File parent = outFile.getParentFile();
@@ -7897,7 +7999,7 @@ public class KoraOnDevicePlugin extends Plugin {
             } else if (e.method == 0) {
                 try (FileOutputStream fos = new FileOutputStream(outFile)) {
                     long readPos = dataStart;
-                    long remaining = e.uncompSize;
+                    long remaining = e.uncompSize > 0L ? e.uncompSize : e.compSize;
                     while (remaining > 0L) {
                         int chunk = (int) Math.min(inBuf.length, remaining);
                         int got = readChannelAt(ch, readPos, inBuf, 0, chunk);
@@ -7909,25 +8011,41 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             } else if (e.method == 8) {
                 java.util.zip.Inflater inflater = new java.util.zip.Inflater(true);
+                boolean dummyFed = false;
                 try (FileOutputStream fos = new FileOutputStream(outFile)) {
                     long readPos = dataStart;
                     long remaining = e.compSize;
                     while (!inflater.finished()) {
                         if (inflater.needsInput()) {
-                            if (remaining <= 0L) break;
-                            int chunk = (int) Math.min(inBuf.length, remaining);
-                            int got = readChannelAt(ch, readPos, inBuf, 0, chunk);
-                            if (got <= 0) break;
-                            readPos += got;
-                            remaining -= got;
-                            inflater.setInput(inBuf, 0, got);
+                            if (remaining > 0L) {
+                                int chunk = (int) Math.min(inBuf.length, remaining);
+                                int got = readChannelAt(ch, readPos, inBuf, 0, chunk);
+                                if (got <= 0) {
+                                    if (!dummyFed) {
+                                        dummyFed = true;
+                                        inflater.setInput(dummyZero, 0, 1);
+                                    } else {
+                                        break;
+                                    }
+                                } else {
+                                    readPos += got;
+                                    remaining -= got;
+                                    inflater.setInput(inBuf, 0, got);
+                                }
+                            } else if (!dummyFed) {
+                                // Java/Android native zlib requires one trailing dummy byte for nowrap=true streams
+                                dummyFed = true;
+                                inflater.setInput(dummyZero, 0, 1);
+                            } else {
+                                break;
+                            }
                         }
                         int produced = inflater.inflate(outBuf);
                         if (produced > 0) {
                             fos.write(outBuf, 0, produced);
                         } else if (inflater.needsDictionary()) {
                             throw new IOException("암호화된 ZIP 항목은 지원하지 않습니다: " + normName);
-                        } else if (remaining <= 0L && inflater.needsInput()) {
+                        } else if (remaining <= 0L && dummyFed && inflater.needsInput()) {
                             break;
                         }
                     }
@@ -7937,7 +8055,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     inflater.end();
                 }
             } else {
-                throw new IOException("지원하지 않는 ZIP 압축 방식(" + e.method + "): " + normName);
+                throw new IOException("지원하지 않는 ZIP 압축 방식(method " + e.method + "): " + normName);
             }
         }
     }
@@ -7988,6 +8106,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     if (entry.isDirectory() || normName.endsWith("/")) {
                         outFile.mkdirs();
                     } else {
+                        if (outFile.isDirectory()) continue;
                         File parent = outFile.getParentFile();
                         if (parent != null && !parent.exists()) parent.mkdirs();
                         try (InputStream eis = zf.getInputStream(entry);
@@ -8004,11 +8123,13 @@ public class KoraOnDevicePlugin extends Plugin {
                 lastIo = new IOException("ZIP 파일명 인코딩 변환 실패: " + charsetErr.getMessage());
             } catch (IOException ioErr) {
                 lastIo = ioErr;
-                String msgLower = ioErr.getMessage() != null ? ioErr.getMessage().toLowerCase(Locale.ROOT) : "";
-                boolean isFatalDiskErr = msgLower.contains("enospc") || msgLower.contains("no space") || (ioErr instanceof java.io.FileNotFoundException);
+                boolean isFatalDiskErr = isFatalArchiveExtractionError(ioErr) || (ioErr instanceof java.io.FileNotFoundException);
                 if (isFatalDiskErr || !StandardCharsets.UTF_8.equals(cs)) {
                     break;
                 }
+            } catch (Throwable runtimeErr) {
+                lastIo = new IOException("ZipFile 처리 오류: " + runtimeErr.getMessage(), runtimeErr);
+                break;
             } finally {
                 if (zf != null) {
                     try { zf.close(); } catch (Exception ignored) {}
@@ -8021,7 +8142,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private void unzipRpgMakerStream(Context ctx, Uri uri, File destDir, String preferredCharset) throws IOException {
         Charset[] charsets = buildZipCandidateCharsets(preferredCharset);
 
-        // 0. Check archive size against generous 5 GB ceiling
+        // 0. Check archive size against generous 5 GB ceiling & detect unsupported .7z/.rar early
         File directFile = null;
         try {
             String resolved = resolveRealPathFromUri(ctx, uri, queryDisplayName(ctx, uri));
@@ -8039,21 +8160,47 @@ public class KoraOnDevicePlugin extends Plugin {
             throw new IOException(String.format(Locale.US, "게임 압축 파일 용량(%.2f GB)이 최대 허용 용량(5 GB)을 초과합니다. 압축을 풀어 [폴더 추가]로 등록해 주세요.", sizeGb));
         }
 
+        // Quick magic byte check for .7z / .rar before doing any heavy work
+        try (InputStream headIn = directFile != null ? new FileInputStream(directFile) : ctx.getContentResolver().openInputStream(uri)) {
+            if (headIn != null) {
+                byte[] sig = new byte[8];
+                int n = headIn.read(sig);
+                checkMagicBytesForUnsupportedArchive(sig, n);
+            }
+        } catch (IOException io) {
+            if (isFatalArchiveExtractionError(io)) throw io;
+        }
+
         IOException zipFileErr = null;
 
-        // 1A. Direct local file path: zero temp copy, tries ZipFile then 64-bit FileChannel ZIP64 extractor
+        // 1A. Direct local file path: zero temp copy!
+        // For >= 1.8 GB archives, prefer our pure 64-bit FileChannel ZIP64 extractor FIRST to avoid Android ZipFile >2 GB quirks.
         if (directFile != null) {
+            boolean preferChannel64 = directFile.length() >= 1800L * 1024L * 1024L;
+            if (preferChannel64) {
+                try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(directFile, "r")) {
+                    extractZipUsingChannel64(raf.getChannel(), destDir, charsets);
+                    return;
+                } catch (IOException e) {
+                    if (isFatalArchiveExtractionError(e)) throw e;
+                    zipFileErr = e;
+                }
+            }
             try {
                 extractZipUsingZipFile(directFile, destDir, charsets);
                 return;
             } catch (IOException e) {
+                if (isFatalArchiveExtractionError(e)) throw e;
                 zipFileErr = e;
             }
-            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(directFile, "r")) {
-                extractZipUsingChannel64(raf.getChannel(), destDir, charsets);
-                return;
-            } catch (IOException e) {
-                zipFileErr = e;
+            if (!preferChannel64) {
+                try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(directFile, "r")) {
+                    extractZipUsingChannel64(raf.getChannel(), destDir, charsets);
+                    return;
+                } catch (IOException e) {
+                    if (isFatalArchiveExtractionError(e)) throw e;
+                    zipFileErr = e;
+                }
             }
         } else {
             // 1B. Zero-copy SAF FileDescriptor path: seek directly via 64-bit FileChannel (avoids copying 2.9~5 GB to cacheDir!)
@@ -8064,16 +8211,20 @@ public class KoraOnDevicePlugin extends Plugin {
                         return;
                     }
                 }
-            } catch (Throwable fdErr) {
-                if (fdErr instanceof IOException) {
-                    zipFileErr = (IOException) fdErr;
-                }
+            } catch (IOException fdErr) {
+                if (isFatalArchiveExtractionError(fdErr)) throw fdErr;
+                zipFileErr = fdErr;
+            } catch (Throwable ignored) {
+                // Non-seekable FD -> fall through to cache copy
             }
 
-            // 1C. Non-seekable virtual URI fallback: copy once to cache and extract with ZipFile / 64-bit channel
+            // 1C. Non-seekable virtual URI fallback: check space, copy once to cache, and extract with 64-bit channel / ZipFile
             File tempZip = null;
             try {
                 File cacheRoot = ctx.getExternalCacheDir() != null ? ctx.getExternalCacheDir() : ctx.getCacheDir();
+                if (archiveBytes > 0L) {
+                    checkDiskSpaceForExtraction(cacheRoot, archiveBytes);
+                }
                 tempZip = new File(cacheRoot, "kora_zip_import_" + System.currentTimeMillis() + ".zip");
                 try (InputStream rawIn = ctx.getContentResolver().openInputStream(uri)) {
                     if (rawIn == null) {
@@ -8092,17 +8243,17 @@ public class KoraOnDevicePlugin extends Plugin {
                         }
                     }
                 }
-                try {
-                    extractZipUsingZipFile(tempZip, destDir, charsets);
-                    return;
-                } catch (IOException e) {
-                    zipFileErr = e;
-                }
                 try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(tempZip, "r")) {
                     extractZipUsingChannel64(raf.getChannel(), destDir, charsets);
                     return;
+                } catch (IOException e) {
+                    if (isFatalArchiveExtractionError(e)) throw e;
+                    zipFileErr = e;
                 }
+                extractZipUsingZipFile(tempZip, destDir, charsets);
+                return;
             } catch (IOException e) {
+                if (isFatalArchiveExtractionError(e)) throw e;
                 zipFileErr = e;
             } finally {
                 if (tempZip != null && tempZip.exists()) {
@@ -8111,7 +8262,11 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
 
-        // 2. Fallback: streaming ZipInputStream (only if ZipFile could not parse Central Directory)
+        if (zipFileErr != null && isFatalArchiveExtractionError(zipFileErr)) {
+            throw zipFileErr;
+        }
+
+        // 2. Fallback: streaming ZipInputStream (only if Central Directory could not be parsed)
         IOException lastIo = zipFileErr;
         for (Charset cs : charsets) {
             deleteDirContents(destDir);
@@ -8171,6 +8326,11 @@ public class KoraOnDevicePlugin extends Plugin {
                 lastIo = ioErr;
                 break;
             }
+        }
+        if (zipFileErr != null && lastIo != null && zipFileErr != lastIo) {
+            String primaryMsg = zipFileErr.getMessage() != null ? zipFileErr.getMessage() : zipFileErr.toString();
+            String fallbackMsg = lastIo.getMessage() != null ? lastIo.getMessage() : lastIo.toString();
+            throw new IOException(primaryMsg + " (스트림 폴백: " + fallbackMsg + ")", zipFileErr);
         }
         if (lastIo != null) throw lastIo;
     }
@@ -8269,8 +8429,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 JSONObject saved = upsertRpgMakerGame(built);
                 call.resolve(new JSObject(saved.toString()));
-            } catch (Exception e) {
-                call.reject("게임 폴더 등록 실패: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("게임 폴더 등록 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
             }
         });
     }
@@ -8379,9 +8539,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 JSONObject saved = upsertRpgMakerGame(built);
                 call.resolve(new JSObject(saved.toString()));
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 deleteDirRecursive(extractDir);
-                call.reject("ZIP 게임 가져오기 실패: " + e.getMessage());
+                call.reject("ZIP 게임 가져오기 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
             }
         });
     }
@@ -8455,8 +8615,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 JSONObject saved = upsertRpgMakerGame(built);
                 call.resolve(new JSObject(saved.toString()));
-            } catch (Exception e) {
-                call.reject("경로 등록 실패: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("경로 등록 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
             }
         });
     }

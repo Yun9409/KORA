@@ -25,8 +25,8 @@ const WEB_FS_DB_VERSION = 1;
 const WEB_FS_STORE = 'files';
 export const MAX_GAME_IMPORT_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB
 const MAX_ASAR_HEADER_BYTES = 256 * 1024 * 1024; // 256 MB JSON header cap
-const IDB_TX_MAX_FILES = 32;
-const IDB_TX_MAX_BYTES = 24 * 1024 * 1024; // 24 MB per IndexedDB transaction to prevent IPC overflow
+const IDB_TX_MAX_FILES = 20;
+const IDB_TX_MAX_BYTES = 16 * 1024 * 1024; // 16 MB per IndexedDB transaction to prevent IPC/RAM spikes
 
 interface WebGameFileRecord {
   key: string; // `${gameId}::${lowerRelPath}`
@@ -260,7 +260,7 @@ async function expandElectronAsarIfNeeded(
 }
 
 function detectRootAndEngine(
-  entries: Array<{ path: string; blob: Blob }>
+  entries: Array<{ path: string }>
 ): { rootPrefix: string; engine: RpgMakerEngine; entryFile?: string } | null {
   const lowerSet = new Set(entries.map((e) => e.path.toLowerCase()));
   const indexCandidates = entries
@@ -398,10 +398,69 @@ async function blobToSmallCoverDataUrl(blob: Blob): Promise<string> {
   }
 }
 
+async function requestWebStoragePersistenceOnce(): Promise<void> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+      await navigator.storage.persist();
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
+async function putWebGameFilesBatch(
+  db: IDBDatabase,
+  gameId: string,
+  batch: RawGameFile[]
+): Promise<void> {
+  if (batch.length === 0) return;
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(WEB_FS_STORE, 'readwrite');
+    const store = tx.objectStore(WEB_FS_STORE);
+    for (const f of batch) {
+      const lowerPath = f.relPath.toLowerCase();
+      store.put({
+        key: `${gameId}::${lowerPath}`,
+        gameId,
+        relPath: f.relPath,
+        lowerPath,
+        mime: f.mime,
+        blob: f.blob,
+      } satisfies WebGameFileRecord);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => {
+      const err = tx.error;
+      if (err && err.name === 'QuotaExceededError') {
+        reject(
+          new Error(
+            '브라우저 저장 공간이 부족합니다. 기기 여유 공간을 확보하거나 Android 앱의 [폴더 추가]를 사용해 주세요.'
+          )
+        );
+        return;
+      }
+      reject(err || new Error('게임 파일 저장이 중단되었습니다.'));
+    };
+    tx.onerror = () => {
+      const err = tx.error;
+      if (err && err.name === 'QuotaExceededError') {
+        reject(
+          new Error(
+            '브라우저 저장 공간이 부족합니다. 기기 여유 공간을 확보하거나 Android 앱의 [폴더 추가]를 사용해 주세요.'
+          )
+        );
+        return;
+      }
+      reject(err || new Error('게임 파일 저장 실패'));
+    };
+  });
+}
+
 async function persistWebGameFiles(
   gameId: string,
   files: RawGameFile[]
 ): Promise<void> {
+  await requestWebStoragePersistenceOnce();
   const db = await openWebFsDb();
   let offset = 0;
   while (offset < files.length) {
@@ -420,38 +479,7 @@ async function persistWebGameFiles(
         break;
       }
     }
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(WEB_FS_STORE, 'readwrite');
-      const store = tx.objectStore(WEB_FS_STORE);
-      for (const f of batch) {
-        const lowerPath = f.relPath.toLowerCase();
-        store.put({
-          key: `${gameId}::${lowerPath}`,
-          gameId,
-          relPath: f.relPath,
-          lowerPath,
-          mime: f.mime,
-          blob: f.blob,
-        } satisfies WebGameFileRecord);
-      }
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => {
-        const err = tx.error;
-        if (err && err.name === 'QuotaExceededError') {
-          reject(new Error('브라우저 저장 공간이 부족합니다. 기기 여유 공간을 확보하거나 Android 앱의 [폴더 추가]를 사용해 주세요.'));
-          return;
-        }
-        reject(err || new Error('게임 파일 저장이 중단되었습니다.'));
-      };
-      tx.onerror = () => {
-        const err = tx.error;
-        if (err && err.name === 'QuotaExceededError') {
-          reject(new Error('브라우저 저장 공간이 부족합니다. 기기 여유 공간을 확보하거나 Android 앱의 [폴더 추가]를 사용해 주세요.'));
-          return;
-        }
-        reject(err || new Error('게임 파일 저장 실패'));
-      };
-    });
+    await putWebGameFilesBatch(db, gameId, batch);
   }
 }
 
@@ -602,7 +630,7 @@ async function finalizeWebGameImport(
   }
 
   if (!title) {
-    const engineNames: Record<RpgMakerEngine, string> = {
+    const engineNames: Partial<Record<RpgMakerEngine, string>> = {
       MV: 'RPG Maker MV 게임',
       MZ: 'RPG Maker MZ 게임',
       TYRANO: 'TyranoScript 게임',
@@ -714,6 +742,7 @@ async function parseZipCentralDirectoryFromFile(file: File): Promise<StreamingZi
   const tailView = new DataView(tailBuf);
 
   let eocdRel = -1;
+  let fallbackEocdRel = -1;
   for (let i = tailLen - 22; i >= 0; i--) {
     if (tailView.getUint32(i, true) === 0x06054b50) {
       const commentLen = tailView.getUint16(i + 20, true);
@@ -721,23 +750,42 @@ async function parseZipCentralDirectoryFromFile(file: File): Promise<StreamingZi
         eocdRel = i;
         break;
       }
+      if (fallbackEocdRel < 0) {
+        const candSize = tailView.getUint32(i + 12, true);
+        const candOffset = tailView.getUint32(i + 16, true);
+        if (
+          candSize === 0xffffffff ||
+          candOffset === 0xffffffff ||
+          (candSize > 0 && candOffset + candSize <= fileSize)
+        ) {
+          fallbackEocdRel = i;
+        }
+      }
     }
   }
+  if (eocdRel < 0) eocdRel = fallbackEocdRel;
   if (eocdRel < 0) return null;
 
   let cdSize = tailView.getUint32(eocdRel + 12, true);
   let cdOffset = tailView.getUint32(eocdRel + 16, true);
-  let totalEntries = tailView.getUint16(eocdRel + 10, true);
 
-  // Check for ZIP64 End of Central Directory Locator right before EOCD
-  const locatorRel = eocdRel - 20;
-  if (locatorRel >= 0 && tailView.getUint32(locatorRel, true) === 0x07064b50) {
+  // Check for ZIP64 End of Central Directory Locator right before EOCD (or scan nearby)
+  let locatorRel = eocdRel - 20;
+  if (locatorRel < 0 || tailView.getUint32(locatorRel, true) !== 0x07064b50) {
+    locatorRel = -1;
+    for (let i = Math.min(eocdRel - 20, tailLen - 20); i >= 0; i--) {
+      if (tailView.getUint32(i, true) === 0x07064b50) {
+        locatorRel = i;
+        break;
+      }
+    }
+  }
+  if (locatorRel >= 0) {
     const zip64EocdOffset = readUint64AsSafeNumber(tailView, locatorRel + 8);
     if (zip64EocdOffset >= 0 && zip64EocdOffset + 56 <= fileSize) {
       const z64Buf = await file.slice(zip64EocdOffset, zip64EocdOffset + 56).arrayBuffer();
       const z64View = new DataView(z64Buf);
       if (z64View.getUint32(0, true) === 0x06064b50) {
-        totalEntries = readUint64AsSafeNumber(z64View, 32);
         cdSize = readUint64AsSafeNumber(z64View, 40);
         cdOffset = readUint64AsSafeNumber(z64View, 48);
       }
@@ -754,7 +802,8 @@ async function parseZipCentralDirectoryFromFile(file: File): Promise<StreamingZi
 
   const entries: StreamingZipCdEntry[] = [];
   let pos = 0;
-  while (pos + 46 <= cdBytes.byteLength && entries.length < totalEntries + 4) {
+  // Do NOT cap at 16-bit EOCD totalEntries (which wraps at 65,535 in large multi-GB games!)
+  while (pos + 46 <= cdBytes.byteLength) {
     if (cdView.getUint32(pos, true) !== 0x02014b50) break;
     const flags = cdView.getUint16(pos + 8, true);
     const method = cdView.getUint16(pos + 10, true);
@@ -833,6 +882,35 @@ async function decompressRawDeflateSliceToBlob(
   return new Blob([copy], { type: mime });
 }
 
+async function extractSingleZipEntryBlob(
+  file: File,
+  item: StreamingZipCdEntry,
+  mime: string
+): Promise<Blob | null> {
+  if (item.localHeaderOffset + 30 > file.size) return null;
+  const lfhBuf = await file
+    .slice(item.localHeaderOffset, item.localHeaderOffset + 30)
+    .arrayBuffer();
+  const lfhView = new DataView(lfhBuf);
+  if (lfhView.getUint32(0, true) !== 0x04034b50) return null;
+  const lfhNameLen = lfhView.getUint16(26, true);
+  const lfhExtraLen = lfhView.getUint16(28, true);
+  const dataStart = item.localHeaderOffset + 30 + lfhNameLen + lfhExtraLen;
+  const dataEnd = dataStart + item.compSize;
+  if (dataEnd > file.size) return null;
+
+  if (item.uncompSize === 0 && item.compSize === 0) {
+    return new Blob([], { type: mime });
+  }
+  if (item.method === 0) {
+    return file.slice(dataStart, dataStart + item.uncompSize, mime);
+  }
+  if (item.method === 8) {
+    return await decompressRawDeflateSliceToBlob(file.slice(dataStart, dataEnd), mime);
+  }
+  throw new Error(`지원하지 않는 ZIP 압축 방식(method ${item.method}): ${item.path}`);
+}
+
 export async function importWebRpgMakerFolder(
   fileList: FileList
 ): Promise<RpgMakerGameEntry> {
@@ -870,47 +948,272 @@ export async function importWebRpgMakerZip(file: File): Promise<RpgMakerGameEntr
     );
   }
 
+  // Detect non-ZIP archives (.7z / .rar) early for clear guidance
+  if (file.size >= 8) {
+    const sigBytes = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+    if (
+      sigBytes[0] === 0x37 &&
+      sigBytes[1] === 0x7a &&
+      sigBytes[2] === 0xbc &&
+      sigBytes[3] === 0xaf &&
+      sigBytes[4] === 0x27 &&
+      sigBytes[5] === 0x1c
+    ) {
+      throw new Error(
+        '7z 압축 파일은 직접 해제를 지원하지 않습니다. 압축을 풀어 [폴더 추가]로 등록하거나 .zip으로 다시 압축해 주세요.'
+      );
+    }
+    if (
+      sigBytes[0] === 0x52 &&
+      sigBytes[1] === 0x61 &&
+      sigBytes[2] === 0x72 &&
+      sigBytes[3] === 0x21
+    ) {
+      throw new Error(
+        'RAR 압축 파일은 직접 해제를 지원하지 않습니다. 압축을 풀어 [폴더 추가]로 등록하거나 .zip으로 다시 압축해 주세요.'
+      );
+    }
+  }
+
   const fallbackTitle = file.name.replace(/\.zip$/i, '') || 'RPG Maker 게임';
   const cdEntries = await parseZipCentralDirectoryFromFile(file);
 
   if (cdEntries && cdEntries.length > 0) {
-    const entries: Array<{ path: string; blob: Blob }> = [];
-    for (const item of cdEntries) {
-      if (item.localHeaderOffset + 30 > file.size) continue;
-      const lfhBuf = await file
-        .slice(item.localHeaderOffset, item.localHeaderOffset + 30)
-        .arrayBuffer();
-      const lfhView = new DataView(lfhBuf);
-      if (lfhView.getUint32(0, true) !== 0x04034b50) continue;
-      const lfhNameLen = lfhView.getUint16(26, true);
-      const lfhExtraLen = lfhView.getUint16(28, true);
-      const dataStart = item.localHeaderOffset + 30 + lfhNameLen + lfhExtraLen;
-      const dataEnd = dataStart + item.compSize;
-      if (dataEnd > file.size) continue;
+    const detectedDirect = detectRootAndEngine(cdEntries);
 
-      const mime = guessRpgMime(item.path);
-      if (item.method === 0) {
-        // STORE: zero-copy Blob slice directly from disk (supports up to 5 GB with zero heap spike)
-        entries.push({
-          path: item.path,
-          blob: file.slice(dataStart, dataStart + item.uncompSize, mime),
-        });
-      } else if (item.method === 8) {
-        // DEFLATE: stream-decompress one entry at a time
-        const compressedSlice = file.slice(dataStart, dataEnd);
-        const decompressedBlob = await decompressRawDeflateSliceToBlob(
-          compressedSlice,
-          mime
-        );
-        entries.push({
-          path: item.path,
-          blob: decompressedBlob,
-        });
+    // Fast low-RAM streaming path: stream-decompress one entry at a time straight into IndexedDB batches
+    // so 2.9 GB ~ 5 GB DEFLATE ZIPs never accumulate gigabytes of in-memory Blobs!
+    if (detectedDirect) {
+      const { rootPrefix, entryFile } = detectedDirect;
+      let engine = detectedDirect.engine;
+      const isWwwRoot = /(^|\/)www\/$/i.test(rootPrefix);
+      const outerPrefix = isWwwRoot
+        ? rootPrefix.slice(0, rootPrefix.length - 'www/'.length)
+        : '';
+
+      const gameId = `rmweb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      await requestWebStoragePersistenceOnce();
+      const db = await openWebFsDb();
+
+      const metaBlobs = new Map<string, Blob>();
+      const writtenLower = new Set<string>();
+      let batch: RawGameFile[] = [];
+      let batchBytes = 0;
+
+      const isMetaCandidate = (lowerRel: string): boolean =>
+        lowerRel === 'index.html' ||
+        lowerRel === 'data/system.json' ||
+        lowerRel === 'data/system/config.tjs' ||
+        lowerRel === 'package.json' ||
+        lowerRel === 'icon/icon.png' ||
+        lowerRel === 'icons/icon-512.png' ||
+        lowerRel === 'icons/icon-256.png' ||
+        lowerRel === 'templatedata/unity-logo-dark.png' ||
+        lowerRel === 'web-presplash.jpg' ||
+        lowerRel === 'web-presplash.png' ||
+        lowerRel === 'web-icon.png' ||
+        lowerRel === 'icon.png' ||
+        (/^(img\/titles1\/|data\/bgimage\/|data\/image\/title|tyrano\/images\/system\/)/.test(lowerRel) &&
+          /\.(png|webp|jpg|jpeg)$/i.test(lowerRel));
+
+      try {
+        for (const item of cdEntries) {
+          let normalizedRel = '';
+          if (item.path.startsWith(rootPrefix)) {
+            const relPath = item.path.slice(rootPrefix.length);
+            if (!relPath || relPath.endsWith('/')) continue;
+            const lowerRel = relPath.toLowerCase();
+            normalizedRel =
+              entryFile && lowerRel === entryFile.toLowerCase() && !writtenLower.has('index.html')
+                ? 'index.html'
+                : relPath;
+          } else if (isWwwRoot && item.path.startsWith(outerPrefix)) {
+            const outerRel = item.path.slice(outerPrefix.length);
+            if (!outerRel || outerRel.endsWith('/')) continue;
+            if (/\.(exe|dll|pak|bin|dat|so|dylib|node|ico|pdb)$/i.test(outerRel)) continue;
+            if (writtenLower.has(outerRel.toLowerCase())) continue;
+            normalizedRel = outerRel;
+          } else {
+            continue;
+          }
+
+          const lowerNorm = normalizedRel.toLowerCase();
+          if (writtenLower.has(lowerNorm)) continue;
+          const mime = guessRpgMime(normalizedRel);
+          const blob = await extractSingleZipEntryBlob(file, item, mime);
+          if (!blob) continue;
+
+          writtenLower.add(lowerNorm);
+          if (isMetaCandidate(lowerNorm) && metaBlobs.size < 40 && blob.size <= 16 * 1024 * 1024) {
+            metaBlobs.set(lowerNorm, blob);
+          }
+
+          const nextSize = blob.size || 0;
+          if (batch.length > 0 && (batch.length >= IDB_TX_MAX_FILES || batchBytes + nextSize > IDB_TX_MAX_BYTES)) {
+            await putWebGameFilesBatch(db, gameId, batch);
+            batch = [];
+            batchBytes = 0;
+          }
+          batch.push({ relPath: normalizedRel, blob, mime });
+          batchBytes += nextSize;
+          if (nextSize >= IDB_TX_MAX_BYTES || batch.length >= IDB_TX_MAX_FILES) {
+            await putWebGameFilesBatch(db, gameId, batch);
+            batch = [];
+            batchBytes = 0;
+          }
+        }
+        if (batch.length > 0) {
+          await putWebGameFilesBatch(db, gameId, batch);
+          batch = [];
+          batchBytes = 0;
+        }
+      } catch (err) {
+        await deleteWebRpgMakerGame(gameId);
+        throw err;
+      }
+
+      let title = fallbackTitle.trim();
+      let locale = '';
+      let title1Name = '';
+
+      if (engine === 'MV' || engine === 'MZ') {
+        const systemBlob = metaBlobs.get('data/system.json');
+        if (systemBlob) {
+          try {
+            let text = await systemBlob.text();
+            if (text.startsWith('\uFEFF')) text = text.slice(1);
+            const parsed = JSON.parse(text) as {
+              gameTitle?: string;
+              locale?: string;
+              title1Name?: string;
+            };
+            if (parsed.gameTitle?.trim()) title = parsed.gameTitle.trim();
+            if (parsed.locale?.trim()) locale = parsed.locale.trim();
+            if (parsed.title1Name?.trim()) title1Name = parsed.title1Name.trim();
+          } catch {
+            // keep fallback
+          }
+        }
+      } else {
+        const idxBlob = metaBlobs.get('index.html');
+        if (idxBlob && engine === 'HTML5') {
+          try {
+            const htmlSnippet = await idxBlob.slice(0, 65536).text();
+            if (htmlSnippet.includes('createUnityInstance') || htmlSnippet.includes('UnityLoader')) {
+              engine = 'UNITY';
+            } else if (htmlSnippet.includes('new Engine(') || htmlSnippet.includes('GODOT_CONFIG')) {
+              engine = 'GODOT';
+            } else if (/renpy/i.test(htmlSnippet)) {
+              engine = 'RENPY';
+            } else if (/<tw-storydata/i.test(htmlSnippet)) {
+              engine = 'TWINE';
+            }
+          } catch {
+            // ignore
+          }
+        }
+        if (idxBlob && engine === 'TWINE') {
+          try {
+            const htmlSnippet = await idxBlob.slice(0, 32768).text();
+            const tm = htmlSnippet.match(/<tw-storydata[^>]+name=["']([^"']+)["']/i);
+            if (tm && tm[1] && tm[1].trim()) title = tm[1].trim();
+          } catch {
+            // ignore
+          }
+        }
+        const configTjs = metaBlobs.get('data/system/config.tjs');
+        if (configTjs) {
+          try {
+            const tjs = await configTjs.text();
+            const m = tjs.match(/System\.title\s*=\s*["']([^"']+)["']/i);
+            if (m && m[1] && m[1].trim()) title = m[1].trim();
+          } catch {
+            // ignore
+          }
+        }
+        if (idxBlob && (!title || title === fallbackTitle.trim())) {
+          try {
+            const htmlText = await idxBlob.slice(0, 32768).text();
+            const tm = htmlText.match(/<title[^>]*>([^<]+)<\/title>/i);
+            if (
+              tm &&
+              tm[1] &&
+              tm[1].trim() &&
+              !/^(loading|tyranoscript|ren'py web|unity webgl player)$/i.test(tm[1].trim())
+            ) {
+              title = tm[1].trim();
+            }
+          } catch {
+            // ignore
+          }
+        }
+        const pkgBlob = metaBlobs.get('package.json');
+        if (pkgBlob && (!title || title === fallbackTitle.trim())) {
+          try {
+            const pkg = JSON.parse(await pkgBlob.text()) as { productName?: string; name?: string };
+            const t = (pkg.productName || pkg.name || '').trim();
+            if (t) title = t;
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      if (!title) title = '웹 게임';
+
+      let coverDataUrl = '';
+      if (title1Name) {
+        for (const ext of ['.png', '.webp', '.jpg', '.jpeg']) {
+          const b = metaBlobs.get(`img/titles1/${title1Name.toLowerCase()}${ext}`);
+          if (b) {
+            coverDataUrl = await blobToSmallCoverDataUrl(b);
+            if (coverDataUrl) break;
+          }
+        }
+      }
+      if (!coverDataUrl) {
+        for (const [k, b] of metaBlobs.entries()) {
+          if (/\.(png|webp|jpg|jpeg)$/i.test(k)) {
+            coverDataUrl = await blobToSmallCoverDataUrl(b);
+            if (coverDataUrl) break;
+          }
+        }
+      }
+
+      return {
+        id: gameId,
+        title,
+        engine,
+        locale,
+        source: 'web_idb',
+        coverDataUrl,
+        addedAt: Date.now(),
+        exists: true,
+      };
+    }
+
+    // Electron `app.asar` inside ZIP: extract ONLY `app.asar` + `app.asar.unpacked/` entries (zero wasted extraction)
+    const asarItem = cdEntries.find((e) => /(^|\/)app\.asar$/i.test(e.path));
+    if (asarItem) {
+      const asarBlob = await extractSingleZipEntryBlob(file, asarItem, 'application/octet-stream');
+      if (asarBlob) {
+        const unpackedPrefix = `${asarItem.path}.unpacked/`.toLowerCase();
+        const asarOnlyEntries: Array<{ path: string; blob: Blob }> = [
+          { path: asarItem.path, blob: asarBlob },
+        ];
+        for (const item of cdEntries) {
+          if (item.path.toLowerCase().startsWith(unpackedPrefix)) {
+            const b = await extractSingleZipEntryBlob(file, item, guessRpgMime(item.path));
+            if (b) asarOnlyEntries.push({ path: item.path, blob: b });
+          }
+        }
+        return await finalizeWebGameImport(asarOnlyEntries, fallbackTitle);
       }
     }
-    if (entries.length > 0) {
-      return await finalizeWebGameImport(entries, fallbackTitle);
-    }
+
+    throw new Error(
+      '지원되는 웹/WASM 게임을 찾지 못했습니다. (RPG Maker MV/MZ, Unity WebGL, Godot, Ren\'Py, Tyrano, Twine, Construct, GameMaker, HTML5 게임 폴더/ZIP을 선택해 주세요)'
+    );
   }
 
   // Fallback for small non-standard ZIPs without a parseable Central Directory
