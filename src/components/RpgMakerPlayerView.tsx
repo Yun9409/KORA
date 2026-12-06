@@ -15,6 +15,7 @@ import {
   Gamepad2,
   Globe,
   Info,
+  Keyboard,
   Languages,
   Maximize2,
   Minimize2,
@@ -277,8 +278,37 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   }, [isAndroid]);
 
   useEffect(() => {
-    if (isAndroid) {
+    if (!isAndroid) return;
+    void refreshPcRuntimeStatus();
+    const onResume = () => {
       void refreshPcRuntimeStatus();
+    };
+    window.addEventListener('kora:native-resume', onResume);
+    return () => window.removeEventListener('kora:native-resume', onResume);
+  }, [isAndroid, refreshPcRuntimeStatus]);
+
+  const handleRequestPcImeOverlay = useCallback(async () => {
+    if (!isAndroid) return;
+    setStatusNotice(null);
+    try {
+      const res = await KoraOnDevice.requestPcImeOverlayPermission();
+      if (res.granted) {
+        void refreshPcRuntimeStatus();
+        setStatusNotice({
+          kind: 'info',
+          text: 'PC 게임 한글 입력 도우미 권한이 이미 허용되어 있습니다. PC 게임을 실행하면 화면에 [한] 버튼이 표시됩니다.',
+        });
+      } else {
+        setStatusNotice({
+          kind: 'info',
+          text: '설정 화면에서 Kora Studio의 [다른 앱 위에 표시]를 켠 뒤 돌아오면 PC 게임에서 한글 입력 [한] 버튼이 자동으로 나타납니다.',
+        });
+      }
+    } catch (err) {
+      setStatusNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : '오버레이 권한 설정을 열지 못했습니다.',
+      });
     }
   }, [isAndroid, refreshPcRuntimeStatus]);
 
@@ -1077,7 +1107,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
         const effectiveProfile = resolveEffectiveLocaleProfile(localeConfig, game.id);
         setBusyMessage(`"${game.title}" PC 런타임 직결 실행 중...`);
         try {
-          await KoraOnDevice.launchPcGame({
+          const launchRes = await KoraOnDevice.launchPcGame({
             gameId: game.id,
             title: game.title,
             exePath: game.exePath,
@@ -1087,6 +1117,12 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             locale: effectiveProfile?.locale || '',
             execArgs: game.pcExecArgs || '',
           });
+          if (launchRes?.imeOverlayPermissionNeeded) {
+            setStatusNotice({
+              kind: 'info',
+              text: 'PC 게임 내 한글 입력이 필요하면 상단 [한글 입력 허용] 버튼을 눌러 [다른 앱 위에 표시] 권한을 1회 허용해 주세요.',
+            });
+          }
         } catch (err) {
           setStatusNotice({
             kind: 'error',
@@ -2501,10 +2537,17 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                       ? `설치됨${pcRuntime.versionName ? ` · ${pcRuntime.versionName}` : ''}`
                       : '미설치 · KORA 용량 0 MB'}
                   </span>
+                  {pcRuntime?.installed && pcRuntime?.imeOverlayGranted && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30">
+                      한글 입력 도우미 켜짐
+                    </span>
+                  )}
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                   {pcRuntime?.installed
-                    ? '등록한 PC 게임을 윈도우 바탕화면 없이 바로 전체화면 실행합니다. (최초 실행 전 컨테이너 #1을 1회만 준비해 주세요)'
+                    ? pcRuntime.imeOverlayGranted
+                      ? 'PC 게임 실행 시 화면에 [한] 플로팅 버튼이 함께 표시되어 한국어를 바로 입력할 수 있습니다.'
+                      : '등록한 PC 게임을 바로 전체화면 실행합니다. 게임 내 한글 입력을 쓰려면 [한글 입력 허용]을 1회 켜 주세요.'
                     : 'PC(.exe) 게임이 필요할 때만 선택적으로 설치할 수 있으며, 설치하지 않으면 용량을 전혀 차지하지 않습니다.'}
                 </p>
                 {pcDownloading && pcProgress && (
@@ -2539,6 +2582,16 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                   </button>
                 ) : (
                   <>
+                    {!pcRuntime.imeOverlayGranted && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRequestPcImeOverlay()}
+                        className="kora-btn-primary kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Keyboard className="w-3.5 h-3.5 shrink-0" />
+                        <span>한글 입력 허용</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() =>

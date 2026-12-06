@@ -9672,11 +9672,76 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("downloadUrl", latestMeta.downloadUrl);
                 ret.put("recommendedVersion", latestMeta.recommendedVersion);
                 ret.put("approxSizeMb", latestMeta.approxSizeMb);
+                ret.put("imeOverlayGranted", hasPcImeOverlayPermission());
                 call.resolve(ret);
             } catch (Exception e) {
                 call.reject("PC 런타임 상태 조회 실패: " + e.getMessage());
             }
         });
+    }
+
+    private boolean hasPcImeOverlayPermission() {
+        Context ctx = getContext();
+        if (ctx == null) return false;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        try {
+            return Settings.canDrawOverlays(ctx);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @PluginMethod
+    public void requestPcImeOverlayPermission(PluginCall call) {
+        if (hasPcImeOverlayPermission()) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            ret.put("openedSettings", false);
+            call.resolve(ret);
+            return;
+        }
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Android 컨텍스트를 찾을 수 없습니다.");
+            return;
+        }
+        Intent intent = new Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:" + ctx.getPackageName())
+        );
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Activity act = getActivity();
+        Runnable launcher = () -> {
+            try {
+                if (act != null) {
+                    act.startActivity(intent);
+                } else {
+                    ctx.startActivity(intent);
+                }
+                JSObject ret = new JSObject();
+                ret.put("granted", false);
+                ret.put("openedSettings", true);
+                call.resolve(ret);
+            } catch (Throwable primaryErr) {
+                try {
+                    Intent fallback = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    if (act != null) act.startActivity(fallback);
+                    else ctx.startActivity(fallback);
+                    JSObject ret = new JSObject();
+                    ret.put("granted", false);
+                    ret.put("openedSettings", true);
+                    call.resolve(ret);
+                } catch (Throwable t) {
+                    call.reject("다른 앱 위에 표시 권한 설정 열기 실패: " + t.getMessage());
+                }
+            }
+        };
+        if (act != null) {
+            act.runOnUiThread(launcher);
+        } else {
+            launcher.run();
+        }
     }
 
     @PluginMethod
@@ -10706,12 +10771,81 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
+    private File stageWineImeBridge() {
+        try {
+            File imeDir = new File(getPcManagedGamesDir(), "ime");
+            if (!imeDir.exists()) imeDir.mkdirs();
+            ensureNoMediaFile(imeDir, false);
+
+            // Clean up any stale queued payloads from earlier sessions
+            long nowMs = System.currentTimeMillis();
+            File[] existing = imeDir.listFiles();
+            if (existing != null) {
+                for (File f : existing) {
+                    if (f == null || !f.isFile()) continue;
+                    String name = f.getName();
+                    if ((name.startsWith("msg_") && (name.endsWith(".bin") || name.endsWith(".tmp")))
+                        && (nowMs - f.lastModified() > 5000L)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    }
+                }
+            }
+
+            Context ctx = getContext();
+            if (ctx == null) return imeDir;
+
+            byte[] bridgeBytes;
+            try (InputStream is = ctx.getAssets().open("kora_ime_bridge.exe");
+                 ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = is.read(buf)) > 0) {
+                    baos.write(buf, 0, n);
+                }
+                bridgeBytes = baos.toByteArray();
+            } catch (Throwable assetMissing) {
+                File already = new File(imeDir, "kora_ime_bridge.exe");
+                return already.isFile() && already.length() > 1024 ? imeDir : null;
+            }
+
+            if (bridgeBytes.length < 1024) return null;
+            File outExe = new File(imeDir, "kora_ime_bridge.exe");
+            boolean needsWrite = !outExe.isFile() || outExe.length() != bridgeBytes.length;
+            if (!needsWrite) {
+                // Quick header/tail verification in case size matched an older build
+                byte[] disk = readAllBytesBounded(outExe, bridgeBytes.length + 1);
+                if (disk.length != bridgeBytes.length) {
+                    needsWrite = true;
+                } else {
+                    for (int i = 0; i < bridgeBytes.length; i++) {
+                        if (disk[i] != bridgeBytes[i]) {
+                            needsWrite = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (needsWrite) {
+                try (FileOutputStream fos = new FileOutputStream(outExe, false)) {
+                    fos.write(bridgeBytes);
+                } catch (Throwable ignored) {
+                    // Existing exe may already be running inside an open Wine session
+                }
+            }
+            return outExe.isFile() && outExe.length() > 1024 ? imeDir : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private File writePcGameLauncherBatch(
         File shortcutsDir,
         String safeId,
         File exeFile,
         String execArgs,
-        StagedWineCjkFonts cjkFonts
+        StagedWineCjkFonts cjkFonts,
+        File imeDir
     ) throws IOException {
         File batFile = new File(shortcutsDir, "launch_" + safeId + ".bat");
         File canonExeFile = exeFile.getCanonicalFile();
@@ -10719,34 +10853,48 @@ public class KoraOnDevicePlugin extends Plugin {
         String canonDir = parentDir != null ? parentDir.getAbsolutePath() : "";
         String gameDosDir = androidPathToWineDosPath(canonDir);
         String gameZDir = "Z:" + canonDir.replace('\\', '/').replace('/', '\\');
-        String fontsCanonDir = cjkFonts.fontsDir.getCanonicalPath();
-        String fontsDosDir = androidPathToWineDosPath(fontsCanonDir);
-        String fontsZDir = "Z:" + fontsCanonDir.replace('\\', '/').replace('/', '\\');
         String trimmedArgs = execArgs != null ? execArgs.trim() : "";
-        String safeFontFile = escapeBatValue(cjkFonts.fontFileName);
-        String safeRegFile = escapeBatValue(cjkFonts.regFileName);
 
-        StringBuilder bat = new StringBuilder(1536);
+        StringBuilder bat = new StringBuilder(1792);
         bat.append("@echo off\r\n");
         bat.append("chcp 65001 >nul 2>&1\r\n");
         bat.append("if \"%WINDIR%\"==\"\" set \"WINDIR=C:\\windows\"\r\n");
-        bat.append("set \"KORA_FONT_DIR=").append(escapeBatValue(fontsDosDir)).append("\"\r\n");
-        bat.append("if not exist \"%KORA_FONT_DIR%\\").append(safeFontFile).append("\" set \"KORA_FONT_DIR=").append(escapeBatValue(fontsZDir)).append("\"\r\n");
-        bat.append("if not exist \"%WINDIR%\\Fonts\" mkdir \"%WINDIR%\\Fonts\" >nul 2>&1\r\n");
-        bat.append("set \"KORA_MARK=%WINDIR%\\Fonts\\.kora_cjk_v2_").append(cjkFonts.fingerprint).append(".ok\"\r\n");
-        bat.append("if not exist \"%WINDIR%\\Fonts\\").append(safeFontFile).append("\" (\r\n");
-        bat.append("  copy /Y \"%KORA_FONT_DIR%\\").append(safeFontFile)
-            .append("\" \"%WINDIR%\\Fonts\\").append(safeFontFile).append("\" >nul 2>&1\r\n");
-        bat.append(")\r\n");
-        bat.append("if not exist \"%KORA_MARK%\" (\r\n");
-        bat.append("  copy /Y \"%KORA_FONT_DIR%\\").append(safeFontFile)
-            .append("\" \"%WINDIR%\\Fonts\\").append(safeFontFile).append("\" >nul 2>&1\r\n");
-        bat.append("  if exist \"%WINDIR%\\Fonts\\NotoSansCJK-Regular.ttc\" del /F /Q \"%WINDIR%\\Fonts\\NotoSansCJK-Regular.ttc\" >nul 2>&1\r\n");
-        bat.append("  if not exist \"%WINDIR%\\Fonts\\msgothic.ttc\" mklink /H \"%WINDIR%\\Fonts\\msgothic.ttc\" \"%WINDIR%\\Fonts\\").append(safeFontFile).append("\" >nul 2>&1\r\n");
-        bat.append("  \"%WINDIR%\\regedit.exe\" /s \"%KORA_FONT_DIR%\\").append(safeRegFile).append("\" >nul 2>&1\r\n");
-        bat.append("  if errorlevel 1 reg.exe import \"%KORA_FONT_DIR%\\").append(safeRegFile).append("\" >nul 2>&1\r\n");
-        bat.append("  if exist \"%WINDIR%\\Fonts\\").append(safeFontFile).append("\" echo ok>\"%KORA_MARK%\"\r\n");
-        bat.append(")\r\n");
+
+        if (cjkFonts != null) {
+            String fontsCanonDir = cjkFonts.fontsDir.getCanonicalPath();
+            String fontsDosDir = androidPathToWineDosPath(fontsCanonDir);
+            String fontsZDir = "Z:" + fontsCanonDir.replace('\\', '/').replace('/', '\\');
+            String safeFontFile = escapeBatValue(cjkFonts.fontFileName);
+            String safeRegFile = escapeBatValue(cjkFonts.regFileName);
+
+            bat.append("set \"KORA_FONT_DIR=").append(escapeBatValue(fontsDosDir)).append("\"\r\n");
+            bat.append("if not exist \"%KORA_FONT_DIR%\\").append(safeFontFile).append("\" set \"KORA_FONT_DIR=").append(escapeBatValue(fontsZDir)).append("\"\r\n");
+            bat.append("if not exist \"%WINDIR%\\Fonts\" mkdir \"%WINDIR%\\Fonts\" >nul 2>&1\r\n");
+            bat.append("set \"KORA_MARK=%WINDIR%\\Fonts\\.kora_cjk_v2_").append(cjkFonts.fingerprint).append(".ok\"\r\n");
+            bat.append("if not exist \"%WINDIR%\\Fonts\\").append(safeFontFile).append("\" (\r\n");
+            bat.append("  copy /Y \"%KORA_FONT_DIR%\\").append(safeFontFile)
+                .append("\" \"%WINDIR%\\Fonts\\").append(safeFontFile).append("\" >nul 2>&1\r\n");
+            bat.append(")\r\n");
+            bat.append("if not exist \"%KORA_MARK%\" (\r\n");
+            bat.append("  copy /Y \"%KORA_FONT_DIR%\\").append(safeFontFile)
+                .append("\" \"%WINDIR%\\Fonts\\").append(safeFontFile).append("\" >nul 2>&1\r\n");
+            bat.append("  if exist \"%WINDIR%\\Fonts\\NotoSansCJK-Regular.ttc\" del /F /Q \"%WINDIR%\\Fonts\\NotoSansCJK-Regular.ttc\" >nul 2>&1\r\n");
+            bat.append("  if not exist \"%WINDIR%\\Fonts\\msgothic.ttc\" mklink /H \"%WINDIR%\\Fonts\\msgothic.ttc\" \"%WINDIR%\\Fonts\\").append(safeFontFile).append("\" >nul 2>&1\r\n");
+            bat.append("  \"%WINDIR%\\regedit.exe\" /s \"%KORA_FONT_DIR%\\").append(safeRegFile).append("\" >nul 2>&1\r\n");
+            bat.append("  if errorlevel 1 reg.exe import \"%KORA_FONT_DIR%\\").append(safeRegFile).append("\" >nul 2>&1\r\n");
+            bat.append("  if exist \"%WINDIR%\\Fonts\\").append(safeFontFile).append("\" echo ok>\"%KORA_MARK%\"\r\n");
+            bat.append(")\r\n");
+        }
+
+        if (imeDir != null && imeDir.isDirectory()) {
+            String imeCanonDir = imeDir.getCanonicalPath();
+            String imeDosDir = androidPathToWineDosPath(imeCanonDir);
+            String imeZDir = "Z:" + imeCanonDir.replace('\\', '/').replace('/', '\\');
+            bat.append("set \"KORA_IME_DIR=").append(escapeBatValue(imeDosDir)).append("\"\r\n");
+            bat.append("if not exist \"%KORA_IME_DIR%\\kora_ime_bridge.exe\" set \"KORA_IME_DIR=").append(escapeBatValue(imeZDir)).append("\"\r\n");
+            bat.append("if exist \"%KORA_IME_DIR%\\kora_ime_bridge.exe\" start \"\" \"%KORA_IME_DIR%\\kora_ime_bridge.exe\" \"%KORA_IME_DIR%\"\r\n");
+        }
+
         bat.append("set \"KORA_GAME_DIR=").append(escapeBatValue(gameDosDir)).append("\"\r\n");
         bat.append("if not exist \"%KORA_GAME_DIR%\" set \"KORA_GAME_DIR=").append(escapeBatValue(gameZDir)).append("\"\r\n");
         bat.append("cd /d \"%KORA_GAME_DIR%\"\r\n");
@@ -10808,15 +10956,22 @@ public class KoraOnDevicePlugin extends Plugin {
                 String extraEnvVars = "";
 
                 StagedWineCjkFonts cjkFonts = stageWineCjkFontPack(locale, rt.packageName);
-                if (cjkFonts != null) {
+                File imeDir = stageWineImeBridge();
+
+                if (cjkFonts != null && cjkFonts.fontsConfFile != null && cjkFonts.fontsConfFile.isFile()) {
                     try {
-                        if (cjkFonts.fontsConfFile != null && cjkFonts.fontsConfFile.isFile()) {
-                            String fcPath = cjkFonts.fontsConfFile.getCanonicalPath();
-                            if (!fcPath.contains(" ")) {
-                                extraEnvVars = "FONTCONFIG_FILE=" + fcPath;
-                            }
+                        String fcPath = cjkFonts.fontsConfFile.getCanonicalPath();
+                        if (!fcPath.contains(" ")) {
+                            extraEnvVars = "FONTCONFIG_FILE=" + fcPath;
                         }
-                        File batFile = writePcGameLauncherBatch(shortcutsDir, safeId, exeFile, effectiveExecArgs, cjkFonts);
+                    } catch (Throwable ignored) {
+                        // Ignore canonical path failure
+                    }
+                }
+
+                if (cjkFonts != null || imeDir != null) {
+                    try {
+                        File batFile = writePcGameLauncherBatch(shortcutsDir, safeId, exeFile, effectiveExecArgs, cjkFonts, imeDir);
                         String batDosPath = androidPathToWineDosPath(batFile.getCanonicalPath());
                         launchTargetDosPath = "C:\\windows\\system32\\cmd.exe";
                         effectiveExecArgs = "/c " + (batDosPath.contains(" ") ? "\"" + batDosPath + "\"" : batDosPath);
@@ -10857,6 +11012,10 @@ public class KoraOnDevicePlugin extends Plugin {
                     fos.write(sb.toString().getBytes(StandardCharsets.UTF_8));
                 }
 
+                final boolean overlayGranted = hasPcImeOverlayPermission();
+                final boolean overlayReady = overlayGranted && imeDir != null;
+                final String imeDirPath = imeDir != null ? imeDir.getAbsolutePath() : "";
+
                 Intent intent = new Intent();
                 intent.setComponent(new android.content.ComponentName(rt.packageName, rt.xServerActivityClass));
                 intent.putExtra("shortcut_path", desktopFile.getAbsolutePath());
@@ -10868,22 +11027,47 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (act != null) {
                     act.runOnUiThread(() -> {
                         try {
+                            if (overlayReady) {
+                                try {
+                                    Intent ov = new Intent(act, KoraPcImeOverlayService.class);
+                                    ov.setAction(KoraPcImeOverlayService.ACTION_START);
+                                    ov.putExtra(KoraPcImeOverlayService.EXTRA_IME_DIR, imeDirPath);
+                                    act.startService(ov);
+                                } catch (Throwable ignored) {
+                                    // Never block PC game launch if overlay fails to start
+                                }
+                            }
                             act.startActivity(intent);
                             JSObject ret = new JSObject();
                             ret.put("ok", true);
                             ret.put("shortcutPath", desktopFile.getAbsolutePath());
                             ret.put("packageName", rt.packageName);
+                            ret.put("imeOverlayActive", overlayReady);
+                            ret.put("imeOverlayPermissionNeeded", !overlayGranted && imeDir != null);
                             call.resolve(ret);
                         } catch (Throwable t) {
                             call.reject("PC 게임 직결 실행 실패: " + t.getMessage() + " (런타임 앱에서 컨테이너 #1이 생성되었는지 확인해 주세요)");
                         }
                     });
                 } else {
+                    Context ctx = getContext();
+                    if (overlayReady && ctx != null) {
+                        try {
+                            Intent ov = new Intent(ctx, KoraPcImeOverlayService.class);
+                            ov.setAction(KoraPcImeOverlayService.ACTION_START);
+                            ov.putExtra(KoraPcImeOverlayService.EXTRA_IME_DIR, imeDirPath);
+                            ctx.startService(ov);
+                        } catch (Throwable ignored) {
+                            // Never block PC game launch
+                        }
+                    }
                     getContext().startActivity(intent);
                     JSObject ret = new JSObject();
                     ret.put("ok", true);
                     ret.put("shortcutPath", desktopFile.getAbsolutePath());
                     ret.put("packageName", rt.packageName);
+                    ret.put("imeOverlayActive", overlayReady);
+                    ret.put("imeOverlayPermissionNeeded", !overlayGranted && imeDir != null);
                     call.resolve(ret);
                 }
             } catch (Exception e) {

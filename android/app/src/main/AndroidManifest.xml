@@ -48,6 +48,12 @@
                 android:value="Keep local AI runtime and chat session alive while app is in background" />
         </service>
 
+        <service
+            android:name=".KoraPcImeOverlayService"
+            android:enabled="true"
+            android:exported="false"
+            android:stopWithTask="true" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -83,4 +89,5 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 </manifest>

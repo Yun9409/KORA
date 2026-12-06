@@ -226,6 +226,11 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         ensureKeepAliveServiceStarted();
+        try {
+            stopService(new Intent(this, KoraPcImeOverlayService.class));
+        } catch (Throwable ignored) {
+            // Ignore overlay stop failure
+        }
         // Re-check device system font in case user changed system font in Settings
         systemFontResolved = false;
         try {
@@ -259,6 +264,11 @@ public class MainActivity extends BridgeActivity {
         if (isFinishing()) {
             try {
                 stopService(new Intent(this, KoraKeepAliveService.class));
+            } catch (Throwable ignored) {
+                // Ignore
+            }
+            try {
+                stopService(new Intent(this, KoraPcImeOverlayService.class));
             } catch (Throwable ignored) {
                 // Ignore
             }

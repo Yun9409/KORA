@@ -276,6 +276,7 @@ export interface PcRuntimeStatus {
   downloadUrl: string;
   recommendedVersion: string;
   approxSizeMb: number;
+  imeOverlayGranted?: boolean;
 }
 
 export interface RpgMakerNativeGame {
@@ -469,6 +470,7 @@ export interface KoraOnDevicePlugin {
   listRpgMakerGames(): Promise<{ games: RpgMakerNativeGame[] }>;
   deleteRpgMakerGame(options: { id: string }): Promise<{ ok: boolean; removed: boolean }>;
   getPcRuntimeStatus(): Promise<PcRuntimeStatus>;
+  requestPcImeOverlayPermission(): Promise<{ granted: boolean; openedSettings?: boolean }>;
   openPcRuntimeApp(options?: { packageName?: string }): Promise<{ ok: boolean }>;
   uninstallPcRuntime(options: { packageName: string }): Promise<{ ok: boolean }>;
   launchPcGame(options: {
@@ -480,7 +482,13 @@ export interface KoraOnDevicePlugin {
     screenSize?: string;
     locale?: string;
     execArgs?: string;
-  }): Promise<{ ok: boolean; shortcutPath: string; packageName: string }>;
+  }): Promise<{
+    ok: boolean;
+    shortcutPath: string;
+    packageName: string;
+    imeOverlayActive?: boolean;
+    imeOverlayPermissionNeeded?: boolean;
+  }>;
   updatePcGameConfig(options: {
     gameId: string;
     exePath?: string;

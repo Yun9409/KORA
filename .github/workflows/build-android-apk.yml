@@ -543,6 +543,17 @@ jobs:
               --notes "Automatically built official RisuAI same-origin OTA bundle for Kora Studio." || true
           fi
 
+      - name: Cross-compile Wine Unicode IME bridge (kora_ime_bridge.exe)
+        run: |
+          sudo apt-get install -y -qq gcc-mingw-w64-i686
+          mkdir -p android/app/src/main/assets
+          i686-w64-mingw32-gcc -O2 -Wall -Wextra -mwindows -municode -s \
+            scripts/kora-ime-bridge/kora_ime_bridge.c \
+            -o android/app/src/main/assets/kora_ime_bridge.exe \
+            -luser32 -lkernel32
+          file android/app/src/main/assets/kora_ime_bridge.exe
+          ls -lh android/app/src/main/assets/kora_ime_bridge.exe
+
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
@@ -586,12 +597,13 @@ jobs:
 
       - name: Verify embedded ARM64 native LLM, Nightmare NPU engines & RisuAI inside APK
         run: |
-          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "libllama_server\.so|libggml.*\.so|libstable_diffusion_core\.so|libnmjs\.so|libnmqnn\.so|assets/ditlibs/|assets/tags/danbooru_ko\.csv|litert|assets/public/risu/index\.html"
+          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "libllama_server\.so|libggml.*\.so|libstable_diffusion_core\.so|libnmjs\.so|libnmqnn\.so|assets/ditlibs/|assets/tags/danbooru_ko\.csv|assets/kora_ime_bridge\.exe|litert|assets/public/risu/index\.html"
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libllama_server.so") -ge 1
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libstable_diffusion_core.so") -ge 1
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libnmjs.so") -ge 1
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libnmqnn.so") -ge 1
           test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "assets/tags/danbooru_ko.csv") -ge 1
+          test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "assets/kora_ime_bridge.exe") -ge 1
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           if [ -n "$APKSIGNER" ]; then
             "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk | head -n 6
