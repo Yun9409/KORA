@@ -1434,7 +1434,7 @@ patchNightmareFile('canvas/GraphCanvas.kt', 'Render live preview inside output n
                 val liveAspect = (liveBmp.width.toFloat() / liveBmp.height.coerceAtLeast(1)).coerceIn(0.3f, 3f)
                 val outputIds = workflow.graph.nodes.filter { it.type == "core.output" }.map { it.id }
                 val targets = if (outputIds.isNotEmpty()) outputIds else status.entries
-                    .filter { it.value.outcome == com.abrah.nightmare.Outcome.RUNNING }
+                    .filter { it.value.progress != null }
                     .map { it.key }
                 if (targets.isNotEmpty()) previews + targets.associateWith { livePreviewKey to liveAspect } else previews
             } else previews
