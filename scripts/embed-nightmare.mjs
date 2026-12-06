@@ -310,6 +310,8 @@ if (fs.existsSync(origStringsPath)) {
     <string name="live_preview_stride">Preview interval</string>
     <string name="live_preview_stride_hint">Update preview every N steps. Lower values are smoother; higher values are faster.</string>
     <string name="live_preview_stride_unit">" steps"</string>
+    <string name="live_preview_dit">DiT live preview (experimental)</string>
+    <string name="live_preview_dit_hint">Also request previews on DiT models (MOSS, FLUX, Z-Image). Off by default because extra VAE memory can abort final decode.</string>
 </resources>
 `;
   const enXmlWithPreview = enXml.includes('name="live_preview_title"')
@@ -1114,6 +1116,7 @@ import org.json.JSONObject
 object LivePreviewBridge {
     private const val PREFS_FILE = "nightmare.prefs"
     const val KEY_ENABLED = "live_preview"
+    const val KEY_DIT_ENABLED = "live_preview_dit"
     const val KEY_STRIDE = "live_preview_stride"
     const val DEFAULT_STRIDE = 2
     const val MIN_STRIDE = 1
@@ -1122,6 +1125,7 @@ object LivePreviewBridge {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile private var enabledPref: Boolean = true
+    @Volatile private var ditEnabledPref: Boolean = false
     @Volatile private var stridePref: Int = DEFAULT_STRIDE
 
     @Volatile var active: Boolean = false
@@ -1136,11 +1140,13 @@ object LivePreviewBridge {
     val currentBitmapState = mutableStateOf<ImageBitmap?>(null)
 
     fun isEnabled(): Boolean = enabledPref
+    fun isDitEnabled(): Boolean = ditEnabledPref
     fun currentStride(): Int = stridePref
 
     fun load(context: Context) {
         val p = context.applicationContext.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
         enabledPref = p.getBoolean(KEY_ENABLED, true)
+        ditEnabledPref = p.getBoolean(KEY_DIT_ENABLED, false)
         stridePref = p.getInt(KEY_STRIDE, DEFAULT_STRIDE).coerceIn(MIN_STRIDE, MAX_STRIDE)
     }
 
@@ -1156,6 +1162,14 @@ object LivePreviewBridge {
         }
     }
 
+    fun setDitEnabled(context: Context, on: Boolean) {
+        ditEnabledPref = on
+        context.applicationContext.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_DIT_ENABLED, on)
+            .apply()
+    }
+
     fun setStride(context: Context, value: Int) {
         val clamped = value.coerceIn(MIN_STRIDE, MAX_STRIDE)
         stridePref = clamped
@@ -1168,6 +1182,10 @@ object LivePreviewBridge {
     fun effectiveStride(requested: Int): Int {
         if (requested > 0) return requested
         return if (enabledPref) stridePref.coerceIn(MIN_STRIDE, MAX_STRIDE) else 0
+    }
+
+    fun effectiveDitStride(): Int {
+        return if (enabledPref && ditEnabledPref) stridePref.coerceIn(MIN_STRIDE, MAX_STRIDE) else 0
     }
 
     fun beginRun() {
@@ -1296,7 +1314,7 @@ $1}`,
   );
   out = out.replace(
     /(if\s*\(\s*referencePngs\.isNotEmpty\(\)\s*\)\s*\{[\s\S]*?\n\s*\}\s*\n)(\s*\}\s*\n\s*\.toString\(\))/,
-    `$1                val effPreviewStride = LivePreviewBridge.effectiveStride(0)
+    `$1                val effPreviewStride = LivePreviewBridge.effectiveDitStride()
                 if (effPreviewStride > 0) {
                     put("show_diffusion_process", true)
                     put("show_diffusion_stride", effPreviewStride)
@@ -1324,13 +1342,14 @@ $2`,
   return out;
 });
 
-// 10b-4. Add "실시간 미리보기" Settings card (toggle + stride slider) at top of Page.PERFORMANCE
+// 10b-4. Add "실시간 미리보기" Settings card (toggle + stride slider + experimental DiT opt-in) at top of Page.PERFORMANCE
 patchNightmareFile('ui/SettingsScreen.kt', 'Live preview settings card', (src) =>
   src.replace(
     /(Page\.PERFORMANCE\s*->\s*Column\([^\n]*\)\s*\{\s*\n)/,
     `$1                StudioCard {
                     val lpCtx = LocalContext.current
                     var lpEnabled by remember { mutableStateOf(com.abrah.nightmare.LivePreviewBridge.isEnabled()) }
+                    var lpDitEnabled by remember { mutableStateOf(com.abrah.nightmare.LivePreviewBridge.isDitEnabled()) }
                     var lpStride by remember { androidx.compose.runtime.mutableIntStateOf(com.abrah.nightmare.LivePreviewBridge.currentStride()) }
                     SectionHeading(stringResource(R.string.live_preview_title), stringResource(R.string.live_preview_note))
                     com.abrah.nightmare.canvas.BoolKnobRow(
@@ -1359,13 +1378,22 @@ patchNightmareFile('ui/SettingsScreen.kt', 'Live preview settings card', (src) =
                             label = stringResource(R.string.live_preview_stride),
                             unit = stringResource(R.string.live_preview_stride_unit),
                         )
+                        com.abrah.nightmare.canvas.BoolKnobRow(
+                            stringResource(R.string.live_preview_dit),
+                            stringResource(R.string.live_preview_dit_hint),
+                            lpDitEnabled,
+                            { on ->
+                                lpDitEnabled = on
+                                com.abrah.nightmare.LivePreviewBridge.setDitEnabled(lpCtx, on)
+                            },
+                        )
                     }
                 }
 `,
   ),
 );
 
-// 10b-5. Render live preview bitmap inside RunFrame (Default view & Agent/Chat view)
+// 10b-5. Render live preview bitmap inside RunFrame (Default view output page & Agent/Chat view)
 patchNightmareFile('canvas/RunFrame.kt', 'Render live preview in RunFrame', (src) =>
   src.replace(
     /Column\(Modifier\.fillMaxSize\(\)\.background\(Color\.Black\.copy\(alpha\s*=\s*0\.35f\)\)\.padding\(12\.dp\)\)\s*\{/,
@@ -1395,25 +1423,33 @@ patchNightmareFile('canvas/RunFrame.kt', 'Render live preview in RunFrame', (src
   ),
 );
 
-// 10b-6. Render live preview bitmap inside RunLogPanel (Node Canvas view)
-patchNightmareFile('canvas/RunLog.kt', 'Render live preview in RunLogPanel', (src) =>
-  src.replace(
-    /(if\s*\(\s*state\.running\s*\)\s*\{\s*\n\s*LinearProgressIndicator\()/,
-    `val livePreview = com.abrah.nightmare.LivePreviewBridge.currentBitmapState.value
-        if (state.running && !linesInFrame && livePreview != null) {
-            androidx.compose.foundation.Image(
-                bitmap = livePreview,
-                contentDescription = null,
-                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 220.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.25f)),
-            )
-        }
-        $1`,
-  ),
+// 10b-6. Render live preview bitmap directly inside the Output node on the GraphCanvas (Advanced Node view)
+patchNightmareFile('canvas/GraphCanvas.kt', 'Render live preview inside output node', (src) =>
+  src
+    .replace(
+      /val boxes = layout\(workflow,\s*types,\s*previews,\s*beforePreviews,\s*controlHints\)/,
+      `val liveBmp = com.abrah.nightmare.LivePreviewBridge.currentBitmapState.value
+            val livePreviewKey = "__kora_live_preview__"
+            val effectivePreviews = if (liveBmp != null) {
+                val liveAspect = (liveBmp.width.toFloat() / liveBmp.height.coerceAtLeast(1)).coerceIn(0.3f, 3f)
+                val outputIds = workflow.graph.nodes.filter { it.type == "core.output" }.map { it.id }
+                val targets = if (outputIds.isNotEmpty()) outputIds else status.entries
+                    .filter { it.value.outcome == com.abrah.nightmare.Outcome.RUNNING }
+                    .map { it.key }
+                if (targets.isNotEmpty()) previews + targets.associateWith { livePreviewKey to liveAspect } else previews
+            } else previews
+            val effectiveImageFor: (String) -> ImageBitmap? = if (liveBmp != null) {
+                { id -> if (id == livePreviewKey) liveBmp else imageFor(id) }
+            } else imageFor
+            val effectiveClipFrameFor: (String) -> ImageBitmap? = if (liveBmp != null) {
+                { id -> if (effectivePreviews[id]?.first == livePreviewKey) null else clipFrameFor(id) }
+            } else clipFrameFor
+            val boxes = layout(workflow, types, effectivePreviews, beforePreviews, controlHints)`,
+    )
+    .replace(
+      /status\[box\.id\],\s*imageFor,\s*clipFrameFor,\s*types,\s*context,\s*controlClipFor\)/,
+      'status[box.id], effectiveImageFor, effectiveClipFrameFor, types, context, controlClipFor)',
+    ),
 );
 
 // 10b-7. Expose live preview JPEG & step state via GET /sdapi/v1/progress
