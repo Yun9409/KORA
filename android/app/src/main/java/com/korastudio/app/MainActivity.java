@@ -800,13 +800,18 @@ public class MainActivity extends BridgeActivity {
             File f = new File(registered);
             if (f.isDirectory()) return f;
         }
-        File managed = new File(new File(getFilesDir(), "rpgmaker_games"), gameId);
-        if (managed.isDirectory()) {
-            File wwwDir = new File(managed, "www");
-            if (new File(wwwDir, "index.html").isFile() && !new File(managed, "index.html").isFile()) {
-                return wwwDir;
+        File[] managedCandidates = new File[] {
+            new File(new File(getFilesDir(), ".rpgmaker_games"), gameId),
+            new File(new File(getFilesDir(), "rpgmaker_games"), gameId)
+        };
+        for (File managed : managedCandidates) {
+            if (managed.isDirectory()) {
+                File wwwDir = new File(managed, "www");
+                if (new File(wwwDir, "index.html").isFile() && !new File(managed, "index.html").isFile()) {
+                    return wwwDir;
+                }
+                return managed;
             }
-            return managed;
         }
         return null;
     }
@@ -1202,10 +1207,12 @@ public class MainActivity extends BridgeActivity {
             if (candidate == null || !candidate.isDirectory()) return null;
             File canonicalOuter = candidate.getCanonicalFile();
             File filesDir = getFilesDir().getCanonicalFile();
-            File managedGamesDir = new File(filesDir, "rpgmaker_games").getCanonicalFile();
+            File hiddenManagedGamesDir = new File(filesDir, ".rpgmaker_games").getCanonicalFile();
+            File legacyManagedGamesDir = new File(filesDir, "rpgmaker_games").getCanonicalFile();
             String outerPath = canonicalOuter.getPath();
             if (canonicalOuter.equals(filesDir)
-                || canonicalOuter.equals(managedGamesDir)
+                || canonicalOuter.equals(hiddenManagedGamesDir)
+                || canonicalOuter.equals(legacyManagedGamesDir)
                 || "/".equals(outerPath)
                 || "/storage/emulated/0".equals(outerPath)
                 || "/sdcard".equals(outerPath)) {

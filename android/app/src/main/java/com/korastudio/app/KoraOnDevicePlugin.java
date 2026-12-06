@@ -69,12 +69,14 @@ import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PushbackInputStream;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.util.Enumeration;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
@@ -83,7 +85,10 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
+import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -112,11 +117,13 @@ public class KoraOnDevicePlugin extends Plugin {
     private static final ExecutorService IO_EXECUTOR = Executors.newCachedThreadPool();
     private static final Pattern UNIX_PROC_PID_PATTERN = Pattern.compile("\\bpid=(\\d+)");
     private static volatile WeakReference<KoraOnDevicePlugin> sActivePlugin = null;
+    private final Object gameDirMigrationLock = new Object();
 
     @Override
     public void load() {
         super.load();
         sActivePlugin = new WeakReference<>(this);
+        IO_EXECUTOR.execute(this::ensureManagedGameDirsHiddenFromMediaStore);
     }
 
     public static void onSystemTrimMemory(int level) {
@@ -5664,11 +5671,23 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private static final Set<String> GALLERY_SKIP_DIRS = new HashSet<>(Arrays.asList(
-        "rpgmaker_games", "kora_browser_gallery", "kora_gallery_videos", "risu_ota", "kora_web_ota", "web_ota",
+        "rpgmaker_games", ".rpgmaker_games", "koragames", ".koragames", "app_asar", "nw_pkg", "joiplay",
+        "kora_browser_gallery", "kora_gallery_videos", "risu_ota", "kora_web_ota", "web_ota",
         "models", "ditlibs", "npu", "onnx", "qnn", "tags", "cache", "code_cache",
         "temp", "tmp", "thumbnails", "thumbs", "thumb", "preview", "previews",
         "webview", "app_webview", "no_backup", "databases", "shared_prefs", "files_backup"
     ));
+
+    private static boolean isExcludedGalleryMediaPath(String lowerPath) {
+        if (lowerPath == null || lowerPath.isEmpty()) return false;
+        String norm = lowerPath.replace('\\', '/');
+        return norm.contains("korasaved")
+            || norm.contains("koragames")
+            || norm.contains("rpgmaker_games")
+            || norm.contains("/joiplay/")
+            || norm.contains("/app_asar/")
+            || norm.contains("/nw_pkg/");
+    }
 
     private void collectDirectoryGalleryCandidates(
         File dir,
@@ -5678,6 +5697,7 @@ public class KoraOnDevicePlugin extends Plugin {
         Map<String, ExternalGalleryCandidate> dedup
     ) {
         if (dir == null || !dir.exists() || !dir.isDirectory() || depth > 4) return;
+        if (depth > 0 && new File(dir, ".nomedia").isFile()) return;
         File[] children = dir.listFiles();
         if (children == null) return;
         for (File child : children) {
@@ -5828,7 +5848,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                 String relPath = idxPath >= 0 && c.getString(idxPath) != null
                                     ? c.getString(idxPath).toLowerCase(Locale.ROOT)
                                     : "";
-                                if (relPath.contains("korasaved")) continue;
+                                if (isExcludedGalleryMediaPath(relPath)) continue;
                                 String ownerPkg = idxOwner >= 0 && c.getString(idxOwner) != null
                                     ? c.getString(idxOwner)
                                     : "";
@@ -5914,7 +5934,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                 String relPath = idxPath >= 0 && vc.getString(idxPath) != null
                                     ? vc.getString(idxPath).toLowerCase(Locale.ROOT)
                                     : "";
-                                if (relPath.contains("korasaved")) continue;
+                                if (isExcludedGalleryMediaPath(relPath)) continue;
                                 String ownerPkg = idxOwner >= 0 && vc.getString(idxOwner) != null
                                     ? vc.getString(idxOwner)
                                     : "";
@@ -6585,10 +6605,202 @@ public class KoraOnDevicePlugin extends Plugin {
         return new File(getContext().getFilesDir(), "rpgmaker_registry.json");
     }
 
+    private void ensureNoMediaFile(File dir, boolean triggerMediaScan) {
+        if (dir == null || !dir.isDirectory()) return;
+        File nomedia = new File(dir, ".nomedia");
+        try {
+            if (!nomedia.exists()) {
+                nomedia.createNewFile();
+            }
+        } catch (Throwable ignored) {
+            // Best-effort sentinel creation
+        }
+        if (triggerMediaScan) {
+            Context ctx = getContext();
+            if (ctx != null) {
+                Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+                try {
+                    MediaScannerConnection.scanFile(
+                        appCtx,
+                        new String[] { nomedia.getAbsolutePath(), dir.getAbsolutePath() },
+                        null,
+                        null
+                    );
+                } catch (Throwable ignored) {
+                    // Ignore scanner errors on restricted storage states
+                }
+            }
+        }
+    }
+
     private File getRpgMakerManagedGamesDir() {
-        File dir = new File(getContext().getFilesDir(), "rpgmaker_games");
+        File dir = new File(getContext().getFilesDir(), ".rpgmaker_games");
         if (!dir.exists()) dir.mkdirs();
+        ensureNoMediaFile(dir, false);
         return dir;
+    }
+
+    private File getLegacyRpgMakerManagedGamesDir() {
+        return new File(getContext().getFilesDir(), "rpgmaker_games");
+    }
+
+    private File getPcManagedGamesDir() {
+        File dir = new File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            ".KoraGames"
+        );
+        if (!dir.exists()) dir.mkdirs();
+        ensureNoMediaFile(dir, false);
+        return dir;
+    }
+
+    private File getLegacyPcManagedGamesDir() {
+        return new File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "KoraGames"
+        );
+    }
+
+    private static String replacePathPrefix(String path, String oldPrefix, String newPrefix) {
+        if (path == null || path.isEmpty() || oldPrefix == null || oldPrefix.isEmpty()) return path;
+        if (path.equals(oldPrefix)) return newPrefix;
+        if (path.startsWith(oldPrefix + File.separator)) {
+            return newPrefix + path.substring(oldPrefix.length());
+        }
+        return path;
+    }
+
+    private void ensureManagedGameDirsHiddenFromMediaStore() {
+        synchronized (gameDirMigrationLock) {
+            try {
+                // 1. Protect private internal managed game dirs (.rpgmaker_games & legacy rpgmaker_games)
+                ensureNoMediaFile(getRpgMakerManagedGamesDir(), false);
+                File legacyInternal = getLegacyRpgMakerManagedGamesDir();
+                if (legacyInternal.isDirectory()) {
+                    ensureNoMediaFile(legacyInternal, false);
+                }
+
+                // 2. Protect hidden external PC game dir (Download/.KoraGames) if present
+                File hiddenPublic = new File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    ".KoraGames"
+                );
+                if (hiddenPublic.isDirectory()) {
+                    ensureNoMediaFile(hiddenPublic, false);
+                    File hiddenShortcuts = new File(hiddenPublic, "shortcuts");
+                    if (hiddenShortcuts.isDirectory()) {
+                        ensureNoMediaFile(hiddenShortcuts, false);
+                    }
+                    File[] hiddenChildren = hiddenPublic.listFiles();
+                    if (hiddenChildren != null) {
+                        for (File child : hiddenChildren) {
+                            if (child.isDirectory()) {
+                                ensureNoMediaFile(child, false);
+                            }
+                        }
+                    }
+                }
+
+                // 3. Hide & migrate legacy visible Download/KoraGames so Android Gallery/Players stop showing game assets
+                File legacyPublic = getLegacyPcManagedGamesDir();
+                if (!legacyPublic.isDirectory()) return;
+
+                List<String> scanPaths = new ArrayList<>();
+                ensureNoMediaFile(legacyPublic, false);
+                scanPaths.add(new File(legacyPublic, ".nomedia").getAbsolutePath());
+                scanPaths.add(legacyPublic.getAbsolutePath());
+                File[] legacyChildren = legacyPublic.listFiles();
+                if (legacyChildren != null) {
+                    for (File child : legacyChildren) {
+                        if (child.isDirectory()) {
+                            ensureNoMediaFile(child, false);
+                            scanPaths.add(new File(child, ".nomedia").getAbsolutePath());
+                            scanPaths.add(child.getAbsolutePath());
+                        }
+                    }
+                }
+
+                // Atomically move Kora-managed PC games from Download/KoraGames/<id> -> Download/.KoraGames/<id>
+                String legacyBaseCanon = legacyPublic.getCanonicalPath();
+                synchronized (this) {
+                    JSONArray reg = loadRpgMakerRegistry();
+                    boolean regChanged = false;
+                    for (int i = 0; i < reg.length(); i++) {
+                        JSONObject item = reg.optJSONObject(i);
+                        if (item == null || !item.optBoolean("managedCopy", false)) continue;
+                        String managedDirStr = item.optString("managedDirPath", "");
+                        if (managedDirStr.isEmpty()) continue;
+                        File oldGameDir = new File(managedDirStr);
+                        if (!oldGameDir.isDirectory()) continue;
+                        String oldCanon = oldGameDir.getCanonicalPath();
+                        if (!oldCanon.startsWith(legacyBaseCanon + File.separator)) continue;
+
+                        File targetBase = getPcManagedGamesDir();
+                        File newGameDir = new File(targetBase, oldGameDir.getName());
+                        if (!newGameDir.exists() && oldGameDir.renameTo(newGameDir)) {
+                            ensureNoMediaFile(newGameDir, false);
+                            String newCanon = newGameDir.getCanonicalPath();
+                            item.put("managedDirPath", newCanon);
+                            item.put("rootPath", replacePathPrefix(item.optString("rootPath", ""), oldCanon, newCanon));
+                            item.put("exePath", replacePathPrefix(item.optString("exePath", ""), oldCanon, newCanon));
+                            JSONArray cands = item.optJSONArray("pcExeCandidates");
+                            if (cands != null) {
+                                JSONArray nextCands = new JSONArray();
+                                for (int j = 0; j < cands.length(); j++) {
+                                    nextCands.put(replacePathPrefix(cands.optString(j, ""), oldCanon, newCanon));
+                                }
+                                item.put("pcExeCandidates", nextCands);
+                            }
+                            regChanged = true;
+                            scanPaths.add(oldCanon);
+                            scanPaths.add(new File(newGameDir, ".nomedia").getAbsolutePath());
+                        }
+                    }
+                    if (regChanged) {
+                        saveRpgMakerRegistry(reg);
+                    }
+                }
+
+                // Clean up legacy shortcuts subfolder if present
+                File legacyShortcuts = new File(legacyPublic, "shortcuts");
+                if (legacyShortcuts.isDirectory()) {
+                    deleteDirRecursive(legacyShortcuts);
+                    scanPaths.add(legacyShortcuts.getAbsolutePath());
+                }
+
+                // If legacy Download/KoraGames now holds no game folders (only .nomedia or empty), remove it cleanly
+                File[] remaining = legacyPublic.listFiles();
+                boolean hasUserFiles = false;
+                if (remaining != null) {
+                    for (File rem : remaining) {
+                        if (!".nomedia".equals(rem.getName())) {
+                            hasUserFiles = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hasUserFiles) {
+                    deleteDirRecursive(legacyPublic);
+                }
+
+                Context ctx = getContext();
+                if (ctx != null && !scanPaths.isEmpty()) {
+                    Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+                    try {
+                        MediaScannerConnection.scanFile(
+                            appCtx,
+                            scanPaths.toArray(new String[0]),
+                            null,
+                            null
+                        );
+                    } catch (Throwable ignored) {
+                        // Ignore scanner errors
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Non-fatal: will retry on next load or game list refresh
+            }
+        }
     }
 
     private synchronized JSONArray loadRpgMakerRegistry() {
@@ -7678,7 +7890,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 try { list.add(Charset.forName(preferredCharset)); } catch (Exception ignored) {}
             }
             if (!list.contains(StandardCharsets.UTF_8)) list.add(StandardCharsets.UTF_8);
-            for (String csName : new String[] { "MS932", "GBK", "Big5", "EUC-KR" }) {
+            for (String csName : new String[] { "x-windows-949", "MS932", "GBK", "Big5", "EUC-KR", "ISO-8859-1" }) {
                 try {
                     Charset c = Charset.forName(csName);
                     if (!list.contains(c)) list.add(c);
@@ -7706,7 +7918,7 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private static int readChannelAt(java.nio.channels.FileChannel ch, long pos, byte[] dst, int off, int len) throws IOException {
-        java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(dst, off, len);
+        ByteBuffer bb = ByteBuffer.wrap(dst, off, len);
         int total = 0;
         while (total < len) {
             int n = ch.read(bb, pos + total);
@@ -7716,16 +7928,104 @@ public class KoraOnDevicePlugin extends Plugin {
         return total;
     }
 
+    private static String parseUnicodePathExtra(byte[] buf, int extraStart, int extraLen, byte[] rawName) {
+        if (buf == null || rawName == null || extraLen < 9) return null;
+        int ex = extraStart;
+        int exEnd = Math.min(buf.length, extraStart + extraLen);
+        while (ex + 4 <= exEnd) {
+            int headerId = readUint16Le(buf, ex);
+            int dataLen = readUint16Le(buf, ex + 2);
+            int dataPos = ex + 4;
+            if (dataPos + dataLen > exEnd) break;
+            if (headerId == 0x7075 && dataLen > 5 && (buf[dataPos] & 0xFF) == 1) {
+                long expectedCrc = readUint32LeLong(buf, dataPos + 1);
+                CRC32 crc = new CRC32();
+                crc.update(rawName);
+                if (crc.getValue() == expectedCrc) {
+                    return new String(buf, dataPos + 5, dataLen - 5, StandardCharsets.UTF_8);
+                }
+            }
+            ex = dataPos + dataLen;
+        }
+        return null;
+    }
+
+    private static boolean canDecodeStrictly(byte[] bytes, Charset cs) {
+        try {
+            CharsetDecoder dec = cs.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+            dec.decode(ByteBuffer.wrap(bytes));
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String decodeZipEntryName(
+        byte[] rawName,
+        boolean utf8Flag,
+        String unicodePath,
+        Charset chosenCharset,
+        Charset[] candidateCharsets
+    ) {
+        if (unicodePath != null && !unicodePath.isEmpty()) return unicodePath;
+        if (rawName == null || rawName.length == 0) return "";
+        if (utf8Flag && canDecodeStrictly(rawName, StandardCharsets.UTF_8)) {
+            return new String(rawName, StandardCharsets.UTF_8);
+        }
+        if (chosenCharset != null && canDecodeStrictly(rawName, chosenCharset)) {
+            return new String(rawName, chosenCharset);
+        }
+        if (candidateCharsets != null) {
+            for (Charset cs : candidateCharsets) {
+                if (cs != null && canDecodeStrictly(rawName, cs)) {
+                    return new String(rawName, cs);
+                }
+            }
+        }
+        return new String(rawName, chosenCharset != null ? chosenCharset : StandardCharsets.ISO_8859_1);
+    }
+
+    private static String sanitizeZipEntryPath(String rawName) {
+        if (rawName == null || rawName.isEmpty()) return "";
+        StringBuilder cleaned = new StringBuilder(rawName.length());
+        for (int i = 0; i < rawName.length(); i++) {
+            char ch = rawName.charAt(i);
+            if (ch == '\0' || ch < 0x20) continue;
+            cleaned.append(ch == '\\' ? '/' : ch);
+        }
+        String norm = cleaned.toString();
+        boolean trailingSlash = norm.endsWith("/");
+        String[] parts = norm.split("/");
+        List<String> safeParts = new ArrayList<>();
+        for (String p : parts) {
+            if (p.isEmpty() || ".".equals(p)) continue;
+            if ("..".equals(p)) return "";
+            safeParts.add(p);
+        }
+        if (safeParts.isEmpty()) return "";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < safeParts.size(); i++) {
+            if (i > 0) out.append('/');
+            out.append(safeParts.get(i));
+        }
+        if (trailingSlash) out.append('/');
+        return out.toString();
+    }
+
     private static final class Zip64CdEntry {
         final byte[] rawName;
+        final String unicodePath;
         final boolean utf8Flag;
         final int method;
         final long compSize;
         final long uncompSize;
         final long localHeaderOffset;
 
-        Zip64CdEntry(byte[] rawName, boolean utf8Flag, int method, long compSize, long uncompSize, long localHeaderOffset) {
+        Zip64CdEntry(byte[] rawName, String unicodePath, boolean utf8Flag, int method, long compSize, long uncompSize, long localHeaderOffset) {
             this.rawName = rawName;
+            this.unicodePath = unicodePath;
             this.utf8Flag = utf8Flag;
             this.method = method;
             this.compSize = compSize;
@@ -7838,8 +8138,10 @@ public class KoraOnDevicePlugin extends Plugin {
             throw new IOException("ZIP 중앙 디렉터리(EOCD)를 찾을 수 없습니다.");
         }
 
+        long eocdAbsOffset = (fileSize - tailLen) + eocdRel;
         long cdSize = readUint32LeLong(tail, eocdRel + 12);
         long cdOffset = readUint32LeLong(tail, eocdRel + 16);
+        long zip64EocdAbsOffset = -1L;
 
         int locatorRel = eocdRel - 20;
         if (locatorRel < 0 || readUint32LeLong(tail, locatorRel) != 0x07064b50L) {
@@ -7856,8 +8158,28 @@ public class KoraOnDevicePlugin extends Plugin {
             if (zip64EocdOffset >= 0L && zip64EocdOffset + 56L <= fileSize) {
                 byte[] z64 = new byte[56];
                 if (readChannelAt(ch, zip64EocdOffset, z64, 0, 56) == 56 && readUint32LeLong(z64, 0) == 0x06064b50L) {
+                    zip64EocdAbsOffset = zip64EocdOffset;
                     cdSize = readInt64Le(z64, 40);
                     cdOffset = readInt64Le(z64, 48);
+                }
+            }
+        }
+
+        // Detect prepended SFX / prefix offset if Central Directory signature is shifted
+        long baseOffset = 0L;
+        if (cdSize > 0L && cdSize <= fileSize) {
+            long expectedCdOffset = (zip64EocdAbsOffset >= 0L ? zip64EocdAbsOffset : eocdAbsOffset) - cdSize;
+            long delta = expectedCdOffset - cdOffset;
+            if (delta > 0L && expectedCdOffset >= 0L && expectedCdOffset + 4L <= fileSize) {
+                byte[] probe = new byte[4];
+                boolean sigAtRaw = cdOffset >= 0L && cdOffset + 4L <= fileSize
+                    && readChannelAt(ch, cdOffset, probe, 0, 4) == 4
+                    && readUint32LeLong(probe, 0) == 0x02014b50L;
+                if (!sigAtRaw
+                        && readChannelAt(ch, expectedCdOffset, probe, 0, 4) == 4
+                        && readUint32LeLong(probe, 0) == 0x02014b50L) {
+                    baseOffset = delta;
+                    cdOffset = expectedCdOffset;
                 }
             }
         }
@@ -7900,17 +8222,27 @@ public class KoraOnDevicePlugin extends Plugin {
                     int dataPos = ex + 4;
                     if (dataPos + dataLen > exEnd) break;
                     if (headerId == 0x0001) {
-                        int cursor = dataPos;
-                        if (uncompSize == 0xFFFFFFFFL && cursor + 8 <= dataPos + dataLen) {
-                            uncompSize = readInt64Le(cdBuf, cursor);
-                            cursor += 8;
-                        }
-                        if (compSize == 0xFFFFFFFFL && cursor + 8 <= dataPos + dataLen) {
-                            compSize = readInt64Le(cdBuf, cursor);
-                            cursor += 8;
-                        }
-                        if (localHeaderOffset == 0xFFFFFFFFL && cursor + 8 <= dataPos + dataLen) {
-                            localHeaderOffset = readInt64Le(cdBuf, cursor);
+                        int needed = (uncompSize == 0xFFFFFFFFL ? 8 : 0)
+                            + (compSize == 0xFFFFFFFFL ? 8 : 0)
+                            + (localHeaderOffset == 0xFFFFFFFFL ? 8 : 0);
+                        if (dataLen >= 24 && needed < 24) {
+                            // Some Windows/Korean packers always write all 3 64-bit fields unconditionally
+                            uncompSize = readInt64Le(cdBuf, dataPos);
+                            compSize = readInt64Le(cdBuf, dataPos + 8);
+                            localHeaderOffset = readInt64Le(cdBuf, dataPos + 16);
+                        } else {
+                            int cursor = dataPos;
+                            if (uncompSize == 0xFFFFFFFFL && cursor + 8 <= dataPos + dataLen) {
+                                uncompSize = readInt64Le(cdBuf, cursor);
+                                cursor += 8;
+                            }
+                            if (compSize == 0xFFFFFFFFL && cursor + 8 <= dataPos + dataLen) {
+                                compSize = readInt64Le(cdBuf, cursor);
+                                cursor += 8;
+                            }
+                            if (localHeaderOffset == 0xFFFFFFFFL && cursor + 8 <= dataPos + dataLen) {
+                                localHeaderOffset = readInt64Le(cdBuf, cursor);
+                            }
                         }
                         break;
                     }
@@ -7922,7 +8254,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 totalUncompBytes += uncompSize;
             }
             byte[] rawName = Arrays.copyOfRange(cdBuf, nameStart, extraStart);
-            parsedEntries.add(new Zip64CdEntry(rawName, (flags & 0x0800) != 0, method, compSize, uncompSize, localHeaderOffset));
+            String unicodePath = parseUnicodePathExtra(cdBuf, extraStart, extraLen, rawName);
+            parsedEntries.add(new Zip64CdEntry(rawName, unicodePath, (flags & 0x0800) != 0, method, compSize, uncompSize, localHeaderOffset + baseOffset));
             pos = nextPos;
         }
 
@@ -7932,17 +8265,16 @@ public class KoraOnDevicePlugin extends Plugin {
 
         checkDiskSpaceForExtraction(destDir, totalUncompBytes);
 
-        Charset chosenCharset = charsets.length > 0 ? charsets[0] : StandardCharsets.UTF_8;
+        // Choose first charset that strictly decodes all legacy (non-UTF8, non-0x7075) entry names
+        Charset chosenCharset = null;
         for (Charset cs : charsets) {
+            if (cs == null) continue;
             boolean ok = true;
-            if (StandardCharsets.UTF_8.equals(cs)) {
-                for (Zip64CdEntry e : parsedEntries) {
-                    if (e.utf8Flag) continue;
-                    String decoded = new String(e.rawName, cs);
-                    if (decoded.indexOf('\uFFFD') >= 0) {
-                        ok = false;
-                        break;
-                    }
+            for (Zip64CdEntry e : parsedEntries) {
+                if (e.utf8Flag || e.unicodePath != null) continue;
+                if (!canDecodeStrictly(e.rawName, cs)) {
+                    ok = false;
+                    break;
                 }
             }
             if (ok) {
@@ -7950,9 +8282,13 @@ public class KoraOnDevicePlugin extends Plugin {
                 break;
             }
         }
+        if (chosenCharset == null) {
+            chosenCharset = charsets.length > 0 ? charsets[0] : StandardCharsets.UTF_8;
+        }
 
         deleteDirContents(destDir);
         destDir.mkdirs();
+        ensureNoMediaFile(destDir, false);
         File canonicalDest = destDir.getCanonicalFile();
         String destPrefix = canonicalDest.getPath() + File.separator;
         byte[] lfhBuf = new byte[30];
@@ -7961,15 +8297,13 @@ public class KoraOnDevicePlugin extends Plugin {
         final byte[] dummyZero = new byte[] { 0 };
 
         for (Zip64CdEntry e : parsedEntries) {
-            String rawName = new String(e.rawName, e.utf8Flag ? StandardCharsets.UTF_8 : chosenCharset);
-            if (rawName.isEmpty()) continue;
-            String normName = rawName.replace('\\', '/');
-            while (normName.startsWith("/")) normName = normName.substring(1);
-            if (normName.isEmpty() || normName.contains("../")) continue;
+            String decodedName = decodeZipEntryName(e.rawName, e.utf8Flag, e.unicodePath, chosenCharset, charsets);
+            String normName = sanitizeZipEntryPath(decodedName);
+            if (normName.isEmpty()) continue;
 
             File outFile = new File(canonicalDest, normName).getCanonicalFile();
             if (!outFile.getPath().startsWith(destPrefix) && !outFile.equals(canonicalDest)) {
-                throw new IOException("잘못된 ZIP 경로가 감지되었습니다: " + normName);
+                continue;
             }
             if (normName.endsWith("/")) {
                 outFile.mkdirs();
@@ -7988,7 +8322,8 @@ public class KoraOnDevicePlugin extends Plugin {
             int lfhNameLen = readUint16Le(lfhBuf, 26);
             int lfhExtraLen = readUint16Le(lfhBuf, 28);
             long dataStart = e.localHeaderOffset + 30L + lfhNameLen + lfhExtraLen;
-            if (dataStart + e.compSize > fileSize) {
+            long availFromStart = fileSize - dataStart;
+            if (availFromStart < 0L || (e.compSize > 0L && e.compSize > availFromStart)) {
                 throw new IOException("ZIP 항목 데이터가 파일 범위를 벗어났습니다: " + normName);
             }
 
@@ -8000,6 +8335,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 try (FileOutputStream fos = new FileOutputStream(outFile)) {
                     long readPos = dataStart;
                     long remaining = e.uncompSize > 0L ? e.uncompSize : e.compSize;
+                    if (remaining > availFromStart) remaining = availFromStart;
                     while (remaining > 0L) {
                         int chunk = (int) Math.min(inBuf.length, remaining);
                         int got = readChannelAt(ch, readPos, inBuf, 0, chunk);
@@ -8012,9 +8348,11 @@ public class KoraOnDevicePlugin extends Plugin {
             } else if (e.method == 8) {
                 java.util.zip.Inflater inflater = new java.util.zip.Inflater(true);
                 boolean dummyFed = false;
+                int zeroSpin = 0;
                 try (FileOutputStream fos = new FileOutputStream(outFile)) {
                     long readPos = dataStart;
-                    long remaining = e.compSize;
+                    // If CD compSize is 0 despite uncompSize > 0 (corrupt CD), stream until DEFLATE finishes
+                    long remaining = e.compSize > 0L ? e.compSize : availFromStart;
                     while (!inflater.finished()) {
                         if (inflater.needsInput()) {
                             if (remaining > 0L) {
@@ -8042,10 +8380,13 @@ public class KoraOnDevicePlugin extends Plugin {
                         }
                         int produced = inflater.inflate(outBuf);
                         if (produced > 0) {
+                            zeroSpin = 0;
                             fos.write(outBuf, 0, produced);
                         } else if (inflater.needsDictionary()) {
                             throw new IOException("암호화된 ZIP 항목은 지원하지 않습니다: " + normName);
                         } else if (remaining <= 0L && dummyFed && inflater.needsInput()) {
+                            break;
+                        } else if (!inflater.needsInput() && ++zeroSpin > 16) {
                             break;
                         }
                     }
@@ -8060,9 +8401,235 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
+    private static int readFullyOrEof(InputStream in, byte[] buf, int len) throws IOException {
+        int total = 0;
+        while (total < len) {
+            int n = in.read(buf, total, len - total);
+            if (n < 0) break;
+            total += n;
+        }
+        return total;
+    }
+
+    private static boolean isZipStreamRecordSig(long sig) {
+        return sig == 0x04034b50L // Local File Header
+            || sig == 0x02014b50L // Central Directory Header
+            || sig == 0x06054b50L // EOCD
+            || sig == 0x06064b50L // ZIP64 EOCD
+            || sig == 0x07064b50L; // ZIP64 EOCD Locator
+    }
+
+    private static void skipDataDescriptor64(PushbackInputStream pbin) throws IOException {
+        byte[] peek = new byte[28];
+        int got = readFullyOrEof(pbin, peek, 28);
+        if (got < 4) return;
+        long sig0 = readUint32LeLong(peek, 0);
+        int[] offsets = (sig0 == 0x08074b50L)
+            ? new int[] { 24, 16, 20, 12 }
+            : new int[] { 12, 20, 16, 24, 0 };
+        for (int off : offsets) {
+            if (off + 4 <= got && isZipStreamRecordSig(readUint32LeLong(peek, off))) {
+                pbin.unread(peek, off, got - off);
+                return;
+            }
+        }
+        // Fallback: scan byte-by-byte within peek window for next PK record signature
+        for (int off = 4; off + 4 <= got; off++) {
+            if (isZipStreamRecordSig(readUint32LeLong(peek, off))) {
+                pbin.unread(peek, off, got - off);
+                return;
+            }
+        }
+    }
+
+    /**
+     * Pure 64-bit streaming ZIP/ZIP64 extractor (fallback when Central Directory is inaccessible or non-seekable).
+     * Immune to Android ZipInputStream's "invalid entry size" bug on ZIP64 Data Descriptors & 32-bit wrapped LFH sizes,
+     * and immune to ZipFile's strict "invalid CEN header (bad entry name)" errors.
+     */
+    private void extractZipStreaming64(InputStream rawIn, File destDir, Charset[] charsets) throws IOException {
+        deleteDirContents(destDir);
+        destDir.mkdirs();
+        ensureNoMediaFile(destDir, false);
+        File canonicalDest = destDir.getCanonicalFile();
+        String destPrefix = canonicalDest.getPath() + File.separator;
+
+        byte[] inBuf = new byte[131072];
+        byte[] outBuf = new byte[131072];
+        final byte[] dummyZero = new byte[] { 0 };
+        PushbackInputStream pbin = new PushbackInputStream(new BufferedInputStream(rawIn, 131072), inBuf.length + 64);
+
+        byte[] sigBuf = new byte[4];
+        byte[] lfhRest = new byte[26];
+        int extractedCount = 0;
+
+        while (true) {
+            int sigRead = readFullyOrEof(pbin, sigBuf, 4);
+            if (sigRead < 4) break;
+            long sig = readUint32LeLong(sigBuf, 0);
+            if (sig == 0x02014b50L || sig == 0x06054b50L || sig == 0x06064b50L || sig == 0x07064b50L) {
+                break; // Reached Central Directory / EOCD cleanly
+            }
+            if (sig == 0x08074b50L) {
+                pbin.unread(sigBuf, 0, 4);
+                skipDataDescriptor64(pbin);
+                continue;
+            }
+            if (sig != 0x04034b50L) {
+                if (extractedCount > 0) break;
+                throw new IOException("유효한 ZIP 로컬 헤더를 찾을 수 없습니다 (sig=0x" + Long.toHexString(sig) + ")");
+            }
+
+            if (readFullyOrEof(pbin, lfhRest, 26) < 26) {
+                throw new IOException("ZIP 로컬 헤더가 중간에 끊어졌습니다.");
+            }
+            int flags = readUint16Le(lfhRest, 2);
+            int method = readUint16Le(lfhRest, 4);
+            long compSize = readUint32LeLong(lfhRest, 14);
+            long uncompSize = readUint32LeLong(lfhRest, 18);
+            int nameLen = readUint16Le(lfhRest, 22);
+            int extraLen = readUint16Le(lfhRest, 24);
+
+            byte[] rawName = new byte[nameLen];
+            if (nameLen > 0 && readFullyOrEof(pbin, rawName, nameLen) < nameLen) {
+                throw new IOException("ZIP 파일명을 끝까지 읽지 못했습니다.");
+            }
+            byte[] extra = new byte[extraLen];
+            if (extraLen > 0 && readFullyOrEof(pbin, extra, extraLen) < extraLen) {
+                throw new IOException("ZIP 확장 필드를 끝까지 읽지 못했습니다.");
+            }
+
+            if (compSize == 0xFFFFFFFFL || uncompSize == 0xFFFFFFFFL) {
+                int ex = 0;
+                while (ex + 4 <= extraLen) {
+                    int headerId = readUint16Le(extra, ex);
+                    int dataLen = readUint16Le(extra, ex + 2);
+                    int dataPos = ex + 4;
+                    if (dataPos + dataLen > extraLen) break;
+                    if (headerId == 0x0001) {
+                        int cursor = dataPos;
+                        if (uncompSize == 0xFFFFFFFFL && cursor + 8 <= dataPos + dataLen) {
+                            uncompSize = readInt64Le(extra, cursor);
+                            cursor += 8;
+                        }
+                        if (compSize == 0xFFFFFFFFL && cursor + 8 <= dataPos + dataLen) {
+                            compSize = readInt64Le(extra, cursor);
+                        }
+                        break;
+                    }
+                    ex = dataPos + dataLen;
+                }
+            }
+
+            String unicodePath = parseUnicodePathExtra(extra, 0, extraLen, rawName);
+            String decodedName = decodeZipEntryName(rawName, (flags & 0x0800) != 0, unicodePath, null, charsets);
+            String normName = sanitizeZipEntryPath(decodedName);
+            boolean hasDataDescriptor = (flags & 0x0008) != 0;
+
+            File outFile = null;
+            boolean isDirEntry = normName.isEmpty() || normName.endsWith("/");
+            if (!normName.isEmpty()) {
+                File candidate = new File(canonicalDest, normName).getCanonicalFile();
+                if (candidate.getPath().startsWith(destPrefix) || candidate.equals(canonicalDest)) {
+                    if (isDirEntry) {
+                        candidate.mkdirs();
+                    } else if (!candidate.isDirectory()) {
+                        File parent = candidate.getParentFile();
+                        if (parent != null && !parent.exists()) parent.mkdirs();
+                        outFile = candidate;
+                    }
+                }
+            }
+
+            if (method == 0) {
+                long remaining = uncompSize > 0L ? uncompSize : compSize;
+                if (outFile != null) {
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        while (remaining > 0L) {
+                            int chunk = (int) Math.min(inBuf.length, remaining);
+                            int got = pbin.read(inBuf, 0, chunk);
+                            if (got <= 0) break;
+                            fos.write(inBuf, 0, got);
+                            remaining -= got;
+                        }
+                    }
+                } else {
+                    while (remaining > 0L) {
+                        int chunk = (int) Math.min(inBuf.length, remaining);
+                        int got = pbin.read(inBuf, 0, chunk);
+                        if (got <= 0) break;
+                        remaining -= got;
+                    }
+                }
+                if (hasDataDescriptor) {
+                    skipDataDescriptor64(pbin);
+                }
+                extractedCount++;
+            } else if (method == 8) {
+                java.util.zip.Inflater inflater = new java.util.zip.Inflater(true);
+                boolean dummyFed = false;
+                int lastChunkLen = 0;
+                int zeroSpin = 0;
+                FileOutputStream fos = outFile != null ? new FileOutputStream(outFile) : null;
+                try {
+                    while (!inflater.finished()) {
+                        if (inflater.needsInput()) {
+                            int got = pbin.read(inBuf, 0, inBuf.length);
+                            if (got <= 0) {
+                                if (!dummyFed) {
+                                    dummyFed = true;
+                                    inflater.setInput(dummyZero, 0, 1);
+                                } else {
+                                    break;
+                                }
+                            } else {
+                                lastChunkLen = got;
+                                inflater.setInput(inBuf, 0, got);
+                            }
+                        }
+                        int produced = inflater.inflate(outBuf);
+                        if (produced > 0) {
+                            zeroSpin = 0;
+                            if (fos != null) fos.write(outBuf, 0, produced);
+                        } else if (inflater.needsDictionary()) {
+                            throw new IOException("암호화된 ZIP 항목은 지원하지 않습니다: " + normName);
+                        } else if (dummyFed && inflater.needsInput()) {
+                            break;
+                        } else if (!inflater.needsInput() && ++zeroSpin > 16) {
+                            break;
+                        }
+                    }
+                    if (!dummyFed) {
+                        int unused = inflater.getRemaining();
+                        if (unused > 0 && unused <= lastChunkLen) {
+                            pbin.unread(inBuf, lastChunkLen - unused, unused);
+                        }
+                    }
+                } catch (java.util.zip.DataFormatException dfe) {
+                    throw new IOException("ZIP 스트림 압축 해제 오류(" + normName + "): " + dfe.getMessage(), dfe);
+                } finally {
+                    inflater.end();
+                    if (fos != null) {
+                        try { fos.close(); } catch (Exception ignored) {}
+                    }
+                }
+                if (hasDataDescriptor) {
+                    skipDataDescriptor64(pbin);
+                }
+                extractedCount++;
+            } else {
+                throw new IOException("지원하지 않는 ZIP 압축 방식(method " + method + "): " + normName);
+            }
+        }
+
+        if (extractedCount == 0) {
+            throw new IOException("ZIP 스트림에서 추출할 항목을 찾지 못했습니다.");
+        }
+    }
+
     /**
      * Extracts a ZIP archive via java.util.zip.ZipFile (Central Directory + ZIP64 + up to 5 GB safe).
-     * Scans entry names before writing so non-UTF8 Shift-JIS/EUC-KR/GBK archives switch charsets instantly.
+     * Tries all candidate charsets on CEN bad entry name / charset errors so Korean CP949 / Shift-JIS / GBK archives work cleanly.
      */
     private void extractZipUsingZipFile(File zipFile, File destDir, Charset[] charsets) throws IOException {
         IOException lastIo = null;
@@ -8088,20 +8655,18 @@ public class KoraOnDevicePlugin extends Plugin {
                 // Pass 2: Extract entries safely using Central Directory metadata (handles ZIP64 & up to 5 GB)
                 deleteDirContents(destDir);
                 destDir.mkdirs();
+                ensureNoMediaFile(destDir, false);
                 File canonicalDest = destDir.getCanonicalFile();
                 String destPrefix = canonicalDest.getPath() + File.separator;
                 byte[] buf = new byte[131072];
                 Enumeration<? extends ZipEntry> entries = zf.entries();
                 while (entries.hasMoreElements()) {
                     ZipEntry entry = entries.nextElement();
-                    String rawName = entry.getName();
-                    if (rawName == null || rawName.isEmpty()) continue;
-                    String normName = rawName.replace('\\', '/');
-                    while (normName.startsWith("/")) normName = normName.substring(1);
-                    if (normName.isEmpty() || normName.contains("../")) continue;
+                    String normName = sanitizeZipEntryPath(entry.getName());
+                    if (normName.isEmpty()) continue;
                     File outFile = new File(canonicalDest, normName).getCanonicalFile();
                     if (!outFile.getPath().startsWith(destPrefix) && !outFile.equals(canonicalDest)) {
-                        throw new IOException("잘못된 ZIP 경로가 감지되었습니다: " + normName);
+                        continue;
                     }
                     if (entry.isDirectory() || normName.endsWith("/")) {
                         outFile.mkdirs();
@@ -8124,7 +8689,9 @@ public class KoraOnDevicePlugin extends Plugin {
             } catch (IOException ioErr) {
                 lastIo = ioErr;
                 boolean isFatalDiskErr = isFatalArchiveExtractionError(ioErr) || (ioErr instanceof java.io.FileNotFoundException);
-                if (isFatalDiskErr || !StandardCharsets.UTF_8.equals(cs)) {
+                String errMsg = ioErr.getMessage() != null ? ioErr.getMessage().toLowerCase(Locale.ROOT) : "";
+                boolean isNameOrCharsetErr = errMsg.contains("bad entry name") || errMsg.contains("malformed") || errMsg.contains("cen");
+                if (isFatalDiskErr || (!isNameOrCharsetErr && !StandardCharsets.UTF_8.equals(cs))) {
                     break;
                 }
             } catch (Throwable runtimeErr) {
@@ -8171,20 +8738,18 @@ public class KoraOnDevicePlugin extends Plugin {
             if (isFatalArchiveExtractionError(io)) throw io;
         }
 
+        IOException channel64Err = null;
         IOException zipFileErr = null;
 
-        // 1A. Direct local file path: zero temp copy!
-        // For >= 1.8 GB archives, prefer our pure 64-bit FileChannel ZIP64 extractor FIRST to avoid Android ZipFile >2 GB quirks.
+        // 1A. Direct local file path: zero temp copy! Always try pure 64-bit FileChannel FIRST
+        // (immune to Android 14+ ZipPathValidator, strict CEN bad entry name crashes, and 2 GB/ZIP64 quirks).
         if (directFile != null) {
-            boolean preferChannel64 = directFile.length() >= 1800L * 1024L * 1024L;
-            if (preferChannel64) {
-                try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(directFile, "r")) {
-                    extractZipUsingChannel64(raf.getChannel(), destDir, charsets);
-                    return;
-                } catch (IOException e) {
-                    if (isFatalArchiveExtractionError(e)) throw e;
-                    zipFileErr = e;
-                }
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(directFile, "r")) {
+                extractZipUsingChannel64(raf.getChannel(), destDir, charsets);
+                return;
+            } catch (IOException e) {
+                if (isFatalArchiveExtractionError(e)) throw e;
+                channel64Err = e;
             }
             try {
                 extractZipUsingZipFile(directFile, destDir, charsets);
@@ -8192,15 +8757,6 @@ public class KoraOnDevicePlugin extends Plugin {
             } catch (IOException e) {
                 if (isFatalArchiveExtractionError(e)) throw e;
                 zipFileErr = e;
-            }
-            if (!preferChannel64) {
-                try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(directFile, "r")) {
-                    extractZipUsingChannel64(raf.getChannel(), destDir, charsets);
-                    return;
-                } catch (IOException e) {
-                    if (isFatalArchiveExtractionError(e)) throw e;
-                    zipFileErr = e;
-                }
             }
         } else {
             // 1B. Zero-copy SAF FileDescriptor path: seek directly via 64-bit FileChannel (avoids copying 2.9~5 GB to cacheDir!)
@@ -8213,9 +8769,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             } catch (IOException fdErr) {
                 if (isFatalArchiveExtractionError(fdErr)) throw fdErr;
-                zipFileErr = fdErr;
+                channel64Err = fdErr;
             } catch (Throwable ignored) {
-                // Non-seekable FD -> fall through to cache copy
+                // Non-seekable FD -> fall through to cache copy / streaming
             }
 
             // 1C. Non-seekable virtual URI fallback: check space, copy once to cache, and extract with 64-bit channel / ZipFile
@@ -8248,13 +8804,18 @@ public class KoraOnDevicePlugin extends Plugin {
                     return;
                 } catch (IOException e) {
                     if (isFatalArchiveExtractionError(e)) throw e;
+                    channel64Err = e;
+                }
+                try {
+                    extractZipUsingZipFile(tempZip, destDir, charsets);
+                    return;
+                } catch (IOException e) {
+                    if (isFatalArchiveExtractionError(e)) throw e;
                     zipFileErr = e;
                 }
-                extractZipUsingZipFile(tempZip, destDir, charsets);
-                return;
             } catch (IOException e) {
                 if (isFatalArchiveExtractionError(e)) throw e;
-                zipFileErr = e;
+                if (channel64Err == null) channel64Err = e;
             } finally {
                 if (tempZip != null && tempZip.exists()) {
                     try { tempZip.delete(); } catch (Throwable ignored) {}
@@ -8262,77 +8823,26 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
 
-        if (zipFileErr != null && isFatalArchiveExtractionError(zipFileErr)) {
-            throw zipFileErr;
+        // 2. Pure 64-bit streaming fallback (replaces Android ZipInputStream; handles ZIP64 Data Descriptors & broken CEN/LFH sizes)
+        IOException streamErr = null;
+        try (InputStream rawIn = directFile != null ? new FileInputStream(directFile) : ctx.getContentResolver().openInputStream(uri)) {
+            if (rawIn == null) {
+                throw new IOException("ZIP 파일 스트림을 열 수 없습니다.");
+            }
+            extractZipStreaming64(rawIn, destDir, charsets);
+            return;
+        } catch (IOException e) {
+            streamErr = e;
         }
 
-        // 2. Fallback: streaming ZipInputStream (only if Central Directory could not be parsed)
-        IOException lastIo = zipFileErr;
-        for (Charset cs : charsets) {
-            deleteDirContents(destDir);
-            destDir.mkdirs();
-            try (InputStream rawIn = ctx.getContentResolver().openInputStream(uri)) {
-                if (rawIn == null) {
-                    throw new IOException("ZIP 파일 스트림을 열 수 없습니다.");
-                }
-                ZipInputStream zis = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
-                    ? new ZipInputStream(new BufferedInputStream(rawIn, 65536), cs)
-                    : new ZipInputStream(new BufferedInputStream(rawIn, 65536));
-                try {
-                    File canonicalDest = destDir.getCanonicalFile();
-                    String destPrefix = canonicalDest.getPath() + File.separator;
-                    byte[] buf = new byte[65536];
-                    ZipEntry entry;
-                    while ((entry = zis.getNextEntry()) != null) {
-                        String rawName = entry.getName();
-                        if (rawName == null || rawName.isEmpty()) continue;
-                        if (StandardCharsets.UTF_8.equals(cs) && rawName.indexOf('\uFFFD') >= 0) {
-                            throw new IllegalArgumentException("ZIP entry name contains U+FFFD under UTF-8");
-                        }
-                        String normName = rawName.replace('\\', '/');
-                        while (normName.startsWith("/")) normName = normName.substring(1);
-                        if (normName.isEmpty() || normName.contains("../")) {
-                            zis.closeEntry();
-                            continue;
-                        }
-                        File outFile = new File(canonicalDest, normName).getCanonicalFile();
-                        if (!outFile.getPath().startsWith(destPrefix) && !outFile.equals(canonicalDest)) {
-                            throw new IOException("잘못된 ZIP 경로가 감지되었습니다: " + normName);
-                        }
-                        if (entry.isDirectory() || normName.endsWith("/")) {
-                            outFile.mkdirs();
-                        } else {
-                            File parent = outFile.getParentFile();
-                            if (parent != null && !parent.exists()) {
-                                parent.mkdirs();
-                            }
-                            try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                                int len;
-                                while ((len = zis.read(buf)) > 0) {
-                                    fos.write(buf, 0, len);
-                                }
-                            }
-                        }
-                        zis.closeEntry();
-                    }
-                    return; // Success!
-                } finally {
-                    try { zis.close(); } catch (Exception ignored) {}
-                }
-            } catch (IllegalArgumentException charsetErr) {
-                // Retry with next charset (e.g. Shift-JIS / EUC-KR Windows RPG Maker archive)
-                lastIo = new IOException("ZIP 파일명 인코딩 변환 실패: " + charsetErr.getMessage());
-            } catch (IOException ioErr) {
-                lastIo = ioErr;
-                break;
-            }
+        IOException primaryErr = channel64Err != null ? channel64Err : zipFileErr;
+        if (primaryErr != null && streamErr != null && primaryErr != streamErr) {
+            String primaryMsg = primaryErr.getMessage() != null ? primaryErr.getMessage() : primaryErr.toString();
+            String fallbackMsg = streamErr.getMessage() != null ? streamErr.getMessage() : streamErr.toString();
+            throw new IOException(primaryMsg + " (스트림 폴백: " + fallbackMsg + ")", primaryErr);
         }
-        if (zipFileErr != null && lastIo != null && zipFileErr != lastIo) {
-            String primaryMsg = zipFileErr.getMessage() != null ? zipFileErr.getMessage() : zipFileErr.toString();
-            String fallbackMsg = lastIo.getMessage() != null ? lastIo.getMessage() : lastIo.toString();
-            throw new IOException(primaryMsg + " (스트림 폴백: " + fallbackMsg + ")", zipFileErr);
-        }
-        if (lastIo != null) throw lastIo;
+        if (streamErr != null) throw streamErr;
+        if (primaryErr != null) throw primaryErr;
     }
 
     @PluginMethod
@@ -8380,6 +8890,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     File asarFile = findElectronAsar(pickedDir, 3);
                     if (asarFile != null) {
                         File extractDir = new File(getRpgMakerManagedGamesDir(), gameId);
+                        if (!extractDir.exists()) extractDir.mkdirs();
+                        ensureNoMediaFile(extractDir, false);
                         extractElectronAsar(asarFile, extractDir);
                         gameRoot = findRpgMakerGameRoot(extractDir, 3);
                         if (gameRoot != null) {
@@ -8395,6 +8907,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     File pkgNwFile = findPackageNw(pickedDir, 2);
                     if (pkgNwFile != null) {
                         File extractDir = new File(getRpgMakerManagedGamesDir(), gameId);
+                        if (!extractDir.exists()) extractDir.mkdirs();
+                        ensureNoMediaFile(extractDir, false);
                         extractZipFile(pkgNwFile, extractDir);
                         gameRoot = findRpgMakerGameRoot(extractDir, 3);
                         if (gameRoot != null) {
@@ -8469,6 +8983,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     ? displayName.replaceFirst("(?i)\\.zip$", "")
                     : "Game";
 
+                if (!extractDir.exists()) extractDir.mkdirs();
+                ensureNoMediaFile(extractDir, false);
                 unzipRpgMakerStream(getContext(), uri, extractDir, chosenCharset);
 
                 File gameRoot = findRpgMakerGameRoot(extractDir, 4);
@@ -8492,28 +9008,34 @@ public class KoraOnDevicePlugin extends Plugin {
                     List<File> pcExes = new ArrayList<>();
                     File pcRoot = findWindowsPcGameRoot(extractDir, pcExes);
                     if (pcRoot != null && !pcExes.isEmpty()) {
-                        // PC external runtime (Winlator) cannot read KORA's private filesDir; relocate to Download/KoraGames/<gameId>
-                        File publicGamesBase = new File(
-                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                            "KoraGames"
-                        );
-                        if (!publicGamesBase.exists()) publicGamesBase.mkdirs();
+                        // PC external runtime (Winlator) cannot read KORA's private filesDir;
+                        // relocate to hidden Download/.KoraGames/<gameId> with .nomedia so Gallery/Players never index game assets.
+                        File publicGamesBase = getPcManagedGamesDir();
+                        ensureNoMediaFile(publicGamesBase, false);
                         File publicDest = new File(publicGamesBase, gameId);
                         boolean relocated = extractDir.renameTo(publicDest);
                         if (!relocated) {
                             try {
+                                if (!publicDest.exists()) publicDest.mkdirs();
+                                ensureNoMediaFile(publicDest, false);
                                 copyDirectoryRecursive(extractDir, publicDest);
                                 relocated = true;
                             } catch (IOException copyErr) {
                                 deleteDirRecursive(publicDest);
+                                if (!publicDest.exists()) publicDest.mkdirs();
+                                ensureNoMediaFile(publicDest, false);
                                 unzipRpgMakerStream(getContext(), uri, publicDest, chosenCharset);
                                 relocated = true;
                             }
                         }
+                        ensureNoMediaFile(publicDest, true);
                         deleteDirRecursive(extractDir);
                         pcExes.clear();
                         pcRoot = findWindowsPcGameRoot(publicDest, pcExes);
                         if (pcRoot != null && !pcExes.isEmpty()) {
+                            if (!pcRoot.equals(publicDest)) {
+                                ensureNoMediaFile(pcRoot, true);
+                            }
                             JSONObject pcBuilt = inspectAndBuildPcGameJson(
                                 gameId, pcRoot, fallbackTitle, pcExes, true, publicDest.getAbsolutePath()
                             );
@@ -8524,7 +9046,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             }
                         }
                         deleteDirRecursive(publicDest);
-                        call.reject("공용 다운로드 폴더(Download/KoraGames)에 PC 게임을 배치하지 못했습니다. '모든 파일 접근 권한'을 확인하거나 압축을 풀어 폴더 추가를 사용해 주세요.");
+                        call.reject("PC 게임 숨김 폴더(Download/.KoraGames)에 게임을 배치하지 못했습니다. '모든 파일 접근 권한'을 확인하거나 압축을 풀어 폴더 추가를 사용해 주세요.");
                         return;
                     }
                     deleteDirRecursive(extractDir);
@@ -8568,6 +9090,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     File asarFile = findElectronAsar(dir, 3);
                     if (asarFile != null) {
                         File extractDir = new File(getRpgMakerManagedGamesDir(), gameId);
+                        if (!extractDir.exists()) extractDir.mkdirs();
+                        ensureNoMediaFile(extractDir, false);
                         extractElectronAsar(asarFile, extractDir);
                         gameRoot = findRpgMakerGameRoot(extractDir, 3);
                         if (gameRoot != null) {
@@ -8582,6 +9106,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     File pkgNwFile = findPackageNw(dir, 2);
                     if (pkgNwFile != null) {
                         File extractDir = new File(getRpgMakerManagedGamesDir(), gameId);
+                        if (!extractDir.exists()) extractDir.mkdirs();
+                        ensureNoMediaFile(extractDir, false);
                         extractZipFile(pkgNwFile, extractDir);
                         gameRoot = findRpgMakerGameRoot(extractDir, 3);
                         if (gameRoot != null) {
@@ -8706,6 +9232,7 @@ public class KoraOnDevicePlugin extends Plugin {
     public void listRpgMakerGames(PluginCall call) {
         IO_EXECUTOR.execute(() -> {
             try {
+                ensureManagedGameDirsHiddenFromMediaStore();
                 JSONArray reg = loadRpgMakerRegistry();
                 JSArray out = new JSArray();
                 for (int i = 0; i < reg.length(); i++) {
@@ -8746,15 +9273,34 @@ public class KoraOnDevicePlugin extends Plugin {
                             String managedDir = item.optString("managedDirPath", "");
                             if (!managedDir.isEmpty()) {
                                 File f = new File(managedDir);
-                                File managedRoot = getRpgMakerManagedGamesDir().getCanonicalFile();
+                                File managedRoot = new File(getContext().getFilesDir(), ".rpgmaker_games").getCanonicalFile();
+                                File legacyManagedRoot = getLegacyRpgMakerManagedGamesDir().getCanonicalFile();
                                 File publicGamesRoot = new File(
                                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                                    "KoraGames"
+                                    ".KoraGames"
                                 ).getCanonicalFile();
+                                File legacyPublicGamesRoot = getLegacyPcManagedGamesDir().getCanonicalFile();
                                 String fp = f.getCanonicalPath();
+                                boolean isPublicPcManaged = fp.startsWith(publicGamesRoot.getPath() + File.separator)
+                                    || fp.startsWith(legacyPublicGamesRoot.getPath() + File.separator);
                                 if (fp.startsWith(managedRoot.getPath() + File.separator)
-                                        || fp.startsWith(publicGamesRoot.getPath() + File.separator)) {
+                                        || fp.startsWith(legacyManagedRoot.getPath() + File.separator)
+                                        || isPublicPcManaged) {
                                     deleteDirRecursive(f);
+                                    if (isPublicPcManaged && getContext() != null) {
+                                        Context ctx = getContext();
+                                        Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+                                        try {
+                                            MediaScannerConnection.scanFile(
+                                                appCtx,
+                                                new String[] { fp },
+                                                null,
+                                                null
+                                            );
+                                        } catch (Throwable ignored) {
+                                            // Ignore scanner error
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -9231,11 +9777,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     return;
                 }
 
-                File shortcutsDir = new File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "KoraGames/shortcuts"
-                );
+                File shortcutsDir = new File(getPcManagedGamesDir(), "shortcuts");
                 if (!shortcutsDir.exists()) shortcutsDir.mkdirs();
+                ensureNoMediaFile(shortcutsDir, false);
 
                 String safeId = gameId.replaceAll("[^a-zA-Z0-9._-]", "_");
                 if (safeId.isEmpty()) safeId = "game";
