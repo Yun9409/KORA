@@ -870,9 +870,84 @@
     }
   } catch (e) {}
 
+  // Unobtrusive boot-hang recovery bar: ONLY appears if RisuAI stays stuck on its
+  // initial "Loading..." / "Checking Account Data..." screen for >12 seconds.
+  try {
+    var bootStartMs = Date.now();
+    var recoveryBarId = 'kora-risu-boot-recovery';
+    var bootWatchTimer = setInterval(function () {
+      try {
+        var mainEl = document.querySelector('main');
+        var bodyText = (document.body && document.body.innerText) ? document.body.innerText : '';
+        var isStillLoadingScreen =
+          bodyText.indexOf('Loading...') !== -1 &&
+          (bodyText.indexOf('Checking Account') !== -1 ||
+            bodyText.indexOf('Loading Remote Save File') !== -1 ||
+            bodyText.indexOf('Loading Local Save File') !== -1 ||
+            bodyText.indexOf('Checking Drive Sync') !== -1);
+
+        if (!isStillLoadingScreen && mainEl && document.querySelectorAll('button').length > 2) {
+          var existing = document.getElementById(recoveryBarId);
+          if (existing) existing.remove();
+          clearInterval(bootWatchTimer);
+          return;
+        }
+
+        if (isStillLoadingScreen && Date.now() - bootStartMs >= 12000 && !document.getElementById(recoveryBarId)) {
+          var bar = document.createElement('div');
+          bar.id = recoveryBarId;
+          bar.style.cssText =
+            'position:fixed;left:16px;right:16px;bottom:24px;z-index:2147483647;' +
+            'background:rgba(15,23,42,0.96);border:1px solid rgba(148,163,184,0.35);' +
+            'border-radius:14px;padding:12px 14px;color:#e2e8f0;font-family:sans-serif;' +
+            'box-shadow:0 10px 30px rgba(0,0,0,0.45);display:flex;flex-direction:column;gap:10px;';
+
+          var msg = document.createElement('div');
+          msg.style.cssText = 'font-size:12px;line-height:1.45;color:#cbd5e1;';
+          msg.textContent = '계정 동기화 응답이 지연되고 있습니다. 로컬 데이터는 유지한 채 동기화만 해제하고 바로 열 수 있습니다.';
+
+          var btnRow = document.createElement('div');
+          btnRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+
+          var localBtn = document.createElement('button');
+          localBtn.type = 'button';
+          localBtn.textContent = '로컬 모드로 복구 (동기화 해제)';
+          localBtn.style.cssText =
+            'flex:1;min-height:38px;padding:8px 12px;border-radius:10px;border:none;' +
+            'background:#3b82f6;color:#fff;font-size:12px;font-weight:600;cursor:pointer;';
+          localBtn.onclick = function () {
+            try {
+              window.localStorage.setItem('dosync', 'avoid');
+              window.localStorage.removeItem('accountst');
+              window.localStorage.removeItem('fallbackRisuToken');
+            } catch (e) {}
+            window.location.reload();
+          };
+
+          var retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.textContent = '다시 시도';
+          retryBtn.style.cssText =
+            'min-height:38px;padding:8px 14px;border-radius:10px;' +
+            'border:1px solid rgba(148,163,184,0.4);background:transparent;' +
+            'color:#e2e8f0;font-size:12px;font-weight:600;cursor:pointer;';
+          retryBtn.onclick = function () {
+            window.location.reload();
+          };
+
+          btnRow.appendChild(localBtn);
+          btnRow.appendChild(retryBtn);
+          bar.appendChild(msg);
+          bar.appendChild(btnRow);
+          (document.body || document.documentElement).appendChild(bar);
+        }
+      } catch (e) {}
+    }, 1500);
+  } catch (e) {}
+
   // Expose lightweight runtime status for parent Kora Studio
   window.__koraRisuBridge = {
-    version: '1.5.0',
+    version: '1.6.0',
     flushNow: flushRisuDbNow,
     setLanguage: applyRisuLanguage,
   };

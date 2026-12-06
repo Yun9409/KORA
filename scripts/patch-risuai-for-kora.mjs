@@ -93,8 +93,111 @@ if (fs.existsSync(bootstrapPath)) {
     bootstrapPatched = true;
     console.log('[patch-risuai] Patched src/ts/bootstrap.ts (null-safe errorHandler & rejectHandler)');
   }
+  const accountCheckRegex = /if\s*\(\s*getDatabase\(\)\.account\s*\)\s*\{\s*LoadingStatusState\.text\s*=\s*"Checking Account Data\.\.\."\s*try\s*\{\s*await\s+loadRisuAccountData\(\)\s*\}\s*catch\s*\(error\)\s*\{\s*\}\s*\}/;
+  if (accountCheckRegex.test(bootstrapCode)) {
+    bootstrapCode = bootstrapCode.replace(
+      accountCheckRegex,
+      `if (getDatabase().account) {
+                LoadingStatusState.text = "Checking Account Data..."
+                try {
+                    await Promise.race([
+                        loadRisuAccountData(),
+                        sleep(6000)
+                    ])
+                } catch (error) { }
+            }`
+    );
+    bootstrapPatched = true;
+    console.log('[patch-risuai] Patched src/ts/bootstrap.ts (6s timeout guard on Checking Account Data...)');
+  }
+  const persistRegex = /await\s+navigator\.storage\.persist\(\)/;
+  if (persistRegex.test(bootstrapCode)) {
+    bootstrapCode = bootstrapCode.replace(
+      persistRegex,
+      'await Promise.race([navigator.storage.persist(), sleep(2000)])'
+    );
+    bootstrapPatched = true;
+    console.log('[patch-risuai] Patched src/ts/bootstrap.ts (2s timeout guard on navigator.storage.persist)');
+  }
   if (bootstrapPatched) {
     fs.writeFileSync(bootstrapPath, bootstrapCode, 'utf8');
+  }
+}
+
+// 5a-2. Patch src/ts/sionyw.ts so Risu Account / Sync fetches never hang forever and fall back to userScriptFetch
+const sionywPath = path.join(risuDir, 'src', 'ts', 'sionyw.ts');
+if (fs.existsSync(sionywPath)) {
+  let sionywCode = fs.readFileSync(sionywPath, 'utf8');
+  const risuAuthFetchRegex = /async\s+function\s+fetchProtectedResourceRisuAuthVersion\s*\(url:\s*string,\s*options:\s*RequestInit\s*=\s*\{\},\s*risuAuth:\s*string,\s*arg:ProtectedResourceArg\s*=\s*\{\}\)\s*\{\s*const\s+res\s*=\s*await\s+fetch\(url,\s*\{\s*\.\.\.options,\s*headers:\s*\{\s*'x-risu-auth':\s*risuAuth,\s*\.\.\.options\.headers\s*\}\s*\}\)\s*return\s+res\s*\}/;
+  if (risuAuthFetchRegex.test(sionywCode)) {
+    sionywCode = sionywCode.replace(
+      risuAuthFetchRegex,
+      `async function fetchProtectedResourceRisuAuthVersion(url: string, options: RequestInit = {}, risuAuth: string, arg:ProtectedResourceArg = {}) {
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 15000)
+    const reqInit: RequestInit = {
+        ...options,
+        signal: options.signal ?? controller.signal,
+        headers: {
+            'x-risu-auth': risuAuth,
+            ...options.headers
+        }
+    }
+    try {
+        return await fetch(url, reqInit)
+    } catch (err) {
+        if (typeof (window as any).userScriptFetch === 'function') {
+            return await (window as any).userScriptFetch(url, reqInit)
+        }
+        throw err
+    } finally {
+        clearTimeout(timeoutId)
+    }
+}`
+    );
+    fs.writeFileSync(sionywPath, sionywCode, 'utf8');
+    console.log('[patch-risuai] Patched src/ts/sionyw.ts (15s timeout & native fallback on Risu Account fetch)');
+  }
+}
+
+// 5a-3. Patch src/ts/storage/accountStorage.ts so missing/NaN x-body-size header never crashes AccountStorage.getItem
+const accountStoragePath = path.join(risuDir, 'src', 'ts', 'storage', 'accountStorage.ts');
+if (fs.existsSync(accountStoragePath)) {
+  let accStorageCode = fs.readFileSync(accountStoragePath, 'utf8');
+  const bodySizeRegex = /const\s+size\s*=\s*parseInt\(da\.headers\.get\('x-body-size'\)\)\s*const\s+appendable\s*=\s*new\s+Uint8Array\(size\)\s*const\s+reader\s*=\s*da\.body\.getReader\(\)\s*let\s+i\s*=\s*0\s*while\(true\)\{\s*const\s*\{done,\s*value\}\s*=\s*await\s+reader\.read\(\)\s*if\(done\)\{\s*break\s*\}\s*appendable\.set\(value,\s*i\)\s*i\s*\+=\s*value\.length\s*callback\(i\/size\)\s*\}\s*return\s+Buffer\.from\(appendable\)/;
+  if (bodySizeRegex.test(accStorageCode)) {
+    accStorageCode = accStorageCode.replace(
+      bodySizeRegex,
+      `const size = parseInt(da.headers.get('x-body-size') || '')
+        if (!Number.isFinite(size) || size <= 0 || !da.body) {
+            const ab = await da.arrayBuffer()
+            callback(1)
+            return Buffer.from(ab)
+        }
+        const chunks: Uint8Array[] = []
+        const reader = da.body.getReader()
+        let totalRead = 0
+        while (true) {
+            const { done, value } = await reader.read()
+            if (done) {
+                break
+            }
+            if (value && value.length > 0) {
+                chunks.push(value)
+                totalRead += value.length
+                callback(Math.min(1, totalRead / size))
+            }
+        }
+        const merged = new Uint8Array(totalRead)
+        let offset = 0
+        for (const chunk of chunks) {
+            merged.set(chunk, offset)
+            offset += chunk.length
+        }
+        return Buffer.from(merged)`
+    );
+    fs.writeFileSync(accountStoragePath, accStorageCode, 'utf8');
+    console.log('[patch-risuai] Patched src/ts/storage/accountStorage.ts (safe streaming when x-body-size missing/mismatched)');
   }
 }
 
