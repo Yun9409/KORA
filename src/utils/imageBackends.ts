@@ -2410,9 +2410,16 @@ async function generateViaNightmare(
             let previewDataUrl = lastPreviewDataUrl;
             if (typeof pData?.current_image === 'string' && pData.current_image.trim().length > 64) {
               const rawImg = pData.current_image.trim();
-              previewDataUrl = rawImg.startsWith('data:image/')
-                ? rawImg
-                : `data:image/png;base64,${rawImg}`;
+              if (rawImg.startsWith('data:image/')) {
+                previewDataUrl = rawImg;
+              } else {
+                const mime = rawImg.startsWith('/9j/')
+                  ? 'image/jpeg'
+                  : rawImg.startsWith('UklGR')
+                    ? 'image/webp'
+                    : 'image/png';
+                previewDataUrl = `data:${mime};base64,${rawImg}`;
+              }
               lastPreviewDataUrl = previewDataUrl;
             }
 
@@ -2454,7 +2461,7 @@ async function generateViaNightmare(
           .finally(() => {
             pollInFlight = false;
           });
-      }, 1000)
+      }, 700)
     : null;
 
   const callWithBootRetry = async (

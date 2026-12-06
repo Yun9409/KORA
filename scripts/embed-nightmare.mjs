@@ -303,7 +303,19 @@ ensureDir(koStringsDir);
 let enXml = '';
 if (fs.existsSync(origStringsPath)) {
   enXml = stripAppName(fs.readFileSync(origStringsPath, 'utf8'));
-  fs.writeFileSync(path.join(enStringsDir, 'strings.xml'), enXml, 'utf8');
+  const enLivePreviewStrings = `    <string name="live_preview_title">Live preview</string>
+    <string name="live_preview_note">Shows intermediate denoising frames while generating. Some models skip previews in low-RAM mode.</string>
+    <string name="live_preview_toggle">Show live preview</string>
+    <string name="live_preview_toggle_hint">Turn off to skip intermediate decodes for slightly faster renders.</string>
+    <string name="live_preview_stride">Preview interval</string>
+    <string name="live_preview_stride_hint">Update preview every N steps. Lower values are smoother; higher values are faster.</string>
+    <string name="live_preview_stride_unit">" steps"</string>
+</resources>
+`;
+  const enXmlWithPreview = enXml.includes('name="live_preview_title"')
+    ? enXml
+    : enXml.replace(/<\/resources>\s*$/, enLivePreviewStrings);
+  fs.writeFileSync(path.join(enStringsDir, 'strings.xml'), enXmlWithPreview, 'utf8');
 }
 
 const koStringsSrc = path.join(ROOT, 'scripts', 'nightmare-ko', 'strings.xml');
@@ -846,6 +858,7 @@ object KoraBridge {
     @JvmStatic
     fun openStudio(context: Context) {
         syncSavedLocale(context)
+        runCatching { LivePreviewBridge.load(context.applicationContext) }
         val intent = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -855,6 +868,7 @@ object KoraBridge {
     @JvmStatic
     fun ensureApiRunning(context: Context): String {
         val appCtx = context.applicationContext
+        runCatching { LivePreviewBridge.load(appCtx) }
         runCatching { SelectedModel.load(appCtx) }
         runCatching { ModelCatalog.refreshInstalled(appCtx) }
         runCatching { TagDictionary.state(appCtx) }
@@ -914,6 +928,7 @@ object KoraBridge {
     @JvmStatic
     fun unloadAll(context: Context): Boolean {
         val appCtx = context.applicationContext
+        runCatching { LivePreviewBridge.endRun() }
         var didUnload = false
         val baseUrl = "http://127.0.0.1:\${ApiSettings.PORT}"
         val token = runCatching { ApiSettings.token(appCtx) }.getOrDefault("")
@@ -1074,6 +1089,339 @@ object KoraBridge {
 }
 `,
   'utf8',
+);
+
+// 10b. Add LivePreviewBridge.kt & wire live diffusion previews across Settings, Backend, RunFrame, RunLog, and A1111 API
+fs.writeFileSync(
+  path.join(nmPkgDir, 'LivePreviewBridge.kt'),
+  `package com.abrah.nightmare
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import org.json.JSONObject
+
+/**
+ * Shared live diffusion preview state & user settings bridge for embedded Nightmare.
+ * Feeds intermediate denoising frames to Nightmare's Compose UI (RunFrame & RunLogPanel)
+ * AND to the local A1111 /sdapi/v1/progress endpoint used by Kora Studio.
+ */
+object LivePreviewBridge {
+    private const val PREFS_FILE = "nightmare.prefs"
+    const val KEY_ENABLED = "live_preview"
+    const val KEY_STRIDE = "live_preview_stride"
+    const val DEFAULT_STRIDE = 2
+    const val MIN_STRIDE = 1
+    const val MAX_STRIDE = 8
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile private var enabledPref: Boolean = true
+    @Volatile private var stridePref: Int = DEFAULT_STRIDE
+
+    @Volatile var active: Boolean = false
+        private set
+    @Volatile var step: Int = 0
+        private set
+    @Volatile var totalSteps: Int = 0
+        private set
+    @Volatile var latestBase64: String? = null
+        private set
+
+    val currentBitmapState = mutableStateOf<ImageBitmap?>(null)
+
+    fun isEnabled(): Boolean = enabledPref
+    fun currentStride(): Int = stridePref
+
+    fun load(context: Context) {
+        val p = context.applicationContext.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+        enabledPref = p.getBoolean(KEY_ENABLED, true)
+        stridePref = p.getInt(KEY_STRIDE, DEFAULT_STRIDE).coerceIn(MIN_STRIDE, MAX_STRIDE)
+    }
+
+    fun setEnabled(context: Context, on: Boolean) {
+        enabledPref = on
+        context.applicationContext.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ENABLED, on)
+            .apply()
+        if (!on) {
+            latestBase64 = null
+            postBitmap(null)
+        }
+    }
+
+    fun setStride(context: Context, value: Int) {
+        val clamped = value.coerceIn(MIN_STRIDE, MAX_STRIDE)
+        stridePref = clamped
+        context.applicationContext.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_STRIDE, clamped)
+            .apply()
+    }
+
+    fun effectiveStride(requested: Int): Int {
+        if (requested > 0) return requested
+        return if (enabledPref) stridePref.coerceIn(MIN_STRIDE, MAX_STRIDE) else 0
+    }
+
+    fun beginRun() {
+        active = true
+        step = 0
+        totalSteps = 0
+        latestBase64 = null
+        postBitmap(null)
+    }
+
+    fun endRun() {
+        active = false
+        step = 0
+        totalSteps = 0
+        latestBase64 = null
+        postBitmap(null)
+    }
+
+    fun onProgress(step: Int, total: Int, previewBytes: ByteArray?, previewB64: String? = null) {
+        active = true
+        this.step = step
+        if (total > 0) this.totalSteps = total
+        if (previewBytes != null && previewBytes.isNotEmpty()) {
+            latestBase64 = previewB64?.takeIf { it.isNotEmpty() }
+                ?: runCatching { Base64.encodeToString(previewBytes, Base64.NO_WRAP) }.getOrNull()
+            val bmp = runCatching {
+                BitmapFactory.decodeByteArray(previewBytes, 0, previewBytes.size)?.asImageBitmap()
+            }.getOrNull()
+            if (bmp != null) {
+                postBitmap(bmp)
+            }
+        }
+    }
+
+    fun progressJson(fallbackProgress: Double): String {
+        val isActive = active || fallbackProgress > 0.0
+        val s = step
+        val t = totalSteps
+        val frac = when {
+            isActive && t > 0 -> (s.toDouble() / t.toDouble()).coerceIn(0.0, 1.0)
+            fallbackProgress > 0.0 -> fallbackProgress.coerceIn(0.0, 1.0)
+            else -> 0.0
+        }
+        val state = JSONObject()
+        if (isActive) {
+            state.put("sampling_step", s)
+            state.put("sampling_steps", t)
+            state.put("job_count", 1)
+            state.put("job_no", 0)
+            state.put("job", "sampling")
+        }
+        val img = if (isActive) latestBase64 else null
+        return JSONObject()
+            .put("progress", frac)
+            .put("eta_relative", 0)
+            .put("state", state)
+            .put("current_image", img ?: JSONObject.NULL)
+            .toString()
+    }
+
+    private fun postBitmap(bmp: ImageBitmap?) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            currentBitmapState.value = bmp
+        } else {
+            mainHandler.post { currentBitmapState.value = bmp }
+        }
+    }
+}
+`,
+  'utf8',
+);
+
+function patchNightmareFile(relPath, label, replacer) {
+  const fullPath = path.join(nmPkgDir, relPath);
+  if (!fs.existsSync(fullPath)) {
+    console.warn(`[live-preview] Skipped missing file: ${relPath}`);
+    return false;
+  }
+  const before = fs.readFileSync(fullPath, 'utf8');
+  const after = replacer(before);
+  if (after === before) {
+    console.warn(`[live-preview] Pattern did not match in ${relPath} (${label})`);
+    return false;
+  }
+  fs.writeFileSync(fullPath, after, 'utf8');
+  console.log(`[live-preview] Patched ${relPath} (${label})`);
+  return true;
+}
+
+// 10b-1. Load LivePreviewBridge whenever Prefs.load(context) runs
+patchNightmareFile('Prefs.kt', 'load LivePreviewBridge', (src) =>
+  src.replace(
+    /(\bshareName\s*=\s*p\.getString\(KEY_SHARE_NAME[^\n]*\n)/,
+    '$1        LivePreviewBridge.load(context)\n',
+  ),
+);
+
+// 10b-2. Clear/reset live preview frame on run start and release bitmap immediately on run end
+patchNightmareFile('BackendIdle.kt', 'begin/end hooks', (src) =>
+  src
+    .replace(
+      /(fun begin\(\)\s*\{\s*\n\s*synchronized\(this\)\s*\{\s*users\+\+\s*\})/,
+      '$1\n        LivePreviewBridge.beginRun()',
+    )
+    .replace(
+      /(users\s*=\s*maxOf\(0,\s*users\s*-\s*1\))/,
+      '$1\n            if (users == 0) LivePreviewBridge.endRun()',
+    ),
+);
+
+// 10b-3. Request live previews & broadcast SSE progress frames in Backend.kt (Ops.sample + Ops.generate)
+patchNightmareFile('Backend.kt', 'Ops.sample & Ops.generate live preview', (src) => {
+  let out = src;
+  out = out.replace(
+    /if\s*\(\s*previewStride\s*>\s*0\s*\)\s*\{\s*\n(\s*)put\("show_diffusion_process",\s*true\)\s*\n\s*put\("show_diffusion_stride",\s*previewStride\)\s*\n\s*put\("preview_format",\s*previewFormat\)\s*\n\s*\}/,
+    `val effPreviewStride = LivePreviewBridge.effectiveStride(previewStride)
+$1if (effPreviewStride > 0) {
+$1    put("show_diffusion_process", true)
+$1    put("show_diffusion_stride", effPreviewStride)
+$1    put("preview_format", previewFormat)
+$1}`,
+  );
+  out = out.replace(
+    /(if\s*\(\s*bytes\s*!=\s*null\s*\)\s*nPreviews\+\+\s*\n)(\s*onProgress\()/,
+    '$1                    LivePreviewBridge.onProgress(j.optInt("step"), j.optInt("total_steps"), bytes, b64)\n$2',
+  );
+  out = out.replace(
+    /(if\s*\(\s*referencePngs\.isNotEmpty\(\)\s*\)\s*\{[\s\S]*?\n\s*\}\s*\n)(\s*\}\s*\n\s*\.toString\(\))/,
+    `$1                val effPreviewStride = LivePreviewBridge.effectiveStride(0)
+                if (effPreviewStride > 0) {
+                    put("show_diffusion_process", true)
+                    put("show_diffusion_stride", effPreviewStride)
+                    put("preview_format", "jpeg")
+                }
+$2`,
+  );
+  out = out.replace(
+    /"progress"\s*->\s*onProgress\(\s*\n\s*Progress\(j\.optInt\("step"\),\s*j\.optInt\("total_steps"\),\s*ev\.atMs,\s*null,\s*null\)\s*\n\s*\)/,
+    `"progress" -> {
+                    val step = j.optInt("step")
+                    val total = j.optInt("total_steps")
+                    val b64 = j.optString("image")
+                    val bytes = if (b64.isNullOrEmpty()) null else try {
+                        android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    LivePreviewBridge.onProgress(step, total, bytes, b64)
+                    onProgress(
+                        Progress(step, total, ev.atMs, bytes, j.optString("format").ifEmpty { null })
+                    )
+                }`,
+  );
+  return out;
+});
+
+// 10b-4. Add "실시간 미리보기" Settings card (toggle + stride slider) at top of Page.PERFORMANCE
+patchNightmareFile('ui/SettingsScreen.kt', 'Live preview settings card', (src) =>
+  src.replace(
+    /(Page\.PERFORMANCE\s*->\s*Column\([^\n]*\)\s*\{\s*\n)/,
+    `$1                StudioCard {
+                    val lpCtx = LocalContext.current
+                    var lpEnabled by remember { mutableStateOf(com.abrah.nightmare.LivePreviewBridge.isEnabled()) }
+                    var lpStride by remember { androidx.compose.runtime.mutableIntStateOf(com.abrah.nightmare.LivePreviewBridge.currentStride()) }
+                    SectionHeading(stringResource(R.string.live_preview_title), stringResource(R.string.live_preview_note))
+                    com.abrah.nightmare.canvas.BoolKnobRow(
+                        stringResource(R.string.live_preview_toggle),
+                        stringResource(R.string.live_preview_toggle_hint),
+                        lpEnabled,
+                        { on ->
+                            lpEnabled = on
+                            com.abrah.nightmare.LivePreviewBridge.setEnabled(lpCtx, on)
+                        },
+                    )
+                    if (lpEnabled) {
+                        com.abrah.nightmare.canvas.SliderRow(
+                            widget = com.abrah.nightmare.Widget(
+                                name = com.abrah.nightmare.LivePreviewBridge.KEY_STRIDE,
+                                type = "int",
+                                default = com.abrah.nightmare.LivePreviewBridge.DEFAULT_STRIDE.toString(),
+                                min = com.abrah.nightmare.LivePreviewBridge.MIN_STRIDE.toDouble(),
+                                max = com.abrah.nightmare.LivePreviewBridge.MAX_STRIDE.toDouble(),
+                                step = 1,
+                                hintRes = R.string.live_preview_stride_hint,
+                            ),
+                            current = lpStride.toString(),
+                            onSet = { v -> lpStride = (v.toIntOrNull() ?: lpStride).coerceIn(com.abrah.nightmare.LivePreviewBridge.MIN_STRIDE, com.abrah.nightmare.LivePreviewBridge.MAX_STRIDE) },
+                            onCommit = { com.abrah.nightmare.LivePreviewBridge.setStride(lpCtx, lpStride) },
+                            label = stringResource(R.string.live_preview_stride),
+                            unit = stringResource(R.string.live_preview_stride_unit),
+                        )
+                    }
+                }
+`,
+  ),
+);
+
+// 10b-5. Render live preview bitmap inside RunFrame (Default view & Agent/Chat view)
+patchNightmareFile('canvas/RunFrame.kt', 'Render live preview in RunFrame', (src) =>
+  src.replace(
+    /Column\(Modifier\.fillMaxSize\(\)\.background\(Color\.Black\.copy\(alpha\s*=\s*0\.35f\)\)\.padding\(12\.dp\)\)\s*\{/,
+    `val livePreview = com.abrah.nightmare.LivePreviewBridge.currentBitmapState.value
+            if (log.running && livePreview != null) {
+                androidx.compose.foundation.Image(
+                    bitmap = livePreview,
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            val overlayMod = if (log.running && livePreview != null) {
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.Black.copy(alpha = 0.45f),
+                            Color.Black.copy(alpha = 0.05f),
+                            Color.Black.copy(alpha = 0.55f),
+                        ),
+                    ),
+                )
+            } else {
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f))
+            }
+            Column(overlayMod.padding(12.dp)) {`,
+  ),
+);
+
+// 10b-6. Render live preview bitmap inside RunLogPanel (Node Canvas view)
+patchNightmareFile('canvas/RunLog.kt', 'Render live preview in RunLogPanel', (src) =>
+  src.replace(
+    /(if\s*\(\s*state\.running\s*\)\s*\{\s*\n\s*LinearProgressIndicator\()/,
+    `val livePreview = com.abrah.nightmare.LivePreviewBridge.currentBitmapState.value
+        if (state.running && !linesInFrame && livePreview != null) {
+            androidx.compose.foundation.Image(
+                bitmap = livePreview,
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.25f)),
+            )
+        }
+        $1`,
+  ),
+);
+
+// 10b-7. Expose live preview JPEG & step state via GET /sdapi/v1/progress
+patchNightmareFile('api/A1111.kt', 'Expose live preview in /sdapi/v1/progress', (src) =>
+  src.replace(
+    /method\s*==\s*"GET"\s*&&\s*call\s*==\s*"progress"\s*->\s*res\.json\(200,\s*JSONObject\(\)\.put\("progress",\s*progress\)[\s\S]*?\.toString\(\)\)/,
+    'method == "GET" && call == "progress" -> res.json(200, com.abrah.nightmare.LivePreviewBridge.progressJson(progress))',
+  ),
 );
 
 // 11. Write clean library AndroidManifest.xml (no LAUNCHER icon, no <application> attr collisions)

@@ -1560,4 +1560,11 @@
     <string name="exit_stop_and_exit">중지 후 종료</string>
     <string name="notification_free_memory">메모리 해제</string>
     <string name="notification_exit">종료</string>
+    <string name="live_preview_title">실시간 미리보기</string>
+    <string name="live_preview_note">이미지 생성 중 각 스텝의 중간 결과물을 실시간으로 표시합니다. 저메모리 모드에서는 일부 모델에서 지원되지 않을 수 있습니다.</string>
+    <string name="live_preview_toggle">생성 중 실시간 미리보기</string>
+    <string name="live_preview_toggle_hint">끄면 중간 디코딩을 생략해 생성 속도가 소폭 빨라집니다.</string>
+    <string name="live_preview_stride">미리보기 갱신 간격</string>
+    <string name="live_preview_stride_hint">몇 스텝마다 미리보기를 갱신할지 설정합니다. 값이 작을수록 부드럽지만 디코딩 시간이 조금 더 걸립니다.</string>
+    <string name="live_preview_stride_unit">" 스텝"</string>
 </resources>
