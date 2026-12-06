@@ -374,7 +374,7 @@ if (localWriterStreamRegex.test(globalApi)) {
 }
 
 // 6a-4. Route openURL() through Kora Studio native Android browser intent when available
-const openUrlRegex = /export\s+function\s+openURL\s*\(\s*url:\s*string\s*\)\s*\{\s*if\s*\(\s*isTauri\s*\)\s*\{\s*open\(url\)\s*\}\s*else\s*\{\s*window\.open\(url,\s*"_blank"\)\s*\}\s*\}/;
+const openUrlRegex = /export\s+function\s+openURL\s*\(\s*url:\s*string\s*\)\s*\{\s*if\s*\(\s*isTauri\s*\)\s*\{\s*open\(url\);?\s*\}\s*else\s*\{\s*window\.open\(url,\s*["']_blank["'][^)]*\);?\s*\}\s*\}/;
 if (openUrlRegex.test(globalApi)) {
   globalApi = globalApi.replace(
     openUrlRegex,

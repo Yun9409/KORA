@@ -24,6 +24,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Message;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -529,6 +530,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setSupportMultipleWindows(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
         defaultUserAgent = settings.getUserAgentString();
         applyViewportMode();
@@ -576,6 +578,15 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 if (uri == null) return null;
                 String scheme = uri.getScheme();
                 if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) return null;
+                String urlStr = uri.toString();
+                // NEVER intercept public HTTPS sites (Google AI Studio, OpenRouter, OpenAI, Anthropic, NovelAI, Cloudflare):
+                // bare HttpURLConnection strips browser TLS/cookies/CSP headers and breaks modern web portals.
+                // Only patch HTML for insecure HTTP or private/LAN/custom-port WebUI servers that need polyfills.
+                if ("https".equalsIgnoreCase(scheme)
+                        && !isPrivateOrLanHost(urlStr)
+                        && !hasExplicitNonHttpsPort(urlStr)) {
+                    return null;
+                }
                 String path = uri.getPath() != null ? uri.getPath().toLowerCase(Locale.ROOT) : "";
                 if (path.endsWith(".js") || path.endsWith(".css") || path.endsWith(".png") ||
                     path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".webp") ||
@@ -583,7 +594,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     path.contains("/view") || path.contains("/api/") || path.contains("/ws")) {
                     return null;
                 }
-                return fetchAndPatchMainHtml(uri.toString(), request.getRequestHeaders());
+                return fetchAndPatchMainHtml(urlStr, request.getRequestHeaders());
             }
 
             @Override
@@ -597,7 +608,11 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 if (url != null && urlInput != null) {
                     urlInput.setText(url);
                 }
-                view.evaluateJavascript(BUILD_SECURE_CONTEXT_POLYFILL_JS, null);
+                if (url != null && (url.toLowerCase(Locale.ROOT).startsWith("http://")
+                        || isPrivateOrLanHost(url)
+                        || hasExplicitNonHttpsPort(url))) {
+                    view.evaluateJavascript(BUILD_SECURE_CONTEXT_POLYFILL_JS, null);
+                }
             }
 
             @Override
@@ -735,6 +750,71 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 } catch (Exception e) {
                     WebUiBrowserActivity.this.filePathCallback = null;
                     Toast.makeText(WebUiBrowserActivity.this, "파일 선택기를 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+                    return false;
+                }
+            }
+
+            @Override
+            public boolean onCreateWindow(
+                WebView view,
+                boolean isDialog,
+                boolean isUserGesture,
+                Message resultMsg
+            ) {
+                if (resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) {
+                    return false;
+                }
+                try {
+                    WebView tempWebView = new WebView(WebUiBrowserActivity.this);
+                    tempWebView.setWebViewClient(new WebViewClient() {
+                        private void handlePopupUrl(WebView v, String rawUrl) {
+                            if (rawUrl == null || rawUrl.isEmpty() || "about:blank".equalsIgnoreCase(rawUrl)) {
+                                return;
+                            }
+                            Uri u = Uri.parse(rawUrl);
+                            String scheme = u.getScheme();
+                            if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
+                                String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.ROOT) : "";
+                                if (host.equals("accounts.google.com") || host.endsWith(".accounts.google.com")) {
+                                    try {
+                                        Intent ext = new Intent(Intent.ACTION_VIEW, u);
+                                        ext.addCategory(Intent.CATEGORY_BROWSABLE);
+                                        startActivity(ext);
+                                    } catch (Throwable ignored) {
+                                        if (webView != null) webView.loadUrl(rawUrl);
+                                    }
+                                } else if (webView != null) {
+                                    webView.loadUrl(rawUrl);
+                                }
+                            }
+                            v.stopLoading();
+                            v.post(v::destroy);
+                        }
+
+                        @Override
+                        public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                            Uri u = req != null ? req.getUrl() : null;
+                            if (u != null) {
+                                handlePopupUrl(v, u.toString());
+                            }
+                            return true;
+                        }
+
+                        @Override
+                        public void onPageStarted(WebView v, String url, Bitmap favicon) {
+                            handlePopupUrl(v, url);
+                        }
+                    });
+                    tempWebView.postDelayed(() -> {
+                        try {
+                            tempWebView.destroy();
+                        } catch (Throwable ignored) {}
+                    }, 5000);
+                    WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                    transport.setWebView(tempWebView);
+                    resultMsg.sendToTarget();
+                    return true;
+                } catch (Throwable ignored) {
                     return false;
                 }
             }

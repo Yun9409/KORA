@@ -4362,15 +4362,14 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 </label>
                 <NumericInput
                   value={settings.requestTimeoutSec ?? 180}
-                  onCommit={(v) =>
+                  onChange={(v) =>
                     onUpdateSettings({
                       requestTimeoutSec: Math.max(30, Math.min(600, Math.round(v))),
                     })
                   }
                   min={30}
                   max={600}
-                  step={15}
-                  fallback={180}
+                  fallbackOnEmpty={180}
                   className={numInputClass}
                 />
               </div>
@@ -4381,15 +4380,14 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 </label>
                 <NumericInput
                   value={settings.streamIdleTimeoutSec ?? 90}
-                  onCommit={(v) =>
+                  onChange={(v) =>
                     onUpdateSettings({
                       streamIdleTimeoutSec: Math.max(15, Math.min(300, Math.round(v))),
                     })
                   }
                   min={15}
                   max={300}
-                  step={10}
-                  fallback={90}
+                  fallbackOnEmpty={90}
                   className={numInputClass}
                 />
               </div>
@@ -4400,15 +4398,14 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 </label>
                 <NumericInput
                   value={settings.llamaParallelSlots ?? 1}
-                  onCommit={(v) =>
+                  onChange={(v) =>
                     onUpdateSettings({
                       llamaParallelSlots: Math.max(1, Math.min(4, Math.round(v))),
                     })
                   }
                   min={1}
                   max={4}
-                  step={1}
-                  fallback={1}
+                  fallbackOnEmpty={1}
                   className={numInputClass}
                 />
               </div>

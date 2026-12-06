@@ -412,6 +412,13 @@ export interface KoraOnDevicePlugin {
   }>;
   scanExternalGalleryImages(options?: {
     existingIds?: string[];
+    existingItems?: Array<{
+      id: string;
+      source?: string;
+      fileName?: string;
+      nativePath?: string;
+      mediaUri?: string;
+    }>;
     limit?: number;
   }): Promise<{
     images: Array<{
@@ -431,9 +438,11 @@ export interface KoraOnDevicePlugin {
       mediaUri?: string;
       createdAt?: string;
     }>;
+    pruneIds?: string[];
     scannedCount: number;
     hasMore: boolean;
   }>;
+  openExternalUrl?(options: { url: string }): Promise<{ ok: boolean }>;
   deleteExternalGalleryImages(options: {
     items: Array<{
       id: string;

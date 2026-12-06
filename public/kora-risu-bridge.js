@@ -795,7 +795,57 @@
     }
   };
 
-  // Intercept <a download href="blob:..."> or data: clicks on Android WebView so exports never fail silently
+  var originalWindowOpen = typeof window.open === 'function' ? window.open.bind(window) : null;
+
+  function resolveExternalHttpUrl(rawUrl) {
+    try {
+      var target = String(rawUrl || '').trim();
+      if (!target || !/^https?:\/\//i.test(target)) return '';
+      var parsed = new URL(target);
+      var host = (parsed.hostname || '').toLowerCase();
+      if (parsed.origin === window.location.origin || host === 'localhost' || host === '127.0.0.1') {
+        return '';
+      }
+      return parsed.href;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  // External link bridge for Android WebView (window.open & target="_blank" inside iframe otherwise fail silently)
+  window.__koraOpenExternalUrl = function (url) {
+    try {
+      var target = String(url || '').trim();
+      if (!/^https?:\/\//i.test(target)) return false;
+      var plugin = getKoraNativePlugin();
+      if (isNativeCapacitorHost() && plugin && typeof plugin.openExternalUrl === 'function') {
+        plugin.openExternalUrl({ url: target }).catch(function () {});
+        return true;
+      }
+    } catch (e) {}
+    try {
+      if (originalWindowOpen) {
+        originalWindowOpen(url, '_blank', 'noopener,noreferrer');
+        return true;
+      }
+    } catch (e2) {}
+    return false;
+  };
+
+  // Override window.open inside RisuAI iframe so external API/portal links open in Android browser
+  try {
+    window.open = function (url, target, features) {
+      var extUrl = resolveExternalHttpUrl(url);
+      if (extUrl && isNativeCapacitorHost()) {
+        if (window.__koraOpenExternalUrl(extUrl)) {
+          return null;
+        }
+      }
+      return originalWindowOpen ? originalWindowOpen(url, target, features) : null;
+    };
+  } catch (e) {}
+
+  // Intercept <a download href="blob:..."> exports AND programmatic external <a href="https://..."> clicks
   try {
     var origAnchorClick = HTMLAnchorElement.prototype.click;
     if (typeof origAnchorClick === 'function') {
@@ -820,28 +870,42 @@
               return;
             }
           }
+          if (dlName === null && isNativeCapacitorHost()) {
+            var extHref = resolveExternalHttpUrl(href);
+            if (extHref && window.__koraOpenExternalUrl(extHref)) {
+              return;
+            }
+          }
         } catch (e) {}
         return origAnchorClick.apply(this, arguments);
       };
     }
   } catch (e) {}
 
-  // External link bridge for Android WebView (window.open inside iframe otherwise fails silently)
-  window.__koraOpenExternalUrl = function (url) {
-    try {
-      var target = String(url || '').trim();
-      if (!/^https?:\/\//i.test(target)) return false;
-      var plugin = getKoraNativePlugin();
-      if (isNativeCapacitorHost() && plugin && typeof plugin.openExternalUrl === 'function') {
-        plugin.openExternalUrl({ url: target }).catch(function () {});
-        return true;
-      }
-    } catch (e) {}
-    try {
-      window.open(url, '_blank');
-    } catch (e2) {}
-    return false;
-  };
+  // Capture-phase click interceptor for user-clicked external <a href="https://..."> links (e.g. API key pages)
+  try {
+    document.addEventListener(
+      'click',
+      function (ev) {
+        try {
+          if (!isNativeCapacitorHost() || !ev || ev.defaultPrevented) return;
+          var el = ev.target;
+          while (el && el.nodeType === 1 && el.tagName !== 'A') {
+            el = el.parentElement;
+          }
+          if (!el || el.tagName !== 'A') return;
+          if (el.getAttribute('download') !== null) return;
+          var rawHref = el.getAttribute('href') || '';
+          var extHref = resolveExternalHttpUrl(rawHref);
+          if (!extHref) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          window.__koraOpenExternalUrl(extHref);
+        } catch (e) {}
+      },
+      true
+    );
+  } catch (e) {}
 
   // Clipboard writeText fallback for Android WebView iframes where navigator.clipboard may reject
   try {
@@ -947,7 +1011,7 @@
 
   // Expose lightweight runtime status for parent Kora Studio
   window.__koraRisuBridge = {
-    version: '1.6.0',
+    version: '1.7.0',
     flushNow: flushRisuDbNow,
     setLanguage: applyRisuLanguage,
   };

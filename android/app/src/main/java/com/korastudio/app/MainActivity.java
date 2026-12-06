@@ -12,6 +12,7 @@ import android.graphics.fonts.SystemFonts;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Message;
 import android.provider.Settings;
 import android.view.View;
 import android.webkit.CookieManager;
@@ -19,6 +20,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -26,6 +28,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.BridgeWebViewClient;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -121,6 +124,8 @@ public class MainActivity extends BridgeActivity {
                     ws.setDatabaseEnabled(true);
                     ws.setAllowFileAccess(true);
                     ws.setMediaPlaybackRequiresUserGesture(false);
+                    ws.setSupportMultipleWindows(true);
+                    ws.setJavaScriptCanOpenWindowsAutomatically(true);
                     ws.setStandardFontFamily("sans-serif");
                     ws.setSansSerifFontFamily("sans-serif");
                 }
@@ -140,8 +145,69 @@ public class MainActivity extends BridgeActivity {
                         });
                     }
                 });
+                bridgeWebView.setWebChromeClient(new BridgeWebChromeClient(bridge) {
+                    @Override
+                    public boolean onCreateWindow(
+                        WebView view,
+                        boolean isDialog,
+                        boolean isUserGesture,
+                        Message resultMsg
+                    ) {
+                        if (resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) {
+                            return false;
+                        }
+                        try {
+                            WebView tempWebView = new WebView(MainActivity.this);
+                            tempWebView.setWebViewClient(new WebViewClient() {
+                                @Override
+                                public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                                    Uri u = req != null ? req.getUrl() : null;
+                                    if (isExternalHttpUri(u)) {
+                                        openExternalBrowserUri(u);
+                                    }
+                                    v.post(v::destroy);
+                                    return true;
+                                }
+
+                                @Override
+                                public void onPageStarted(WebView v, String url, android.graphics.Bitmap favicon) {
+                                    if (url != null && !url.isEmpty() && !"about:blank".equalsIgnoreCase(url)) {
+                                        Uri u = Uri.parse(url);
+                                        if (isExternalHttpUri(u)) {
+                                            openExternalBrowserUri(u);
+                                            v.stopLoading();
+                                            v.post(v::destroy);
+                                        }
+                                    }
+                                }
+                            });
+                            tempWebView.postDelayed(() -> {
+                                try {
+                                    tempWebView.destroy();
+                                } catch (Throwable ignored) {}
+                            }, 5000);
+                            WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                            transport.setWebView(tempWebView);
+                            resultMsg.sendToTarget();
+                            return true;
+                        } catch (Throwable ignored) {
+                            return false;
+                        }
+                    }
+                });
             }
             bridge.setWebViewClient(new BridgeWebViewClient(bridge) {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    Uri uri = request != null ? request.getUrl() : null;
+                    if (isExternalHttpUri(uri) && (request.isForMainFrame() || request.hasGesture())) {
+                        if (openExternalBrowserUri(uri)) {
+                            return true;
+                        }
+                    }
+                    return super.shouldOverrideUrlLoading(view, request);
+                }
+
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                     WebResourceResponse sysFont = tryServeSystemFont(request);
@@ -192,6 +258,39 @@ public class MainActivity extends BridgeActivity {
             }
         });
         ensureKeepAliveServiceStarted();
+    }
+
+    private boolean isExternalHttpUri(Uri uri) {
+        if (uri == null) return false;
+        String scheme = uri.getScheme();
+        if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
+            return false;
+        }
+        String host = uri.getHost();
+        if (host == null || host.isEmpty()) return false;
+        return !("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host));
+    }
+
+    private boolean openExternalBrowserUri(Uri uri) {
+        if (uri == null) return false;
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            return true;
+        } catch (Throwable firstErr) {
+            try {
+                Intent fallback = new Intent(Intent.ACTION_VIEW, uri);
+                fallback.addCategory(Intent.CATEGORY_BROWSABLE);
+                Intent chooser = Intent.createChooser(fallback, "브라우저 선택");
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(chooser);
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
     }
 
     private void ensureKeepAliveServiceStarted() {

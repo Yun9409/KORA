@@ -196,8 +196,11 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(60);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
   const syncInFlightRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
@@ -216,7 +219,9 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
@@ -265,12 +270,26 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       setSyncing(true);
       try {
         const stored = await loadGalleryImagesFromIdb();
+        if (!mountedRef.current) return;
         setItems(stored);
+        setLoading(false);
         if (isNative) {
-          const res = await syncUnifiedGalleryFromNative(stored);
+          const res = await syncUnifiedGalleryFromNative(stored, {
+            drainAll: true,
+            onBatch: (batchItems, info) => {
+              if (!mountedRef.current) return;
+              setItems(batchItems);
+              setHasMoreNative(info.hasMore);
+            },
+          });
+          if (!mountedRef.current) return;
           setItems(res.items);
           setHasMoreNative(res.hasMore);
-          if (res.addedCount > 0) {
+          if (res.prunedCount > 0 && res.addedCount > 0) {
+            showToast(`게임 리소스 ${res.prunedCount}개 정리 · 새 미디어 ${res.addedCount}개를 불러왔습니다.`);
+          } else if (res.prunedCount > 0) {
+            showToast(`게임 리소스 ${res.prunedCount}개를 갤러리에서 제외했습니다.`);
+          } else if (res.addedCount > 0) {
             showToast(`새 미디어 ${res.addedCount}개를 불러왔습니다.`);
           } else if (!silent) {
             showToast('최신 상태입니다.');
@@ -279,12 +298,14 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
           showToast('갤러리를 새로고침했습니다.');
         }
       } catch (e) {
-        if (!silent) {
+        if (!silent && mountedRef.current) {
           showToast(e instanceof Error ? e.message : '동기화에 실패했습니다.');
         }
       } finally {
-        setLoading(false);
-        setSyncing(false);
+        if (mountedRef.current) {
+          setLoading(false);
+          setSyncing(false);
+        }
         syncInFlightRef.current = false;
       }
     },
@@ -373,6 +394,32 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       );
     });
   }, [items, sourceFilter, mediaFilter, query]);
+
+  useEffect(() => {
+    setVisibleCount(60);
+  }, [sourceFilter, mediaFilter, query]);
+
+  const visibleItems = useMemo(
+    () => filteredItems.slice(0, visibleCount),
+    [filteredItems, visibleCount],
+  );
+  const hasMoreVisible = visibleCount < filteredItems.length;
+
+  useEffect(() => {
+    if (!hasMoreVisible) return;
+    const node = loadMoreSentinelRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleCount((prev) => Math.min(filteredItems.length, prev + 60));
+        }
+      },
+      { rootMargin: '320px 0px' },
+    );
+    obs.observe(node);
+    return () => obs.disconnect();
+  }, [hasMoreVisible, filteredItems.length]);
 
   const selectedIndex = useMemo(
     () => (selectedId ? filteredItems.findIndex((i) => i.id === selectedId) : -1),
@@ -902,8 +949,9 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
             </div>
           </div>
         ) : (
+          <>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-3">
-            {filteredItems.map((item) => {
+            {visibleItems.map((item) => {
               const cat = getGallerySourceCategory(item);
               const meta = SOURCE_META[cat];
               const isSelected = selectionMode && selectedIds.has(item.id);
@@ -1025,6 +1073,20 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
               );
             })}
           </div>
+          {hasMoreVisible && (
+            <div ref={loadMoreSentinelRef} className="pt-4 pb-2 flex justify-center">
+              <button
+                type="button"
+                onClick={() =>
+                  setVisibleCount((prev) => Math.min(filteredItems.length, prev + 60))
+                }
+                className="kora-btn-glass h-9 px-4 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200"
+              >
+                더 보기 ({visibleItems.length} / {filteredItems.length})
+              </button>
+            </div>
+          )}
+          </>
         )}
       </div>
 
