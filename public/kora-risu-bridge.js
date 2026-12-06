@@ -109,7 +109,7 @@
   // and strip Android-unrecognized custom RisuAI file extensions from <input type="file" accept="...">
   // so Android's MimeTypeMap doesn't grey out .risup/.risum/.charx/.risudat files.
   try {
-    var CUSTOM_RISU_ACCEPT_RE = /\.(risup|risupreset|risum|risudat|risupack|risulorebook|charx|lorebook|bin)\b/i;
+    var CUSTOM_RISU_ACCEPT_RE = /\.(risup|risupreset|risum|risudat|risupack|risulorebook|risutoggle|risuprompt|risuplugin|risu|charx|lorebook|naiv4vibe|bin|vtt|srt|json)\b/i;
     var origSetAttribute = Element.prototype.setAttribute;
     Element.prototype.setAttribute = function (name, value) {
       if (
@@ -651,9 +651,228 @@
     // Ignore
   }
 
+  // Native Android Downloads bridge (chunked streaming for large backups + single-shot downloadFile + <a download> hook)
+  function getKoraNativePlugin() {
+    try {
+      var cap = (window.parent && window.parent.Capacitor) || window.Capacitor;
+      if (cap && cap.Plugins && cap.Plugins.KoraOnDevice) {
+        return cap.Plugins.KoraOnDevice;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function bytesToBase64(u8) {
+    var CHUNK = 0x8000;
+    var parts = [];
+    for (var i = 0; i < u8.length; i += CHUNK) {
+      var slice = u8.subarray(i, Math.min(i + CHUNK, u8.length));
+      parts.push(String.fromCharCode.apply(null, slice));
+    }
+    return btoa(parts.join(''));
+  }
+
+  function toUint8Array(data) {
+    if (!data) return new Uint8Array(0);
+    if (data instanceof Uint8Array) return data;
+    if (data instanceof ArrayBuffer) return new Uint8Array(data);
+    if (ArrayBuffer.isView(data)) {
+      return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    }
+    if (typeof data === 'string') {
+      return new TextEncoder().encode(data);
+    }
+    return new Uint8Array(0);
+  }
+
+  var NATIVE_STREAM_CHUNK_BYTES = 768 * 1024; // 768KB raw -> ~1MB base64 per IPC call
+
+  async function writeBytesToNativeSession(plugin, sessionId, bytes) {
+    for (var offset = 0; offset < bytes.byteLength; offset += NATIVE_STREAM_CHUNK_BYTES) {
+      var slice = bytes.subarray(offset, Math.min(offset + NATIVE_STREAM_CHUNK_BYTES, bytes.byteLength));
+      if (slice.byteLength === 0) continue;
+      await plugin.appendNativeFileChunk({
+        sessionId: sessionId,
+        base64: bytesToBase64(slice),
+      });
+    }
+  }
+
+  window.__koraCreateNativeWriteStream = async function (fileName, mimeType) {
+    try {
+      if (!isNativeCapacitorHost()) return null;
+      var plugin = getKoraNativePlugin();
+      if (
+        !plugin ||
+        typeof plugin.beginNativeFileSave !== 'function' ||
+        typeof plugin.appendNativeFileChunk !== 'function' ||
+        typeof plugin.finishNativeFileSave !== 'function'
+      ) {
+        return null;
+      }
+      var started = await plugin.beginNativeFileSave({
+        fileName: String(fileName || ('risu_backup_' + Date.now() + '.bin')),
+        mimeType: String(mimeType || 'application/octet-stream'),
+        subDir: 'RisuAI',
+      });
+      if (!started || !started.sessionId) return null;
+      var sessionId = started.sessionId;
+      var pendingChunks = [];
+      var pendingBytes = 0;
+
+      var flushPending = async function () {
+        if (pendingBytes <= 0) return;
+        var merged = new Uint8Array(pendingBytes);
+        var pos = 0;
+        for (var i = 0; i < pendingChunks.length; i++) {
+          merged.set(pendingChunks[i], pos);
+          pos += pendingChunks[i].byteLength;
+        }
+        pendingChunks = [];
+        pendingBytes = 0;
+        await writeBytesToNativeSession(plugin, sessionId, merged);
+      };
+
+      return new WritableStream({
+        write: async function (chunk) {
+          var bytes = toUint8Array(chunk);
+          if (bytes.byteLength === 0) return;
+          pendingChunks.push(new Uint8Array(bytes));
+          pendingBytes += bytes.byteLength;
+          if (pendingBytes >= NATIVE_STREAM_CHUNK_BYTES) {
+            await flushPending();
+          }
+        },
+        close: async function () {
+          await flushPending();
+          await plugin.finishNativeFileSave({ sessionId: sessionId, abort: false });
+        },
+        abort: async function () {
+          pendingChunks = [];
+          pendingBytes = 0;
+          try {
+            await plugin.finishNativeFileSave({ sessionId: sessionId, abort: true });
+          } catch (e) {}
+        },
+      });
+    } catch (e) {
+      return null;
+    }
+  };
+
+  window.__koraDownloadFile = async function (fileName, data, mimeType) {
+    try {
+      if (!isNativeCapacitorHost()) return false;
+      var plugin = getKoraNativePlugin();
+      if (
+        !plugin ||
+        typeof plugin.beginNativeFileSave !== 'function' ||
+        typeof plugin.appendNativeFileChunk !== 'function' ||
+        typeof plugin.finishNativeFileSave !== 'function'
+      ) {
+        return false;
+      }
+      var bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : toUint8Array(data);
+      var started = await plugin.beginNativeFileSave({
+        fileName: String(fileName || ('risu_export_' + Date.now() + '.bin')),
+        mimeType: String(mimeType || 'application/octet-stream'),
+        subDir: 'RisuAI',
+      });
+      if (!started || !started.sessionId) return false;
+      var sessionId = started.sessionId;
+      try {
+        await writeBytesToNativeSession(plugin, sessionId, bytes);
+        await plugin.finishNativeFileSave({ sessionId: sessionId, abort: false });
+        return true;
+      } catch (writeErr) {
+        try {
+          await plugin.finishNativeFileSave({ sessionId: sessionId, abort: true });
+        } catch (e2) {}
+        return false;
+      }
+    } catch (e) {
+      return false;
+    }
+  };
+
+  // Intercept <a download href="blob:..."> or data: clicks on Android WebView so exports never fail silently
+  try {
+    var origAnchorClick = HTMLAnchorElement.prototype.click;
+    if (typeof origAnchorClick === 'function') {
+      HTMLAnchorElement.prototype.click = function () {
+        try {
+          var dlName = this.getAttribute('download');
+          var href = this.getAttribute('href') || '';
+          if (
+            dlName !== null &&
+            isNativeCapacitorHost() &&
+            (href.indexOf('blob:') === 0 || href.indexOf('data:') === 0)
+          ) {
+            var plugin = getKoraNativePlugin();
+            if (plugin && typeof plugin.beginNativeFileSave === 'function') {
+              var suggested = (dlName && dlName.trim()) ? dlName.trim() : ('risu_file_' + Date.now() + '.bin');
+              originalWindowFetch(href)
+                .then(function (r) { return r.blob(); })
+                .then(function (blob) {
+                  return window.__koraDownloadFile(suggested, blob, blob.type || 'application/octet-stream');
+                })
+                .catch(function () {});
+              return;
+            }
+          }
+        } catch (e) {}
+        return origAnchorClick.apply(this, arguments);
+      };
+    }
+  } catch (e) {}
+
+  // External link bridge for Android WebView (window.open inside iframe otherwise fails silently)
+  window.__koraOpenExternalUrl = function (url) {
+    try {
+      var target = String(url || '').trim();
+      if (!/^https?:\/\//i.test(target)) return false;
+      var plugin = getKoraNativePlugin();
+      if (isNativeCapacitorHost() && plugin && typeof plugin.openExternalUrl === 'function') {
+        plugin.openExternalUrl({ url: target }).catch(function () {});
+        return true;
+      }
+    } catch (e) {}
+    try {
+      window.open(url, '_blank');
+    } catch (e2) {}
+    return false;
+  };
+
+  // Clipboard writeText fallback for Android WebView iframes where navigator.clipboard may reject
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      var origWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+      navigator.clipboard.writeText = function (text) {
+        return origWriteText(text).catch(function (err) {
+          try {
+            var ta = document.createElement('textarea');
+            ta.value = String(text == null ? '' : text);
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.left = '-9999px';
+            ta.style.top = '0';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            ta.setSelectionRange(0, ta.value.length);
+            var ok = document.execCommand('copy');
+            ta.remove();
+            if (ok) return;
+          } catch (e2) {}
+          throw err;
+        });
+      };
+    }
+  } catch (e) {}
+
   // Expose lightweight runtime status for parent Kora Studio
   window.__koraRisuBridge = {
-    version: '1.4.0',
+    version: '1.5.0',
     flushNow: flushRisuDbNow,
     setLanguage: applyRisuLanguage,
   };

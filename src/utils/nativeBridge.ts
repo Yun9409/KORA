@@ -375,6 +375,7 @@ export interface KoraOnDevicePlugin {
   installRisuOtaFromUrl(options: {
     manifestUrl: string;
     currentSha?: string;
+    currentBuiltAt?: string;
     force?: boolean;
   }): Promise<RisuOtaUpdateResult>;
   resetRisuOta(): Promise<{ ok: boolean }>;

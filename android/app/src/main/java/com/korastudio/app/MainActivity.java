@@ -722,6 +722,28 @@ public class MainActivity extends BridgeActivity {
             return null;
         }
 
+        if ("/risu/kora-risu-bridge.js".equals(path)) {
+            File webOtaBridge = new File(new File(getFilesDir(), "kora_web_ota"), "kora-risu-bridge.js");
+            if (webOtaBridge.isFile()) {
+                try {
+                    Map<String, String> headers = new HashMap<>();
+                    headers.put("Cache-Control", "no-store, no-cache, must-revalidate");
+                    headers.put("Access-Control-Allow-Origin", "*");
+                    return new WebResourceResponse(
+                        "application/javascript",
+                        "UTF-8",
+                        200,
+                        "OK",
+                        headers,
+                        new FileInputStream(webOtaBridge)
+                    );
+                } catch (IOException ignored) {
+                    return null;
+                }
+            }
+            return null;
+        }
+
         File otaRoot = new File(getFilesDir(), "risu_ota");
         File otaIndex = new File(otaRoot, "index.html");
         if (!otaRoot.isDirectory() || !otaIndex.isFile()) {

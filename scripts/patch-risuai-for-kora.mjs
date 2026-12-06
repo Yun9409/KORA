@@ -58,20 +58,135 @@ fs.writeFileSync(viteCfgPath, viteCfg, 'utf8');
 console.log('[patch-risuai] Patched vite.config.ts (base: /risu/, sourcemap: false)');
 
 // 5. Patch src/ts/bootstrap.ts so Service Worker image mode (/sw/img/...) is NEVER enabled
+//    and global error/unhandledrejection handlers guard against null/undefined values.
 const bootstrapPath = path.join(risuDir, 'src', 'ts', 'bootstrap.ts');
 if (fs.existsSync(bootstrapPath)) {
   let bootstrapCode = fs.readFileSync(bootstrapPath, 'utf8');
+  let bootstrapPatched = false;
   const swInitRegex = /if\s*\(\s*navigator\.serviceWorker\s*\)\s*\{\s*setUsingSw\(true\)\s*await\s+registerSw\(\)\s*\}\s*else\s*\{\s*setUsingSw\(false\)\s*\}/;
   if (swInitRegex.test(bootstrapCode)) {
     bootstrapCode = bootstrapCode.replace(swInitRegex, 'setUsingSw(false)');
-    fs.writeFileSync(bootstrapPath, bootstrapCode, 'utf8');
+    bootstrapPatched = true;
     console.log('[patch-risuai] Patched src/ts/bootstrap.ts (disabled /sw/img/ mode -> direct IndexedDB Blob URLs)');
+  }
+  const errorHandlerRegex = /const\s+errorHandler\s*=\s*\(event:\s*ErrorEvent\)\s*=>\s*\{\s*console\.error\(event\.error\);\s*if\s*\(\s*!\s*\(\s*event\.error\.target\s+instanceof\s+Worker\s*\)\s*\)\s*\{\s*alertError\(event\.error\);\s*\}\s*\};\s*const\s+rejectHandler\s*=\s*\(event:\s*PromiseRejectionEvent\)\s*=>\s*\{\s*console\.error\(event\.reason\);\s*alertError\(event\.reason\);\s*\};/;
+  if (errorHandlerRegex.test(bootstrapCode)) {
+    bootstrapCode = bootstrapCode.replace(
+      errorHandlerRegex,
+      `const errorHandler = (event: ErrorEvent) => {
+        console.error(event.error);
+        if (!event.error) {
+            return;
+        }
+        if (!(event.error?.target instanceof Worker)) {
+            alertError(event.error);
+        }
+    };
+    const rejectHandler = (event: PromiseRejectionEvent) => {
+        console.error(event.reason);
+        if (event.reason === undefined || event.reason === null) {
+            return;
+        }
+        alertError(event.reason);
+    };`
+    );
+    bootstrapPatched = true;
+    console.log('[patch-risuai] Patched src/ts/bootstrap.ts (null-safe errorHandler & rejectHandler)');
+  }
+  if (bootstrapPatched) {
+    fs.writeFileSync(bootstrapPath, bootstrapCode, 'utf8');
+  }
+}
+
+// 5b. Patch src/ts/alert.ts so alertError(undefined/null) never crashes on msg.trim()
+const alertPath = path.join(risuDir, 'src', 'ts', 'alert.ts');
+if (fs.existsSync(alertPath)) {
+  let alertCode = fs.readFileSync(alertPath, 'utf8');
+  const alertErrorRegex = /export\s+function\s+alertError\s*\(\s*msg:\s*string\s*\|\s*Error\s*\)\s*\{\s*console\.error\(msg\)\s*const\s+db\s*=\s*getDatabase\(\)\s*let\s+stackTrace:\s*string\s*\|\s*undefined\s*=\s*undefined;\s*if\s*\(\s*typeof\s*\(\s*msg\s*\)\s*!==\s*'string'\s*\)\s*\{\s*try\s*\{\s*if\s*\(\s*msg\s+instanceof\s+Error\s*\)\s*\{\s*stackTrace\s*=\s*msg\.stack\s*msg\s*=\s*msg\.message\s*\}\s*else\s*\{\s*msg\s*=\s*JSON\.stringify\(msg\)\s*\}\s*\}\s*catch\s*\{\s*msg\s*=\s*`\$\{msg\}`\s*\}\s*\}\s*msg\s*=\s*msg\.trim\(\)/;
+  if (alertErrorRegex.test(alertCode)) {
+    alertCode = alertCode.replace(
+      alertErrorRegex,
+      `export function alertError(msg: string | Error) {
+    console.error(msg)
+    if (msg === undefined || msg === null) {
+        return
+    }
+    const db = getDatabase()
+    let stackTrace: string | undefined = undefined;
+
+    if (typeof(msg) !== 'string') {
+        try{
+            if (msg instanceof Error) {
+                stackTrace = msg.stack
+                msg = msg.message || msg.name || 'Error'
+            } else {
+                const serialized = JSON.stringify(msg)
+                msg = typeof serialized === 'string' ? serialized : String(msg ?? '')
+            }
+        } catch {
+            msg = \`\${msg ?? ''}\`
+        }
+    }
+
+    msg = String(msg ?? '').trim()
+    if (!msg) {
+        return
+    }`
+    );
+    fs.writeFileSync(alertPath, alertCode, 'utf8');
+    console.log('[patch-risuai] Patched src/ts/alert.ts (guarded alertError against undefined/null trim crash)');
+  } else {
+    console.warn('[patch-risuai] Warning: alertError pattern did not match src/ts/alert.ts');
+  }
+}
+
+// 5c. Patch src/ts/util.ts (selectFileByDom) for Android WebView SAF stability:
+//     - Longer focus cancel delay (2500ms) + native 'cancel' event so Capacitor's ActivityResult never races focus
+//     - Preserve picked files if Android SAF renames/strips extensions
+const utilPath = path.join(risuDir, 'src', 'ts', 'util.ts');
+if (fs.existsSync(utilPath)) {
+  let utilCode = fs.readFileSync(utilPath, 'utf8');
+  let utilPatched = false;
+  if (/const\s+FILE_DIALOG_FOCUS_DELAY\s*=\s*\d+/.test(utilCode)) {
+    utilCode = utilCode.replace(/const\s+FILE_DIALOG_FOCUS_DELAY\s*=\s*\d+/, 'const FILE_DIALOG_FOCUS_DELAY = 2500');
+    utilPatched = true;
+  }
+  const selectFileFilterRegex = /const\s+files\s*=\s*acceptAll\s*\?\s*Array\.from\(fileInput\.files\)\s*:\s*\(Array\.from\(fileInput\.files\)\.filter\(file\s*=>\s*\{\s*const\s+lastDotIndex\s*=\s*file\.name\.lastIndexOf\('\.'\)\s*const\s+fileExtension\s*=\s*lastDotIndex\s*>\s*0\s*\?\s*file\.name\.slice\(lastDotIndex\s*\+\s*1\)\.toLowerCase\(\)\s*:\s*''\s*return\s*!allowedExtensions\s*\|\|\s*allowedExtensions\.map\(normalizeFileExtension\)\.includes\(fileExtension\);\s*\}\)\)/;
+  if (selectFileFilterRegex.test(utilCode)) {
+    utilCode = utilCode.replace(
+      selectFileFilterRegex,
+      `const rawPicked = Array.from(fileInput.files);
+            const filtered = acceptAll ? rawPicked : rawPicked.filter(file => {
+                const lastDotIndex = file.name.lastIndexOf('.');
+                const fileExtension = lastDotIndex > 0 ? file.name.slice(lastDotIndex + 1).toLowerCase() : '';
+                return !allowedExtensions || allowedExtensions.map(normalizeFileExtension).includes(fileExtension);
+            });
+            const files = filtered.length > 0 ? filtered : rawPicked`
+    );
+    utilPatched = true;
+  }
+  const selectFileClickRegex = /document\.body\.appendChild\(fileInput\);\s*window\.addEventListener\('focus',\s*handleFocus,\s*\{\s*once:\s*true\s*\}\)\s*fileInput\.click\(\);/;
+  if (selectFileClickRegex.test(utilCode)) {
+    utilCode = utilCode.replace(
+      selectFileClickRegex,
+      `fileInput.addEventListener('cancel', () => finish([]));
+        document.body.appendChild(fileInput);
+        window.addEventListener('focus', handleFocus, { once: true });
+        fileInput.click();`
+    );
+    utilPatched = true;
+  }
+  if (utilPatched) {
+    fs.writeFileSync(utilPath, utilCode, 'utf8');
+    console.log('[patch-risuai] Patched src/ts/util.ts (Android WebView file picker hardening)');
   }
 }
 
 // 6. Patch src/ts/globalApi.svelte.ts for:
 //    - Direct IndexedDB -> Blob Object URL asset loading (fixes broken CharX/PNG/WebP/GIF/Audio/Video assets!)
 //    - window.userScriptFetch routing for ALL cloud & 127.0.0.1 local requests
+//    - Native Android Downloads saving for downloadFile() & LocalWriter (replaces broken external StreamSaver MITM!)
+//    - Native external URL opening for openURL()
 const globalApiPath = path.join(risuDir, 'src', 'ts', 'globalApi.svelte.ts');
 let globalApi = fs.readFileSync(globalApiPath, 'utf8');
 let patchCount = 0;
@@ -82,6 +197,95 @@ if (setUsingSwRegex.test(globalApi)) {
   globalApi = globalApi.replace(
     setUsingSwRegex,
     `export function setUsingSw(_value: boolean) {\n    usingSw = false;\n}`
+  );
+  patchCount++;
+}
+
+// 6a-2. Route downloadFile() through Kora Studio native Android Downloads bridge when available
+const downloadFileElseRegex = /else\s*\{\s*const\s+blob\s*=\s*new\s+Blob\(\[data\],\s*\{\s*type:\s*'application\/octet-stream'\s*\}\)\s*const\s+url\s*=\s*URL\.createObjectURL\(blob\)\s*downloadURL\(url,\s*name\)\s*setTimeout\(\(\)\s*=>\s*\{\s*URL\.revokeObjectURL\(url\)\s*\},\s*10000\)\s*\}/;
+if (downloadFileElseRegex.test(globalApi)) {
+  globalApi = globalApi.replace(
+    downloadFileElseRegex,
+    `else {
+        if (typeof (window as any).__koraDownloadFile === 'function') {
+            const savedNatively = await (window as any).__koraDownloadFile(name, data, 'application/octet-stream');
+            if (savedNatively) {
+                return;
+            }
+        }
+        const blob = new Blob([data], { type: 'application/octet-stream' })
+        const url = URL.createObjectURL(blob)
+        downloadURL(url, name)
+        setTimeout(() => {
+            URL.revokeObjectURL(url)
+        }, 10000)
+    }`
+  );
+  patchCount++;
+}
+
+// 6a-3. Replace broken external StreamSaver.js MITM in LocalWriter.init() with Kora native streaming writer / Blob fallback
+const localWriterStreamRegex = /const\s+writableStream\s*=\s*streamSaver\.createWriteStream\(name\s*\+\s*'\.'\s*\+\s*ext\[0\]\)\s*this\.writer\s*=\s*writableStream\.getWriter\(\)\s*return\s+true/;
+if (localWriterStreamRegex.test(globalApi)) {
+  globalApi = globalApi.replace(
+    localWriterStreamRegex,
+    `const targetFileName = name + '.' + (ext[0] || 'bin');
+        if (typeof (window as any).__koraCreateNativeWriteStream === 'function') {
+            const koraStream = await (window as any).__koraCreateNativeWriteStream(targetFileName, 'application/octet-stream');
+            if (koraStream) {
+                this.writer = koraStream.getWriter();
+                return true;
+            }
+        }
+        const chunks: Uint8Array[] = [];
+        const fallbackStream = new WritableStream<Uint8Array>({
+            write(chunk) {
+                if (chunk instanceof Uint8Array) {
+                    chunks.push(new Uint8Array(chunk));
+                } else if (ArrayBuffer.isView(chunk)) {
+                    const v = chunk as ArrayBufferView;
+                    chunks.push(new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength)));
+                } else if (chunk) {
+                    chunks.push(new Uint8Array(chunk as any));
+                }
+            },
+            async close() {
+                const total = chunks.reduce((acc, c) => acc + c.byteLength, 0);
+                const merged = new Uint8Array(total);
+                let pos = 0;
+                for (const c of chunks) {
+                    merged.set(c, pos);
+                    pos += c.byteLength;
+                }
+                chunks.length = 0;
+                await downloadFile(targetFileName, merged);
+            },
+            abort() {
+                chunks.length = 0;
+            }
+        });
+        this.writer = fallbackStream.getWriter();
+        return true`
+  );
+  patchCount++;
+}
+
+// 6a-4. Route openURL() through Kora Studio native Android browser intent when available
+const openUrlRegex = /export\s+function\s+openURL\s*\(\s*url:\s*string\s*\)\s*\{\s*if\s*\(\s*isTauri\s*\)\s*\{\s*open\(url\)\s*\}\s*else\s*\{\s*window\.open\(url,\s*"_blank"\)\s*\}\s*\}/;
+if (openUrlRegex.test(globalApi)) {
+  globalApi = globalApi.replace(
+    openUrlRegex,
+    `export function openURL(url: string) {
+    if (isTauri) {
+        open(url)
+    }
+    else if (typeof (window as any).__koraOpenExternalUrl === 'function') {
+        (window as any).__koraOpenExternalUrl(url)
+    }
+    else {
+        window.open(url, "_blank")
+    }
+}`
   );
   patchCount++;
 }
@@ -266,8 +470,8 @@ if (saveDbLoopRegex.test(globalApi)) {
 fs.writeFileSync(globalApiPath, globalApi, 'utf8');
 console.log(`[patch-risuai] Patched src/ts/globalApi.svelte.ts (${patchCount} patches applied)`);
 
-if (patchCount < 5) {
-  console.warn('[patch-risuai] Warning: fewer than 5 patches matched globalApi.svelte.ts; upstream layout may have changed.');
+if (patchCount < 8) {
+  console.warn('[patch-risuai] Warning: fewer than 8 patches matched globalApi.svelte.ts; upstream layout may have changed.');
 }
 
 // 6h. Sync RisuAI UI language with Kora Studio's selected app language (`kora_app_language` in shared localStorage)
@@ -348,4 +552,5 @@ function walkAndPatchStaticPaths(dir) {
 }
 walkAndPatchStaticPaths(srcRoot);
 console.log(`[patch-risuai] Rewrote root static image paths in ${rewrittenStaticFiles} source files`);
+
 

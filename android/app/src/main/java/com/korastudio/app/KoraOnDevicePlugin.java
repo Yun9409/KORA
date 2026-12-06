@@ -36,9 +36,11 @@ import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.system.Os;
+import android.util.Base64;
 import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebView;
+import android.widget.Toast;
 import androidx.activity.result.ActivityResult;
 import androidx.appcompat.app.AppCompatDelegate;
 import androidx.core.content.ContextCompat;
@@ -103,7 +105,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.io.BufferedOutputStream;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
@@ -119,6 +124,36 @@ public class KoraOnDevicePlugin extends Plugin {
     private static final Pattern UNIX_PROC_PID_PATTERN = Pattern.compile("\\bpid=(\\d+)");
     private static volatile WeakReference<KoraOnDevicePlugin> sActivePlugin = null;
     private final Object gameDirMigrationLock = new Object();
+    private final Map<String, NativeFileSaveSession> nativeFileSaveSessions = new ConcurrentHashMap<>();
+
+    private static final class NativeFileSaveSession {
+        final String id;
+        final String fileName;
+        final String mimeType;
+        final String displayPath;
+        final Uri mediaStoreUri;
+        final File legacyFile;
+        final OutputStream out;
+        long bytesWritten = 0L;
+
+        NativeFileSaveSession(
+            String id,
+            String fileName,
+            String mimeType,
+            String displayPath,
+            Uri mediaStoreUri,
+            File legacyFile,
+            OutputStream out
+        ) {
+            this.id = id;
+            this.fileName = fileName;
+            this.mimeType = mimeType;
+            this.displayPath = displayPath;
+            this.mediaStoreUri = mediaStoreUri;
+            this.legacyFile = legacyFile;
+            this.out = out;
+        }
+    }
 
     @Override
     public void load() {
@@ -4910,6 +4945,7 @@ public class KoraOnDevicePlugin extends Plugin {
     public void installRisuOtaFromUrl(PluginCall call) {
         final String manifestUrl = call.getString("manifestUrl", "").trim();
         final String currentSha = call.getString("currentSha", "").trim();
+        final String currentBuiltAt = call.getString("currentBuiltAt", "").trim();
         final boolean force = safeBool(call, "force", false);
 
         if (manifestUrl.isEmpty() || (!manifestUrl.startsWith("https://") && !manifestUrl.startsWith("http://"))) {
@@ -4933,7 +4969,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 );
                 String commitDate = manifest.optString("commitDate", "");
                 String commitMessage = manifest.optString("commitMessage", "");
-                String builtAt = manifest.optString("builtAt", "");
+                String builtAt = manifest.optString("builtAt", "").trim();
                 String bundleUrl = manifest.optString("bundleUrl", "").trim();
 
                 if (bundleUrl.isEmpty()) {
@@ -4948,8 +4984,10 @@ public class KoraOnDevicePlugin extends Plugin {
                     return;
                 }
 
-                // Already on latest version?
-                if (!force && !remoteSha.isEmpty() && !currentSha.isEmpty() && remoteSha.equalsIgnoreCase(currentSha)) {
+                // Already on latest version? Also check builtAt when available so newly patched bundles for the same upstream SHA apply automatically.
+                boolean sameSha = !remoteSha.isEmpty() && !currentSha.isEmpty() && remoteSha.equalsIgnoreCase(currentSha);
+                boolean sameBuild = builtAt.isEmpty() || currentBuiltAt.isEmpty() || builtAt.equals(currentBuiltAt);
+                if (!force && sameSha && sameBuild) {
                     JSObject ret = new JSObject();
                     ret.put("ok", true);
                     ret.put("updated", false);
@@ -11130,9 +11168,258 @@ public class KoraOnDevicePlugin extends Plugin {
         });
     }
 
+    private static String sanitizeDownloadFileName(String rawName) {
+        String name = rawName == null ? "" : rawName.trim();
+        name = name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]+", "_");
+        while (name.startsWith(".")) {
+            name = name.substring(1);
+        }
+        if (name.isEmpty()) {
+            name = "risu_export_" + System.currentTimeMillis() + ".bin";
+        }
+        if (name.length() > 140) {
+            int dot = name.lastIndexOf('.');
+            String ext = (dot > 0 && name.length() - dot <= 16) ? name.substring(dot) : "";
+            name = name.substring(0, 140 - ext.length()) + ext;
+        }
+        return name;
+    }
+
+    private static String sanitizeDownloadSubDir(String rawSubDir) {
+        String sub = rawSubDir == null ? "" : rawSubDir.trim();
+        sub = sub.replaceAll("[^A-Za-z0-9_\\- ]+", "").trim();
+        return sub.isEmpty() ? "RisuAI" : sub;
+    }
+
+    private void abortNativeFileSaveSession(NativeFileSaveSession session) {
+        if (session == null) return;
+        try {
+            session.out.close();
+        } catch (Throwable ignored) {}
+        if (session.mediaStoreUri != null) {
+            try {
+                getContext().getContentResolver().delete(session.mediaStoreUri, null, null);
+            } catch (Throwable ignored) {}
+        }
+        if (session.legacyFile != null && session.legacyFile.exists()) {
+            try {
+                //noinspection ResultOfMethodCallIgnored
+                session.legacyFile.delete();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @PluginMethod
+    public void beginNativeFileSave(PluginCall call) {
+        final String fileName = sanitizeDownloadFileName(call.getString("fileName", ""));
+        final String mimeType = call.getString("mimeType", "application/octet-stream");
+        final String subDir = sanitizeDownloadSubDir(call.getString("subDir", "RisuAI"));
+
+        IO_EXECUTOR.execute(() -> {
+            try {
+                Context ctx = getContext();
+                String sessionId = UUID.randomUUID().toString();
+                Uri mediaUri = null;
+                File legacyFile = null;
+                OutputStream rawOut;
+                String displayPath;
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                    values.put(MediaStore.Downloads.MIME_TYPE, (mimeType == null || mimeType.trim().isEmpty()) ? "application/octet-stream" : mimeType.trim());
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + subDir);
+                    values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+                    mediaUri = ctx.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (mediaUri == null) {
+                        throw new IOException("MediaStore.Downloads 항목을 생성하지 못했습니다.");
+                    }
+                    rawOut = ctx.getContentResolver().openOutputStream(mediaUri, "w");
+                    if (rawOut == null) {
+                        try { ctx.getContentResolver().delete(mediaUri, null, null); } catch (Throwable ignored) {}
+                        throw new IOException("다운로드 출력 스트림을 열지 못했습니다.");
+                    }
+                    displayPath = "Download/" + subDir + "/" + fileName;
+                } else {
+                    File baseDir = new File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        subDir
+                    );
+                    if (!baseDir.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        baseDir.mkdirs();
+                    }
+                    File target = new File(baseDir, fileName);
+                    int suffix = 1;
+                    int dot = fileName.lastIndexOf('.');
+                    String stem = dot > 0 ? fileName.substring(0, dot) : fileName;
+                    String ext = dot > 0 ? fileName.substring(dot) : "";
+                    while (target.exists() && suffix < 1000) {
+                        target = new File(baseDir, stem + "_" + suffix + ext);
+                        suffix++;
+                    }
+                    legacyFile = target;
+                    rawOut = new FileOutputStream(target);
+                    displayPath = "Download/" + subDir + "/" + target.getName();
+                }
+
+                OutputStream bufferedOut = new BufferedOutputStream(rawOut, 65536);
+                NativeFileSaveSession session = new NativeFileSaveSession(
+                    sessionId,
+                    fileName,
+                    mimeType,
+                    displayPath,
+                    mediaUri,
+                    legacyFile,
+                    bufferedOut
+                );
+                nativeFileSaveSessions.put(sessionId, session);
+
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("sessionId", sessionId);
+                ret.put("displayPath", displayPath);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("파일 저장 시작 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void appendNativeFileChunk(PluginCall call) {
+        final String sessionId = call.getString("sessionId", "").trim();
+        final String base64 = call.getString("base64", "");
+        if (sessionId.isEmpty()) {
+            call.reject("sessionId가 필요합니다.");
+            return;
+        }
+        final NativeFileSaveSession session = nativeFileSaveSessions.get(sessionId);
+        if (session == null) {
+            call.reject("유효하지 않은 파일 저장 세션입니다.");
+            return;
+        }
+
+        IO_EXECUTOR.execute(() -> {
+            try {
+                if (base64 != null && !base64.isEmpty()) {
+                    byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                    synchronized (session) {
+                        session.out.write(bytes);
+                        session.bytesWritten += bytes.length;
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("bytesWritten", session.bytesWritten);
+                call.resolve(ret);
+            } catch (Exception e) {
+                nativeFileSaveSessions.remove(sessionId);
+                abortNativeFileSaveSession(session);
+                call.reject("파일 쓰기 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void finishNativeFileSave(PluginCall call) {
+        final String sessionId = call.getString("sessionId", "").trim();
+        final boolean abort = safeBool(call, "abort", false);
+        if (sessionId.isEmpty()) {
+            call.reject("sessionId가 필요합니다.");
+            return;
+        }
+        final NativeFileSaveSession session = nativeFileSaveSessions.remove(sessionId);
+        if (session == null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", abort);
+            call.resolve(ret);
+            return;
+        }
+
+        IO_EXECUTOR.execute(() -> {
+            if (abort) {
+                abortNativeFileSaveSession(session);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("aborted", true);
+                call.resolve(ret);
+                return;
+            }
+            try {
+                synchronized (session) {
+                    session.out.flush();
+                    session.out.close();
+                }
+                Context ctx = getContext();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && session.mediaStoreUri != null) {
+                    ContentValues done = new ContentValues();
+                    done.put(MediaStore.Downloads.IS_PENDING, 0);
+                    ctx.getContentResolver().update(session.mediaStoreUri, done, null, null);
+                } else if (session.legacyFile != null) {
+                    MediaScannerConnection.scanFile(
+                        ctx,
+                        new String[] { session.legacyFile.getAbsolutePath() },
+                        new String[] { session.mimeType },
+                        null
+                    );
+                }
+
+                Activity act = getActivity();
+                if (act != null && !act.isFinishing()) {
+                    act.runOnUiThread(() -> {
+                        try {
+                            Toast.makeText(act, "저장 완료: " + session.displayPath, Toast.LENGTH_LONG).show();
+                        } catch (Throwable ignored) {}
+                    });
+                }
+
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("fileName", session.fileName);
+                ret.put("displayPath", session.displayPath);
+                ret.put("bytesWritten", session.bytesWritten);
+                call.resolve(ret);
+            } catch (Exception e) {
+                abortNativeFileSaveSession(session);
+                call.reject("파일 저장 마무리 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openExternalUrl(PluginCall call) {
+        final String url = call.getString("url", "").trim();
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            call.reject("유효한 http/https URL이 필요합니다.");
+            return;
+        }
+        Activity act = getActivity();
+        Context ctx = act != null ? act : getContext();
+        if (ctx == null) {
+            call.reject("Activity 컨텍스트를 찾을 수 없습니다.");
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("외부 링크 열기 실패: " + e.getMessage());
+        }
+    }
+
     @Override
     protected void handleOnDestroy() {
         sActivePlugin = null;
+        for (NativeFileSaveSession s : nativeFileSaveSessions.values()) {
+            abortNativeFileSaveSession(s);
+        }
+        nativeFileSaveSessions.clear();
         ensureAllLocalEnginesUnloadedInternal("handleOnDestroy", false);
         super.handleOnDestroy();
     }

@@ -166,39 +166,18 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
     try {
       const meta = await loadLocalRisuMeta();
       const currentSha = meta?.sha || '';
-
-      let latestSha = '';
-      try {
-        const ghRes = await fetch(
-          'https://api.github.com/repos/kwaroran/RisuAI/commits/main',
-          {
-            method: 'GET',
-            headers: { Accept: 'application/vnd.github+json' },
-          }
-        );
-        if (ghRes.ok) {
-          const ghData = (await ghRes.json()) as { sha?: string };
-          if (ghData?.sha) {
-            latestSha = ghData.sha;
-          }
-        }
-      } catch {
-        // Offline or GitHub API rate-limited
-      }
-
-      const hasUpstreamNewer =
-        Boolean(latestSha && currentSha) &&
-        latestSha.toLowerCase() !== currentSha.toLowerCase();
+      const currentBuiltAt = meta?.builtAt || '';
 
       const manifestUrl = (
         settings.risuOtaManifestUrl || DEFAULT_OTA_MANIFEST_URL
       ).trim();
 
-      if (manifestUrl && (hasUpstreamNewer || !currentSha)) {
+      if (manifestUrl) {
         try {
           const otaRes = await KoraOnDevice.installRisuOtaFromUrl({
             manifestUrl,
             currentSha,
+            currentBuiltAt,
             force: false,
           });
           if (otaRes.updated) {

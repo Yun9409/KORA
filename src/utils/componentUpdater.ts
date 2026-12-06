@@ -208,7 +208,7 @@ async function inspectInstalledRpgBridgeVersion(): Promise<string> {
 export async function inspectInstalledComponents(): Promise<{
   localManifest: RemoteComponentManifest | null;
   installedInfo: InstalledAppVersionInfo | null;
-  risuMeta: { sha?: string; shortSha?: string; commitDate?: string } | null;
+  risuMeta: { sha?: string; shortSha?: string; commitDate?: string; builtAt?: string } | null;
   rpgBridgeVersion: string;
   nightmareVersion: string;
   tagCount: number;
@@ -217,7 +217,7 @@ export async function inspectInstalledComponents(): Promise<{
   const [localManifest, risuMeta, installedInfo, nightmareStatus, tagDict, rpgBridgeVersion] =
     await Promise.all([
       fetchJsonSafe<RemoteComponentManifest>(`/kora-components.json?t=${Date.now()}`, 5000),
-      fetchJsonSafe<{ sha?: string; shortSha?: string; commitDate?: string }>(
+      fetchJsonSafe<{ sha?: string; shortSha?: string; commitDate?: string; builtAt?: string }>(
         `/risu/kora-risu-meta.json?t=${Date.now()}`,
         4000
       ),
@@ -314,9 +314,11 @@ export async function runOneClickComponentUpdate(options: {
     if (targetRisuManifest) {
       report('RisuAI 최신 OTA 번들 확인 · 적용 중...');
       try {
+        const currentRisuBuiltAt = installed.risuMeta?.builtAt || '';
         const res = await KoraOnDevice.installRisuOtaFromUrl({
           manifestUrl: targetRisuManifest,
           currentSha: currentRisuSha,
+          currentBuiltAt: currentRisuBuiltAt,
           force: false,
         });
         if (res.updated) {
