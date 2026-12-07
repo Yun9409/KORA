@@ -1143,11 +1143,11 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
           onClick={() => setSelectedId(null)}
         >
           <div
-            className="kora-glass-modal w-full max-w-4xl max-h-[92dvh] rounded-2xl overflow-hidden flex flex-col md:flex-row"
+            className="kora-glass-modal w-full max-w-4xl max-h-[92dvh] rounded-2xl overflow-y-auto md:overflow-hidden flex flex-col md:flex-row"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Media Preview Pane */}
-            <div className="relative flex-1 bg-black/50 flex items-center justify-center min-h-[260px] max-h-[55dvh] md:max-h-none overflow-hidden">
+            <div className="relative shrink-0 md:shrink md:flex-1 md:min-w-0 md:min-h-0 bg-black/50 flex items-center justify-center min-h-[220px] p-1 sm:p-2">
               {(() => {
                 const isSelectedVid = isVideoGalleryItem(selectedItem);
                 const selectedVideoUrl = isSelectedVid ? resolveGalleryVideoUrl(selectedItem) : '';
@@ -1174,7 +1174,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                       loop
                       playsInline
                       onError={() => markMediaBroken(selectedItem.id)}
-                      className="max-w-full max-h-full object-contain"
+                      className="block w-auto h-auto max-w-full max-h-[68dvh] md:max-h-[88dvh] object-contain"
                     />
                   );
                 }
@@ -1183,7 +1183,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                     src={selectedImgSrc}
                     alt={selectedItem.prompt || '이미지'}
                     onError={() => markMediaBroken(selectedItem.id)}
-                    className="max-w-full max-h-full object-contain"
+                    className="block w-auto h-auto max-w-full max-h-[68dvh] md:max-h-[88dvh] object-contain"
                   />
                 );
               })()}
@@ -1210,7 +1210,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
             </div>
 
             {/* Detail & Actions Pane */}
-            <div className="w-full md:w-80 shrink-0 flex flex-col border-t md:border-t-0 md:border-l border-slate-200/60 dark:border-white/[0.08] bg-white/90 dark:bg-[#11151d]/95">
+            <div className="w-full md:w-80 shrink-0 md:min-h-0 flex flex-col border-t md:border-t-0 md:border-l border-slate-200/60 dark:border-white/[0.08] bg-white/90 dark:bg-[#11151d]/95">
               <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200/60 dark:border-white/[0.08]">
                 <div className="flex items-center gap-2 min-w-0">
                   {(() => {
