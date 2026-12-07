@@ -93,6 +93,8 @@ import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -5424,8 +5426,8 @@ public class KoraOnDevicePlugin extends Plugin {
             intent.putExtra(WebUiBrowserActivity.EXTRA_CUSTOM_URL, customUrl.trim());
         }
         if (koreanCsv != null && !koreanCsv.trim().isEmpty()) {
-            // Keep Intent extras safely under Binder transaction limit (~200KB cap)
-            String safeCsv = koreanCsv.length() > 160_000 ? koreanCsv.substring(0, 160_000) : koreanCsv;
+            // Keep Intent extras safely under Binder transaction limit
+            String safeCsv = koreanCsv.length() > 80_000 ? koreanCsv.substring(0, 80_000) : koreanCsv;
             intent.putExtra(WebUiBrowserActivity.EXTRA_KOREAN_CSV, safeCsv);
         }
         if (activity != null) {
@@ -5435,16 +5437,20 @@ public class KoraOnDevicePlugin extends Plugin {
                     JSObject ret = new JSObject();
                     ret.put("ok", true);
                     call.resolve(ret);
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     call.reject("WebUI 브라우저 실행 실패: " + e.getMessage());
                 }
             });
         } else {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(intent);
-            JSObject ret = new JSObject();
-            ret.put("ok", true);
-            call.resolve(ret);
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(intent);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (Throwable e) {
+                call.reject("WebUI 브라우저 실행 실패: " + e.getMessage());
+            }
         }
     }
 
@@ -5452,21 +5458,44 @@ public class KoraOnDevicePlugin extends Plugin {
     public void drainCapturedWebUiImages(PluginCall call) {
         IO_EXECUTOR.execute(() -> {
             try {
-                File queueDir = new File(getContext().getFilesDir(), WebUiBrowserActivity.GALLERY_QUEUE_DIR);
+                Context ctx = getContext();
                 JSArray imagesArr = new JSArray();
+                if (ctx == null) {
+                    JSObject ret = new JSObject();
+                    ret.put("images", imagesArr);
+                    call.resolve(ret);
+                    return;
+                }
+                File queueDir = new File(ctx.getFilesDir(), WebUiBrowserActivity.GALLERY_QUEUE_DIR);
                 if (queueDir.exists() && queueDir.isDirectory()) {
                     File[] metaFiles = queueDir.listFiles((dir, name) -> name.endsWith(".json"));
                     if (metaFiles != null) {
                         Arrays.sort(metaFiles, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+                        long batchBytes = 0L;
                         for (File metaFile : metaFiles) {
+                            boolean consumeEntry = true;
                             try {
                                 String rawMeta = readFileUtf8(metaFile);
                                 JSONObject meta = new JSONObject(rawMeta);
                                 String fileName = meta.optString("fileName", "");
                                 File imgFile = new File(queueDir, fileName);
                                 if (imgFile.exists() && imgFile.isFile()) {
+                                    long fileSize = imgFile.length();
+                                    if (imagesArr.length() > 0 && batchBytes + fileSize > GALLERY_BRIDGE_BATCH_MAX_BYTES) {
+                                        consumeEntry = false;
+                                        break;
+                                    }
                                     String mime = meta.optString("mime", guessMediaMime(fileName));
                                     String idVal = meta.optString("id", "webui-" + System.currentTimeMillis());
+                                    String metaHash = meta.optString("contentHash", "").trim().toLowerCase(Locale.ROOT);
+                                    String origOrPublicName = meta.optString("origFileName", meta.optString("publicFileName", fileName));
+                                    String publicFilePath = meta.optString("publicFilePath", "");
+                                    long metaSize = meta.optLong("fileSize", fileSize);
+                                    if (WebUiBrowserActivity.isNativeGalleryTombstoned(
+                                            ctx, idVal, metaHash, origOrPublicName, metaSize, publicFilePath, "")) {
+                                        try { imgFile.delete(); } catch (Throwable ignored) {}
+                                        continue;
+                                    }
                                     boolean isVid = (mime != null && mime.toLowerCase(Locale.ROOT).startsWith("video/"))
                                         || isSupportedGalleryVideoName(fileName);
                                     JSObject item = new JSObject();
@@ -5476,8 +5505,9 @@ public class KoraOnDevicePlugin extends Plugin {
                                     item.put("fileName", meta.optString("publicFileName", fileName));
                                     item.put("sourceUrl", meta.optString("sourceUrl", ""));
                                     item.put("createdAt", meta.optString("createdAt", ""));
+                                    item.put("fileSize", metaSize);
                                     if (isVid) {
-                                        File vidDir = new File(getContext().getFilesDir(), "kora_gallery_videos");
+                                        File vidDir = new File(ctx.getFilesDir(), "kora_gallery_videos");
                                         if (!vidDir.exists()) vidDir.mkdirs();
                                         String safeExt = fileName.toLowerCase(Locale.ROOT).endsWith(".webm")
                                             ? "webm"
@@ -5503,6 +5533,8 @@ public class KoraOnDevicePlugin extends Plugin {
                                         item.put("height", vDims[1] > 0 ? vDims[1] : 1280);
                                         if (vDur[0] > 0.0) item.put("durationSec", vDur[0]);
                                         item.put("nativePath", cachedVideo.getAbsolutePath());
+                                        if (!metaHash.isEmpty()) item.put("contentHash", metaHash);
+                                        batchBytes += thumbDataUrl != null ? thumbDataUrl.length() : 0L;
                                     } else {
                                         ByteArrayOutputStream baos = new ByteArrayOutputStream();
                                         try (InputStream is = new FileInputStream(imgFile)) {
@@ -5510,24 +5542,42 @@ public class KoraOnDevicePlugin extends Plugin {
                                             int n;
                                             while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
                                         }
+                                        byte[] rawBytes = baos.toByteArray();
+                                        BitmapFactory.Options bounds = new BitmapFactory.Options();
+                                        bounds.inJustDecodeBounds = true;
+                                        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, bounds);
+                                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                                            try { imgFile.delete(); } catch (Throwable ignored) {}
+                                            continue;
+                                        }
+                                        String computedHash = !metaHash.isEmpty() ? metaHash : sha256HexBytes(rawBytes);
+                                        if (!computedHash.isEmpty() && WebUiBrowserActivity.isNativeGalleryTombstoned(
+                                                ctx, idVal, computedHash, origOrPublicName, metaSize, publicFilePath, "")) {
+                                            try { imgFile.delete(); } catch (Throwable ignored) {}
+                                            continue;
+                                        }
                                         String b64 = android.util.Base64.encodeToString(
-                                            baos.toByteArray(),
+                                            rawBytes,
                                             android.util.Base64.NO_WRAP
                                         );
                                         item.put("mediaType", "image");
                                         item.put("mimeType", mime);
                                         item.put("dataUrl", "data:" + mime + ";base64," + b64);
-                                        item.put("width", meta.optInt("width", 1024));
-                                        item.put("height", meta.optInt("height", 1024));
-                                        item.put("nativePath", meta.optString("publicFilePath", ""));
+                                        item.put("width", meta.optInt("width", bounds.outWidth));
+                                        item.put("height", meta.optInt("height", bounds.outHeight));
+                                        item.put("nativePath", publicFilePath);
+                                        if (!computedHash.isEmpty()) item.put("contentHash", computedHash);
+                                        batchBytes += rawBytes.length;
                                     }
                                     imagesArr.put(item);
-                                    imgFile.delete();
+                                    try { imgFile.delete(); } catch (Throwable ignored) {}
                                 }
-                            } catch (Exception ignored) {
+                            } catch (Throwable ignored) {
                                 // Skip malformed entry cleanly
                             } finally {
-                                metaFile.delete();
+                                if (consumeEntry) {
+                                    try { metaFile.delete(); } catch (Throwable ignored) {}
+                                }
                             }
                         }
                     }
@@ -5535,7 +5585,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 JSObject ret = new JSObject();
                 ret.put("images", imagesArr);
                 call.resolve(ret);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.reject("WebUI 자동 저장 이미지 동기화 실패: " + e.getMessage());
             }
         });
@@ -5657,15 +5707,60 @@ public class KoraOnDevicePlugin extends Plugin {
         }
         try (InputStream is = ctx.getContentResolver().openInputStream(cand.contentUri);
              FileOutputStream fos = new FileOutputStream(out)) {
-            if (is == null) return null;
+            if (is == null) {
+                try { out.delete(); } catch (Throwable ignored) {}
+                return null;
+            }
             byte[] buf = new byte[16384];
             int n;
             while ((n = is.read(buf)) != -1) {
                 fos.write(buf, 0, n);
             }
             fos.flush();
+        } catch (IOException e) {
+            try { out.delete(); } catch (Throwable ignored) {}
+            throw e;
+        }
+        if (out.exists() && out.length() == 0L) {
+            try { out.delete(); } catch (Throwable ignored) {}
+            return null;
         }
         return out.exists() ? out : null;
+    }
+
+    private static final long GALLERY_BRIDGE_BATCH_MAX_BYTES = 12L * 1024L * 1024L;
+
+    private static String sha256HexBytes(byte[] data) {
+        if (data == null || data.length == 0) return "";
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] dig = md.digest(data);
+            StringBuilder sb = new StringBuilder(dig.length * 2);
+            for (byte b : dig) sb.append(String.format(Locale.ROOT, "%02x", b));
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String sha256HexFile(File f, long maxBytes) {
+        if (f == null || !f.isFile() || !f.canRead()) return "";
+        long len = f.length();
+        if (len <= 0L || len > maxBytes) return "";
+        try (InputStream is = new FileInputStream(f)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                md.update(buf, 0, n);
+            }
+            byte[] dig = md.digest();
+            StringBuilder sb = new StringBuilder(dig.length * 2);
+            for (byte b : dig) sb.append(String.format(Locale.ROOT, "%02x", b));
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
     }
 
     private static String buildExternalGalleryId(String source, String fileName, long sizeBytes) {
@@ -5916,6 +6011,8 @@ public class KoraOnDevicePlugin extends Plugin {
         int depth,
         long minSizeBytes,
         Map<String, ExternalGalleryCandidate> dedup,
+        Set<String> seenCandidatePaths,
+        Set<String> seenCandidateNameSizes,
         Set<String> excludedRoots
     ) {
         if (dir == null || !dir.exists() || !dir.isDirectory() || depth > 4) return;
@@ -5925,10 +6022,14 @@ public class KoraOnDevicePlugin extends Plugin {
         File[] children = dir.listFiles();
         if (children == null) return;
         for (File child : children) {
+            if (child == null) continue;
             if (child.isDirectory()) {
                 String dn = child.getName().toLowerCase(Locale.ROOT);
                 if (!dn.startsWith(".") && !GALLERY_SKIP_DIRS.contains(dn)) {
-                    collectDirectoryGalleryCandidates(child, source, depth + 1, minSizeBytes, dedup, excludedRoots);
+                    collectDirectoryGalleryCandidates(
+                        child, source, depth + 1, minSizeBytes, dedup,
+                        seenCandidatePaths, seenCandidateNameSizes, excludedRoots
+                    );
                 }
             } else if (child.isFile() && isSupportedGalleryMediaName(child.getName())) {
                 String fnLower = child.getName().toLowerCase(Locale.ROOT);
@@ -5937,8 +6038,20 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 long size = child.length();
                 if (size < minSizeBytes) continue;
+                String canonPath;
+                try {
+                    canonPath = child.getCanonicalPath().replace('\\', '/').toLowerCase(Locale.ROOT);
+                } catch (Throwable ignored) {
+                    canonPath = child.getAbsolutePath().replace('\\', '/').toLowerCase(Locale.ROOT);
+                }
+                String nameSizeKey = fnLower + ":" + size;
+                if (seenCandidatePaths.contains(canonPath) || seenCandidateNameSizes.contains(nameSizeKey)) {
+                    continue;
+                }
                 String id = buildExternalGalleryId(source, child.getName(), size);
                 if (!dedup.containsKey(id)) {
+                    seenCandidatePaths.add(canonPath);
+                    seenCandidateNameSizes.add(nameSizeKey);
                     dedup.put(id, new ExternalGalleryCandidate(
                         id, source, child.getName(), guessMediaMime(child.getName()),
                         child.lastModified(), size, 0, 0, null, child
@@ -5949,10 +6062,19 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private byte[] readGalleryCandidateBytes(ExternalGalleryCandidate cand, String[] outMime, int[] outDims) throws IOException {
+        if (cand == null) return null;
+        Context ctx = getContext();
+        if (cand.contentUri != null) {
+            if (ctx == null) return null;
+        } else {
+            if (cand.file == null || !cand.file.exists() || !cand.file.isFile() || !cand.file.canRead()) {
+                return null;
+            }
+        }
         byte[] raw;
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try (InputStream is = cand.contentUri != null
-                ? getContext().getContentResolver().openInputStream(cand.contentUri)
+                ? ctx.getContentResolver().openInputStream(cand.contentUri)
                 : new FileInputStream(cand.file)) {
             if (is == null) return null;
             byte[] buf = new byte[16384];
@@ -5967,32 +6089,37 @@ public class KoraOnDevicePlugin extends Plugin {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(raw, 0, raw.length, bounds);
-        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-            outDims[0] = bounds.outWidth;
-            outDims[1] = bounds.outHeight;
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return null;
         }
+        outDims[0] = bounds.outWidth;
+        outDims[1] = bounds.outHeight;
         // Keep original bytes when <= 16MB; downscale huge PNGs (>16MB) to JPEG 92% to protect WebView bridge RAM
         if (raw.length <= 16 * 1024 * 1024) {
             outMime[0] = cand.mime != null && !cand.mime.isEmpty() ? cand.mime : guessImageMime(cand.fileName);
             return raw;
         }
-        int maxSide = Math.max(bounds.outWidth, bounds.outHeight);
-        BitmapFactory.Options decOpts = new BitmapFactory.Options();
-        decOpts.inSampleSize = maxSide > 2048 ? Math.max(2, maxSide / 2048) : 1;
-        Bitmap bmp = BitmapFactory.decodeByteArray(raw, 0, raw.length, decOpts);
-        if (bmp == null) {
-            outMime[0] = cand.mime != null ? cand.mime : "image/png";
-            return raw;
-        }
         try {
-            outDims[0] = bmp.getWidth();
-            outDims[1] = bmp.getHeight();
-            ByteArrayOutputStream jpgOut = new ByteArrayOutputStream();
-            bmp.compress(Bitmap.CompressFormat.JPEG, 92, jpgOut);
-            outMime[0] = "image/jpeg";
-            return jpgOut.toByteArray();
-        } finally {
-            bmp.recycle();
+            int maxSide = Math.max(bounds.outWidth, bounds.outHeight);
+            BitmapFactory.Options decOpts = new BitmapFactory.Options();
+            decOpts.inSampleSize = maxSide > 2048 ? Math.max(2, maxSide / 2048) : 1;
+            Bitmap bmp = BitmapFactory.decodeByteArray(raw, 0, raw.length, decOpts);
+            if (bmp == null) {
+                outMime[0] = cand.mime != null ? cand.mime : "image/png";
+                return raw;
+            }
+            try {
+                outDims[0] = bmp.getWidth();
+                outDims[1] = bmp.getHeight();
+                ByteArrayOutputStream jpgOut = new ByteArrayOutputStream();
+                bmp.compress(Bitmap.CompressFormat.JPEG, 92, jpgOut);
+                outMime[0] = "image/jpeg";
+                return jpgOut.toByteArray();
+            } finally {
+                bmp.recycle();
+            }
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -6006,13 +6133,44 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (!id.isEmpty()) existingIds.add(id);
             }
         }
+        final Set<String> existingHashes = new HashSet<>();
+        JSArray existingHashesArr = call.getArray("existingHashes");
+        if (existingHashesArr != null) {
+            for (int i = 0; i < existingHashesArr.length(); i++) {
+                String h = existingHashesArr.optString(i, "").trim().toLowerCase(Locale.ROOT);
+                if (!h.isEmpty()) existingHashes.add(h);
+            }
+        }
+        final Set<String> existingFileKeys = new HashSet<>();
+        JSArray existingFileKeysArr = call.getArray("existingFileKeys");
+        if (existingFileKeysArr != null) {
+            for (int i = 0; i < existingFileKeysArr.length(); i++) {
+                String fk = existingFileKeysArr.optString(i, "").trim();
+                if (!fk.isEmpty()) existingFileKeys.add(fk);
+            }
+        }
         final JSArray existingItemsArr = call.getArray("existingItems");
         final int limit = Math.max(1, Math.min(200, safeInt(call, "limit", 48)));
 
         IO_EXECUTOR.execute(() -> {
             try {
-                Map<String, ExternalGalleryCandidate> dedup = new LinkedHashMap<>();
                 Context ctx = getContext();
+                if (ctx == null) {
+                    JSObject emptyRet = new JSObject();
+                    emptyRet.put("images", new JSArray());
+                    emptyRet.put("pruneIds", new JSArray());
+                    emptyRet.put("scannedCount", 0);
+                    emptyRet.put("hasMore", false);
+                    call.resolve(emptyRet);
+                    return;
+                }
+                Set<String> tombstoneIds = WebUiBrowserActivity.loadGallerySyncSet(ctx, WebUiBrowserActivity.KEY_TOMBSTONE_IDS);
+                Set<String> tombstoneHashes = WebUiBrowserActivity.loadGallerySyncSet(ctx, WebUiBrowserActivity.KEY_TOMBSTONE_HASHES);
+                Set<String> tombstoneFileKeys = WebUiBrowserActivity.loadGallerySyncSet(ctx, WebUiBrowserActivity.KEY_TOMBSTONE_FILE_KEYS);
+
+                Map<String, ExternalGalleryCandidate> dedup = new LinkedHashMap<>();
+                Set<String> seenCandidatePaths = new HashSet<>();
+                Set<String> seenCandidateNameSizes = new HashSet<>();
                 Set<String> excludedRoots = loadExcludedGameRootsCanonical(ctx);
 
                 // 1. Scan MediaStore (ONLY genuine Nightmare & KoraStudio output folders; strictly isolate game assets)
@@ -6087,8 +6245,9 @@ public class KoraOnDevicePlugin extends Plugin {
                                     || nameLower.startsWith("nm_")
                                     || myPkg.equals(ownerPkg);
                                 String source = isWebUi ? "webui" : (isOwnedOrNightmare ? "nightmare" : "webui");
+                                String nameSizeKey = nameLower + ":" + size;
                                 String id = buildExternalGalleryId(source, name, size);
-                                if (dedup.containsKey(id)) continue;
+                                if (dedup.containsKey(id) || seenCandidateNameSizes.contains(nameSizeKey)) continue;
                                 long mediaId = idxId >= 0 ? c.getLong(idxId) : -1L;
                                 if (mediaId < 0L) continue;
                                 Uri contentUri = Uri.withAppendedPath(
@@ -6099,6 +6258,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                 long modSec = idxMod >= 0 ? c.getLong(idxMod) : 0L;
                                 int w = idxW >= 0 ? c.getInt(idxW) : 0;
                                 int h = idxH >= 0 ? c.getInt(idxH) : 0;
+                                seenCandidateNameSizes.add(nameSizeKey);
                                 dedup.put(id, new ExternalGalleryCandidate(
                                     id, source, name, mime, modSec * 1000L, size, w, h, contentUri, null
                                 ));
@@ -6175,8 +6335,9 @@ public class KoraOnDevicePlugin extends Plugin {
                                     || nameLower.startsWith("nm_")
                                     || myPkg.equals(ownerPkg);
                                 String source = isWebUi ? "webui" : (isOwnedOrNightmare ? "nightmare" : "webui");
+                                String nameSizeKey = nameLower + ":" + size;
                                 String id = buildExternalGalleryId(source, name, size);
-                                if (dedup.containsKey(id)) continue;
+                                if (dedup.containsKey(id) || seenCandidateNameSizes.contains(nameSizeKey)) continue;
                                 long mediaId = idxId >= 0 ? vc.getLong(idxId) : -1L;
                                 if (mediaId < 0L) continue;
                                 Uri contentUri = Uri.withAppendedPath(
@@ -6187,6 +6348,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                 long modSec = idxMod >= 0 ? vc.getLong(idxMod) : 0L;
                                 int w = idxW >= 0 ? vc.getInt(idxW) : 0;
                                 int h = idxH >= 0 ? vc.getInt(idxH) : 0;
+                                seenCandidateNameSizes.add(nameSizeKey);
                                 dedup.put(id, new ExternalGalleryCandidate(
                                     id, source, name, mime, modSec * 1000L, size, w, h, contentUri, null
                                 ));
@@ -6215,7 +6377,10 @@ public class KoraOnDevicePlugin extends Plugin {
                     extFilesRoot
                 };
                 for (File d : nightmareDirs) {
-                    collectDirectoryGalleryCandidates(d, "nightmare", 0, 8192L, dedup, excludedRoots);
+                    collectDirectoryGalleryCandidates(
+                        d, "nightmare", 0, 8192L, dedup,
+                        seenCandidatePaths, seenCandidateNameSizes, excludedRoots
+                    );
                 }
 
                 File[] webuiDirs = new File[] {
@@ -6224,7 +6389,10 @@ public class KoraOnDevicePlugin extends Plugin {
                     new File(moviesPub, "KoraStudio")
                 };
                 for (File d : webuiDirs) {
-                    collectDirectoryGalleryCandidates(d, "webui", 0, 4096L, dedup, excludedRoots);
+                    collectDirectoryGalleryCandidates(
+                        d, "webui", 0, 4096L, dedup,
+                        seenCandidatePaths, seenCandidateNameSizes, excludedRoots
+                    );
                 }
 
                 // 3. Identify previously-ingested game-asset items still sitting in IndexedDB so the UI can
@@ -6235,61 +6403,81 @@ public class KoraOnDevicePlugin extends Plugin {
                     String imgPathCol = hasApi29 ? MediaStore.Images.Media.RELATIVE_PATH : MediaStore.Images.Media.DATA;
                     String myPkg = ctx.getPackageName();
                     for (int i = 0; i < existingItemsArr.length(); i++) {
-                        JSONObject itemObj = existingItemsArr.optJSONObject(i);
-                        if (itemObj == null) continue;
-                        String itemId = itemObj.optString("id", "").trim();
-                        if (itemId.isEmpty()) continue;
-                        // Only inspect auto-scanned external items; never touch user imports or chat generations
-                        if (!itemId.startsWith("ext-nightmare-") && !itemId.startsWith("ext-webui-")) {
-                            continue;
-                        }
-                        if (dedup.containsKey(itemId)) {
-                            continue;
-                        }
-                        String nativePath = itemObj.optString("nativePath", "").trim();
-                        String mediaUri = itemObj.optString("mediaUri", "").trim();
-                        boolean shouldPrune = false;
+                        try {
+                            JSONObject itemObj = existingItemsArr.optJSONObject(i);
+                            if (itemObj == null) continue;
+                            String itemId = itemObj.optString("id", "").trim();
+                            if (itemId.isEmpty()) continue;
+                            existingIds.add(itemId);
 
-                        if (!nativePath.isEmpty()) {
-                            File nf = new File(nativePath);
-                            if (isExcludedGalleryMediaPath(nativePath.toLowerCase(Locale.ROOT))
-                                || isFileUnderAnyCanonicalRoot(nf, excludedRoots)
-                                || hasNoMediaInAncestry(nf, filesDir)
-                                || !nf.exists()) {
-                                shouldPrune = true;
+                            String itemHash = itemObj.optString("contentHash", "").trim().toLowerCase(Locale.ROOT);
+                            if (!itemHash.isEmpty()) existingHashes.add(itemHash);
+                            String itemFileName = itemObj.optString("fileName", "").trim();
+                            long itemFileSize = itemObj.optLong("fileSize", 0L);
+                            if (!itemFileName.isEmpty() && itemFileSize > 0L) {
+                                existingFileKeys.add(new File(itemFileName).getName().toLowerCase(Locale.ROOT) + ":" + itemFileSize);
                             }
-                        } else if (!mediaUri.isEmpty()) {
-                            try {
-                                Uri u = Uri.parse(mediaUri);
-                                List<String> pCols = new ArrayList<>(Arrays.asList(
-                                    MediaStore.MediaColumns.DISPLAY_NAME,
-                                    imgPathCol
-                                ));
-                                if (hasApi29) pCols.add(MediaStore.MediaColumns.OWNER_PACKAGE_NAME);
-                                try (Cursor mc = ctx.getContentResolver().query(
-                                        u, pCols.toArray(new String[0]), null, null, null)) {
-                                    if (mc == null || !mc.moveToFirst()) {
-                                        // MediaStore row vanished (e.g. legacy game folder hidden with .nomedia)
-                                        shouldPrune = true;
-                                    } else {
-                                        int idxN = mc.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
-                                        int idxP = mc.getColumnIndex(imgPathCol);
-                                        int idxO = hasApi29 ? mc.getColumnIndex(MediaStore.MediaColumns.OWNER_PACKAGE_NAME) : -1;
-                                        String mName = idxN >= 0 && mc.getString(idxN) != null ? mc.getString(idxN).toLowerCase(Locale.ROOT) : "";
-                                        String mPath = idxP >= 0 && mc.getString(idxP) != null ? mc.getString(idxP).toLowerCase(Locale.ROOT) : "";
-                                        String mOwner = idxO >= 0 && mc.getString(idxO) != null ? mc.getString(idxO) : "";
-                                        if (!isAllowedGeneratedMediaStorePath(mPath, mName, myPkg.equals(mOwner), excludedRoots)) {
+                            String nativePath = itemObj.optString("nativePath", "").trim();
+                            if (!nativePath.isEmpty()) {
+                                existingFileKeys.add("path:" + nativePath.replace('\\', '/').toLowerCase(Locale.ROOT));
+                            }
+                            String mediaUri = itemObj.optString("mediaUri", "").trim();
+                            if (!mediaUri.isEmpty()) {
+                                existingFileKeys.add("uri:" + mediaUri);
+                            }
+
+                            // Only inspect auto-scanned external items for game-asset pruning; never touch user imports or chat generations
+                            if (!itemId.startsWith("ext-nightmare-") && !itemId.startsWith("ext-webui-")) {
+                                continue;
+                            }
+                            if (dedup.containsKey(itemId)) {
+                                continue;
+                            }
+                            boolean shouldPrune = false;
+
+                            if (!nativePath.isEmpty()) {
+                                File nf = new File(nativePath);
+                                if (isExcludedGalleryMediaPath(nativePath.toLowerCase(Locale.ROOT))
+                                    || isFileUnderAnyCanonicalRoot(nf, excludedRoots)
+                                    || hasNoMediaInAncestry(nf, filesDir)
+                                    || !nf.exists()) {
+                                    shouldPrune = true;
+                                }
+                            } else if (!mediaUri.isEmpty()) {
+                                try {
+                                    Uri u = Uri.parse(mediaUri);
+                                    List<String> pCols = new ArrayList<>(Arrays.asList(
+                                        MediaStore.MediaColumns.DISPLAY_NAME,
+                                        imgPathCol
+                                    ));
+                                    if (hasApi29) pCols.add(MediaStore.MediaColumns.OWNER_PACKAGE_NAME);
+                                    try (Cursor mc = ctx.getContentResolver().query(
+                                            u, pCols.toArray(new String[0]), null, null, null)) {
+                                        if (mc == null || !mc.moveToFirst()) {
+                                            // MediaStore row vanished (e.g. legacy game folder hidden with .nomedia)
                                             shouldPrune = true;
+                                        } else {
+                                            int idxN = mc.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
+                                            int idxP = mc.getColumnIndex(imgPathCol);
+                                            int idxO = hasApi29 ? mc.getColumnIndex(MediaStore.MediaColumns.OWNER_PACKAGE_NAME) : -1;
+                                            String mName = idxN >= 0 && mc.getString(idxN) != null ? mc.getString(idxN).toLowerCase(Locale.ROOT) : "";
+                                            String mPath = idxP >= 0 && mc.getString(idxP) != null ? mc.getString(idxP).toLowerCase(Locale.ROOT) : "";
+                                            String mOwner = idxO >= 0 && mc.getString(idxO) != null ? mc.getString(idxO) : "";
+                                            if (!isAllowedGeneratedMediaStorePath(mPath, mName, myPkg.equals(mOwner), excludedRoots)) {
+                                                shouldPrune = true;
+                                            }
                                         }
                                     }
+                                } catch (Throwable ignored) {
+                                    // Leave untouched on transient permission error
                                 }
-                            } catch (Throwable ignored) {
-                                // Leave untouched on transient permission error
                             }
-                        }
 
-                        if (shouldPrune) {
-                            pruneIdsArr.put(itemId);
+                            if (shouldPrune) {
+                                pruneIdsArr.put(itemId);
+                            }
+                        } catch (Throwable ignored) {
+                            // Never let a single malformed entry break gallery sync
                         }
                     }
                 }
@@ -6299,9 +6487,26 @@ public class KoraOnDevicePlugin extends Plugin {
 
                 JSArray imagesArr = new JSArray();
                 int remainingNew = 0;
+                long batchBytes = 0L;
                 for (ExternalGalleryCandidate cand : all) {
-                    if (existingIds.contains(cand.id)) continue;
-                    if (imagesArr.length() >= limit) {
+                    if (cand == null || cand.id == null) continue;
+                    String candNameLower = cand.fileName != null ? cand.fileName.toLowerCase(Locale.ROOT) : "";
+                    String candNameSizeKey = (!candNameLower.isEmpty() && cand.sizeBytes > 0L)
+                        ? (candNameLower + ":" + cand.sizeBytes)
+                        : "";
+                    String candPathKey = cand.file != null
+                        ? ("path:" + cand.file.getAbsolutePath().replace('\\', '/').toLowerCase(Locale.ROOT))
+                        : "";
+                    String candUriKey = cand.contentUri != null ? ("uri:" + cand.contentUri.toString()) : "";
+
+                    if (existingIds.contains(cand.id)
+                        || tombstoneIds.contains(cand.id)
+                        || (!candNameSizeKey.isEmpty() && (existingFileKeys.contains(candNameSizeKey) || tombstoneFileKeys.contains(candNameSizeKey)))
+                        || (!candPathKey.isEmpty() && (existingFileKeys.contains(candPathKey) || tombstoneFileKeys.contains(candPathKey)))
+                        || (!candUriKey.isEmpty() && (existingFileKeys.contains(candUriKey) || tombstoneFileKeys.contains(candUriKey)))) {
+                        continue;
+                    }
+                    if (imagesArr.length() >= limit || (imagesArr.length() > 0 && batchBytes >= GALLERY_BRIDGE_BATCH_MAX_BYTES)) {
                         remainingNew++;
                         continue;
                     }
@@ -6315,6 +6520,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         item.put("mediaUri", cand.contentUri != null ? cand.contentUri.toString() : "");
                         item.put("model", "nightmare".equals(cand.source) ? "Nightmare" : "WebUI 브라우저");
                         item.put("createdAt", formatIsoUtc(cand.modifiedMs));
+                        if (cand.sizeBytes > 0L) item.put("fileSize", cand.sizeBytes);
                         if (isVid) {
                             File localVid = ensureLocalVideoFile(ctx, cand);
                             if (localVid == null || !localVid.exists()) continue;
@@ -6330,11 +6536,18 @@ public class KoraOnDevicePlugin extends Plugin {
                             item.put("height", vDims[1] > 0 ? vDims[1] : 1280);
                             if (vDur[0] > 0.0) item.put("durationSec", vDur[0]);
                             item.put("nativePath", localVid.getAbsolutePath());
+                            if (cand.sizeBytes <= 0L) item.put("fileSize", localVid.length());
+                            batchBytes += thumbDataUrl != null ? thumbDataUrl.length() : 0L;
                         } else {
                             String[] outMime = new String[] { cand.mime };
                             int[] outDims = new int[] { cand.width, cand.height };
                             byte[] bytes = readGalleryCandidateBytes(cand, outMime, outDims);
                             if (bytes == null || bytes.length == 0) continue;
+                            String contentHash = sha256HexBytes(bytes);
+                            if (!contentHash.isEmpty() && (existingHashes.contains(contentHash) || tombstoneHashes.contains(contentHash))) {
+                                continue;
+                            }
+                            if (!contentHash.isEmpty()) existingHashes.add(contentHash);
                             String b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP);
                             item.put("mediaType", "image");
                             item.put("mimeType", outMime[0]);
@@ -6343,10 +6556,16 @@ public class KoraOnDevicePlugin extends Plugin {
                             item.put("width", outDims[0] > 0 ? outDims[0] : 1024);
                             item.put("height", outDims[1] > 0 ? outDims[1] : 1024);
                             item.put("nativePath", cand.file != null ? cand.file.getAbsolutePath() : "");
+                            if (!contentHash.isEmpty()) item.put("contentHash", contentHash);
+                            batchBytes += bytes.length;
                         }
+                        existingIds.add(cand.id);
+                        if (!candNameSizeKey.isEmpty()) existingFileKeys.add(candNameSizeKey);
+                        if (!candPathKey.isEmpty()) existingFileKeys.add(candPathKey);
+                        if (!candUriKey.isEmpty()) existingFileKeys.add(candUriKey);
                         imagesArr.put(item);
-                    } catch (Exception ignored) {
-                        // Skip unreadable media cleanly
+                    } catch (Throwable ignored) {
+                        // Skip unreadable or OOM-prone media cleanly
                     }
                 }
 
@@ -6356,7 +6575,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("scannedCount", all.size());
                 ret.put("hasMore", remainingNew > 0);
                 call.resolve(ret);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.reject("외부 갤러리 스캔 실패: " + e.getMessage());
             }
         });
@@ -6385,6 +6604,8 @@ public class KoraOnDevicePlugin extends Plugin {
         int depth,
         Set<String> targetIds,
         Set<String> targetFileNames,
+        Set<String> targetHashes,
+        Set<String> targetFileKeys,
         List<String> deletedPublicPaths,
         Set<String> excludedRoots
     ) {
@@ -6396,6 +6617,7 @@ public class KoraOnDevicePlugin extends Plugin {
         if (children == null) return 0;
         int deleted = 0;
         for (File child : children) {
+            if (child == null) continue;
             if (child.isDirectory()) {
                 String dn = child.getName().toLowerCase(Locale.ROOT);
                 if (!dn.startsWith(".")
@@ -6405,7 +6627,8 @@ public class KoraOnDevicePlugin extends Plugin {
                         && !new File(child, ".nomedia").exists()
                         && !isLikelyGameProjectDir(child)) {
                     deleted += deleteMatchingGalleryFilesInDir(
-                        child, source, depth + 1, targetIds, targetFileNames, deletedPublicPaths, excludedRoots
+                        child, source, depth + 1, targetIds, targetFileNames,
+                        targetHashes, targetFileKeys, deletedPublicPaths, excludedRoots
                     );
                 }
             } else if (child.isFile() && isSupportedGalleryMediaName(child.getName())) {
@@ -6416,7 +6639,26 @@ public class KoraOnDevicePlugin extends Plugin {
                 long size = child.length();
                 String id = buildExternalGalleryId(source, child.getName(), size);
                 String nameLower = child.getName().toLowerCase(Locale.ROOT);
-                if (targetIds.contains(id) || targetFileNames.contains(nameLower)) {
+                String nameSizeKey = size > 0L ? (nameLower + ":" + size) : "";
+                String pathKey = "path:" + child.getAbsolutePath().replace('\\', '/').toLowerCase(Locale.ROOT);
+                String fileHash = "";
+                boolean matched = targetIds.contains(id)
+                    || targetFileNames.contains(nameLower)
+                    || (!nameSizeKey.isEmpty() && targetFileKeys.contains(nameSizeKey))
+                    || targetFileKeys.contains(pathKey);
+                if (!matched && !targetHashes.isEmpty()) {
+                    fileHash = sha256HexFile(child, 32L * 1024L * 1024L);
+                    if (!fileHash.isEmpty() && targetHashes.contains(fileHash)) {
+                        matched = true;
+                    }
+                }
+                if (matched) {
+                    if (fileHash.isEmpty()) {
+                        fileHash = sha256HexFile(child, 32L * 1024L * 1024L);
+                    }
+                    if (!fileHash.isEmpty()) targetHashes.add(fileHash);
+                    if (!nameSizeKey.isEmpty()) targetFileKeys.add(nameSizeKey);
+                    targetFileKeys.add(pathKey);
                     String abs = child.getAbsolutePath();
                     if (child.delete()) {
                         deleted++;
@@ -6445,10 +6687,17 @@ public class KoraOnDevicePlugin extends Plugin {
             int deletedMediaRows = 0;
             try {
                 Context ctx = getContext();
+                if (ctx == null) {
+                    call.reject("안드로이드 컨텍스트를 찾을 수 없습니다.");
+                    return;
+                }
                 Set<String> targetIds = new HashSet<>();
+                Set<String> targetIdsLower = new HashSet<>();
                 Set<String> targetFileNames = new HashSet<>();
                 Set<String> targetNativePaths = new HashSet<>();
                 Set<String> targetMediaUris = new HashSet<>();
+                Set<String> targetHashes = new HashSet<>();
+                Set<String> targetFileKeys = new HashSet<>();
 
                 for (int i = 0; i < itemsArr.length(); i++) {
                     JSONObject obj = itemsArr.optJSONObject(i);
@@ -6457,15 +6706,29 @@ public class KoraOnDevicePlugin extends Plugin {
                     String fileName = obj.optString("fileName", "").trim();
                     String nativePath = obj.optString("nativePath", "").trim();
                     String mediaUri = obj.optString("mediaUri", "").trim();
-                    if (!id.isEmpty()) targetIds.add(id);
+                    String contentHash = obj.optString("contentHash", "").trim().toLowerCase(Locale.ROOT);
+                    long fileSize = obj.optLong("fileSize", 0L);
+                    if (!id.isEmpty()) {
+                        targetIds.add(id);
+                        targetIdsLower.add(id.toLowerCase(Locale.ROOT));
+                    }
+                    if (!contentHash.isEmpty()) targetHashes.add(contentHash);
                     if (!fileName.isEmpty()) {
-                        targetFileNames.add(new File(fileName).getName().toLowerCase(Locale.ROOT));
+                        String baseLower = new File(fileName).getName().toLowerCase(Locale.ROOT);
+                        targetFileNames.add(baseLower);
+                        if (fileSize > 0L) targetFileKeys.add(baseLower + ":" + fileSize);
                     }
                     if (!nativePath.isEmpty()) {
                         targetNativePaths.add(nativePath);
-                        targetFileNames.add(new File(nativePath).getName().toLowerCase(Locale.ROOT));
+                        String baseLower = new File(nativePath).getName().toLowerCase(Locale.ROOT);
+                        targetFileNames.add(baseLower);
+                        targetFileKeys.add("path:" + nativePath.replace('\\', '/').toLowerCase(Locale.ROOT));
+                        if (fileSize > 0L) targetFileKeys.add(baseLower + ":" + fileSize);
                     }
-                    if (!mediaUri.isEmpty()) targetMediaUris.add(mediaUri);
+                    if (!mediaUri.isEmpty()) {
+                        targetMediaUris.add(mediaUri);
+                        targetFileKeys.add("uri:" + mediaUri);
+                    }
                 }
 
                 // 1. Delete exact MediaStore URIs if known
@@ -6508,8 +6771,17 @@ public class KoraOnDevicePlugin extends Plugin {
                             continue;
                         }
                         if (isWithinAllowedGalleryRoots(f, allowedRoots)) {
-                            if (f.exists() && f.isFile() && f.delete()) {
-                                deletedFiles++;
+                            if (f.exists() && f.isFile()) {
+                                long len = f.length();
+                                if (len > 0L) {
+                                    targetFileKeys.add(f.getName().toLowerCase(Locale.ROOT) + ":" + len);
+                                }
+                                targetFileKeys.add("path:" + f.getAbsolutePath().replace('\\', '/').toLowerCase(Locale.ROOT));
+                                String fHash = sha256HexFile(f, 32L * 1024L * 1024L);
+                                if (!fHash.isEmpty()) targetHashes.add(fHash);
+                                if (f.delete()) {
+                                    deletedFiles++;
+                                }
                             }
                             deletedPublicPaths.add(f.getAbsolutePath());
                             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -6574,7 +6846,8 @@ public class KoraOnDevicePlugin extends Plugin {
                                 String src = isWebUi ? "webui" : (isNightmare ? "nightmare" : "webui");
                                 String computedId = buildExternalGalleryId(src, name, size);
                                 String altId = buildExternalGalleryId("nightmare".equals(src) ? "webui" : "nightmare", name, size);
-                                if (targetIds.contains(computedId) || targetIds.contains(altId) || targetFileNames.contains(nameLower)) {
+                                String nameSizeKey = size > 0L ? (nameLower + ":" + size) : "";
+                                if (targetIds.contains(computedId) || targetIds.contains(altId) || targetFileNames.contains(nameLower) || (!nameSizeKey.isEmpty() && targetFileKeys.contains(nameSizeKey))) {
                                     long mediaId = idxId >= 0 ? c.getLong(idxId) : -1L;
                                     if (mediaId >= 0L) {
                                         urisToDelete.add(Uri.withAppendedPath(
@@ -6609,7 +6882,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 };
                 for (File d : nightmareDirs) {
                     deletedFiles += deleteMatchingGalleryFilesInDir(
-                        d, "nightmare", 0, targetIds, targetFileNames, deletedPublicPaths, excludedRoots
+                        d, "nightmare", 0, targetIds, targetFileNames,
+                        targetHashes, targetFileKeys, deletedPublicPaths, excludedRoots
                     );
                 }
 
@@ -6620,7 +6894,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 };
                 for (File d : webuiDirs) {
                     deletedFiles += deleteMatchingGalleryFilesInDir(
-                        d, "webui", 0, targetIds, targetFileNames, deletedPublicPaths, excludedRoots
+                        d, "webui", 0, targetIds, targetFileNames,
+                        targetHashes, targetFileKeys, deletedPublicPaths, excludedRoots
                     );
                 }
 
@@ -6631,7 +6906,10 @@ public class KoraOnDevicePlugin extends Plugin {
                         for (File vf : vFiles) {
                             String vNameLower = vf.getName().toLowerCase(Locale.ROOT);
                             String baseId = vNameLower.replaceFirst("\\.[^.]+$", "");
-                            if (targetIds.contains(baseId) || targetFileNames.contains(vNameLower)) {
+                            if (targetIdsLower.contains(baseId) || targetFileNames.contains(vNameLower)) {
+                                String fHash = sha256HexFile(vf, 32L * 1024L * 1024L);
+                                if (!fHash.isEmpty()) targetHashes.add(fHash);
+                                if (vf.length() > 0L) targetFileKeys.add(vNameLower + ":" + vf.length());
                                 if (vf.delete()) deletedFiles++;
                             }
                         }
@@ -6683,7 +6961,8 @@ public class KoraOnDevicePlugin extends Plugin {
                                 String src = isWebUi ? "webui" : (isNightmare ? "nightmare" : "webui");
                                 String computedId = buildExternalGalleryId(src, name, size);
                                 String altId = buildExternalGalleryId("nightmare".equals(src) ? "webui" : "nightmare", name, size);
-                                if (targetIds.contains(computedId) || targetIds.contains(altId) || targetFileNames.contains(nameLower)) {
+                                String nameSizeKey = size > 0L ? (nameLower + ":" + size) : "";
+                                if (targetIds.contains(computedId) || targetIds.contains(altId) || targetFileNames.contains(nameLower) || (!nameSizeKey.isEmpty() && targetFileKeys.contains(nameSizeKey))) {
                                     long mediaId = idxId >= 0 ? vc.getLong(idxId) : -1L;
                                     if (mediaId >= 0L) {
                                         vidUrisToDelete.add(Uri.withAppendedPath(
@@ -6710,12 +6989,20 @@ public class KoraOnDevicePlugin extends Plugin {
                         for (File qf : qFiles) {
                             String qNameLower = qf.getName().toLowerCase(Locale.ROOT);
                             String baseId = qNameLower.replaceFirst("\\.[^.]+$", "");
-                            if (targetIds.contains(baseId) || targetFileNames.contains(qNameLower)) {
+                            if (targetIdsLower.contains(baseId) || targetFileNames.contains(qNameLower)) {
+                                if (!qNameLower.endsWith(".json")) {
+                                    String fHash = sha256HexFile(qf, 32L * 1024L * 1024L);
+                                    if (!fHash.isEmpty()) targetHashes.add(fHash);
+                                    if (qf.length() > 0L) targetFileKeys.add(qNameLower + ":" + qf.length());
+                                }
                                 if (qf.delete()) deletedFiles++;
                             }
                         }
                     }
                 }
+
+                // Persist native tombstones so third-party scoped-storage files and WebUiBrowserActivity never resurrect deleted items
+                WebUiBrowserActivity.recordNativeGalleryTombstones(ctx, targetIds, targetHashes, targetFileKeys);
 
                 if (!deletedPublicPaths.isEmpty()) {
                     try {
@@ -6746,7 +7033,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("deletedFiles", deletedFiles);
                 ret.put("deletedMediaRows", deletedMediaRows);
                 call.resolve(ret);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.reject("원본 이미지 삭제 실패: " + e.getMessage());
             }
         });
@@ -6915,7 +7202,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("ok", true);
                 ret.put("savedCount", savedCount);
                 call.resolve(ret);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.reject("기기 갤러리 저장 실패: " + e.getMessage());
             }
         });

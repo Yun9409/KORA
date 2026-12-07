@@ -407,17 +407,23 @@ export interface KoraOnDevicePlugin {
       fileName?: string;
       nativePath?: string;
       sourceUrl?: string;
+      contentHash?: string;
+      fileSize?: number;
       createdAt?: string;
     }>;
   }>;
   scanExternalGalleryImages(options?: {
     existingIds?: string[];
+    existingHashes?: string[];
+    existingFileKeys?: string[];
     existingItems?: Array<{
       id: string;
       source?: string;
       fileName?: string;
       nativePath?: string;
       mediaUri?: string;
+      contentHash?: string;
+      fileSize?: number;
     }>;
     limit?: number;
   }): Promise<{
@@ -436,6 +442,8 @@ export interface KoraOnDevicePlugin {
       fileName?: string;
       nativePath?: string;
       mediaUri?: string;
+      contentHash?: string;
+      fileSize?: number;
       createdAt?: string;
     }>;
     pruneIds?: string[];
@@ -450,6 +458,8 @@ export interface KoraOnDevicePlugin {
       fileName?: string;
       nativePath?: string;
       mediaUri?: string;
+      contentHash?: string;
+      fileSize?: number;
     }>;
   }): Promise<{
     ok: boolean;

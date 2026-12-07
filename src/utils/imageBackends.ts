@@ -1481,66 +1481,73 @@ export async function fetchLastUsedComfyWorkflow(
   settings: EngineSettings,
   signal?: AbortSignal
 ): Promise<LastComfyWorkflowResult | null> {
-  const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
-  const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
-  const token = getEffectiveImageToken(settings, 'comfyui');
+  try {
+    const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
+    const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
+    const token = getEffectiveImageToken(settings, 'comfyui');
 
-  const res = await resolveRemoteOrJsonCall({
-    targetUrl: `${base}/history?max_items=15`,
-    method: 'GET',
-    token,
-    extraHeaders,
-    timeoutMs: 10000,
-    signal,
-  });
+    const res = await resolveRemoteOrJsonCall({
+      targetUrl: `${base}/history?max_items=15`,
+      method: 'GET',
+      token,
+      extraHeaders,
+      timeoutMs: 10000,
+      signal,
+    });
 
-  const rawHistory = res.data as Record<
-    string,
-    {
-      prompt?: [number, string, Record<string, { class_type?: string; inputs?: Record<string, unknown> }>, ...unknown[]];
+    const rawHistory = res?.data as Record<
+      string,
+      {
+        prompt?: [number, string, Record<string, { class_type?: string; inputs?: Record<string, unknown> }>, ...unknown[]];
+      }
+    > | null;
+
+    if (!rawHistory || typeof rawHistory !== 'object' || Array.isArray(rawHistory)) return null;
+
+    const candidates = Object.entries(rawHistory)
+      .map(([promptId, entry]) => {
+        const tuple = Array.isArray(entry?.prompt) ? entry.prompt : null;
+        const queueNum = typeof tuple?.[0] === 'number' ? tuple[0] : -1;
+        const graph = tuple?.[2];
+        const hasNodes =
+          graph &&
+          typeof graph === 'object' &&
+          !Array.isArray(graph) &&
+          Object.values(graph).some((n) => n && typeof n === 'object' && typeof n.class_type === 'string');
+        return hasNodes ? { promptId, queueNum, graph } : null;
+      })
+      .filter((item): item is { promptId: string; queueNum: number; graph: Record<string, { class_type?: string; inputs?: Record<string, unknown> }> } => Boolean(item))
+      .sort((a, b) => b.queueNum - a.queueNum);
+
+    const latest = candidates[0];
+    if (!latest) return null;
+
+    // Summarize primary checkpoint / UNET model for clear UI feedback
+    let modelLabel = '';
+    for (const node of Object.values(latest.graph)) {
+      const inp = node?.inputs;
+      if (!inp) continue;
+      const candidate =
+        (typeof inp.ckpt_name === 'string' && inp.ckpt_name) ||
+        (typeof inp.unet_name === 'string' && inp.unet_name) ||
+        (typeof inp.model_name === 'string' && inp.model_name);
+      if (candidate) {
+        modelLabel = candidate.split(/[\\/]/).pop() || candidate;
+        break;
+      }
     }
-  > | null;
 
-  if (!rawHistory || typeof rawHistory !== 'object') return null;
-
-  const candidates = Object.entries(rawHistory)
-    .map(([promptId, entry]) => {
-      const tuple = Array.isArray(entry?.prompt) ? entry.prompt : null;
-      const queueNum = typeof tuple?.[0] === 'number' ? tuple[0] : -1;
-      const graph = tuple?.[2];
-      const hasNodes =
-        graph &&
-        typeof graph === 'object' &&
-        !Array.isArray(graph) &&
-        Object.values(graph).some((n) => n && typeof n === 'object' && typeof n.class_type === 'string');
-      return hasNodes ? { promptId, queueNum, graph } : null;
-    })
-    .filter((item): item is { promptId: string; queueNum: number; graph: Record<string, { class_type?: string; inputs?: Record<string, unknown> }> } => Boolean(item))
-    .sort((a, b) => b.queueNum - a.queueNum);
-
-  const latest = candidates[0];
-  if (!latest) return null;
-
-  // Summarize primary checkpoint / UNET model for clear UI feedback
-  let modelLabel = '';
-  for (const node of Object.values(latest.graph)) {
-    const inp = node?.inputs;
-    if (!inp) continue;
-    const candidate =
-      (typeof inp.ckpt_name === 'string' && inp.ckpt_name) ||
-      (typeof inp.unet_name === 'string' && inp.unet_name) ||
-      (typeof inp.model_name === 'string' && inp.model_name);
-    if (candidate) {
-      modelLabel = candidate.split(/[\\/]/).pop() || candidate;
-      break;
+    return {
+      promptId: latest.promptId,
+      workflowJson: JSON.stringify(latest.graph, null, 2),
+      summary: modelLabel || `노드 ${Object.keys(latest.graph).length}개 워크플로우`,
+    };
+  } catch (err) {
+    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw err;
     }
+    return null;
   }
-
-  return {
-    promptId: latest.promptId,
-    workflowJson: JSON.stringify(latest.graph, null, 2),
-    summary: modelLabel || `노드 ${Object.keys(latest.graph).length}개 워크플로우`,
-  };
 }
 
 /**
@@ -2151,28 +2158,30 @@ async function generateViaComfyUi(
         continue;
       }
 
-      const record = (
-        histRes.data as Record<
-          string,
-          {
-            status?: {
-              status_str?: string;
-              completed?: boolean;
-              messages?: Array<[string, Record<string, unknown>]>;
-            };
-            outputs?: Record<
+      const histObj =
+        histRes?.data && typeof histRes.data === 'object' && !Array.isArray(histRes.data)
+          ? (histRes.data as Record<
               string,
               {
-                images?: Array<{
-                  filename?: string;
-                  subfolder?: string;
-                  type?: string;
-                }>;
+                status?: {
+                  status_str?: string;
+                  completed?: boolean;
+                  messages?: Array<[string, Record<string, unknown>]>;
+                };
+                outputs?: Record<
+                  string,
+                  {
+                    images?: Array<{
+                      filename?: string;
+                      subfolder?: string;
+                      type?: string;
+                    }>;
+                  }
+                >;
               }
-            >;
-          }
-        >
-      )?.[promptId];
+            >)
+          : null;
+      const record = histObj?.[promptId];
 
       if (!record && Date.now() - lastQueueCheckAt >= 15000) {
         lastQueueCheckAt = Date.now();
@@ -2219,34 +2228,53 @@ async function generateViaComfyUi(
         );
       }
 
-      if (record?.outputs) {
+      if (record?.outputs && typeof record.outputs === 'object') {
+        let sawCandidateOutput = false;
+        let lastViewErr: unknown = null;
         for (const nodeOut of Object.values(record.outputs)) {
-          const imgMeta = nodeOut?.images?.[0];
-          if (imgMeta?.filename) {
+          const imgs = Array.isArray(nodeOut?.images) ? nodeOut.images : [];
+          for (const imgMeta of imgs) {
+            if (!imgMeta?.filename) continue;
+            sawCandidateOutput = true;
             const qs = new URLSearchParams({
               filename: imgMeta.filename,
               subfolder: imgMeta.subfolder || '',
               type: imgMeta.type || 'output',
             });
-            const viewRes = await resolveRemoteOrJsonCall({
-              targetUrl: `${base}/view?${qs.toString()}`,
-              method: 'GET',
-              token,
-              extraHeaders,
-              expectBinary: true,
-              timeoutMs: 60000,
-              signal: params.signal,
-            });
-            if (viewRes.bytes && viewRes.bytes.length > 0) {
-              const mime = detectImageMime(viewRes.bytes);
-              return {
-                dataUrl: `data:${mime};base64,${uint8ToBase64(viewRes.bytes)}`,
-                seed: usedSeed,
-                model: resolvedWorkflowLabel || settings.comfyModelName || 'ComfyUI',
-                backend: 'comfyui',
-              };
+            try {
+              const viewRes = await resolveRemoteOrJsonCall({
+                targetUrl: `${base}/view?${qs.toString()}`,
+                method: 'GET',
+                token,
+                extraHeaders,
+                expectBinary: true,
+                timeoutMs: 60000,
+                signal: params.signal,
+              });
+              if (viewRes.bytes && viewRes.bytes.length > 0) {
+                const mime = detectImageMime(viewRes.bytes);
+                return {
+                  dataUrl: `data:${mime};base64,${uint8ToBase64(viewRes.bytes)}`,
+                  seed: usedSeed,
+                  model: resolvedWorkflowLabel || settings.comfyModelName || 'ComfyUI',
+                  backend: 'comfyui',
+                };
+              }
+            } catch (viewErr) {
+              if (
+                params.signal?.aborted ||
+                (viewErr instanceof Error && viewErr.name === 'AbortError')
+              ) {
+                throw viewErr;
+              }
+              lastViewErr = viewErr;
             }
           }
+        }
+        if (sawCandidateOutput && lastViewErr) {
+          throw new Error(
+            'ComfyUI output 폴더에서 결과 이미지를 불러올 수 없습니다 (파일이 삭제되었거나 404 응답).'
+          );
         }
         if (record.status?.completed) {
           throw new Error('ComfyUI 실행이 완료되었지만 SaveImage/PreviewImage 출력이 없습니다.');

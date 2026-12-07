@@ -16,6 +16,7 @@ import android.os.Message;
 import android.provider.Settings;
 import android.view.View;
 import android.webkit.CookieManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -70,6 +71,7 @@ public class MainActivity extends BridgeActivity {
     private volatile byte[] cachedSystemFontBytes = null;
     private volatile String cachedSystemFontMime = "font/ttf";
     private volatile boolean systemFontResolved = false;
+    private long lastRenderCrashRecreateAt = 0L;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -227,6 +229,23 @@ public class MainActivity extends BridgeActivity {
                         return webOta;
                     }
                     return super.shouldInterceptRequest(view, request);
+                }
+
+                @Override
+                public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                    long now = System.currentTimeMillis();
+                    if (!isFinishing() && !isDestroyed() && (now - lastRenderCrashRecreateAt > 4000L)) {
+                        lastRenderCrashRecreateAt = now;
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) {
+                                try {
+                                    recreate();
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        });
+                    }
+                    return true;
                 }
             });
         }

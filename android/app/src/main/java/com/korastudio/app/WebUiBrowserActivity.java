@@ -8,6 +8,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -41,6 +42,7 @@ import android.view.inputmethod.EditorInfo;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
@@ -82,9 +84,11 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -94,6 +98,7 @@ import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -115,6 +120,13 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     public static final String EXTRA_KOREAN_CSV = "kora_webui_korean_csv";
 
     public static final String GALLERY_QUEUE_DIR = "kora_browser_gallery";
+    public static final String PREFS_GALLERY_SYNC = "kora_gallery_sync_state";
+    public static final String KEY_DOWNLOADED_HASHES = "downloaded_hashes";
+    public static final String KEY_TOMBSTONE_IDS = "tombstone_ids";
+    public static final String KEY_TOMBSTONE_HASHES = "tombstone_hashes";
+    public static final String KEY_TOMBSTONE_FILE_KEYS = "tombstone_file_keys";
+    private static final Object GALLERY_STATE_LOCK = new Object();
+    private static final int MAX_PERSISTED_GALLERY_KEYS = 4000;
 
     private static final String FALLBACK_CHROME_TOKEN = "Chrome/157.0.0.0";
 
@@ -205,18 +217,21 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         getWindow().getDecorView().setBackgroundColor(Color.parseColor("#0B0C0F"));
 
         Intent intent = getIntent();
-        String initialUrl = normalizeUrl(intent.getStringExtra(EXTRA_URL));
-        desktopMode = intent.getBooleanExtra(EXTRA_DESKTOP_MODE, true);
-        autoDownloadEnabled = intent.getBooleanExtra(EXTRA_AUTO_CAPTURE, true);
+        String initialUrl = normalizeUrl(intent != null ? intent.getStringExtra(EXTRA_URL) : null);
+        desktopMode = intent == null || intent.getBooleanExtra(EXTRA_DESKTOP_MODE, true);
+        autoDownloadEnabled = intent == null || intent.getBooleanExtra(EXTRA_AUTO_CAPTURE, true);
 
-        String extraComfy = intent.getStringExtra(EXTRA_COMFY_URL);
+        String extraComfy = intent != null ? intent.getStringExtra(EXTRA_COMFY_URL) : null;
         if (extraComfy != null && !extraComfy.trim().isEmpty()) comfyUrl = normalizeUrl(extraComfy);
-        String extraForge = intent.getStringExtra(EXTRA_FORGE_URL);
+        String extraForge = intent != null ? intent.getStringExtra(EXTRA_FORGE_URL) : null;
         if (extraForge != null && !extraForge.trim().isEmpty()) forgeUrl = normalizeUrl(extraForge);
-        String extraCustom = intent.getStringExtra(EXTRA_CUSTOM_URL);
+        String extraCustom = intent != null ? intent.getStringExtra(EXTRA_CUSTOM_URL) : null;
         if (extraCustom != null && !extraCustom.trim().isEmpty()) customUrl = normalizeUrl(extraCustom);
 
-        parseKoreanTagsCsv(intent.getStringExtra(EXTRA_KOREAN_CSV));
+        parseKoreanTagsCsv(intent != null ? intent.getStringExtra(EXTRA_KOREAN_CSV) : null);
+        synchronized (downloadedHashes) {
+            downloadedHashes.addAll(loadGallerySyncSet(this, KEY_DOWNLOADED_HASHES));
+        }
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -265,14 +280,20 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         TextView reloadBtn = makeToolButton("새로고침", "#CBD5E1", "#1A1E28");
         reloadBtn.setOnClickListener(v -> {
             hideErrorBanner();
-            if (webView != null) webView.reload();
+            if (webView != null) {
+                webView.reload();
+            } else if (isActivityAlive()) {
+                recreate();
+            }
         });
         reloadBtn.setOnLongClickListener(v -> {
             hideErrorBanner();
             if (webView != null) {
                 webView.clearCache(true);
-                Toast.makeText(this, "캐시를 비우고 다시 불러옵니다.", Toast.LENGTH_SHORT).show();
+                showSafeToast("캐시를 비우고 다시 불러옵니다.");
                 webView.reload();
+            } else if (isActivityAlive()) {
+                recreate();
             }
             return true;
         });
@@ -438,6 +459,8 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             if (webView != null) {
                 webView.clearCache(true);
                 webView.reload();
+            } else if (isActivityAlive()) {
+                recreate();
             }
         });
         errorBanner.addView(clearReloadBtn);
@@ -543,6 +566,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
         // Long-press any image in ComfyUI / Forge / WebUI -> download original file to Kora Unified Gallery
         webView.setOnLongClickListener(v -> {
+            if (!isActivityAlive() || webView == null) return false;
             WebView.HitTestResult hit = webView.getHitTestResult();
             if (hit == null) return false;
             int type = hit.getType();
@@ -550,12 +574,15 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             if ((type == WebView.HitTestResult.IMAGE_TYPE ||
                  type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) &&
                 extra != null && !extra.trim().isEmpty()) {
-                new AlertDialog.Builder(this)
-                    .setTitle("원본 결과물 다운로드")
-                    .setMessage("이 원본 이미지를 다운로드해 통합 갤러리와 기기 앨범에 저장할까요?")
-                    .setPositiveButton("원본 다운로드 · 갤러리 저장", (d, w) -> downloadOriginalImageUrl(extra, "", true))
-                    .setNegativeButton("취소", null)
-                    .show();
+                try {
+                    new AlertDialog.Builder(this)
+                        .setTitle("원본 결과물 다운로드")
+                        .setMessage("이 원본 이미지를 다운로드해 통합 갤러리와 기기 앨범에 저장할까요?")
+                        .setPositiveButton("원본 다운로드 · 갤러리 저장", (d, w) -> downloadOriginalImageUrl(extra, "", true))
+                        .setNegativeButton("취소", null)
+                        .show();
+                } catch (Throwable ignored) {
+                }
                 return true;
             }
             return false;
@@ -688,12 +715,42 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 int status = errorResponse != null ? errorResponse.getStatusCode() : 0;
                 String reqUrl = request != null && request.getUrl() != null ? request.getUrl().toString() : "";
                 String lowerUrl = reqUrl.toLowerCase(Locale.ROOT);
-                if (status == 404 && (lowerUrl.endsWith("/favicon.ico") || lowerUrl.endsWith("/user.css") || lowerUrl.contains("/userdata/user.css"))) {
+                if (status == 404 && (
+                    lowerUrl.endsWith("/favicon.ico") ||
+                    lowerUrl.endsWith("/user.css") ||
+                    lowerUrl.contains("/userdata/user.css") ||
+                    lowerUrl.contains("/view?") ||
+                    lowerUrl.contains("/api/view?") ||
+                    lowerUrl.contains("/file=") ||
+                    lowerUrl.contains("/gradio_api/file=") ||
+                    lowerUrl.contains("/outputs/")
+                )) {
                     return;
                 }
                 if (status >= 400) {
                     recordPageError("HTTP " + status + " (" + shortUrl(reqUrl) + ")", request != null && request.isForMainFrame());
                 }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                cancelSplashWatchdog();
+                try {
+                    if (view != null) {
+                        if (view.getParent() instanceof ViewGroup) {
+                            ((ViewGroup) view.getParent()).removeView(view);
+                        }
+                        view.destroy();
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (view == webView) {
+                    webView = null;
+                }
+                if (isActivityAlive()) {
+                    showErrorBanner("WebUI 렌더러가 중단되었습니다. 상단 새로고침 또는 창을 다시 열어 주세요.");
+                }
+                return true;
             }
 
             @Override
@@ -1017,7 +1074,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         "      var u=typeof input==='string'?input:(input&&input.url?input.url:'');" +
         "      return origFetch.apply(this,arguments).then(function(r){" +
         "        var ul=u.toLowerCase();" +
-        "        if(r&&r.status>=400&&!(r.status===404&&(ul.indexOf('favicon')>=0||ul.indexOf('user.css')>=0)))pushDiag('FETCH_'+r.status,u.slice(0,160));" +
+        "        if(r&&r.status>=400&&!(r.status===404&&(ul.indexOf('favicon')>=0||ul.indexOf('user.css')>=0||ul.indexOf('/view?')>=0||ul.indexOf('/api/view?')>=0||ul.indexOf('/file=')>=0||ul.indexOf('/gradio_api/file=')>=0||ul.indexOf('/outputs/')>=0)))pushDiag('FETCH_'+r.status,u.slice(0,160));" +
         "        return r;" +
         "      },function(err){" +
         "        pushDiag('FETCH_FAIL',u.slice(0,120)+' -> '+(err&&err.message?err.message:err));" +
@@ -1070,7 +1127,11 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 }
             }
             conn.setRequestProperty("Accept-Encoding", "identity");
-            String cookies = CookieManager.getInstance().getCookie(urlStr);
+            String cookies = null;
+            try {
+                cookies = CookieManager.getInstance().getCookie(urlStr);
+            } catch (Throwable ignored) {
+            }
             if (cookies != null && !cookies.isEmpty()) {
                 conn.setRequestProperty("Cookie", cookies);
             }
@@ -1093,7 +1154,10 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 for (Map.Entry<String, List<String>> e : hdrFields.entrySet()) {
                     if (e.getKey() != null && "Set-Cookie".equalsIgnoreCase(e.getKey()) && e.getValue() != null) {
                         for (String c : e.getValue()) {
-                            CookieManager.getInstance().setCookie(urlStr, c);
+                            try {
+                                CookieManager.getInstance().setCookie(urlStr, c);
+                            } catch (Throwable ignored) {
+                            }
                         }
                     }
                 }
@@ -1154,7 +1218,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 responseHeaders,
                 new ByteArrayInputStream(outBytes)
             );
-        } catch (Exception e) {
+        } catch (Throwable e) {
             lastHtmlPatchStatus = "fallback-exc:" + e.getClass().getSimpleName() + ":" + e.getMessage();
             if (conn != null) conn.disconnect();
             return null;
@@ -1171,7 +1235,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     private void scheduleSplashWatchdog() {
         cancelSplashWatchdog();
         splashWatchdogRunnable = () -> {
-            if (webView == null || isFinishing()) return;
+            if (webView == null || !isActivityAlive()) return;
             String probeJs =
                 "(function(){" +
                 "  var splash=document.getElementById('splash-loader')||document.querySelector('[class*=\"splash\"]');" +
@@ -1182,26 +1246,29 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 "  var canvasCnt=document.querySelectorAll('canvas').length;" +
                 "  return JSON.stringify({splash:splashVisible,appKids:appKids,canvas:canvasCnt,poly:!!window.__koraPolyfillInstalled,diag:(window.__koraDiag||[]).slice(0,8)});" +
                 "})()";
-            webView.evaluateJavascript(probeJs, raw -> {
-                if (raw == null || raw.equals("null")) return;
-                try {
-                    String unquoted = new JSONObject("{\"v\":" + raw + "}").getString("v");
-                    JSONObject info = new JSONObject(unquoted);
-                    boolean splashStuck = info.optBoolean("splash", false) && info.optInt("canvas", 0) == 0;
-                    int appKids = info.optInt("appKids", -1);
-                    if (splashStuck || (appKids == 0 && !pageErrorLog.isEmpty())) {
-                        String firstErr = getFirstPageError();
-                        String ver = extractChromeVersion(defaultUserAgent);
-                        String summary = firstErr.isEmpty()
-                            ? ("로딩이 오래 걸리고 있습니다 (" + ver + " · 원인 보기)")
-                            : ("로딩 중단 (" + ver + "): " + firstErr);
-                        showErrorBanner(summary);
-                    } else {
-                        hideErrorBanner();
+            try {
+                webView.evaluateJavascript(probeJs, raw -> {
+                    if (!isActivityAlive() || raw == null || raw.equals("null")) return;
+                    try {
+                        String unquoted = new JSONObject("{\"v\":" + raw + "}").getString("v");
+                        JSONObject info = new JSONObject(unquoted);
+                        boolean splashStuck = info.optBoolean("splash", false) && info.optInt("canvas", 0) == 0;
+                        int appKids = info.optInt("appKids", -1);
+                        if (splashStuck || (appKids == 0 && !pageErrorLog.isEmpty())) {
+                            String firstErr = getFirstPageError();
+                            String ver = extractChromeVersion(defaultUserAgent);
+                            String summary = firstErr.isEmpty()
+                                ? ("로딩이 오래 걸리고 있습니다 (" + ver + " · 원인 보기)")
+                                : ("로딩 중단 (" + ver + "): " + firstErr);
+                            showErrorBanner(summary);
+                        } else {
+                            hideErrorBanner();
+                        }
+                    } catch (Throwable ignored) {
                     }
-                } catch (Exception ignored) {
-                }
-            });
+                });
+            } catch (Throwable ignored) {
+            }
         };
         mainHandler.postDelayed(splashWatchdogRunnable, 25000);
     }
@@ -1213,7 +1280,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     }
 
     private void showDiagnosticDialog() {
-        if (webView == null) return;
+        if (webView == null || !isActivityAlive()) return;
         String probeJs =
             "(function(){" +
             "  var splash=document.getElementById('splash-loader');" +
@@ -1232,51 +1299,62 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "    diag:window.__koraDiag||[]" +
             "  });" +
             "})()";
-        webView.evaluateJavascript(probeJs, raw -> {
-            StringBuilder report = new StringBuilder();
-            report.append("URL: ").append(webView.getUrl()).append("\n");
-            report.append("WebView 엔진: ").append(extractChromeVersion(defaultUserAgent)).append("\n");
-            report.append("HTML 패치: ").append(lastHtmlPatchStatus).append("\n");
-            try {
-                if (raw != null && !raw.equals("null")) {
-                    String unquoted = new JSONObject("{\"v\":" + raw + "}").getString("v");
-                    JSONObject info = new JSONObject(unquoted);
-                    report.append("폴리필 적용: ").append(info.optBoolean("poly")).append(" / UUID=").append(info.optString("uuid")).append(" / Subtle=").append(info.optString("subtle")).append("\n");
-                    report.append("DOM 상태: splash=").append(info.optBoolean("splashExists")).append(", appLen=").append(info.optInt("appHtmlLen")).append(", canvas=").append(info.optInt("canvasCnt")).append(", scripts=").append(info.optInt("scripts")).append("\n");
+        try {
+            webView.evaluateJavascript(probeJs, raw -> {
+                if (!isActivityAlive()) return;
+                StringBuilder report = new StringBuilder();
+                report.append("URL: ").append(webView != null ? webView.getUrl() : "(webView destroyed)").append("\n");
+                report.append("WebView 엔진: ").append(extractChromeVersion(defaultUserAgent)).append("\n");
+                report.append("HTML 패치: ").append(lastHtmlPatchStatus).append("\n");
+                try {
+                    if (raw != null && !raw.equals("null")) {
+                        String unquoted = new JSONObject("{\"v\":" + raw + "}").getString("v");
+                        JSONObject info = new JSONObject(unquoted);
+                        report.append("폴리필 적용: ").append(info.optBoolean("poly")).append(" / UUID=").append(info.optString("uuid")).append(" / Subtle=").append(info.optString("subtle")).append("\n");
+                        report.append("DOM 상태: splash=").append(info.optBoolean("splashExists")).append(", appLen=").append(info.optInt("appHtmlLen")).append(", canvas=").append(info.optInt("canvasCnt")).append(", scripts=").append(info.optInt("scripts")).append("\n");
+                    }
+                } catch (Throwable ignored) {
                 }
-            } catch (Exception ignored) {
-            }
-            report.append("\n[수집된 오류 / 네트워크 로그]\n");
-            synchronized (pageErrorLog) {
-                if (pageErrorLog.isEmpty()) {
-                    report.append("(기록된 콘솔/네트워크 오류 없음)\n");
-                } else {
-                    for (String item : pageErrorLog) {
-                        report.append("• ").append(item).append("\n");
+                report.append("\n[수집된 오류 / 네트워크 로그]\n");
+                synchronized (pageErrorLog) {
+                    if (pageErrorLog.isEmpty()) {
+                        report.append("(기록된 콘솔/네트워크 오류 없음)\n");
+                    } else {
+                        for (String item : pageErrorLog) {
+                            report.append("• ").append(item).append("\n");
+                        }
                     }
                 }
-            }
-            final String fullText = report.toString();
-            runOnUiThread(() -> {
-                ScrollView sv = new ScrollView(this);
-                TextView tv = new TextView(this);
-                tv.setText(fullText);
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-                tv.setTextIsSelectable(true);
-                tv.setPadding(dp(16), dp(12), dp(16), dp(12));
-                sv.addView(tv);
-                new AlertDialog.Builder(this)
-                    .setTitle("WebUI 연결 진단 로그")
-                    .setView(sv)
-                    .setPositiveButton("로그 복사", (d, w) -> {
-                        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("kora_diag", fullText));
-                        Toast.makeText(this, "진단 로그가 클립보드에 복사되었습니다.", Toast.LENGTH_SHORT).show();
-                    })
-                    .setNegativeButton("닫기", null)
-                    .show();
+                final String fullText = report.toString();
+                runOnUiThread(() -> {
+                    if (!isActivityAlive()) return;
+                    try {
+                        ScrollView sv = new ScrollView(this);
+                        TextView tv = new TextView(this);
+                        tv.setText(fullText);
+                        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                        tv.setTextIsSelectable(true);
+                        tv.setPadding(dp(16), dp(12), dp(16), dp(12));
+                        sv.addView(tv);
+                        new AlertDialog.Builder(this)
+                            .setTitle("WebUI 연결 진단 로그")
+                            .setView(sv)
+                            .setPositiveButton("로그 복사", (d, w) -> {
+                                try {
+                                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("kora_diag", fullText));
+                                    showSafeToast("진단 로그가 클립보드에 복사되었습니다.");
+                                } catch (Throwable ignored) {
+                                }
+                            })
+                            .setNegativeButton("닫기", null)
+                            .show();
+                    } catch (Throwable ignored) {
+                    }
+                });
             });
-        });
+        } catch (Throwable ignored) {
+        }
     }
 
     private String shortUrl(String url) {
@@ -1348,19 +1426,219 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         }
     }
 
-    private void showErrorBanner(String message) {
+    private boolean isActivityAlive() {
+        return !isFinishing() && !isDestroyed();
+    }
+
+    private void runOnIoExecutor(Runnable task) {
+        if (task == null || !isActivityAlive() || ioExecutor.isShutdown()) return;
+        try {
+            ioExecutor.execute(() -> {
+                try {
+                    task.run();
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void showSafeToast(String msg) {
+        if (msg == null || msg.isEmpty() || !isActivityAlive()) return;
         runOnUiThread(() -> {
-            if (errorBanner != null && errorBannerText != null) {
-                errorBannerText.setText(message);
-                errorBanner.setVisibility(View.VISIBLE);
+            if (!isActivityAlive()) return;
+            try {
+                Toast.makeText(WebUiBrowserActivity.this, msg, Toast.LENGTH_SHORT).show();
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    static Set<String> loadGallerySyncSet(Context ctx, String key) {
+        Set<String> out = new LinkedHashSet<>();
+        if (ctx == null || key == null) return out;
+        synchronized (GALLERY_STATE_LOCK) {
+            try {
+                SharedPreferences prefs = ctx.getApplicationContext()
+                    .getSharedPreferences(PREFS_GALLERY_SYNC, Context.MODE_PRIVATE);
+                String raw = prefs.getString(key, "");
+                if (raw != null && !raw.isEmpty()) {
+                    JSONArray arr = new JSONArray(raw);
+                    for (int i = 0; i < arr.length(); i++) {
+                        String val = arr.optString(i, "").trim();
+                        if (!val.isEmpty()) out.add(val);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return out;
+    }
+
+    private static void saveGallerySyncSetLocked(Context ctx, String key, Set<String> set) {
+        if (ctx == null || key == null || set == null) return;
+        try {
+            List<String> list = new ArrayList<>(set);
+            int start = Math.max(0, list.size() - MAX_PERSISTED_GALLERY_KEYS);
+            JSONArray arr = new JSONArray();
+            for (int i = start; i < list.size(); i++) {
+                String v = list.get(i);
+                if (v != null && !v.isEmpty()) arr.put(v);
+            }
+            SharedPreferences prefs = ctx.getApplicationContext()
+                .getSharedPreferences(PREFS_GALLERY_SYNC, Context.MODE_PRIVATE);
+            prefs.edit().putString(key, arr.toString()).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void addToGallerySyncSet(Context ctx, String key, Collection<String> values) {
+        if (ctx == null || key == null || values == null || values.isEmpty()) return;
+        synchronized (GALLERY_STATE_LOCK) {
+            try {
+                Set<String> cur = loadGallerySyncSet(ctx, key);
+                boolean changed = false;
+                for (String v : values) {
+                    if (v != null && !v.trim().isEmpty()) {
+                        if (cur.add(v.trim())) changed = true;
+                    }
+                }
+                if (changed) {
+                    saveGallerySyncSetLocked(ctx, key, cur);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    static void removeFromGallerySyncSet(Context ctx, String key, Collection<String> values) {
+        if (ctx == null || key == null || values == null || values.isEmpty()) return;
+        synchronized (GALLERY_STATE_LOCK) {
+            try {
+                Set<String> cur = loadGallerySyncSet(ctx, key);
+                boolean changed = false;
+                for (String v : values) {
+                    if (v != null && cur.remove(v.trim())) {
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    saveGallerySyncSetLocked(ctx, key, cur);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    static void recordNativeGalleryTombstones(
+        Context ctx,
+        Collection<String> ids,
+        Collection<String> hashes,
+        Collection<String> fileKeys
+    ) {
+        if (ctx == null) return;
+        if (ids != null && !ids.isEmpty()) {
+            addToGallerySyncSet(ctx, KEY_TOMBSTONE_IDS, ids);
+        }
+        if (hashes != null && !hashes.isEmpty()) {
+            Set<String> lowerHashes = new LinkedHashSet<>();
+            for (String h : hashes) {
+                if (h != null && !h.trim().isEmpty()) {
+                    lowerHashes.add(h.trim().toLowerCase(Locale.ROOT));
+                }
+            }
+            if (!lowerHashes.isEmpty()) {
+                addToGallerySyncSet(ctx, KEY_TOMBSTONE_HASHES, lowerHashes);
+            }
+        }
+        if (fileKeys != null && !fileKeys.isEmpty()) {
+            addToGallerySyncSet(ctx, KEY_TOMBSTONE_FILE_KEYS, fileKeys);
+        }
+    }
+
+    static boolean isOutputAlreadyCapturedOrTombstoned(
+        Context ctx,
+        String hash,
+        String fileName,
+        long fileSize
+    ) {
+        if (ctx == null) return false;
+        try {
+            String h = hash != null ? hash.trim().toLowerCase(Locale.ROOT) : "";
+            if (!h.isEmpty()) {
+                if (loadGallerySyncSet(ctx, KEY_DOWNLOADED_HASHES).contains(h)) return true;
+                if (loadGallerySyncSet(ctx, KEY_TOMBSTONE_HASHES).contains(h)) return true;
+            }
+            if (fileName != null && !fileName.trim().isEmpty() && fileSize > 0L) {
+                String base = new File(fileName.trim()).getName().toLowerCase(Locale.ROOT);
+                String fk = base + ":" + fileSize;
+                if (loadGallerySyncSet(ctx, KEY_TOMBSTONE_FILE_KEYS).contains(fk)) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    static boolean isNativeGalleryTombstoned(
+        Context ctx,
+        String id,
+        String hash,
+        String fileName,
+        long fileSize,
+        String nativePath,
+        String mediaUri
+    ) {
+        if (ctx == null) return false;
+        try {
+            if (id != null && !id.trim().isEmpty()) {
+                if (loadGallerySyncSet(ctx, KEY_TOMBSTONE_IDS).contains(id.trim())) return true;
+            }
+            String h = hash != null ? hash.trim().toLowerCase(Locale.ROOT) : "";
+            if (!h.isEmpty()) {
+                if (loadGallerySyncSet(ctx, KEY_TOMBSTONE_HASHES).contains(h)) return true;
+            }
+            Set<String> fileKeys = loadGallerySyncSet(ctx, KEY_TOMBSTONE_FILE_KEYS);
+            if (!fileKeys.isEmpty()) {
+                if (fileName != null && !fileName.trim().isEmpty() && fileSize > 0L) {
+                    String base = new File(fileName.trim()).getName().toLowerCase(Locale.ROOT);
+                    if (fileKeys.contains(base + ":" + fileSize)) return true;
+                }
+                if (nativePath != null && !nativePath.trim().isEmpty()) {
+                    String norm = nativePath.trim().replace('\\', '/').toLowerCase(Locale.ROOT);
+                    if (fileKeys.contains("path:" + norm)) return true;
+                }
+                if (mediaUri != null && !mediaUri.trim().isEmpty()) {
+                    if (fileKeys.contains("uri:" + mediaUri.trim())) return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private void showErrorBanner(String message) {
+        if (!isActivityAlive()) return;
+        runOnUiThread(() -> {
+            if (!isActivityAlive()) return;
+            try {
+                if (errorBanner != null && errorBannerText != null) {
+                    errorBannerText.setText(message);
+                    errorBanner.setVisibility(View.VISIBLE);
+                }
+            } catch (Throwable ignored) {
             }
         });
     }
 
     private void hideErrorBanner() {
+        if (!isActivityAlive()) return;
         runOnUiThread(() -> {
-            if (errorBanner != null) {
-                errorBanner.setVisibility(View.GONE);
+            if (!isActivityAlive()) return;
+            try {
+                if (errorBanner != null) {
+                    errorBanner.setVisibility(View.GONE);
+                }
+            } catch (Throwable ignored) {
             }
         });
     }
@@ -1368,20 +1646,21 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     private class KoraOutputDownloaderBridge {
         @JavascriptInterface
         public void onOutputUrlDetected(String fileUrl, String suggestedFileName, String prompt, String pageUrl, boolean manual) {
-            if (fileUrl == null || fileUrl.trim().isEmpty()) return;
+            if (fileUrl == null || fileUrl.trim().isEmpty() || !isActivityAlive()) return;
             downloadOriginalImageUrl(fileUrl.trim(), suggestedFileName, prompt, pageUrl, manual);
         }
 
         @JavascriptInterface
         public void onOutputDataDownloaded(String dataUrl, String suggestedFileName, String prompt, String pageUrl, boolean manual) {
-            if (dataUrl == null || (!dataUrl.startsWith("data:image/") && !dataUrl.startsWith("data:video/"))) return;
-            ioExecutor.execute(() -> persistOriginalOutputDataUrl(dataUrl, suggestedFileName, prompt, pageUrl, manual));
+            if (dataUrl == null || !isActivityAlive()) return;
+            if (!dataUrl.startsWith("data:image/") && !dataUrl.startsWith("data:video/")) return;
+            runOnIoExecutor(() -> persistOriginalOutputDataUrl(dataUrl, suggestedFileName, prompt, pageUrl, manual));
         }
 
         @JavascriptInterface
         public void onStatusMessage(String message) {
             if (message == null || message.trim().isEmpty()) return;
-            runOnUiThread(() -> Toast.makeText(WebUiBrowserActivity.this, message, Toast.LENGTH_SHORT).show());
+            showSafeToast(message);
         }
 
         @JavascriptInterface
@@ -1417,8 +1696,11 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     }
 
     private void syncAutoDownloadFlagToJs() {
-        if (webView == null) return;
-        webView.evaluateJavascript("window.__koraAutoDownload = " + (autoDownloadEnabled ? "true" : "false") + ";", null);
+        if (webView == null || !isActivityAlive()) return;
+        try {
+            webView.evaluateJavascript("window.__koraAutoDownload = " + (autoDownloadEnabled ? "true" : "false") + ";", null);
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -1430,7 +1712,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
      * 3. Never uses lossy screen-capture or canvas re-encoding.
      */
     private void injectAiOutputDownloaderHook() {
-        if (webView == null) return;
+        if (webView == null || !isActivityAlive()) return;
         String js =
             "(function(){" +
             "window.__koraAutoDownload=" + (autoDownloadEnabled ? "true" : "false") + ";" +
@@ -1478,12 +1760,12 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  return '';" +
             "}" +
             "window.__koraDownloadBlobUrl=function(blobUrl,fileName){" +
-            "  fetch(blobUrl).then(function(r){return r.blob();}).then(function(b){" +
+            "  fetch(blobUrl).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.blob();}).then(function(b){" +
             "    if(!b||b.size<1024)return;" +
             "    var fr=new FileReader();" +
-            "    fr.onloadend=function(){if(typeof fr.result==='string'&&(fr.result.indexOf('data:image/')===0||fr.result.indexOf('data:video/')===0)){window.KoraGallery.onOutputDataDownloaded(fr.result,fileName||'',getPromptText(),location.href,true);}};" +
+            "    fr.onloadend=function(){try{if(typeof fr.result==='string'&&(fr.result.indexOf('data:image/')===0||fr.result.indexOf('data:video/')===0)&&window.KoraGallery&&window.KoraGallery.onOutputDataDownloaded){window.KoraGallery.onOutputDataDownloaded(fr.result,fileName||'',getPromptText(),location.href,true);}}catch(e){}};" +
             "    fr.readAsDataURL(b);" +
-            "  }).catch(function(){window.KoraGallery.onStatusMessage('Blob 결과물 다운로드에 실패했습니다.');});" +
+            "  }).catch(function(){try{if(window.KoraGallery&&window.KoraGallery.onStatusMessage)window.KoraGallery.onStatusMessage('Blob 결과물 다운로드에 실패했습니다.');}catch(e){}});" +
             "};" +
             "function downloadOutputSrc(src,fileName,manual){" +
             "  if(!src)return;" +
@@ -1491,9 +1773,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  if(!manual&&seenUrls.has(targetSrc))return;" +
             "  seenUrls.add(targetSrc);" +
             "  var fn=fileName||extractFileName(targetSrc);" +
-            "  if(targetSrc.indexOf('data:image/')===0||targetSrc.indexOf('data:video/')===0){window.KoraGallery.onOutputDataDownloaded(targetSrc,fn,getPromptText(),location.href,!!manual);return;}" +
+            "  if(targetSrc.indexOf('data:image/')===0||targetSrc.indexOf('data:video/')===0){try{if(window.KoraGallery&&window.KoraGallery.onOutputDataDownloaded)window.KoraGallery.onOutputDataDownloaded(targetSrc,fn,getPromptText(),location.href,!!manual);}catch(e){}return;}" +
             "  if(targetSrc.indexOf('blob:')===0){window.__koraDownloadBlobUrl(targetSrc,fn);return;}" +
-            "  try{window.KoraGallery.onOutputUrlDetected(targetSrc,fn,getPromptText(),location.href,!!manual);}catch(e){}" +
+            "  try{if(window.KoraGallery&&window.KoraGallery.onOutputUrlDetected)window.KoraGallery.onOutputUrlDetected(targetSrc,fn,getPromptText(),location.href,!!manual);}catch(e){}" +
             "}" +
             "document.addEventListener('click',function(ev){" +
             "  var a=ev.target&&ev.target.closest?ev.target.closest('a[download],a[href*=\"/view?\"],a[href*=\"/file=\"]'):null;" +
@@ -1533,15 +1815,15 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  return s;" +
             "}" +
             "function inspectVideo(v){" +
-            "  if(!window.__koraAutoDownload||!v)return;" +
+            "  if(!window.__koraAutoDownload||!v||v.error)return;" +
             "  var s=getVideoSrc(v);" +
             "  if(!isAutoSaveOutputUrl(s))return;" +
             "  var run=function(){" +
-            "    if(!window.__koraAutoDownload)return;" +
+            "    if(!window.__koraAutoDownload||v.error)return;" +
             "    var cur=getVideoSrc(v);" +
             "    if(cur)downloadOutputSrc(cur,'',false);" +
             "  };" +
-            "  if(v.readyState>=1)run();else v.addEventListener('loadedmetadata',run,{once:true});" +
+            "  if(!v.error&&v.readyState>=1)run();else v.addEventListener('loadedmetadata',run,{once:true});" +
             "}" +
             "var mo=new MutationObserver(function(muts){" +
             "  if(!window.__koraAutoDownload||Date.now()-bootTime<1500)return;" +
@@ -1557,7 +1839,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "});" +
             "mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});" +
             "window.__koraDownloadLatestOutput=function(){" +
-            "  var vids=Array.from(document.querySelectorAll('video')).filter(function(v){return !!getVideoSrc(v);});" +
+            "  var vids=Array.from(document.querySelectorAll('video')).filter(function(v){return !v.error&&!!getVideoSrc(v);});" +
             "  for(var vi=vids.length-1;vi>=0;vi--){" +
             "    var vs=getVideoSrc(vids[vi]);" +
             "    if(isAutoSaveOutputUrl(vs)){downloadOutputSrc(vs,'',true);return;}" +
@@ -1576,7 +1858,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "    if(isOriginalOutputUrl(s)||s.indexOf('blob:')===0||s.indexOf('data:image/')===0){downloadOutputSrc(s,'',true);return;}" +
             "  }" +
             "  if(imgs.length>0){downloadOutputSrc(imgs[imgs.length-1].currentSrc||imgs[imgs.length-1].src,'',true);return;}" +
-            "  window.KoraGallery.onStatusMessage('다운로드할 생성 결과물 파일을 찾지 못했습니다.');" +
+            "  try{if(window.KoraGallery&&window.KoraGallery.onStatusMessage)window.KoraGallery.onStatusMessage('다운로드할 생성 결과물 파일을 찾지 못했습니다.');}catch(e){}" +
             "};" +
             "window.__koraInsertTag=function(tag){" +
             "  var el=document.activeElement;" +
@@ -1596,13 +1878,19 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  return true;" +
             "};" +
             "})();";
-        webView.evaluateJavascript(js, null);
+        try {
+            webView.evaluateJavascript(js, null);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void triggerManualDownloadLatestOutput() {
-        if (webView == null) return;
+        if (webView == null || !isActivityAlive()) return;
         injectAiOutputDownloaderHook();
-        webView.evaluateJavascript("if(window.__koraDownloadLatestOutput)window.__koraDownloadLatestOutput();", null);
+        try {
+            webView.evaluateJavascript("if(window.__koraDownloadLatestOutput)window.__koraDownloadLatestOutput();", null);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void downloadOriginalImageUrl(String fileUrl, String suggestedFileName, boolean manual) {
@@ -1617,13 +1905,18 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         String pageUrl,
         boolean manual
     ) {
-        if (fileUrl == null || fileUrl.trim().isEmpty()) return;
+        if (fileUrl == null || fileUrl.trim().isEmpty() || !isActivityAlive()) return;
         if (fileUrl.startsWith("data:image/") || fileUrl.startsWith("data:video/")) {
-            ioExecutor.execute(() -> persistOriginalOutputDataUrl(fileUrl, suggestedFileName, prompt, pageUrl, manual));
+            runOnIoExecutor(() -> persistOriginalOutputDataUrl(fileUrl, suggestedFileName, prompt, pageUrl, manual));
             return;
         }
-        String cookies = CookieManager.getInstance().getCookie(fileUrl);
-        ioExecutor.execute(() -> {
+        String tempCookies = null;
+        try {
+            tempCookies = CookieManager.getInstance().getCookie(fileUrl);
+        } catch (Throwable ignored) {
+        }
+        final String cookies = tempCookies;
+        runOnIoExecutor(() -> {
             HttpURLConnection conn = null;
             File tempFile = null;
             try {
@@ -1634,11 +1927,20 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 int code = conn.getResponseCode();
                 if (code < 200 || code >= 300) {
                     if (manual) {
-                        runOnUiThread(() -> Toast.makeText(this, "원본 다운로드 실패 (HTTP " + code + ")", Toast.LENGTH_SHORT).show());
+                        showSafeToast("원본 다운로드 실패 (HTTP " + code + ")");
                     }
                     return;
                 }
                 String ct = conn.getContentType();
+                if (ct != null) {
+                    String ctLower = ct.toLowerCase(Locale.ROOT);
+                    if (ctLower.startsWith("text/") || ctLower.contains("application/json") || ctLower.contains("application/xml")) {
+                        if (manual) {
+                            showSafeToast("원본 파일 대신 오류 응답을 받았습니다.");
+                        }
+                        return;
+                    }
+                }
                 File queueDir = new File(getFilesDir(), GALLERY_QUEUE_DIR);
                 if (!queueDir.exists()) queueDir.mkdirs();
                 tempFile = new File(queueDir, "tmp_" + System.currentTimeMillis() + ".part");
@@ -1672,15 +1974,17 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     tempFile, totalBytes, hashSb.toString(), mime, suggestedFileName, prompt, pageUrl, manual
                 );
                 tempFile = null; // ownership transferred
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 if (tempFile != null && tempFile.exists()) {
                     try { tempFile.delete(); } catch (Throwable ignored) {}
                 }
                 if (manual) {
-                    runOnUiThread(() -> Toast.makeText(this, "원본 다운로드 오류: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+                    showSafeToast("원본 다운로드 오류: " + e.getMessage());
                 }
             } finally {
-                if (conn != null) conn.disconnect();
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
             }
         });
     }
@@ -1700,12 +2004,12 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 if (tempFile != null && tempFile.exists()) tempFile.delete();
                 return;
             }
+            String normHash = hash != null ? hash.trim().toLowerCase(Locale.ROOT) : "";
             synchronized (downloadedHashes) {
-                if (!manual && downloadedHashes.contains(hash)) {
+                if (!manual && (downloadedHashes.contains(normHash) || isOutputAlreadyCapturedOrTombstoned(this, normHash, suggestedFileName, totalBytes))) {
                     tempFile.delete();
                     return;
                 }
-                downloadedHashes.add(hash);
             }
 
             boolean isVideo = mime != null && mime.toLowerCase(Locale.ROOT).startsWith("video/");
@@ -1715,8 +2019,12 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 BitmapFactory.Options opts = new BitmapFactory.Options();
                 opts.inJustDecodeBounds = true;
                 BitmapFactory.decodeFile(tempFile.getAbsolutePath(), opts);
-                finalW = opts.outWidth > 0 ? opts.outWidth : 1024;
-                finalH = opts.outHeight > 0 ? opts.outHeight : 1024;
+                if (opts.outWidth <= 0 || opts.outHeight <= 0) {
+                    tempFile.delete();
+                    return;
+                }
+                finalW = opts.outWidth;
+                finalH = opts.outHeight;
                 if (!manual && (finalW < 256 || finalH < 256)) {
                     tempFile.delete();
                     return;
@@ -1731,9 +2039,22 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             else if ("image/jpeg".equals(mime)) ext = "jpg";
             else if ("image/webp".equals(mime)) ext = "webp";
             long now = System.currentTimeMillis();
-            String itemId = "webui-" + now + "-" + hash.substring(0, 6);
+            String shortHash = normHash.length() >= 6 ? normHash.substring(0, 6) : "000000";
+            String itemId = "webui-" + now + "-" + shortHash;
 
             String cleanOrigName = sanitizeOutputFileName(suggestedFileName, itemId, ext);
+            if (!manual && isOutputAlreadyCapturedOrTombstoned(this, normHash, cleanOrigName, totalBytes)) {
+                tempFile.delete();
+                return;
+            }
+            if (manual) {
+                removeFromGallerySyncSet(this, KEY_TOMBSTONE_HASHES, java.util.Collections.singletonList(normHash));
+                removeFromGallerySyncSet(
+                    this,
+                    KEY_TOMBSTONE_FILE_KEYS,
+                    java.util.Collections.singletonList(cleanOrigName.toLowerCase(Locale.ROOT) + ":" + totalBytes)
+                );
+            }
 
             // 1. Copy lossless original file to Download/KoraStudio/ + register with Android MediaScanner
             String savedPublicName = "";
@@ -1745,6 +2066,16 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 );
                 if (!pubDir.exists()) pubDir.mkdirs();
                 File pubFile = new File(pubDir, cleanOrigName);
+                if (!manual && pubFile.exists() && pubFile.length() == totalBytes) {
+                    synchronized (downloadedHashes) {
+                        if (!normHash.isEmpty()) downloadedHashes.add(normHash);
+                    }
+                    if (!normHash.isEmpty()) {
+                        addToGallerySyncSet(this, KEY_DOWNLOADED_HASHES, java.util.Collections.singletonList(normHash));
+                    }
+                    tempFile.delete();
+                    return;
+                }
                 if (pubFile.exists()) {
                     pubFile = new File(pubDir, itemId + "_" + cleanOrigName);
                 }
@@ -1765,8 +2096,15 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     new String[] { mime },
                     null
                 );
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
                 // Best-effort public download copy; Kora Unified Gallery copy is saved below
+            }
+
+            synchronized (downloadedHashes) {
+                if (!normHash.isEmpty()) downloadedHashes.add(normHash);
+            }
+            if (!normHash.isEmpty()) {
+                addToGallerySyncSet(this, KEY_DOWNLOADED_HASHES, java.util.Collections.singletonList(normHash));
             }
 
             // 2. Move lossless original temp file into Kora Studio Unified Gallery queue
@@ -1811,6 +2149,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             JSONObject meta = new JSONObject();
             meta.put("id", itemId);
             meta.put("fileName", imgFile.getName());
+            meta.put("origFileName", cleanOrigName);
+            meta.put("contentHash", normHash);
+            meta.put("fileSize", totalBytes);
             if (!savedPublicName.isEmpty()) {
                 meta.put("publicFileName", savedPublicName);
                 meta.put("publicFilePath", savedPublicPath);
@@ -1832,24 +2173,28 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             savedCount++;
             final int totalNow = savedCount;
             runOnUiThread(() -> {
-                if (savedCountBadge != null) {
-                    savedCountBadge.setText("갤러리 +" + totalNow);
-                    savedCountBadge.setVisibility(View.VISIBLE);
+                if (!isActivityAlive()) return;
+                try {
+                    if (savedCountBadge != null) {
+                        savedCountBadge.setText("갤러리 +" + totalNow);
+                        savedCountBadge.setVisibility(View.VISIBLE);
+                    }
+                    Toast.makeText(
+                        this,
+                        manual
+                            ? "원본 다운로드 완료 · 통합 갤러리 저장 (" + totalNow + "장)"
+                            : "결과물 자동 다운로드 · 통합 갤러리 +" + totalNow,
+                        Toast.LENGTH_SHORT
+                    ).show();
+                } catch (Throwable ignored) {
                 }
-                Toast.makeText(
-                    this,
-                    manual
-                        ? "원본 다운로드 완료 · 통합 갤러리 저장 (" + totalNow + "장)"
-                        : "결과물 자동 다운로드 · 통합 갤러리 +" + totalNow,
-                    Toast.LENGTH_SHORT
-                ).show();
             });
-        } catch (Exception e) {
+        } catch (Throwable e) {
             if (tempFile != null && tempFile.exists()) {
                 try { tempFile.delete(); } catch (Throwable ignored) {}
             }
             if (manual) {
-                runOnUiThread(() -> Toast.makeText(this, "저장 실패: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+                showSafeToast("저장 실패: " + e.getMessage());
             }
         }
     }
@@ -1868,9 +2213,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             byte[] bytes = Base64.decode(dataUrl.substring(commaIdx + 1), Base64.DEFAULT);
             String mime = detectImageMime(bytes, header);
             persistOriginalOutputBytes(bytes, mime, suggestedFileName, prompt, pageUrl, manual);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             if (manual) {
-                runOnUiThread(() -> Toast.makeText(this, "결과물 저장 실패: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+                showSafeToast("결과물 저장 실패: " + e.getMessage());
             }
         }
     }
@@ -1885,13 +2230,13 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     ) {
         try {
             if (bytes == null || bytes.length < 2048) return;
+            long totalBytes = bytes.length;
 
-            String hash = sha256Hex(bytes);
+            String hash = sha256Hex(bytes).trim().toLowerCase(Locale.ROOT);
             synchronized (downloadedHashes) {
-                if (!manual && downloadedHashes.contains(hash)) {
+                if (!manual && (downloadedHashes.contains(hash) || isOutputAlreadyCapturedOrTombstoned(this, hash, suggestedFileName, totalBytes))) {
                     return;
                 }
-                downloadedHashes.add(hash);
             }
 
             boolean isVideo = mime != null && mime.toLowerCase(Locale.ROOT).startsWith("video/");
@@ -1901,8 +2246,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 BitmapFactory.Options opts = new BitmapFactory.Options();
                 opts.inJustDecodeBounds = true;
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
-                finalW = opts.outWidth > 0 ? opts.outWidth : 1024;
-                finalH = opts.outHeight > 0 ? opts.outHeight : 1024;
+                if (opts.outWidth <= 0 || opts.outHeight <= 0) return;
+                finalW = opts.outWidth;
+                finalH = opts.outHeight;
                 if (!manual && (finalW < 256 || finalH < 256)) return;
             }
 
@@ -1914,9 +2260,21 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             else if ("image/jpeg".equals(mime)) ext = "jpg";
             else if ("image/webp".equals(mime)) ext = "webp";
             long now = System.currentTimeMillis();
-            String itemId = "webui-" + now + "-" + hash.substring(0, 6);
+            String shortHash = hash.length() >= 6 ? hash.substring(0, 6) : "000000";
+            String itemId = "webui-" + now + "-" + shortHash;
 
             String cleanOrigName = sanitizeOutputFileName(suggestedFileName, itemId, ext);
+            if (!manual && isOutputAlreadyCapturedOrTombstoned(this, hash, cleanOrigName, totalBytes)) {
+                return;
+            }
+            if (manual) {
+                removeFromGallerySyncSet(this, KEY_TOMBSTONE_HASHES, java.util.Collections.singletonList(hash));
+                removeFromGallerySyncSet(
+                    this,
+                    KEY_TOMBSTONE_FILE_KEYS,
+                    java.util.Collections.singletonList(cleanOrigName.toLowerCase(Locale.ROOT) + ":" + totalBytes)
+                );
+            }
 
             // 1. Save lossless original file to Download/KoraStudio/ + register with Android MediaScanner
             String savedPublicName = "";
@@ -1928,6 +2286,15 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 );
                 if (!pubDir.exists()) pubDir.mkdirs();
                 File pubFile = new File(pubDir, cleanOrigName);
+                if (!manual && pubFile.exists() && pubFile.length() == totalBytes) {
+                    synchronized (downloadedHashes) {
+                        if (!hash.isEmpty()) downloadedHashes.add(hash);
+                    }
+                    if (!hash.isEmpty()) {
+                        addToGallerySyncSet(this, KEY_DOWNLOADED_HASHES, java.util.Collections.singletonList(hash));
+                    }
+                    return;
+                }
                 if (pubFile.exists()) {
                     pubFile = new File(pubDir, itemId + "_" + cleanOrigName);
                 }
@@ -1943,8 +2310,15 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     new String[] { mime },
                     null
                 );
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
                 // Best-effort public download copy; Kora Unified Gallery copy is saved below
+            }
+
+            synchronized (downloadedHashes) {
+                if (!hash.isEmpty()) downloadedHashes.add(hash);
+            }
+            if (!hash.isEmpty()) {
+                addToGallerySyncSet(this, KEY_DOWNLOADED_HASHES, java.util.Collections.singletonList(hash));
             }
 
             // 2. Save lossless original file into Kora Studio Unified Gallery queue
@@ -1981,6 +2355,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             JSONObject meta = new JSONObject();
             meta.put("id", itemId);
             meta.put("fileName", imgFile.getName());
+            meta.put("origFileName", cleanOrigName);
+            meta.put("contentHash", hash);
+            meta.put("fileSize", totalBytes);
             if (!savedPublicName.isEmpty()) {
                 meta.put("publicFileName", savedPublicName);
                 meta.put("publicFilePath", savedPublicPath);
@@ -2002,21 +2379,25 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             savedCount++;
             final int totalNow = savedCount;
             runOnUiThread(() -> {
-                if (savedCountBadge != null) {
-                    savedCountBadge.setText("갤러리 +" + totalNow);
-                    savedCountBadge.setVisibility(View.VISIBLE);
+                if (!isActivityAlive()) return;
+                try {
+                    if (savedCountBadge != null) {
+                        savedCountBadge.setText("갤러리 +" + totalNow);
+                        savedCountBadge.setVisibility(View.VISIBLE);
+                    }
+                    Toast.makeText(
+                        this,
+                        manual
+                            ? "원본 다운로드 완료 · 통합 갤러리 저장 (" + totalNow + "장)"
+                            : "결과물 자동 다운로드 · 통합 갤러리 +" + totalNow,
+                        Toast.LENGTH_SHORT
+                    ).show();
+                } catch (Throwable ignored) {
                 }
-                Toast.makeText(
-                    this,
-                    manual
-                        ? "원본 다운로드 완료 · 통합 갤러리 저장 (" + totalNow + "장)"
-                        : "결과물 자동 다운로드 · 통합 갤러리 +" + totalNow,
-                    Toast.LENGTH_SHORT
-                ).show();
             });
-        } catch (Exception e) {
+        } catch (Throwable e) {
             if (manual) {
-                runOnUiThread(() -> Toast.makeText(this, "저장 실패: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+                showSafeToast("저장 실패: " + e.getMessage());
             }
         }
     }
@@ -2039,6 +2420,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     }
 
     private void showKoreanTagPickerDialog() {
+        if (!isActivityAlive()) return;
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(16), dp(12), dp(16), dp(8));
@@ -2095,26 +2477,30 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             if (cm != null) {
                 cm.setPrimaryClip(ClipData.newPlainText("tag", chosen.en));
             }
-            if (webView != null) {
+            if (webView != null && isActivityAlive()) {
                 String escaped = JSONObject.quote(chosen.en);
-                webView.evaluateJavascript(
-                    "window.__koraInsertTag ? window.__koraInsertTag(" + escaped + ") : false",
-                    res -> {
-                        boolean inserted = res != null && res.contains("true");
-                        Toast.makeText(
-                            this,
-                            inserted
-                                ? "프롬프트에 입력됨: " + chosen.en
-                                : "클립보드 복사됨: " + chosen.en,
-                            Toast.LENGTH_SHORT
-                        ).show();
-                    }
-                );
+                try {
+                    webView.evaluateJavascript(
+                        "window.__koraInsertTag ? window.__koraInsertTag(" + escaped + ") : false",
+                        res -> {
+                            boolean inserted = res != null && res.contains("true");
+                            showSafeToast(
+                                inserted
+                                    ? "프롬프트에 입력됨: " + chosen.en
+                                    : "클립보드 복사됨: " + chosen.en
+                            );
+                        }
+                    );
+                } catch (Throwable ignored) {
+                }
             }
             dialog.dismiss();
         });
 
-        dialog.show();
+        try {
+            dialog.show();
+        } catch (Throwable ignored) {
+        }
     }
 
     private void parseKoreanTagsCsv(String csv) {
@@ -2302,7 +2688,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     }
 
     private void applyDesktopViewportJs() {
-        if (webView == null) return;
+        if (webView == null || !isActivityAlive()) return;
         final String content;
         if (desktopMode) {
             int targetWidth = computeDesktopTargetWidth();
@@ -2327,7 +2713,10 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "window.dispatchEvent(new Event('resize'));" +
             "}catch(_){}" +
             "})();";
-        webView.evaluateJavascript(js, null);
+        try {
+            webView.evaluateJavascript(js, null);
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override

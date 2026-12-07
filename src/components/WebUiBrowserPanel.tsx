@@ -103,6 +103,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
   const [bookmarks, setBookmarks] = useState<SavedBookmark[]>(() => loadBookmarks());
   const [prefsHydrated, setPrefsHydrated] = useState(false);
   const [syncingGallery, setSyncingGallery] = useState(false);
+  const [brokenThumbIds, setBrokenThumbIds] = useState<Set<string>>(() => new Set());
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -163,21 +164,39 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
   useEffect(() => {
     let active = true;
     const sync = async () => {
-      const stored = await loadGalleryImagesFromIdb();
-      if (!active) return;
-      setGallery(stored);
-      if (isNative) {
-        const res = await syncUnifiedGalleryFromNative(stored);
-        if (active) setGallery(res.items);
+      try {
+        const stored = await loadGalleryImagesFromIdb();
+        if (!active) return;
+        setGallery(stored);
+        if (isNative) {
+          const res = await syncUnifiedGalleryFromNative(stored);
+          if (active) setGallery(res.items);
+        }
+      } catch {
+        // Ignore sync errors gracefully
       }
     };
     void sync();
-    if (!isNative) return () => { active = false; };
+    const onGalleryUpdated = () => {
+      void loadGalleryImagesFromIdb()
+        .then((latest) => {
+          if (active) setGallery(latest);
+        })
+        .catch(() => undefined);
+    };
+    window.addEventListener('kora:gallery-updated', onGalleryUpdated);
+    if (!isNative) {
+      return () => {
+        active = false;
+        window.removeEventListener('kora:gallery-updated', onGalleryUpdated);
+      };
+    }
     const onFocus = () => void sync();
     window.addEventListener('focus', onFocus);
     return () => {
       active = false;
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('kora:gallery-updated', onGalleryUpdated);
     };
   }, [isNative]);
 
@@ -306,6 +325,8 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
           ? `새 이미지 ${res.addedCount}장을 통합 갤러리에 저장했습니다.`
           : '최신 상태입니다.'
       );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '갤러리 동기화에 실패했습니다.');
     } finally {
       setSyncingGallery(false);
     }
@@ -620,26 +641,42 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
               {recentGallery.map((item) => {
                 const isVideo = isVideoGalleryItem(item);
                 const poster = resolveGalleryPosterUrl(item);
+                const videoSrc = isVideo && !poster ? resolveGalleryVideoUrl(item) : '';
+                const imgSrc = poster || item.dataUrl || '';
+                const isBroken = brokenThumbIds.has(item.id) || (isVideo && !poster ? !videoSrc : !imgSrc);
+                const markBroken = () =>
+                  setBrokenThumbIds((prev) => {
+                    if (prev.has(item.id)) return prev;
+                    const next = new Set(prev);
+                    next.add(item.id);
+                    return next;
+                  });
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={onOpenGallery}
                     className="kora-glass-tile relative w-14 h-14 rounded-xl overflow-hidden hover:border-[#3B9EFF] shrink-0"
-                    title={`${item.model} · ${item.width}×${item.height}`}
+                    title={`${item.model || 'WebUI'} · ${item.width || 0}×${item.height || 0}`}
                   >
-                    {isVideo && !poster ? (
+                    {isBroken ? (
+                      <div className="w-full h-full flex items-center justify-center bg-slate-900/50 text-slate-400">
+                        <Images className="w-4 h-4 opacity-60" />
+                      </div>
+                    ) : isVideo && !poster ? (
                       <video
-                        src={resolveGalleryVideoUrl(item)}
+                        src={videoSrc}
                         muted
                         playsInline
                         preload="metadata"
+                        onError={markBroken}
                         className="w-full h-full object-cover"
                       />
                     ) : (
                       <img
-                        src={poster || item.dataUrl}
-                        alt={item.prompt}
+                        src={imgSrc}
+                        alt={item.prompt || '갤러리 이미지'}
+                        onError={markBroken}
                         className="w-full h-full object-cover"
                       />
                     )}

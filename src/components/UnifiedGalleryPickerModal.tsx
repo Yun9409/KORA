@@ -39,6 +39,7 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
   const [images, setImages] = useState<GeneratedImageItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
+  const [brokenIds, setBrokenIds] = useState<Set<string>>(() => new Set());
 
   const fetchGallery = useCallback(async () => {
     setLoading(true);
@@ -47,6 +48,8 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
       setImages(list);
       const synced = await syncUnifiedGalleryFromNative(list);
       setImages(synced.items);
+    } catch {
+      // Ignore sync errors gracefully
     } finally {
       setLoading(false);
     }
@@ -63,10 +66,10 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
     const imageOnly = images.filter((item) => !isVideoGalleryItem(item));
     if (!q) return imageOnly;
     return imageOnly.filter((item) => {
-      const backendLabel = BACKEND_LABELS[item.backend] || item.backend;
+      const backendLabel = BACKEND_LABELS[item.backend] || item.backend || '';
       return (
-        item.prompt.toLowerCase().includes(q) ||
-        item.model.toLowerCase().includes(q) ||
+        (item.prompt || '').toLowerCase().includes(q) ||
+        (item.model || '').toLowerCase().includes(q) ||
         backendLabel.toLowerCase().includes(q)
       );
     });
@@ -164,6 +167,7 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
               {filtered.map((item) => {
                 const isSelected = Boolean(currentImageUrl && currentImageUrl === item.dataUrl);
                 const backendLabel = BACKEND_LABELS[item.backend] || item.backend;
+                const isBroken = brokenIds.has(item.id) || !item.dataUrl;
                 return (
                   <button
                     key={item.id}
@@ -179,12 +183,27 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
                     } bg-slate-900/40`}
                   >
                     <div className="aspect-[4/5] w-full overflow-hidden bg-black/30">
-                      <img
-                        src={item.dataUrl}
-                        alt={item.prompt || '갤러리 이미지'}
-                        loading="lazy"
-                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                      />
+                      {isBroken ? (
+                        <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-slate-400 p-2 text-center">
+                          <Images className="w-5 h-5 opacity-60" />
+                          <span className="text-[10px]">불러올 수 없음</span>
+                        </div>
+                      ) : (
+                        <img
+                          src={item.dataUrl}
+                          alt={item.prompt || '갤러리 이미지'}
+                          loading="lazy"
+                          onError={() =>
+                            setBrokenIds((prev) => {
+                              if (prev.has(item.id)) return prev;
+                              const next = new Set(prev);
+                              next.add(item.id);
+                              return next;
+                            })
+                          }
+                          className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                        />
+                      )}
                     </div>
 
                     {isSelected && (

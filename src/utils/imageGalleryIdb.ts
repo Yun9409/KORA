@@ -25,7 +25,8 @@ export function resolveGalleryPosterUrl(item?: Partial<GeneratedImageItem> | nul
   return '';
 }
 
-export function resolveGalleryVideoUrl(item: GeneratedImageItem): string {
+export function resolveGalleryVideoUrl(item?: Partial<GeneratedImageItem> | null): string {
+  if (!item) return '';
   if (item.dataUrl && item.dataUrl.toLowerCase().startsWith('data:video/')) {
     return item.dataUrl;
   }
@@ -58,12 +59,80 @@ export function isExcludedGameGalleryItem(item?: Partial<GeneratedImageItem> | n
   return false;
 }
 
+function normalizeNativePath(p?: string): string {
+  return (p || '').trim().replace(/\\/g, '/').toLowerCase();
+}
+
+function extractCandidateFileName(item: Partial<GeneratedImageItem>): string {
+  if (item.fileName && item.fileName.trim()) {
+    return item.fileName.trim().split(/[/\\]/).pop() || '';
+  }
+  if (item.nativePath && item.nativePath.trim()) {
+    return item.nativePath.trim().split(/[/\\]/).pop() || '';
+  }
+  const m = (item.prompt || '').match(/원본\s*다운로드\s*\(([^)]+)\)/);
+  return m?.[1]?.trim().split(/[/\\]/).pop() || '';
+}
+
+function estimateDataUrlByteSize(dataUrl?: string): number {
+  if (!dataUrl || typeof dataUrl !== 'string') return 0;
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx < 0) return 0;
+  const header = dataUrl.slice(0, commaIdx).toLowerCase();
+  if (!header.includes(';base64')) return 0;
+  const b64 = dataUrl.slice(commaIdx + 1).trim();
+  if (!b64) return 0;
+  let padding = 0;
+  if (b64.endsWith('==')) padding = 2;
+  else if (b64.endsWith('=')) padding = 1;
+  return Math.max(0, Math.floor((b64.length * 3) / 4) - padding);
+}
+
+export function computeDataUrlFingerprint(dataUrl?: string): string {
+  if (!dataUrl || typeof dataUrl !== 'string') return '';
+  const commaIdx = dataUrl.indexOf(',');
+  const payload = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1).trim() : dataUrl.trim();
+  if (payload.length <= 64) return '';
+  const len = payload.length;
+  const head = payload.slice(0, 96);
+  const midStart = Math.max(0, Math.floor(len / 2) - 48);
+  const mid = payload.slice(midStart, midStart + 96);
+  const tail = payload.slice(Math.max(0, len - 96));
+  return `fp:${len}:${head}:${mid}:${tail}`;
+}
+
+function buildNameSizeKey(fileName?: string, fileSize?: number): string {
+  const base = (fileName || '').trim().split(/[/\\]/).pop()?.toLowerCase() || '';
+  if (!base || !fileSize || !Number.isFinite(fileSize) || fileSize <= 0) return '';
+  return `${base}:${Math.floor(fileSize)}`;
+}
+
 interface GalleryTombstones {
   ids: string[];
   fileKeys: string[];
+  contentHashes: string[];
+  fingerprints: string[];
+  nativePaths: string[];
+  mediaUris: string[];
+  nameSizeKeys: string[];
+}
+
+interface TombstoneMatchTarget {
+  id?: string;
+  source?: string;
+  fileName?: string;
+  nativePath?: string;
+  mediaUri?: string;
+  contentHash?: string;
+  fileSize?: number;
+  dataUrl?: string;
 }
 
 let tombstoneCache: GalleryTombstones | null = null;
+
+function sanitizeStringArray(val: unknown): string[] {
+  return Array.isArray(val) ? val.filter((v): v is string => typeof v === 'string' && v.length > 0) : [];
+}
 
 function loadGalleryTombstones(): GalleryTombstones {
   if (tombstoneCache) return tombstoneCache;
@@ -73,8 +142,13 @@ function loadGalleryTombstones(): GalleryTombstones {
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<GalleryTombstones>;
         tombstoneCache = {
-          ids: Array.isArray(parsed.ids) ? parsed.ids.filter((v): v is string => typeof v === 'string') : [],
-          fileKeys: Array.isArray(parsed.fileKeys) ? parsed.fileKeys.filter((v): v is string => typeof v === 'string') : [],
+          ids: sanitizeStringArray(parsed.ids),
+          fileKeys: sanitizeStringArray(parsed.fileKeys),
+          contentHashes: sanitizeStringArray(parsed.contentHashes),
+          fingerprints: sanitizeStringArray(parsed.fingerprints),
+          nativePaths: sanitizeStringArray(parsed.nativePaths),
+          mediaUris: sanitizeStringArray(parsed.mediaUris),
+          nameSizeKeys: sanitizeStringArray(parsed.nameSizeKeys),
         };
         return tombstoneCache;
       }
@@ -82,7 +156,15 @@ function loadGalleryTombstones(): GalleryTombstones {
   } catch {
     // Ignore storage read error
   }
-  tombstoneCache = { ids: [], fileKeys: [] };
+  tombstoneCache = {
+    ids: [],
+    fileKeys: [],
+    contentHashes: [],
+    fingerprints: [],
+    nativePaths: [],
+    mediaUris: [],
+    nameSizeKeys: [],
+  };
   return tombstoneCache;
 }
 
@@ -90,6 +172,11 @@ function saveGalleryTombstones(data: GalleryTombstones): void {
   const next: GalleryTombstones = {
     ids: data.ids.slice(-TOMBSTONE_MAX_ENTRIES),
     fileKeys: data.fileKeys.slice(-TOMBSTONE_MAX_ENTRIES),
+    contentHashes: data.contentHashes.slice(-TOMBSTONE_MAX_ENTRIES),
+    fingerprints: data.fingerprints.slice(-TOMBSTONE_MAX_ENTRIES),
+    nativePaths: data.nativePaths.slice(-TOMBSTONE_MAX_ENTRIES),
+    mediaUris: data.mediaUris.slice(-TOMBSTONE_MAX_ENTRIES),
+    nameSizeKeys: data.nameSizeKeys.slice(-TOMBSTONE_MAX_ENTRIES),
   };
   tombstoneCache = next;
   try {
@@ -101,23 +188,35 @@ function saveGalleryTombstones(data: GalleryTombstones): void {
   }
 }
 
-function extractCandidateFileName(item: Partial<GeneratedImageItem>): string {
-  if (item.fileName && item.fileName.trim()) {
-    return item.fileName.trim().split(/[/\\]/).pop() || '';
-  }
-  const m = (item.prompt || '').match(/원본\s*다운로드\s*\(([^)]+)\)/);
-  return m?.[1]?.trim().split(/[/\\]/).pop() || '';
-}
-
 function recordDeletedGalleryTombstones(items: GeneratedImageItem[]): void {
   if (items.length === 0) return;
   const cur = loadGalleryTombstones();
   const idSet = new Set(cur.ids);
   const fileKeySet = new Set(cur.fileKeys);
+  const hashSet = new Set(cur.contentHashes);
+  const fpSet = new Set(cur.fingerprints);
+  const pathSet = new Set(cur.nativePaths);
+  const uriSet = new Set(cur.mediaUris);
+  const nameSizeSet = new Set(cur.nameSizeKeys);
+
   for (const item of items) {
     if (item.id) idSet.add(item.id);
+    const hash = (item.contentHash || '').trim().toLowerCase();
+    if (hash) hashSet.add(hash);
+    const fp = computeDataUrlFingerprint(item.dataUrl);
+    if (fp) fpSet.add(fp);
+    const normPath = normalizeNativePath(item.nativePath);
+    if (normPath) pathSet.add(normPath);
+    const uri = (item.mediaUri || '').trim();
+    if (uri) uriSet.add(uri);
     const fn = extractCandidateFileName(item).toLowerCase();
-    if (fn) {
+    const size = item.fileSize && item.fileSize > 0 ? item.fileSize : estimateDataUrlByteSize(item.dataUrl);
+    const nsKey = buildNameSizeKey(fn, size);
+    if (nsKey) nameSizeSet.add(nsKey);
+
+    // Only fall back to bare filename keys when no stronger content/path key exists
+    // so deleting e.g. ComfyUI_00001_.png does not block a brand-new image with the same name later.
+    if (fn && !hash && !fp && !nsKey && !normPath && !uri) {
       const cat = getGallerySourceCategory(item);
       fileKeySet.add(`${cat}:${fn}`);
       fileKeySet.add(`any:${fn}`);
@@ -126,30 +225,60 @@ function recordDeletedGalleryTombstones(items: GeneratedImageItem[]): void {
   saveGalleryTombstones({
     ids: Array.from(idSet),
     fileKeys: Array.from(fileKeySet),
+    contentHashes: Array.from(hashSet),
+    fingerprints: Array.from(fpSet),
+    nativePaths: Array.from(pathSet),
+    mediaUris: Array.from(uriSet),
+    nameSizeKeys: Array.from(nameSizeSet),
   });
 }
 
-function isGalleryItemTombstoned(
-  id: string,
-  source?: string,
-  fileName?: string,
-): boolean {
+function isGalleryItemTombstoned(target: TombstoneMatchTarget): boolean {
   const cur = loadGalleryTombstones();
-  if (id && cur.ids.includes(id)) return true;
-  const fn = (fileName || '').trim().split(/[/\\]/).pop()?.toLowerCase() || '';
+  if (target.id && cur.ids.includes(target.id)) return true;
+  const hash = (target.contentHash || '').trim().toLowerCase();
+  if (hash && cur.contentHashes.includes(hash)) return true;
+  const fp = computeDataUrlFingerprint(target.dataUrl);
+  if (fp && cur.fingerprints.includes(fp)) return true;
+  const normPath = normalizeNativePath(target.nativePath);
+  if (normPath && cur.nativePaths.includes(normPath)) return true;
+  const uri = (target.mediaUri || '').trim();
+  if (uri && cur.mediaUris.includes(uri)) return true;
+  const fn = (target.fileName || '').trim().split(/[/\\]/).pop()?.toLowerCase() || '';
+  const size =
+    target.fileSize && target.fileSize > 0
+      ? target.fileSize
+      : estimateDataUrlByteSize(target.dataUrl);
+  const nsKey = buildNameSizeKey(fn, size);
+  if (nsKey && cur.nameSizeKeys.includes(nsKey)) return true;
   if (fn) {
     if (cur.fileKeys.includes(`any:${fn}`)) return true;
-    if (source && cur.fileKeys.includes(`${source}:${fn}`)) return true;
+    if (target.source && cur.fileKeys.includes(`${target.source}:${fn}`)) return true;
   }
   return false;
 }
 
-export function getGallerySourceCategory(item: GeneratedImageItem): GallerySourceType {
-  if (item.source) return item.source;
+export function getGallerySourceCategory(
+  item?: Partial<GeneratedImageItem> | null,
+): GallerySourceType {
+  if (!item) return 'webui';
+  if (
+    item.source === 'nightmare' ||
+    item.source === 'webui' ||
+    item.source === 'chat' ||
+    item.source === 'import'
+  ) {
+    return item.source;
+  }
   const id = (item.id || '').toLowerCase();
   const model = (item.model || '').toLowerCase();
   const sampler = (item.sampler || '').toLowerCase();
-  if (item.backend === 'nightmare' || id.includes('nightmare') || model.includes('nightmare') || model.includes('나이트메어')) {
+  if (
+    item.backend === 'nightmare' ||
+    id.includes('nightmare') ||
+    model.includes('nightmare') ||
+    model.includes('나이트메어')
+  ) {
     return 'nightmare';
   }
   if (
@@ -190,6 +319,99 @@ function sortGalleryNewestFirst(list: GeneratedImageItem[]): GeneratedImageItem[
   return [...list].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 }
 
+function isRenderableGalleryItem(item: unknown): item is GeneratedImageItem {
+  if (!item || typeof item !== 'object') return false;
+  const candidate = item as Partial<GeneratedImageItem>;
+  if (typeof candidate.id !== 'string' || !candidate.id.trim()) return false;
+  const hasMedia =
+    (typeof candidate.dataUrl === 'string' && candidate.dataUrl.length > 0) ||
+    (typeof candidate.thumbnailDataUrl === 'string' && candidate.thumbnailDataUrl.length > 0) ||
+    (typeof candidate.nativePath === 'string' && candidate.nativePath.length > 0);
+  return hasMedia;
+}
+
+function itemRichnessScore(item: GeneratedImageItem): number {
+  let score = 0;
+  if (item.dataUrl) score += 4;
+  if (item.contentHash) score += 2;
+  if (item.nativePath) score += 2;
+  if (item.fileSize && item.fileSize > 0) score += 1;
+  if (item.prompt && !item.prompt.startsWith('ComfyUI_') && !item.prompt.startsWith('webui-')) {
+    score += 1;
+  }
+  return score;
+}
+
+function deduplicateGalleryItems(items: GeneratedImageItem[]): {
+  unique: GeneratedImageItem[];
+  duplicateIds: string[];
+} {
+  const ordered = [...items].sort((a, b) => {
+    const cmp = (b.createdAt || '').localeCompare(a.createdAt || '');
+    if (cmp !== 0) return cmp;
+    return itemRichnessScore(b) - itemRichnessScore(a);
+  });
+
+  const seenIds = new Set<string>();
+  const seenHashes = new Set<string>();
+  const seenFingerprints = new Set<string>();
+  const seenNativePaths = new Set<string>();
+  const seenMediaUris = new Set<string>();
+  const seenNameSizeKeys = new Set<string>();
+
+  const unique: GeneratedImageItem[] = [];
+  const duplicateIds: string[] = [];
+
+  for (const item of ordered) {
+    if (!isRenderableGalleryItem(item)) continue;
+    const hash = (item.contentHash || '').trim().toLowerCase();
+    const fp = computeDataUrlFingerprint(item.dataUrl);
+    const normPath = normalizeNativePath(item.nativePath);
+    const uri = (item.mediaUri || '').trim();
+    const fn = extractCandidateFileName(item);
+    const size = item.fileSize && item.fileSize > 0 ? item.fileSize : estimateDataUrlByteSize(item.dataUrl);
+    const nsKey = buildNameSizeKey(fn, size);
+
+    const isDup =
+      seenIds.has(item.id) ||
+      (hash !== '' && seenHashes.has(hash)) ||
+      (fp !== '' && seenFingerprints.has(fp)) ||
+      (normPath !== '' && seenNativePaths.has(normPath)) ||
+      (uri !== '' && seenMediaUris.has(uri)) ||
+      (nsKey !== '' && seenNameSizeKeys.has(nsKey));
+
+    if (isDup) {
+      if (!seenIds.has(item.id)) {
+        duplicateIds.push(item.id);
+      }
+      continue;
+    }
+
+    seenIds.add(item.id);
+    if (hash) seenHashes.add(hash);
+    if (fp) seenFingerprints.add(fp);
+    if (normPath) seenNativePaths.add(normPath);
+    if (uri) seenMediaUris.add(uri);
+    if (nsKey) seenNameSizeKeys.add(nsKey);
+    unique.push(item);
+  }
+
+  return { unique, duplicateIds };
+}
+
+function toTombstoneTarget(item: GeneratedImageItem): TombstoneMatchTarget {
+  return {
+    id: item.id,
+    source: getGallerySourceCategory(item),
+    fileName: extractCandidateFileName(item),
+    nativePath: item.nativePath,
+    mediaUri: item.mediaUri,
+    contentHash: item.contentHash,
+    fileSize: item.fileSize,
+    dataUrl: item.dataUrl,
+  };
+}
+
 export async function syncUnifiedGalleryFromNative(
   currentItems?: GeneratedImageItem[],
   options?: SyncUnifiedGalleryOptions,
@@ -202,253 +424,362 @@ export async function syncUnifiedGalleryFromNative(
   const onBatch = options?.onBatch;
 
   inFlightNativeSync = (async () => {
-    const rawBase = currentItems ? [...currentItems] : await loadGalleryImagesFromIdb();
-    const clientPruneIds: string[] = [];
-    let workingBase = rawBase.filter((item) => {
-      if (isExcludedGameGalleryItem(item)) {
-        if (item.id) clientPruneIds.push(item.id);
-        return false;
-      }
-      return !isGalleryItemTombstoned(
-        item.id,
-        getGallerySourceCategory(item),
-        extractCandidateFileName(item),
-      );
-    });
-
-    if (clientPruneIds.length > 0) {
-      await deleteGalleryImagesFromIdbOnly(clientPruneIds);
-    }
-
-    if (!isNativeAndroidApp()) {
-      return {
-        addedCount: 0,
-        prunedCount: clientPruneIds.length,
-        hasMore: false,
-        items: sortGalleryNewestFirst(workingBase),
-      };
-    }
-
-    const seenIds = new Set(workingBase.map((item) => item.id));
-    const allNewItems: GeneratedImageItem[] = [];
-    let totalPruned = clientPruneIds.length;
-    let hasMore = false;
-
-    const emitSnapshot = () => {
-      const merged = sortGalleryNewestFirst([...allNewItems, ...workingBase]);
-      onBatch?.(merged, {
-        addedCount: allNewItems.length,
-        prunedCount: totalPruned,
-        hasMore,
+    let fallbackBase: GeneratedImageItem[] = [];
+    try {
+      const rawBase = currentItems ? [...currentItems] : await loadGalleryImagesFromIdb();
+      const clientPruneIds: string[] = [];
+      const nonExcluded = rawBase.filter((item) => {
+        if (!isRenderableGalleryItem(item)) return false;
+        if (isExcludedGameGalleryItem(item)) {
+          if (item.id) clientPruneIds.push(item.id);
+          return false;
+        }
+        return !isGalleryItemTombstoned(toTombstoneTarget(item));
       });
-      return merged;
-    };
 
-    // 1. Drain newly auto-captured WebUI Browser queue images
-    try {
-      const drained = await KoraOnDevice.drainCapturedWebUiImages();
-      for (const img of drained.images || []) {
-        const id = img?.id || '';
-        const fn = img?.fileName || '';
-        const isVid =
-          img?.mediaType === 'video' ||
-          Boolean(img?.mimeType?.startsWith('video/')) ||
-          Boolean(fn && VIDEO_EXT_RE.test(fn)) ||
-          Boolean(img?.dataUrl?.startsWith('data:video/'));
-        if (
-          (!img?.dataUrl && !img?.thumbnailDataUrl && !(isVid && img?.nativePath)) ||
-          seenIds.has(id) ||
-          isGalleryItemTombstoned(id, 'webui', fn)
-        ) {
-          continue;
-        }
-        const item: GeneratedImageItem = {
-          id: id || `webui-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          dataUrl: img.dataUrl || img.thumbnailDataUrl || '',
-          ...(isVid ? { mediaType: 'video' as const } : {}),
-          ...(img.mimeType ? { mimeType: img.mimeType } : {}),
-          ...(img.thumbnailDataUrl ? { thumbnailDataUrl: img.thumbnailDataUrl } : {}),
-          ...(typeof img.durationSec === 'number' && img.durationSec > 0 ? { durationSec: img.durationSec } : {}),
-          prompt: img.prompt || (isVid ? 'WebUI 생성 영상' : 'WebUI 저장 이미지'),
-          negativePrompt: '',
-          width: img.width || 1024,
-          height: img.height || 1024,
-          steps: 0,
-          cfgScale: 0,
-          sampler: 'webui-browser',
-          seed: 0,
-          model: img.model || 'WebUI 브라우저',
-          backend: 'comfyui',
-          source: 'webui',
-          ...(fn ? { fileName: fn } : {}),
-          ...(img.nativePath ? { nativePath: img.nativePath } : {}),
-          sourceUrl: img.sourceUrl || '',
-          createdAt: img.createdAt || new Date().toISOString(),
+      const dedupedBase = deduplicateGalleryItems(nonExcluded);
+      let workingBase = dedupedBase.unique;
+      fallbackBase = workingBase;
+      const allInitialPruneIds = [...clientPruneIds, ...dedupedBase.duplicateIds];
+      if (allInitialPruneIds.length > 0) {
+        await deleteGalleryImagesFromIdbOnly(allInitialPruneIds);
+      }
+
+      if (!isNativeAndroidApp()) {
+        return {
+          addedCount: 0,
+          prunedCount: clientPruneIds.length,
+          hasMore: false,
+          items: sortGalleryNewestFirst(workingBase),
         };
-        if (isExcludedGameGalleryItem(item) || isGalleryItemTombstoned(item.id, 'webui', fn)) {
-          continue;
-        }
-        seenIds.add(item.id);
-        await saveGalleryImageToIdb(item);
-        allNewItems.push(item);
       }
-      if (allNewItems.length > 0) {
-        emitSnapshot();
+
+      const seenIds = new Set<string>();
+      const seenHashes = new Set<string>();
+      const seenFingerprints = new Set<string>();
+      const seenNativePaths = new Set<string>();
+      const seenMediaUris = new Set<string>();
+      const seenNameSizeKeys = new Set<string>();
+
+      const registerSeenKeys = (item: GeneratedImageItem) => {
+        if (item.id) seenIds.add(item.id);
+        const hash = (item.contentHash || '').trim().toLowerCase();
+        if (hash) seenHashes.add(hash);
+        const fp = computeDataUrlFingerprint(item.dataUrl);
+        if (fp) seenFingerprints.add(fp);
+        const normPath = normalizeNativePath(item.nativePath);
+        if (normPath) seenNativePaths.add(normPath);
+        const uri = (item.mediaUri || '').trim();
+        if (uri) seenMediaUris.add(uri);
+        const fn = extractCandidateFileName(item);
+        const size = item.fileSize && item.fileSize > 0 ? item.fileSize : estimateDataUrlByteSize(item.dataUrl);
+        const nsKey = buildNameSizeKey(fn, size);
+        if (nsKey) seenNameSizeKeys.add(nsKey);
+      };
+
+      const hasDuplicateKey = (candidate: TombstoneMatchTarget): boolean => {
+        if (candidate.id && seenIds.has(candidate.id)) return true;
+        const hash = (candidate.contentHash || '').trim().toLowerCase();
+        if (hash && seenHashes.has(hash)) return true;
+        const fp = computeDataUrlFingerprint(candidate.dataUrl);
+        if (fp && seenFingerprints.has(fp)) return true;
+        const normPath = normalizeNativePath(candidate.nativePath);
+        if (normPath && seenNativePaths.has(normPath)) return true;
+        const uri = (candidate.mediaUri || '').trim();
+        if (uri && seenMediaUris.has(uri)) return true;
+        const fn = (candidate.fileName || '').trim().split(/[/\\]/).pop() || '';
+        const size =
+          candidate.fileSize && candidate.fileSize > 0
+            ? candidate.fileSize
+            : estimateDataUrlByteSize(candidate.dataUrl);
+        const nsKey = buildNameSizeKey(fn, size);
+        if (nsKey && seenNameSizeKeys.has(nsKey)) return true;
+        return false;
+      };
+
+      for (const baseItem of workingBase) {
+        registerSeenKeys(baseItem);
       }
-    } catch {
-      // Ignore bridge errors gracefully
-    }
 
-    // 2. Scan Nightmare & WebUI output folders / MediaStore in safe incremental batches (no 24/99-image cap)
-    try {
-      const maxBatches = drainAll ? NATIVE_SYNC_MAX_BATCHES : 1;
-      for (let batchIdx = 0; batchIdx < maxBatches; batchIdx += 1) {
-        const tombstones = loadGalleryTombstones();
-        const existingItemsPayload =
-          batchIdx === 0
-            ? workingBase
-                .filter(
-                  (it) =>
-                    it.id.startsWith('ext-nightmare-') ||
-                    it.id.startsWith('ext-webui-') ||
-                    Boolean(it.nativePath) ||
-                    Boolean(it.mediaUri),
-                )
-                .map((it) => ({
-                  id: it.id,
-                  source: getGallerySourceCategory(it),
-                  fileName: extractCandidateFileName(it) || undefined,
-                  nativePath: it.nativePath || undefined,
-                  mediaUri: it.mediaUri || undefined,
-                }))
-            : undefined;
+      const allNewItems: GeneratedImageItem[] = [];
+      let totalPruned = clientPruneIds.length;
+      let hasMore = false;
 
-        const scanned = await KoraOnDevice.scanExternalGalleryImages({
-          existingIds: Array.from(new Set([...seenIds, ...tombstones.ids])),
-          ...(existingItemsPayload && existingItemsPayload.length > 0
-            ? { existingItems: existingItemsPayload }
-            : {}),
-          limit: NATIVE_SYNC_BATCH_LIMIT,
+      const filterLiveItems = (list: GeneratedImageItem[]): GeneratedImageItem[] => {
+        const filtered = list.filter(
+          (it) =>
+            isRenderableGalleryItem(it) &&
+            !isExcludedGameGalleryItem(it) &&
+            !isGalleryItemTombstoned(toTombstoneTarget(it)),
+        );
+        return deduplicateGalleryItems(filtered).unique;
+      };
+
+      const emitSnapshot = () => {
+        const merged = filterLiveItems([...allNewItems, ...workingBase]);
+        onBatch?.(merged, {
+          addedCount: allNewItems.length,
+          prunedCount: totalPruned,
+          hasMore,
         });
+        return merged;
+      };
 
-        // Remove any leaked game-asset entries flagged by native scan from IndexedDB ONLY (never touch disk)
-        if (Array.isArray(scanned.pruneIds) && scanned.pruneIds.length > 0) {
-          const pruneSet = new Set(scanned.pruneIds.filter((v): v is string => typeof v === 'string' && v.length > 0));
-          if (pruneSet.size > 0) {
-            await deleteGalleryImagesFromIdbOnly(Array.from(pruneSet));
-            const beforeLen = workingBase.length;
-            workingBase = workingBase.filter((it) => !pruneSet.has(it.id));
-            totalPruned += Math.max(0, beforeLen - workingBase.length);
-            for (const pid of pruneSet) {
-              seenIds.delete(pid);
-            }
-          }
-        }
-
-        hasMore = Boolean(scanned.hasMore);
-        const batchImages = Array.isArray(scanned.images) ? scanned.images : [];
-        let batchAdded = 0;
-
-        for (const img of batchImages) {
-          const isNightmare = img?.source === 'nightmare';
-          const src = isNightmare ? 'nightmare' : 'webui';
+      // 1. Drain newly auto-captured WebUI Browser queue images
+      try {
+        const drained = await KoraOnDevice.drainCapturedWebUiImages();
+        const drainedList = Array.isArray(drained?.images) ? drained.images : [];
+        for (const img of drainedList) {
+          if (!img) continue;
+          const id = img.id || '';
+          const fn = img.fileName || '';
           const isVid =
-            img?.mediaType === 'video' ||
-            Boolean(img?.mimeType?.startsWith('video/')) ||
-            Boolean(img?.fileName && VIDEO_EXT_RE.test(img.fileName)) ||
-            Boolean(img?.dataUrl?.startsWith('data:video/'));
-          if (
-            (!img?.dataUrl && !img?.thumbnailDataUrl && !(isVid && img?.nativePath)) ||
-            seenIds.has(img.id) ||
-            isGalleryItemTombstoned(img.id, src, img.fileName)
-          ) {
+            img.mediaType === 'video' ||
+            Boolean(img.mimeType?.startsWith('video/')) ||
+            Boolean(fn && VIDEO_EXT_RE.test(fn)) ||
+            Boolean(img.dataUrl?.startsWith('data:video/'));
+          if (!img.dataUrl && !img.thumbnailDataUrl && !(isVid && img.nativePath)) {
             continue;
           }
+          const resolvedId = id || `webui-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          const resolvedDataUrl = img.dataUrl || img.thumbnailDataUrl || '';
+          const resolvedSize =
+            typeof img.fileSize === 'number' && img.fileSize > 0
+              ? img.fileSize
+              : estimateDataUrlByteSize(resolvedDataUrl);
           const item: GeneratedImageItem = {
-            id: img.id,
-            dataUrl: img.dataUrl || img.thumbnailDataUrl || '',
+            id: resolvedId,
+            dataUrl: resolvedDataUrl,
             ...(isVid ? { mediaType: 'video' as const } : {}),
             ...(img.mimeType ? { mimeType: img.mimeType } : {}),
             ...(img.thumbnailDataUrl ? { thumbnailDataUrl: img.thumbnailDataUrl } : {}),
             ...(typeof img.durationSec === 'number' && img.durationSec > 0 ? { durationSec: img.durationSec } : {}),
-            prompt:
-              img.prompt ||
-              (isNightmare
-                ? isVid
-                  ? 'Nightmare 생성 영상'
-                  : 'Nightmare 생성 이미지'
-                : isVid
-                  ? 'WebUI 생성 영상'
-                  : 'WebUI 생성 이미지'),
+            prompt: img.prompt || (isVid ? 'WebUI 생성 영상' : 'WebUI 저장 이미지'),
             negativePrompt: '',
             width: img.width || 1024,
             height: img.height || 1024,
             steps: 0,
             cfgScale: 0,
-            sampler: isNightmare ? 'nightmare' : 'webui-browser',
+            sampler: 'webui-browser',
             seed: 0,
-            model: img.model || (isNightmare ? 'Nightmare' : 'WebUI 브라우저'),
-            backend: isNightmare ? 'nightmare' : 'comfyui',
-            source: src,
-            fileName: img.fileName || '',
+            model: img.model || 'WebUI 브라우저',
+            backend: 'comfyui',
+            source: 'webui',
+            ...(fn ? { fileName: fn } : {}),
             ...(img.nativePath ? { nativePath: img.nativePath } : {}),
-            ...(img.mediaUri ? { mediaUri: img.mediaUri } : {}),
+            sourceUrl: img.sourceUrl || '',
+            ...(img.contentHash ? { contentHash: img.contentHash } : {}),
+            ...(resolvedSize > 0 ? { fileSize: resolvedSize } : {}),
             createdAt: img.createdAt || new Date().toISOString(),
           };
-          if (isExcludedGameGalleryItem(item) || isGalleryItemTombstoned(item.id, src, img.fileName)) {
+          const target = toTombstoneTarget(item);
+          if (
+            isExcludedGameGalleryItem(item) ||
+            isGalleryItemTombstoned(target) ||
+            hasDuplicateKey(target)
+          ) {
+            if (item.id) seenIds.add(item.id);
             continue;
           }
-          seenIds.add(item.id);
+          registerSeenKeys(item);
           await saveGalleryImageToIdb(item);
           allNewItems.push(item);
-          batchAdded += 1;
         }
-
-        if (batchAdded > 0 || (Array.isArray(scanned.pruneIds) && scanned.pruneIds.length > 0)) {
+        if (allNewItems.length > 0) {
           emitSnapshot();
         }
-
-        if (!hasMore || batchImages.length === 0 || batchAdded === 0) {
-          break;
-        }
+      } catch {
+        // Ignore bridge errors gracefully
       }
+
+      // 2. Scan Nightmare & WebUI output folders / MediaStore in safe incremental batches (no 24/99-image cap)
+      try {
+        const maxBatches = drainAll ? NATIVE_SYNC_MAX_BATCHES : 1;
+        let consecutiveEmptyBatches = 0;
+        for (let batchIdx = 0; batchIdx < maxBatches; batchIdx += 1) {
+          const tombstones = loadGalleryTombstones();
+          const allKnownItems = [...allNewItems, ...workingBase];
+          const existingItemsPayload =
+            batchIdx === 0
+              ? allKnownItems
+                  .filter(
+                    (it) =>
+                      it.id.startsWith('ext-nightmare-') ||
+                      it.id.startsWith('ext-webui-') ||
+                      it.id.startsWith('webui-') ||
+                      Boolean(it.nativePath) ||
+                      Boolean(it.mediaUri) ||
+                      Boolean(it.contentHash),
+                  )
+                  .map((it) => ({
+                    id: it.id,
+                    source: getGallerySourceCategory(it),
+                    fileName: extractCandidateFileName(it) || undefined,
+                    nativePath: it.nativePath || undefined,
+                    mediaUri: it.mediaUri || undefined,
+                    contentHash: it.contentHash || undefined,
+                    fileSize:
+                      it.fileSize && it.fileSize > 0
+                        ? it.fileSize
+                        : estimateDataUrlByteSize(it.dataUrl) || undefined,
+                  }))
+              : undefined;
+
+          const existingFileKeys = Array.from(
+            new Set([
+              ...seenNameSizeKeys,
+              ...tombstones.nameSizeKeys,
+              ...Array.from(seenNativePaths).map((p) => `path:${p}`),
+              ...tombstones.nativePaths.map((p) => `path:${p}`),
+              ...Array.from(seenMediaUris).map((u) => `uri:${u}`),
+              ...tombstones.mediaUris.map((u) => `uri:${u}`),
+            ]),
+          );
+
+          const scanned = await KoraOnDevice.scanExternalGalleryImages({
+            existingIds: Array.from(new Set([...seenIds, ...tombstones.ids])),
+            existingHashes: Array.from(new Set([...seenHashes, ...tombstones.contentHashes])),
+            existingFileKeys,
+            ...(existingItemsPayload && existingItemsPayload.length > 0
+              ? { existingItems: existingItemsPayload }
+              : {}),
+            limit: NATIVE_SYNC_BATCH_LIMIT,
+          });
+
+          // Remove any leaked game-asset entries flagged by native scan from IndexedDB ONLY (never touch disk)
+          if (Array.isArray(scanned?.pruneIds) && scanned.pruneIds.length > 0) {
+            const pruneSet = new Set(
+              scanned.pruneIds.filter((v): v is string => typeof v === 'string' && v.length > 0),
+            );
+            if (pruneSet.size > 0) {
+              await deleteGalleryImagesFromIdbOnly(Array.from(pruneSet));
+              const beforeLen = workingBase.length;
+              workingBase = workingBase.filter((it) => !pruneSet.has(it.id));
+              totalPruned += Math.max(0, beforeLen - workingBase.length);
+              for (const pid of pruneSet) {
+                seenIds.delete(pid);
+              }
+            }
+          }
+
+          hasMore = Boolean(scanned?.hasMore);
+          const batchImages = Array.isArray(scanned?.images) ? scanned.images : [];
+          let batchAdded = 0;
+
+          for (const img of batchImages) {
+            if (!img || !img.id) continue;
+            const isNightmare = img.source === 'nightmare';
+            const src = isNightmare ? 'nightmare' : 'webui';
+            const isVid =
+              img.mediaType === 'video' ||
+              Boolean(img.mimeType?.startsWith('video/')) ||
+              Boolean(img.fileName && VIDEO_EXT_RE.test(img.fileName)) ||
+              Boolean(img.dataUrl?.startsWith('data:video/'));
+            if (!img.dataUrl && !img.thumbnailDataUrl && !(isVid && img.nativePath)) {
+              seenIds.add(img.id);
+              continue;
+            }
+            const resolvedDataUrl = img.dataUrl || img.thumbnailDataUrl || '';
+            const resolvedSize =
+              typeof img.fileSize === 'number' && img.fileSize > 0
+                ? img.fileSize
+                : estimateDataUrlByteSize(resolvedDataUrl);
+            const item: GeneratedImageItem = {
+              id: img.id,
+              dataUrl: resolvedDataUrl,
+              ...(isVid ? { mediaType: 'video' as const } : {}),
+              ...(img.mimeType ? { mimeType: img.mimeType } : {}),
+              ...(img.thumbnailDataUrl ? { thumbnailDataUrl: img.thumbnailDataUrl } : {}),
+              ...(typeof img.durationSec === 'number' && img.durationSec > 0 ? { durationSec: img.durationSec } : {}),
+              prompt:
+                img.prompt ||
+                (isNightmare
+                  ? isVid
+                    ? 'Nightmare 생성 영상'
+                    : 'Nightmare 생성 이미지'
+                  : isVid
+                    ? 'WebUI 생성 영상'
+                    : 'WebUI 생성 이미지'),
+              negativePrompt: '',
+              width: img.width || 1024,
+              height: img.height || 1024,
+              steps: 0,
+              cfgScale: 0,
+              sampler: isNightmare ? 'nightmare' : 'webui-browser',
+              seed: 0,
+              model: img.model || (isNightmare ? 'Nightmare' : 'WebUI 브라우저'),
+              backend: isNightmare ? 'nightmare' : 'comfyui',
+              source: src,
+              fileName: img.fileName || '',
+              ...(img.nativePath ? { nativePath: img.nativePath } : {}),
+              ...(img.mediaUri ? { mediaUri: img.mediaUri } : {}),
+              ...(img.contentHash ? { contentHash: img.contentHash } : {}),
+              ...(resolvedSize > 0 ? { fileSize: resolvedSize } : {}),
+              createdAt: img.createdAt || new Date().toISOString(),
+            };
+            const target = toTombstoneTarget(item);
+            if (
+              isExcludedGameGalleryItem(item) ||
+              isGalleryItemTombstoned(target) ||
+              hasDuplicateKey(target)
+            ) {
+              seenIds.add(item.id);
+              continue;
+            }
+            // Re-check tombstone right before saving in case user deleted concurrently while awaiting
+            if (isGalleryItemTombstoned(target)) {
+              seenIds.add(item.id);
+              continue;
+            }
+            registerSeenKeys(item);
+            await saveGalleryImageToIdb(item);
+            allNewItems.push(item);
+            batchAdded += 1;
+          }
+
+          if (batchAdded > 0 || (Array.isArray(scanned?.pruneIds) && scanned.pruneIds.length > 0)) {
+            emitSnapshot();
+          }
+
+          if (batchAdded > 0) {
+            consecutiveEmptyBatches = 0;
+          } else {
+            consecutiveEmptyBatches += 1;
+          }
+
+          if (!hasMore || batchImages.length === 0 || (batchAdded === 0 && consecutiveEmptyBatches >= 3)) {
+            break;
+          }
+        }
+      } catch {
+        // Ignore scan errors gracefully
+      }
+
+      const merged = filterLiveItems([...allNewItems, ...workingBase]);
+      const liveNewCount = allNewItems.filter(
+        (it) => !isExcludedGameGalleryItem(it) && !isGalleryItemTombstoned(toTombstoneTarget(it)),
+      ).length;
+      if ((liveNewCount > 0 || totalPruned > 0) && typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('kora:gallery-updated', {
+            detail: { addedCount: liveNewCount, prunedCount: totalPruned },
+          }),
+        );
+      }
+      return {
+        addedCount: liveNewCount,
+        prunedCount: totalPruned,
+        hasMore,
+        items: merged,
+      };
     } catch {
-      // Ignore scan errors gracefully
+      return {
+        addedCount: 0,
+        prunedCount: 0,
+        hasMore: false,
+        items: sortGalleryNewestFirst(fallbackBase),
+      };
     }
-
-    const filteredBase = workingBase.filter(
-      (item) =>
-        !isExcludedGameGalleryItem(item) &&
-        !isGalleryItemTombstoned(
-          item.id,
-          getGallerySourceCategory(item),
-          extractCandidateFileName(item),
-        ),
-    );
-    const filteredNew = allNewItems.filter(
-      (item) =>
-        !isExcludedGameGalleryItem(item) &&
-        !isGalleryItemTombstoned(
-          item.id,
-          getGallerySourceCategory(item),
-          extractCandidateFileName(item),
-        ),
-    );
-
-    const merged = sortGalleryNewestFirst([...filteredNew, ...filteredBase]);
-    if ((filteredNew.length > 0 || totalPruned > 0) && typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('kora:gallery-updated', {
-          detail: { addedCount: filteredNew.length, prunedCount: totalPruned },
-        }),
-      );
-    }
-    return {
-      addedCount: filteredNew.length,
-      prunedCount: totalPruned,
-      hasMore,
-      items: merged,
-    };
   })().finally(() => {
     inFlightNativeSync = null;
   });
@@ -490,45 +821,54 @@ export async function deleteGalleryImagesFromIdbOnly(ids: string[]): Promise<voi
   }
 }
 
-export async function loadGalleryImagesFromIdb(): Promise<GeneratedImageItem[]> {
+async function readAllRawGalleryImagesFromIdb(): Promise<GeneratedImageItem[]> {
   if (typeof indexedDB === 'undefined') return [];
   try {
     const db = await openGalleryDb();
-    const { list, leakedIds } = await new Promise<{
-      list: GeneratedImageItem[];
-      leakedIds: string[];
-    }>((resolve) => {
+    return await new Promise<GeneratedImageItem[]>((resolve) => {
       const tx = db.transaction(STORE_IMAGES, 'readonly');
       const req = tx.objectStore(STORE_IMAGES).getAll();
       req.onsuccess = () => {
         const rawList = Array.isArray(req.result)
           ? (req.result as GeneratedImageItem[])
           : [];
-        const leaked: string[] = [];
-        const clean = rawList.filter((item) => {
-          if (isExcludedGameGalleryItem(item)) {
-            if (item.id) leaked.push(item.id);
-            return false;
-          }
-          return !isGalleryItemTombstoned(
-            item.id,
-            getGallerySourceCategory(item),
-            extractCandidateFileName(item),
-          );
-        });
-        clean.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
         db.close();
-        resolve({ list: clean, leakedIds: leaked });
+        resolve(rawList);
       };
       req.onerror = () => {
         db.close();
-        resolve({ list: [], leakedIds: [] });
+        resolve([]);
       };
     });
-    if (leakedIds.length > 0) {
-      void deleteGalleryImagesFromIdbOnly(leakedIds);
+  } catch {
+    return [];
+  }
+}
+
+export async function loadGalleryImagesFromIdb(): Promise<GeneratedImageItem[]> {
+  if (typeof indexedDB === 'undefined') return [];
+  try {
+    const rawList = await readAllRawGalleryImagesFromIdb();
+    const leakedIds: string[] = [];
+    const clean = rawList.filter((item) => {
+      if (!isRenderableGalleryItem(item)) {
+        if (item && typeof (item as Partial<GeneratedImageItem>).id === 'string' && (item as Partial<GeneratedImageItem>).id) {
+          leakedIds.push((item as Partial<GeneratedImageItem>).id!);
+        }
+        return false;
+      }
+      if (isExcludedGameGalleryItem(item)) {
+        leakedIds.push(item.id);
+        return false;
+      }
+      return !isGalleryItemTombstoned(toTombstoneTarget(item));
+    });
+    const { unique, duplicateIds } = deduplicateGalleryItems(clean);
+    const idsToPrune = Array.from(new Set([...leakedIds, ...duplicateIds]));
+    if (idsToPrune.length > 0) {
+      void deleteGalleryImagesFromIdbOnly(idsToPrune);
     }
-    return list;
+    return unique;
   } catch {
     return [];
   }
@@ -536,6 +876,10 @@ export async function loadGalleryImagesFromIdb(): Promise<GeneratedImageItem[]> 
 
 export async function saveGalleryImageToIdb(item: GeneratedImageItem): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
+  if (!item || !item.id) return;
+  if (isExcludedGameGalleryItem(item) || isGalleryItemTombstoned(toTombstoneTarget(item))) {
+    return;
+  }
   try {
     const db = await openGalleryDb();
     await new Promise<void>((resolve, reject) => {
@@ -587,8 +931,56 @@ export async function deleteGalleryItemsCompletely(
 ): Promise<{ deletedCount: number; nativeDeleted: number }> {
   if (targets.length === 0) return { deletedCount: 0, nativeDeleted: 0 };
 
+  // Expand targets to include any duplicate twins stored in IndexedDB sharing the same content/path/uri
+  const targetById = new Map<string, GeneratedImageItem>();
+  const targetHashes = new Set<string>();
+  const targetFps = new Set<string>();
+  const targetPaths = new Set<string>();
+  const targetUris = new Set<string>();
+
+  const registerTarget = (item: GeneratedImageItem) => {
+    if (!item?.id) return;
+    targetById.set(item.id, item);
+    const h = (item.contentHash || '').trim().toLowerCase();
+    if (h) targetHashes.add(h);
+    const fp = computeDataUrlFingerprint(item.dataUrl);
+    if (fp) targetFps.add(fp);
+    const np = normalizeNativePath(item.nativePath);
+    if (np) targetPaths.add(np);
+    const uri = (item.mediaUri || '').trim();
+    if (uri) targetUris.add(uri);
+  };
+
+  for (const t of targets) {
+    registerTarget(t);
+  }
+
+  try {
+    const allStored = await readAllRawGalleryImagesFromIdb();
+    for (const stored of allStored) {
+      if (!stored || !stored.id || targetById.has(stored.id)) continue;
+      const h = (stored.contentHash || '').trim().toLowerCase();
+      const fp = computeDataUrlFingerprint(stored.dataUrl);
+      const np = normalizeNativePath(stored.nativePath);
+      const uri = (stored.mediaUri || '').trim();
+      if (
+        (h && targetHashes.has(h)) ||
+        (fp && targetFps.has(fp)) ||
+        (np && targetPaths.has(np)) ||
+        (uri && targetUris.has(uri))
+      ) {
+        registerTarget(stored);
+      }
+    }
+  } catch {
+    // Proceed with caller-supplied targets if IDB scan fails
+  }
+
+  const expandedTargets = Array.from(targetById.values());
+  if (expandedTargets.length === 0) return { deletedCount: 0, nativeDeleted: 0 };
+
   // 1. Persist tombstones immediately so concurrent/subsequent native syncs cannot resurrect deleted items
-  recordDeletedGalleryTombstones(targets);
+  recordDeletedGalleryTombstones(expandedTargets);
 
   // 2. Delete all target records from IndexedDB
   if (typeof indexedDB !== 'undefined') {
@@ -597,7 +989,7 @@ export async function deleteGalleryItemsCompletely(
       await new Promise<void>((resolve) => {
         const tx = db.transaction(STORE_IMAGES, 'readwrite');
         const store = tx.objectStore(STORE_IMAGES);
-        for (const item of targets) {
+        for (const item of expandedTargets) {
           if (item.id) store.delete(item.id);
         }
         tx.oncomplete = () => resolve();
@@ -614,13 +1006,21 @@ export async function deleteGalleryItemsCompletely(
   if (isNativeAndroidApp()) {
     try {
       const res = await KoraOnDevice.deleteExternalGalleryImages({
-        items: targets.map((item) => ({
-          id: item.id,
-          source: getGallerySourceCategory(item),
-          fileName: extractCandidateFileName(item) || undefined,
-          nativePath: item.nativePath || undefined,
-          mediaUri: item.mediaUri || undefined,
-        })),
+        items: expandedTargets.map((item) => {
+          const size =
+            item.fileSize && item.fileSize > 0
+              ? item.fileSize
+              : estimateDataUrlByteSize(item.dataUrl);
+          return {
+            id: item.id,
+            source: getGallerySourceCategory(item),
+            fileName: extractCandidateFileName(item) || undefined,
+            nativePath: item.nativePath || undefined,
+            mediaUri: item.mediaUri || undefined,
+            ...(item.contentHash ? { contentHash: item.contentHash } : {}),
+            ...(size > 0 ? { fileSize: size } : {}),
+          };
+        }),
       });
       nativeDeleted = (res.deletedFiles || 0) + (res.deletedMediaRows || 0);
     } catch {
@@ -629,7 +1029,7 @@ export async function deleteGalleryItemsCompletely(
   }
 
   // 4. Best-effort delete against local Nightmare API (port 8820) when applicable
-  const nightmareTargets = targets.filter(
+  const nightmareTargets = expandedTargets.filter(
     (t) =>
       getGallerySourceCategory(t) === 'nightmare' &&
       Boolean(extractCandidateFileName(t)) &&
@@ -652,7 +1052,7 @@ export async function deleteGalleryItemsCompletely(
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
       new CustomEvent('kora:gallery-updated', {
-        detail: { deletedIds: targets.map((t) => t.id) },
+        detail: { deletedIds: expandedTargets.map((t) => t.id) },
       }),
     );
   }
@@ -663,7 +1063,7 @@ export async function deleteGalleryItemsCompletely(
 export async function clearAllGalleryItemsCompletely(
   currentItems: GeneratedImageItem[],
 ): Promise<{ deletedCount: number; nativeDeleted: number }> {
-  const idbItems = await loadGalleryImagesFromIdb();
+  const idbItems = await readAllRawGalleryImagesFromIdb();
   const byId = new Map<string, GeneratedImageItem>();
   for (const it of [...currentItems, ...idbItems]) {
     if (it?.id) byId.set(it.id, it);

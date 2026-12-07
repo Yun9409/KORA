@@ -25,6 +25,7 @@ import type {
 } from '../types/studio';
 import {
   clearAllGalleryItemsCompletely,
+  computeDataUrlFingerprint,
   deleteGalleryItemsCompletely,
   getGallerySourceCategory,
   isVideoGalleryItem,
@@ -197,6 +198,17 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [visibleCount, setVisibleCount] = useState(60);
+  const [brokenMediaIds, setBrokenMediaIds] = useState<Set<string>>(() => new Set());
+
+  const markMediaBroken = useCallback((id: string) => {
+    if (!id) return;
+    setBrokenMediaIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
@@ -343,12 +355,15 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     };
     const onGalleryUpdated = (ev: Event) => {
       const detail = (ev as CustomEvent<{ addedCount?: number }>).detail;
-      void loadGalleryImagesFromIdb().then((latest) => {
-        setItems(latest);
-        if (detail?.addedCount && detail.addedCount > 0) {
-          showToast(`새 미디어 ${detail.addedCount}개를 불러왔습니다.`);
-        }
-      });
+      void loadGalleryImagesFromIdb()
+        .then((latest) => {
+          if (!mountedRef.current) return;
+          setItems(latest);
+          if (detail?.addedCount && detail.addedCount > 0) {
+            showToast(`새 미디어 ${detail.addedCount}개를 불러왔습니다.`);
+          }
+        })
+        .catch(() => undefined);
     };
     window.addEventListener('kora:memory-cleanup', onMemoryCleanup);
     window.addEventListener('kora:gallery-updated', onGalleryUpdated);
@@ -386,11 +401,12 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       if (mediaFilter === 'image' && isVid) return false;
       if (mediaFilter === 'video' && !isVid) return false;
       if (!q) return true;
+      const meta = SOURCE_META[cat] || SOURCE_META.webui;
       return (
         (item.prompt || '').toLowerCase().includes(q) ||
         (item.model || '').toLowerCase().includes(q) ||
         (item.fileName || '').toLowerCase().includes(q) ||
-        SOURCE_META[cat].label.toLowerCase().includes(q)
+        meta.label.toLowerCase().includes(q)
       );
     });
   }, [items, sourceFilter, mediaFilter, query]);
@@ -443,6 +459,11 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     if (!fileList || fileList.length === 0) return;
     let added = 0;
     const imported: GeneratedImageItem[] = [];
+    const seenFingerprints = new Set<string>();
+    for (const existing of items) {
+      const fp = computeDataUrlFingerprint(existing.dataUrl);
+      if (fp) seenFingerprints.add(fp);
+    }
     for (const file of Array.from(fileList)) {
       const isImage = file.type.startsWith('image/');
       const isVideo =
@@ -450,6 +471,11 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       if (!isImage && !isVideo) continue;
       try {
         const dataUrl = await readFileAsDataUrl(file);
+        const fp = computeDataUrlFingerprint(dataUrl);
+        if (fp && seenFingerprints.has(fp)) {
+          continue;
+        }
+        if (fp) seenFingerprints.add(fp);
         if (isVideo) {
           const probe = await probeVideoFile(dataUrl);
           const item: GeneratedImageItem = {
@@ -545,10 +571,14 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       next.delete(id);
       return next;
     });
-    if (target) {
-      await deleteGalleryItemsCompletely([target]);
+    try {
+      if (target) {
+        await deleteGalleryItemsCompletely([target]);
+      }
+      showToast('이미지와 원본 파일을 삭제했습니다.');
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '삭제 중 오류가 발생했습니다.');
     }
-    showToast('이미지와 원본 파일을 삭제했습니다.');
   };
 
   const handleClearAll = async () => {
@@ -557,8 +587,12 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     setSelectedId(null);
     setConfirmClearAll(false);
     exitSelectionMode();
-    await clearAllGalleryItemsCompletely(snapshot);
-    showToast('갤러리와 연결된 원본 이미지를 비웠습니다.');
+    try {
+      await clearAllGalleryItemsCompletely(snapshot);
+      showToast('갤러리와 연결된 원본 이미지를 비웠습니다.');
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '갤러리 비우기에 실패했습니다.');
+    }
   };
 
   const handleBatchDelete = async () => {
@@ -575,6 +609,8 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       exitSelectionMode();
       await deleteGalleryItemsCompletely(targets);
       showToast(`${targets.length}장을 원본 소스와 함께 삭제했습니다.`);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '일괄 삭제 중 오류가 발생했습니다.');
     } finally {
       setBatchBusy(false);
     }
@@ -953,10 +989,13 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-3">
             {visibleItems.map((item) => {
               const cat = getGallerySourceCategory(item);
-              const meta = SOURCE_META[cat];
+              const meta = SOURCE_META[cat] || SOURCE_META.webui;
               const isSelected = selectionMode && selectedIds.has(item.id);
               const isVideo = isVideoGalleryItem(item);
               const posterUrl = resolveGalleryPosterUrl(item);
+              const videoUrl = isVideo && !posterUrl ? resolveGalleryVideoUrl(item) : '';
+              const imgSrc = posterUrl || item.dataUrl || '';
+              const isBroken = brokenMediaIds.has(item.id) || (isVideo && !posterUrl ? !videoUrl : !imgSrc);
               const durLabel = formatDuration(item.durationSec);
               return (
                 <button
@@ -1011,20 +1050,27 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                       : 'border-slate-200/70 dark:border-white/[0.08] hover:border-[#3B9EFF]/60'
                   }`}
                 >
-                  {isVideo && !posterUrl ? (
+                  {isBroken ? (
+                    <div className="w-full h-full flex flex-col items-center justify-center gap-1 bg-slate-900/60 text-slate-400 p-2 text-center">
+                      <Images className="w-5 h-5 opacity-60" />
+                      <span className="text-[10px] leading-tight">미디어를 불러올 수 없습니다</span>
+                    </div>
+                  ) : isVideo && !posterUrl ? (
                     <video
-                      src={resolveGalleryVideoUrl(item)}
+                      src={videoUrl}
                       muted
                       playsInline
                       preload="metadata"
+                      onError={() => markMediaBroken(item.id)}
                       className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
                     />
                   ) : (
                     <img
-                      src={posterUrl || item.dataUrl}
+                      src={imgSrc}
                       alt={item.prompt || (isVideo ? '생성 영상' : '생성 이미지')}
                       loading="lazy"
                       draggable={false}
+                      onError={() => markMediaBroken(item.id)}
                       className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
                     />
                   )}
@@ -1102,24 +1148,45 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
           >
             {/* Media Preview Pane */}
             <div className="relative flex-1 bg-black/50 flex items-center justify-center min-h-[260px] max-h-[55dvh] md:max-h-none overflow-hidden">
-              {isVideoGalleryItem(selectedItem) ? (
-                <video
-                  key={selectedItem.id}
-                  src={resolveGalleryVideoUrl(selectedItem)}
-                  poster={resolveGalleryPosterUrl(selectedItem) || undefined}
-                  controls
-                  autoPlay
-                  loop
-                  playsInline
-                  className="max-w-full max-h-full object-contain"
-                />
-              ) : (
-                <img
-                  src={selectedItem.dataUrl}
-                  alt={selectedItem.prompt || '이미지'}
-                  className="max-w-full max-h-full object-contain"
-                />
-              )}
+              {(() => {
+                const isSelectedVid = isVideoGalleryItem(selectedItem);
+                const selectedVideoUrl = isSelectedVid ? resolveGalleryVideoUrl(selectedItem) : '';
+                const selectedImgSrc = selectedItem.dataUrl || resolveGalleryPosterUrl(selectedItem);
+                const isSelectedBroken =
+                  brokenMediaIds.has(selectedItem.id) ||
+                  (isSelectedVid ? !selectedVideoUrl : !selectedImgSrc);
+                if (isSelectedBroken) {
+                  return (
+                    <div className="flex flex-col items-center justify-center gap-2 text-slate-400 p-6 text-center">
+                      <Images className="w-8 h-8 opacity-60" />
+                      <p className="text-xs">미디어를 불러올 수 없습니다</p>
+                    </div>
+                  );
+                }
+                if (isSelectedVid) {
+                  return (
+                    <video
+                      key={selectedItem.id}
+                      src={selectedVideoUrl}
+                      poster={resolveGalleryPosterUrl(selectedItem) || undefined}
+                      controls
+                      autoPlay
+                      loop
+                      playsInline
+                      onError={() => markMediaBroken(selectedItem.id)}
+                      className="max-w-full max-h-full object-contain"
+                    />
+                  );
+                }
+                return (
+                  <img
+                    src={selectedImgSrc}
+                    alt={selectedItem.prompt || '이미지'}
+                    onError={() => markMediaBroken(selectedItem.id)}
+                    className="max-w-full max-h-full object-contain"
+                  />
+                );
+              })()}
               {selectedIndex > 0 && (
                 <button
                   type="button"
@@ -1146,13 +1213,17 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
             <div className="w-full md:w-80 shrink-0 flex flex-col border-t md:border-t-0 md:border-l border-slate-200/60 dark:border-white/[0.08] bg-white/90 dark:bg-[#11151d]/95">
               <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200/60 dark:border-white/[0.08]">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
-                      SOURCE_META[getGallerySourceCategory(selectedItem)].badgeClass
-                    }`}
-                  >
-                    {SOURCE_META[getGallerySourceCategory(selectedItem)].label}
-                  </span>
+                  {(() => {
+                    const selectedMeta =
+                      SOURCE_META[getGallerySourceCategory(selectedItem)] || SOURCE_META.webui;
+                    return (
+                      <span
+                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${selectedMeta.badgeClass}`}
+                      >
+                        {selectedMeta.label}
+                      </span>
+                    );
+                  })()}
                   <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
                     {selectedItem.width}×{selectedItem.height}
                   </span>
@@ -1194,7 +1265,9 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                     )}
                     {selectedItem.createdAt && (
                       <span className="px-2 py-0.5 rounded-md bg-slate-900/[0.05] dark:bg-white/[0.06]">
-                        {new Date(selectedItem.createdAt).toLocaleString()}
+                        {Number.isNaN(Date.parse(selectedItem.createdAt))
+                          ? selectedItem.createdAt
+                          : new Date(selectedItem.createdAt).toLocaleString()}
                       </span>
                     )}
                   </div>

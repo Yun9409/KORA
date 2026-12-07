@@ -151,6 +151,8 @@ export interface GeneratedImageItem {
   nativePath?: string;
   mediaUri?: string;
   sourceUrl?: string;
+  contentHash?: string;
+  fileSize?: number;
   createdAt: string;
 }
 
