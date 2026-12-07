@@ -986,7 +986,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
           </div>
         ) : (
           <>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-3">
+          <div className="columns-2 sm:columns-3 md:columns-4 lg:columns-5 gap-2.5 sm:gap-3">
             {visibleItems.map((item) => {
               const cat = getGallerySourceCategory(item);
               const meta = SOURCE_META[cat] || SOURCE_META.webui;
@@ -1044,14 +1044,14 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                     }
                     setSelectedId(item.id);
                   }}
-                  className={`group relative aspect-square rounded-2xl overflow-hidden bg-slate-900/20 border transition-all text-left select-none ${
+                  className={`group relative block w-full break-inside-avoid mb-2.5 sm:mb-3 min-h-[72px] rounded-2xl overflow-hidden bg-slate-900/20 border transition-all text-left select-none ${
                     isSelected
                       ? 'border-[#3B9EFF] ring-2 ring-[#3B9EFF] scale-[0.97]'
                       : 'border-slate-200/70 dark:border-white/[0.08] hover:border-[#3B9EFF]/60'
                   }`}
                 >
                   {isBroken ? (
-                    <div className="w-full h-full flex flex-col items-center justify-center gap-1 bg-slate-900/60 text-slate-400 p-2 text-center">
+                    <div className="aspect-[4/3] w-full flex flex-col items-center justify-center gap-1 bg-slate-900/60 text-slate-400 p-2 text-center">
                       <Images className="w-5 h-5 opacity-60" />
                       <span className="text-[10px] leading-tight">미디어를 불러올 수 없습니다</span>
                     </div>
@@ -1062,7 +1062,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                       playsInline
                       preload="metadata"
                       onError={() => markMediaBroken(item.id)}
-                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                      className="block w-full h-auto object-contain group-hover:scale-[1.03] transition-transform duration-200"
                     />
                   ) : (
                     <img
@@ -1071,7 +1071,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                       loading="lazy"
                       draggable={false}
                       onError={() => markMediaBroken(item.id)}
-                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                      className="block w-full h-auto object-contain group-hover:scale-[1.03] transition-transform duration-200"
                     />
                   )}
                   {isVideo && (

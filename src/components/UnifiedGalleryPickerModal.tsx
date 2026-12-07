@@ -163,7 +163,7 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+            <div className="columns-2 sm:columns-3 md:columns-4 gap-2.5">
               {filtered.map((item) => {
                 const isSelected = Boolean(currentImageUrl && currentImageUrl === item.dataUrl);
                 const backendLabel = BACKEND_LABELS[item.backend] || item.backend;
@@ -176,15 +176,15 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
                       onSelect(item);
                       onClose();
                     }}
-                    className={`group relative rounded-2xl overflow-hidden text-left transition-all border ${
+                    className={`group relative block w-full break-inside-avoid mb-2.5 rounded-2xl overflow-hidden text-left transition-all border ${
                       isSelected
                         ? 'border-[#3B9EFF] ring-2 ring-[#3B9EFF]/50'
                         : 'border-slate-200/70 dark:border-white/[0.08] hover:border-[#3B9EFF]/60'
                     } bg-slate-900/40`}
                   >
-                    <div className="aspect-[4/5] w-full overflow-hidden bg-black/30">
+                    <div className="w-full overflow-hidden bg-black/30">
                       {isBroken ? (
-                        <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-slate-400 p-2 text-center">
+                        <div className="aspect-[4/3] w-full flex flex-col items-center justify-center gap-1 text-slate-400 p-2 text-center">
                           <Images className="w-5 h-5 opacity-60" />
                           <span className="text-[10px]">불러올 수 없음</span>
                         </div>
@@ -201,7 +201,7 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
                               return next;
                             })
                           }
-                          className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                          className="block w-full h-auto object-contain group-hover:scale-[1.03] transition-transform duration-200"
                         />
                       )}
                     </div>

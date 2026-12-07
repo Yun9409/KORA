@@ -656,11 +656,11 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                     key={item.id}
                     type="button"
                     onClick={onOpenGallery}
-                    className="kora-glass-tile relative w-14 h-14 rounded-xl overflow-hidden hover:border-[#3B9EFF] shrink-0"
+                    className="kora-glass-tile relative h-14 min-w-[44px] max-w-[96px] bg-black/30 flex items-center justify-center rounded-xl overflow-hidden hover:border-[#3B9EFF] shrink-0"
                     title={`${item.model || 'WebUI'} · ${item.width || 0}×${item.height || 0}`}
                   >
                     {isBroken ? (
-                      <div className="w-full h-full flex items-center justify-center bg-slate-900/50 text-slate-400">
+                      <div className="w-14 h-full flex items-center justify-center bg-slate-900/50 text-slate-400">
                         <Images className="w-4 h-4 opacity-60" />
                       </div>
                     ) : isVideo && !poster ? (
@@ -670,14 +670,14 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                         playsInline
                         preload="metadata"
                         onError={markBroken}
-                        className="w-full h-full object-cover"
+                        className="block h-full w-auto max-w-full object-contain"
                       />
                     ) : (
                       <img
                         src={imgSrc}
                         alt={item.prompt || '갤러리 이미지'}
                         onError={markBroken}
-                        className="w-full h-full object-cover"
+                        className="block h-full w-auto max-w-full object-contain"
                       />
                     )}
                     {isVideo && (
