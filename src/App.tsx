@@ -1946,6 +1946,7 @@ export default function App() {
 
             {activeTab === 'image' && (
               <UnifiedGalleryView
+                settings={settings}
                 characters={characters}
                 activeCharId={activeCharId}
                 onSetCharacterAvatar={(charId, dataUrl) => {

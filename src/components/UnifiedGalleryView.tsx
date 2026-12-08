@@ -8,11 +8,15 @@ import {
   Film,
   Globe,
   Images,
+  Loader2,
   Monitor,
   Play,
   RefreshCw,
   Search,
+  Shuffle,
+  SlidersHorizontal,
   Sparkles,
+  Square,
   Trash2,
   Upload,
   UserCheck,
@@ -20,9 +24,14 @@ import {
 } from 'lucide-react';
 import type {
   CharacterCard,
+  EngineSettings,
   GallerySourceType,
   GeneratedImageItem,
 } from '../types/studio';
+import {
+  generateStudioImage,
+  type ImageGenerationProgress,
+} from '../utils/imageBackends';
 import {
   clearAllGalleryItemsCompletely,
   computeDataUrlFingerprint,
@@ -36,10 +45,14 @@ import {
   syncUnifiedGalleryFromNative,
 } from '../utils/imageGalleryIdb';
 import { KoraOnDevice, isNativeAndroidApp } from '../utils/nativeBridge';
-import { openEmbeddedNightmareWithLifecycle } from '../utils/onDeviceLifecycle';
+import {
+  openEmbeddedNightmareWithLifecycle,
+  runWithImageBackendLifecycle,
+} from '../utils/onDeviceLifecycle';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 
 interface UnifiedGalleryViewProps {
+  settings: EngineSettings;
   characters: CharacterCard[];
   activeCharId: string;
   onSetCharacterAvatar: (charId: string, dataUrl: string) => void;
@@ -84,6 +97,314 @@ const SOURCE_META: Record<
       'bg-emerald-500/20 text-emerald-200 border-emerald-400/35',
   },
 };
+
+const BACKEND_LABEL_MAP: Record<EngineSettings['imageBackend'], string> = {
+  nightmare: 'Nightmare',
+  comfyui: 'ComfyUI',
+  forge: 'WebUI Forge Neo',
+  openrouter: 'OpenRouter',
+  novelai: 'NovelAI V5',
+  custom_api: '커스텀 API',
+};
+
+const PLACEHOLDER_PROMPTS = new Set([
+  'Nightmare 생성 이미지',
+  'Nightmare 생성 영상',
+  'WebUI 생성 이미지',
+  'WebUI 생성 영상',
+  'WebUI 저장 이미지',
+  'WebUI 브라우저에서 생성됨',
+  '가져온 이미지',
+  '가져온 영상',
+]);
+
+interface ResolvedRemixMetadata {
+  hasPrompt: boolean;
+  prompt: string;
+  negativePrompt: string;
+  seed?: number;
+}
+
+function isPlaceholderOrFilenamePrompt(prompt: string, fileName?: string): boolean {
+  const trimmed = (prompt || '').trim();
+  if (!trimmed) return true;
+  if (PLACEHOLDER_PROMPTS.has(trimmed)) return true;
+  if (/원본\s*다운로드\s*\([^)]+\)$/.test(trimmed)) return true;
+  const cleanFile = (fileName || '').trim();
+  if (cleanFile && trimmed.toLowerCase() === cleanFile.toLowerCase()) return true;
+  if (/^[^,\n\r]+\.(png|jpe?g|webp|gif|bmp|avif|mp4|webm|mov|m4v)$/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+function extractPngGenerationMetadata(
+  dataUrl?: string,
+): { prompt: string; negativePrompt: string; seed?: number } | null {
+  if (!dataUrl || typeof dataUrl !== 'string') return null;
+  const match = /^data:image\/png;base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
+  if (!match) return null;
+
+  try {
+    const bin = atob(match[1].replace(/\s+/g, ''));
+    if (bin.length < 16) return null;
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+
+    const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    for (let i = 0; i < sig.length; i += 1) {
+      if (bytes[i] !== sig[i]) return null;
+    }
+
+    const utf8 = new TextDecoder('utf-8', { fatal: false });
+    const textChunks: Record<string, string> = {};
+    let offset = 8;
+
+    while (offset + 8 <= bytes.length) {
+      const length =
+        ((bytes[offset] << 24) |
+          (bytes[offset + 1] << 16) |
+          (bytes[offset + 2] << 8) |
+          bytes[offset + 3]) >>>
+        0;
+      const type = String.fromCharCode(
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+      );
+      const dataStart = offset + 8;
+      const dataEnd = dataStart + length;
+      if (dataEnd + 4 > bytes.length) break;
+      if (type === 'IEND') break;
+
+      if (type === 'tEXt' && length > 0) {
+        const chunk = bytes.subarray(dataStart, dataEnd);
+        const nullIdx = chunk.indexOf(0);
+        if (nullIdx > 0) {
+          const key = utf8.decode(chunk.subarray(0, nullIdx)).trim();
+          const lowerKey = key.toLowerCase();
+          if (
+            lowerKey === 'parameters' ||
+            lowerKey === 'prompt' ||
+            lowerKey === 'description' ||
+            lowerKey === 'comment'
+          ) {
+            textChunks[lowerKey] = utf8.decode(chunk.subarray(nullIdx + 1));
+          }
+        }
+      } else if (type === 'iTXt' && length > 4) {
+        const chunk = bytes.subarray(dataStart, dataEnd);
+        const keyEnd = chunk.indexOf(0);
+        if (keyEnd > 0 && keyEnd + 2 < chunk.length) {
+          const key = utf8.decode(chunk.subarray(0, keyEnd)).trim().toLowerCase();
+          const compressionFlag = chunk[keyEnd + 1];
+          if (
+            compressionFlag === 0 &&
+            (key === 'parameters' ||
+              key === 'prompt' ||
+              key === 'description' ||
+              key === 'comment')
+          ) {
+            const langEnd = chunk.indexOf(0, keyEnd + 3);
+            if (langEnd >= 0) {
+              const transEnd = chunk.indexOf(0, langEnd + 1);
+              if (transEnd >= 0) {
+                textChunks[key] = utf8.decode(chunk.subarray(transEnd + 1));
+              }
+            }
+          }
+        }
+      }
+
+      offset = dataEnd + 4;
+    }
+
+    // 1. A1111 / Forge / Nightmare `parameters`
+    if (textChunks.parameters) {
+      const raw = textChunks.parameters.trim();
+      const paramMatch = /\r?\n(?=(?:Steps|Sampler|Seed|CFG scale|Size|Model):)/i.exec(raw);
+      const header = paramMatch ? raw.slice(0, paramMatch.index) : raw;
+      const paramTail = paramMatch ? raw.slice(paramMatch.index) : '';
+      const seedMatch = /\bSeed:\s*(\d+)/i.exec(paramTail || raw);
+      const seed = seedMatch ? Number(seedMatch[1]) : undefined;
+
+      const negMatch = /(?:^|\r?\n)Negative prompt:\s*/i.exec(header);
+      const positive = (negMatch ? header.slice(0, negMatch.index) : header).trim();
+      const negative = negMatch
+        ? header.slice(negMatch.index + negMatch[0].length).trim()
+        : '';
+
+      if (positive) {
+        return {
+          prompt: positive,
+          negativePrompt: negative,
+          ...(seed !== undefined && Number.isFinite(seed) && seed >= 0 ? { seed } : {}),
+        };
+      }
+    }
+
+    // 2. ComfyUI `prompt` JSON graph
+    if (textChunks.prompt) {
+      try {
+        const graph = JSON.parse(textChunks.prompt) as Record<
+          string,
+          { class_type?: string; inputs?: Record<string, unknown> }
+        >;
+        if (graph && typeof graph === 'object') {
+          const resolveNodeText = (
+            ref: unknown,
+            visited = new Set<string>(),
+          ): string => {
+            if (!Array.isArray(ref) || ref.length === 0) return '';
+            const nodeId = String(ref[0]);
+            if (visited.has(nodeId)) return '';
+            visited.add(nodeId);
+            const node = graph[nodeId];
+            const inputs = node?.inputs;
+            if (!inputs || typeof inputs !== 'object') return '';
+            for (const key of ['text', 'text_g', 'text_l', 'string', 'prompt']) {
+              const val = inputs[key];
+              if (typeof val === 'string' && val.trim()) return val.trim();
+              if (Array.isArray(val)) {
+                const nested = resolveNodeText(val, visited);
+                if (nested) return nested;
+              }
+            }
+            for (const key of ['conditioning', 'conditioning_1', 'conditioning_to', 'positive']) {
+              if (Array.isArray(inputs[key])) {
+                const nested = resolveNodeText(inputs[key], visited);
+                if (nested) return nested;
+              }
+            }
+            return '';
+          };
+
+          let positive = '';
+          let negative = '';
+          let seed: number | undefined;
+
+          for (const node of Object.values(graph)) {
+            const inputs = node?.inputs;
+            if (!inputs || typeof inputs !== 'object') continue;
+            const ct = (node.class_type || '').toLowerCase();
+            if (
+              ct.includes('sampler') ||
+              ('positive' in inputs && ('seed' in inputs || 'noise_seed' in inputs))
+            ) {
+              const rawSeed = inputs.seed ?? inputs.noise_seed;
+              if (typeof rawSeed === 'number' && Number.isFinite(rawSeed) && rawSeed >= 0) {
+                seed = Math.floor(rawSeed);
+              }
+              if (!positive && inputs.positive) {
+                positive = resolveNodeText(inputs.positive);
+              }
+              if (!negative && inputs.negative) {
+                negative = resolveNodeText(inputs.negative);
+              }
+            }
+          }
+
+          if (!positive) {
+            for (const node of Object.values(graph)) {
+              const ct = (node?.class_type || '').toLowerCase();
+              if (!ct.includes('cliptextencode')) continue;
+              const txt = node?.inputs?.text;
+              if (typeof txt === 'string' && txt.trim()) {
+                positive = txt.trim();
+                break;
+              }
+            }
+          }
+
+          if (positive) {
+            return {
+              prompt: positive,
+              negativePrompt: negative,
+              ...(seed !== undefined ? { seed } : {}),
+            };
+          }
+        }
+      } catch {
+        // Ignore malformed ComfyUI prompt JSON
+      }
+    }
+
+    // 3. NovelAI `Description` + `Comment`
+    if (textChunks.description && textChunks.description.trim()) {
+      let negative = '';
+      let seed: number | undefined;
+      if (textChunks.comment) {
+        try {
+          const parsed = JSON.parse(textChunks.comment) as { uc?: string; seed?: number };
+          if (typeof parsed.uc === 'string') negative = parsed.uc.trim();
+          if (typeof parsed.seed === 'number' && Number.isFinite(parsed.seed) && parsed.seed >= 0) {
+            seed = Math.floor(parsed.seed);
+          }
+        } catch {
+          // Ignore malformed NovelAI Comment JSON
+        }
+      }
+      return {
+        prompt: textChunks.description.trim(),
+        negativePrompt: negative,
+        ...(seed !== undefined ? { seed } : {}),
+      };
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveRemixMetadata(item: GeneratedImageItem | null): ResolvedRemixMetadata {
+  if (!item || isVideoGalleryItem(item)) {
+    return { hasPrompt: false, prompt: '', negativePrompt: '' };
+  }
+  const rawPrompt = (item.prompt || '').trim();
+  const rawNegative = (item.negativePrompt || '').trim();
+  const itemSeed =
+    typeof item.seed === 'number' && Number.isFinite(item.seed) && item.seed > 0
+      ? Math.floor(item.seed)
+      : undefined;
+
+  if (!isPlaceholderOrFilenamePrompt(rawPrompt, item.fileName)) {
+    return {
+      hasPrompt: true,
+      prompt: rawPrompt,
+      negativePrompt: rawNegative,
+      ...(itemSeed !== undefined ? { seed: itemSeed } : {}),
+    };
+  }
+
+  const pngMeta = extractPngGenerationMetadata(item.dataUrl);
+  if (pngMeta && pngMeta.prompt.trim()) {
+    const resolvedSeed = pngMeta.seed ?? itemSeed;
+    return {
+      hasPrompt: true,
+      prompt: pngMeta.prompt.trim(),
+      negativePrompt: (pngMeta.negativePrompt || rawNegative).trim(),
+      ...(resolvedSeed !== undefined ? { seed: resolvedSeed } : {}),
+    };
+  }
+
+  return { hasPrompt: false, prompt: '', negativePrompt: '' };
+}
+
+function generateRandomSeed(previousSeed?: number): number {
+  let candidate = Math.floor(Math.random() * 2147483647);
+  if (
+    previousSeed !== undefined &&
+    Number.isFinite(previousSeed) &&
+    candidate === Math.floor(previousSeed)
+  ) {
+    candidate = (candidate + 1) % 2147483647;
+  }
+  return candidate;
+}
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -167,6 +488,7 @@ function probeVideoFile(
 }
 
 export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
+  settings,
   characters,
   activeCharId,
   onSetCharacterAvatar,
@@ -192,6 +514,17 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   const [assetNameInput, setAssetNameInput] = useState('');
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+
+  // One-click remix state
+  const [remixing, setRemixing] = useState(false);
+  const [remixStatus, setRemixStatus] = useState<string | null>(null);
+  const [remixProgress, setRemixProgress] = useState<ImageGenerationProgress | null>(null);
+  const [remixError, setRemixError] = useState<string | null>(null);
+  const [remixEditorOpen, setRemixEditorOpen] = useState(false);
+  const [remixPositiveDraft, setRemixPositiveDraft] = useState('');
+  const [remixNegativeDraft, setRemixNegativeDraft] = useState('');
+  const [remixSeedDraft, setRemixSeedDraft] = useState('');
+  const remixAbortRef = useRef<AbortController | null>(null);
 
   // Multi-select state (entered by long-pressing any gallery item)
   const [selectionMode, setSelectionMode] = useState(false);
@@ -234,6 +567,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      remixAbortRef.current?.abort();
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
@@ -242,6 +576,11 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       }
     };
   }, []);
+
+  useEffect(() => {
+    setRemixEditorOpen(false);
+    setRemixError(null);
+  }, [selectedId]);
 
   const clearLongPressTimer = useCallback(() => {
     if (longPressTimerRef.current !== null) {
@@ -442,6 +781,11 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     [filteredItems, selectedId],
   );
   const selectedItem = selectedIndex >= 0 ? filteredItems[selectedIndex] : null;
+  const selectedRemixMeta = useMemo(
+    () => resolveRemixMetadata(selectedItem),
+    [selectedItem],
+  );
+  const activeBackendLabel = BACKEND_LABEL_MAP[settings.imageBackend] || settings.imageBackend;
 
   const handleOpenNightmare = async () => {
     if (!isNative) {
@@ -709,6 +1053,154 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     setAssetNameInput('');
     const charName = characters.find((c) => c.id === cid)?.name || '캐릭터';
     showToast(`'${charName}' 에셋(${name})에 추가했습니다.`);
+  };
+
+  const handleOpenRemixEditor = () => {
+    if (!selectedRemixMeta.hasPrompt) {
+      showToast('이 이미지에는 프롬프트 메타데이터가 없어 리믹스할 수 없습니다.');
+      return;
+    }
+    if (remixEditorOpen) {
+      setRemixEditorOpen(false);
+      return;
+    }
+    setRemixPositiveDraft(selectedRemixMeta.prompt);
+    setRemixNegativeDraft(selectedRemixMeta.negativePrompt || settings.imgNegativePrompt || '');
+    setRemixSeedDraft('');
+    setRemixError(null);
+    setRemixEditorOpen(true);
+  };
+
+  const handleCancelRemix = () => {
+    remixAbortRef.current?.abort();
+  };
+
+  const handleRemixGenerate = async (options: {
+    prompt: string;
+    negativePrompt: string;
+    seed?: number;
+  }) => {
+    if (remixing) return;
+    const trimmedPrompt = options.prompt.trim();
+    if (!trimmedPrompt) {
+      setRemixError('생성할 긍정 프롬프트를 입력해 주세요.');
+      return;
+    }
+
+    const nextSeed =
+      typeof options.seed === 'number' && Number.isFinite(options.seed) && options.seed >= 0
+        ? Math.floor(options.seed)
+        : generateRandomSeed(selectedRemixMeta.seed);
+
+    const controller = new AbortController();
+    remixAbortRef.current = controller;
+    setRemixing(true);
+    setRemixError(null);
+    setRemixProgress(null);
+    setRemixStatus(`${activeBackendLabel}로 변형 이미지 생성 중...`);
+
+    const remixSettings: EngineSettings = {
+      ...settings,
+      imgSeed: nextSeed,
+    };
+
+    try {
+      const res = await runWithImageBackendLifecycle(
+        remixSettings,
+        () =>
+          generateStudioImage(remixSettings, {
+            prompt: trimmedPrompt,
+            negativePrompt: options.negativePrompt,
+            promptOnly: true,
+            signal: controller.signal,
+            onProgress: (prog) => {
+              if (!mountedRef.current || controller.signal.aborted) return;
+              setRemixProgress(prog);
+              if (prog.phase) {
+                setRemixStatus(prog.phase);
+              }
+            },
+          }),
+        {
+          onStatus: (msg) => {
+            if (!mountedRef.current || controller.signal.aborted) return;
+            setRemixStatus(`${activeBackendLabel} · ${msg}`);
+          },
+          signal: controller.signal,
+        },
+      );
+
+      if (controller.signal.aborted || !mountedRef.current) return;
+
+      const dims = await probeImageDimensions(res.dataUrl);
+      if (!mountedRef.current) return;
+
+      const resolvedSource: GallerySourceType =
+        res.backend === 'nightmare'
+          ? 'nightmare'
+          : res.backend === 'comfyui' || res.backend === 'forge'
+            ? 'webui'
+            : 'chat';
+
+      const newItem: GeneratedImageItem = {
+        id: `remix-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        dataUrl: res.dataUrl,
+        mediaType: 'image',
+        prompt: trimmedPrompt,
+        negativePrompt: options.negativePrompt.trim(),
+        width: dims.width,
+        height: dims.height,
+        steps: settings.imgSteps,
+        cfgScale: settings.imgCfgScale,
+        sampler: settings.imgSampler,
+        seed: res.seed,
+        model: res.model,
+        backend: res.backend,
+        source: resolvedSource,
+        createdAt: new Date().toISOString(),
+      };
+
+      await saveGalleryImageToIdb(newItem);
+      if (!mountedRef.current) return;
+
+      setItems((prev) => [newItem, ...prev.filter((it) => it.id !== newItem.id)]);
+      window.dispatchEvent(
+        new CustomEvent('kora:gallery-updated', { detail: { addedCount: 0 } }),
+      );
+      setRemixEditorOpen(false);
+
+      const q = query.trim().toLowerCase();
+      const matchesFilter =
+        (sourceFilter === 'all' || sourceFilter === resolvedSource) &&
+        mediaFilter !== 'video' &&
+        (!q ||
+          trimmedPrompt.toLowerCase().includes(q) ||
+          (newItem.model || '').toLowerCase().includes(q));
+
+      if (matchesFilter && selectedId !== null) {
+        setSelectedId(newItem.id);
+      }
+      showToast(`변형 이미지를 생성하고 갤러리에 저장했습니다 (Seed: ${res.seed})`);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (err instanceof Error && err.name === 'AbortError') {
+        showToast('변형 이미지 생성이 취소되었습니다.');
+      } else {
+        const msg =
+          err instanceof Error ? err.message : '변형 이미지 생성에 실패했습니다.';
+        setRemixError(msg);
+        showToast(msg);
+      }
+    } finally {
+      if (remixAbortRef.current === controller) {
+        remixAbortRef.current = null;
+      }
+      if (mountedRef.current) {
+        setRemixing(false);
+        setRemixStatus(null);
+        setRemixProgress(null);
+      }
+    }
   };
 
   const filterChips: Array<{ id: SourceFilter; label: string }> = [
@@ -1240,14 +1732,16 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
 
               <div className="flex-1 overflow-y-auto p-4 space-y-3.5 text-xs">
                 {/* Prompt / File Name */}
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                       정보
                     </span>
                     <button
                       type="button"
-                      onClick={() => void handleCopyPrompt(selectedItem.prompt)}
+                      onClick={() =>
+                        void handleCopyPrompt(selectedRemixMeta.prompt || selectedItem.prompt)
+                      }
                       className="text-[11px] text-[#3B9EFF] flex items-center justify-center gap-1"
                     >
                       {copiedPrompt ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
@@ -1255,12 +1749,36 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                     </button>
                   </div>
                   <p className="text-slate-800 dark:text-slate-100 bg-slate-900/[0.04] dark:bg-white/[0.05] rounded-xl p-2.5 break-words leading-relaxed max-h-28 overflow-y-auto">
-                    {selectedItem.prompt || selectedItem.fileName || '설명 없음'}
+                    {selectedRemixMeta.prompt ||
+                      selectedItem.prompt ||
+                      selectedItem.fileName ||
+                      '설명 없음'}
                   </p>
+                  {selectedRemixMeta.negativePrompt && (
+                    <div className="space-y-0.5">
+                      <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-500">
+                        부정 프롬프트
+                      </span>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 bg-slate-900/[0.03] dark:bg-white/[0.03] rounded-xl px-2.5 py-1.5 break-words leading-relaxed max-h-20 overflow-y-auto">
+                        {selectedRemixMeta.negativePrompt}
+                      </p>
+                    </div>
+                  )}
                   <div className="flex flex-wrap gap-1.5 pt-1 text-[11px] text-slate-500 dark:text-slate-400">
                     {selectedItem.model && (
                       <span className="px-2 py-0.5 rounded-md bg-slate-900/[0.05] dark:bg-white/[0.06]">
                         {selectedItem.model}
+                      </span>
+                    )}
+                    {selectedItem.backend &&
+                      getGallerySourceCategory(selectedItem) !== 'import' && (
+                        <span className="px-2 py-0.5 rounded-md bg-slate-900/[0.05] dark:bg-white/[0.06]">
+                          {BACKEND_LABEL_MAP[selectedItem.backend] || selectedItem.backend}
+                        </span>
+                      )}
+                    {selectedRemixMeta.seed !== undefined && (
+                      <span className="px-2 py-0.5 rounded-md bg-slate-900/[0.05] dark:bg-white/[0.06] font-mono">
+                        Seed: {selectedRemixMeta.seed}
                       </span>
                     )}
                     {selectedItem.createdAt && (
@@ -1272,6 +1790,188 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                     )}
                   </div>
                 </div>
+
+                {/* One-Click Remix */}
+                {!isVideoGalleryItem(selectedItem) && (
+                  <div className="pt-2 border-t border-slate-200/60 dark:border-white/[0.08] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        원클릭 리믹스
+                      </span>
+                      <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] border border-[#3B9EFF]/25 truncate max-w-[140px]">
+                        {activeBackendLabel}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        disabled={!selectedRemixMeta.hasPrompt || remixing}
+                        onClick={() =>
+                          void handleRemixGenerate({
+                            prompt: selectedRemixMeta.prompt,
+                            negativePrompt:
+                              selectedRemixMeta.negativePrompt ||
+                              settings.imgNegativePrompt ||
+                              '',
+                          })
+                        }
+                        className="w-full h-9 px-3 rounded-xl bg-[#3B9EFF] hover:bg-[#2a8ff0] text-white font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:pointer-events-none transition-colors"
+                      >
+                        <Shuffle className="w-3.5 h-3.5 shrink-0" />
+                        변형 생성 (랜덤 시드)
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!selectedRemixMeta.hasPrompt || remixing}
+                        onClick={handleOpenRemixEditor}
+                        className="w-full h-9 px-3 rounded-xl kora-btn-glass text-slate-800 dark:text-slate-100 font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:pointer-events-none"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                        프롬프트 불러오기 / 수정 재생성
+                      </button>
+                    </div>
+
+                    {!selectedRemixMeta.hasPrompt && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 bg-slate-900/[0.03] dark:bg-white/[0.04] rounded-xl px-2.5 py-2 leading-snug">
+                        프롬프트 메타데이터가 없는 이미지라 리믹스를 사용할 수 없습니다.
+                      </p>
+                    )}
+
+                    {remixEditorOpen && selectedRemixMeta.hasPrompt && (
+                      <div className="rounded-xl border border-slate-200/80 dark:border-white/[0.1] bg-slate-900/[0.03] dark:bg-white/[0.04] p-2.5 space-y-2">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block">
+                            긍정 프롬프트
+                          </label>
+                          <textarea
+                            rows={4}
+                            value={remixPositiveDraft}
+                            onChange={(e) => setRemixPositiveDraft(e.target.value)}
+                            placeholder="긍정 프롬프트를 수정하세요"
+                            className="w-full rounded-xl bg-white/80 dark:bg-black/30 border border-slate-200/80 dark:border-white/[0.1] p-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#3B9EFF]/60 resize-y"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block">
+                            부정 프롬프트
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={remixNegativeDraft}
+                            onChange={(e) => setRemixNegativeDraft(e.target.value)}
+                            placeholder="부정 프롬프트 (선택)"
+                            className="w-full rounded-xl bg-white/80 dark:bg-black/30 border border-slate-200/80 dark:border-white/[0.1] p-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#3B9EFF]/60 resize-y"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block">
+                            시드
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              value={remixSeedDraft}
+                              onChange={(e) => setRemixSeedDraft(e.target.value)}
+                              placeholder="비우면 랜덤 시드"
+                              className="flex-1 min-w-0 h-8 px-2.5 rounded-xl bg-white/80 dark:bg-black/30 border border-slate-200/80 dark:border-white/[0.1] text-xs font-mono text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#3B9EFF]/60"
+                            />
+                            {selectedRemixMeta.seed !== undefined && (
+                              <button
+                                type="button"
+                                onClick={() => setRemixSeedDraft(String(selectedRemixMeta.seed))}
+                                className="h-8 px-2 rounded-xl bg-slate-900/[0.06] dark:bg-white/[0.08] text-[11px] font-semibold text-slate-700 dark:text-slate-200 shrink-0"
+                              >
+                                원본
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setRemixSeedDraft('')}
+                              className="h-8 px-2 rounded-xl bg-slate-900/[0.06] dark:bg-white/[0.08] text-[11px] font-semibold text-slate-700 dark:text-slate-200 shrink-0"
+                            >
+                              랜덤
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 pt-0.5">
+                          <button
+                            type="button"
+                            disabled={remixing || !remixPositiveDraft.trim()}
+                            onClick={() => {
+                              const rawSeed = remixSeedDraft.trim();
+                              const parsedSeed =
+                                rawSeed !== '' && Number.isFinite(Number(rawSeed))
+                                  ? Number(rawSeed)
+                                  : undefined;
+                              void handleRemixGenerate({
+                                prompt: remixPositiveDraft,
+                                negativePrompt: remixNegativeDraft,
+                                seed: parsedSeed,
+                              });
+                            }}
+                            className="flex-1 h-8 px-2.5 rounded-xl bg-[#3B9EFF] hover:bg-[#2a8ff0] text-white text-[11px] font-semibold disabled:opacity-45"
+                          >
+                            수정 프롬프트로 생성
+                          </button>
+                          <button
+                            type="button"
+                            disabled={remixing}
+                            onClick={() => setRemixEditorOpen(false)}
+                            className="h-8 px-2.5 rounded-xl bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-700 dark:text-slate-200 text-[11px] font-semibold disabled:opacity-45"
+                          >
+                            취소
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {remixing && (
+                      <div className="rounded-xl border border-[#3B9EFF]/35 bg-[#3B9EFF]/10 p-2.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0 text-[11px] font-medium text-[#1A7FE8] dark:text-[#7CC4FF]">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                            <span className="truncate">{remixStatus || '생성 중...'}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleCancelRemix}
+                            className="h-7 px-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 border border-rose-500/30 text-[11px] font-semibold flex items-center gap-1 shrink-0"
+                          >
+                            <Square className="w-3 h-3 fill-current" />
+                            중단
+                          </button>
+                        </div>
+                        {typeof remixProgress?.percent === 'number' && (
+                          <div className="w-full h-1.5 rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
+                            <div
+                              className="h-full bg-[#3B9EFF] transition-all duration-200"
+                              style={{
+                                width: `${Math.min(100, Math.max(0, remixProgress.percent))}%`,
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {remixError && (
+                      <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-2.5 py-2 flex items-start justify-between gap-2 text-[11px] text-rose-600 dark:text-rose-300">
+                        <span className="break-words">{remixError}</span>
+                        <button
+                          type="button"
+                          onClick={() => setRemixError(null)}
+                          className="shrink-0 text-rose-500 hover:text-rose-400"
+                          aria-label="오류 닫기"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Apply as App Wallpaper */}
                 {onSetWallpaper && !isVideoGalleryItem(selectedItem) && (
