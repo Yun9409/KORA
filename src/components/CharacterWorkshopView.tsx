@@ -1,12 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  Database,
   Download,
   Globe2,
   Image as ImageIcon,
   Images,
   Languages,
+  Loader2,
   MessageSquare,
   Plus,
   RefreshCw,
@@ -35,15 +40,34 @@ import type {
 } from '../types/studio';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { parseCharacterFile, parseRisuPresetFile } from '../utils/fileParsers';
+import {
+  combineImagePrompt,
+  generateStudioImage,
+  type ImageGenerationProgress,
+} from '../utils/imageBackends';
+import { saveGalleryImageToIdb } from '../utils/imageGalleryIdb';
 import { sendLocalLlmChat } from '../utils/localBackends';
 import {
   appLanguageToTargetName,
   resolveTranslationTargetLang,
 } from '../utils/i18n';
 import {
+  runWithImageBackendLifecycle,
   runWithLocalLlmLifecycle,
   unloadAllLocalLlm,
 } from '../utils/onDeviceLifecycle';
+import {
+  buildWorkshopRagIndex,
+  clearWorkshopRagLogs,
+  composeWorkshopImagePrompt,
+  getWorkshopRagLogs,
+  searchWorkshopRag,
+  type WorkshopImagePromptResult,
+  type WorkshopRagQueryOptions,
+  type WorkshopRagTraceEntry,
+  type WorkshopSheetPreset,
+  type WorkshopVisualMode,
+} from '../utils/workshopRag';
 import {
   applyPresetSampling,
   buildPresetGuidanceText,
@@ -139,6 +163,15 @@ function parseLlmJsonSafe<T>(raw: string): T {
   const cleaned = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   return extractJsonFromLlm<T>(cleaned);
 }
+
+const WORKSHOP_BACKEND_LABELS: Record<EngineSettings['imageBackend'], string> = {
+  nightmare: 'Nightmare',
+  comfyui: 'ComfyUI',
+  forge: 'WebUI Forge Neo',
+  openrouter: 'OpenRouter',
+  novelai: 'NovelAI V5',
+  custom_api: '커스텀 API',
+};
 
 const CARD_FIELD_META: Record<
   EditableCardField,
@@ -286,6 +319,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
   useEffect(() => {
     return () => {
+      workshopImgAbortRef.current?.abort();
       void unloadAllLocalLlm();
     };
   }, []);
@@ -296,6 +330,41 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const [translateTargetLang, setTranslateTargetLang] = useState<CardTranslateLang>('auto');
   const [undoSnapshot, setUndoSnapshot] = useState<CharacterCard | null>(null);
   const [aiStatusText, setAiStatusText] = useState<string | null>(null);
+
+  // Workshop Global Lightweight RAG & Visual Sheet Generation State
+  const workshopRagIndex = useMemo(
+    () => buildWorkshopRagIndex(characters, worldviews),
+    [characters, worldviews]
+  );
+  const [ragEnabled, setRagEnabled] = useState(true);
+  const [ragDebugOpen, setRagDebugOpen] = useState(false);
+  const [ragTestQuery, setRagTestQuery] = useState('');
+  const [ragLogs, setRagLogs] = useState<WorkshopRagTraceEntry[]>(() =>
+    getWorkshopRagLogs()
+  );
+  const [visualMode, setVisualMode] = useState<WorkshopVisualMode>('known_char');
+  const [sheetPreset, setSheetPreset] = useState<WorkshopSheetPreset>('portrait');
+  const [userPoseOverride, setUserPoseOverride] = useState('');
+  const [userBgOverride, setUserBgOverride] = useState('');
+  const [userVisualExtra, setUserVisualExtra] = useState('');
+  const [composedImagePrompt, setComposedImagePrompt] = useState('');
+  const [lastVisualComposition, setLastVisualComposition] =
+    useState<WorkshopImagePromptResult | null>(null);
+  const [generatingWorkshopImg, setGeneratingWorkshopImg] = useState(false);
+  const [workshopImgStatus, setWorkshopImgStatus] = useState<string | null>(null);
+  const [workshopImgProgress, setWorkshopImgProgress] =
+    useState<ImageGenerationProgress | null>(null);
+  const [workshopImgPreview, setWorkshopImgPreview] = useState<string | null>(null);
+  const workshopImgAbortRef = useRef<AbortController | null>(null);
+
+  const runScopedRag = (opts: Omit<WorkshopRagQueryOptions, 'enabled'>) => {
+    const res = searchWorkshopRag(workshopRagIndex, {
+      ...opts,
+      enabled: ragEnabled,
+    });
+    setRagLogs(getWorkshopRagLogs());
+    return res;
+  };
 
   const [loreSearch, setLoreSearch] = useState('');
   const [worldLoreSearch, setWorldLoreSearch] = useState('');
@@ -324,9 +393,12 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const worldLoreImportRef = useRef<HTMLInputElement>(null);
   const presetImportRef = useRef<HTMLInputElement>(null);
 
-  // Clear undo snapshot when switching to a different character card
+  // Clear undo snapshot & visual draft when switching to a different character card
   useEffect(() => {
     setUndoSnapshot((prev) => (prev && prev.id === activeChar?.id ? prev : null));
+    setComposedImagePrompt('');
+    setLastVisualComposition(null);
+    setWorkshopImgPreview(null);
   }, [activeChar?.id]);
 
   const filteredWorldLorebook = useMemo(() => {
@@ -423,6 +495,19 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const handleGenerateWorldviewWithAi = async (mode: 'full' | 'lore_only') => {
     if (!activeWorldview) return;
     const topic = worldAiTopic.trim() || activeWorldview.name || '판타지 학원 도시';
+    const ragRes = runScopedRag({
+      caller: `worldview:${mode}`,
+      query: [topic, activeWorldview.name, activeWorldview.description.slice(0, 200)]
+        .filter(Boolean)
+        .join(' '),
+      targetWorldviewId: activeWorldview.id,
+      includeWorldview: true,
+      topK: 5,
+      allowEmptyQueryFallback: true,
+    });
+    const ragBlock = ragRes.promptContextBlock
+      ? `<workshop_rag_context>\n${ragRes.promptContextBlock}\n</workshop_rag_context>`
+      : '';
     if (mode === 'full') {
       const sys = [
         '당신은 다인 그룹 롤플레잉(그룹 채팅)용 세계관 및 공유 로어북 전문 작가입니다.',
@@ -432,8 +517,11 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       const userMsg = [
         `[세계관 컨셉/주제] ${topic}`,
         `[생성할 공유 로어북 수] ${worldAiLoreCount}개 (첫 항목은 alwaysActive: true로 핵심 배경 요약)`,
+        ragBlock,
         '한국어로 자연스럽고 구체적으로 작성하세요.',
-      ].join('\n');
+      ]
+        .filter(Boolean)
+        .join('\n');
       await runAiTask('world-full', sys, userMsg, (raw) => {
         const parsed = extractJsonFromLlm<{
           name?: string;
@@ -480,6 +568,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         activeWorldview.description ? `[세계관 개요] ${activeWorldview.description}` : '',
         `[추가할 로어북 주제] ${topic}`,
         `[생성 개수] ${worldAiLoreCount}개`,
+        ragBlock,
       ]
         .filter(Boolean)
         .join('\n');
@@ -964,10 +1053,26 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       2
     );
 
+    const ragRes = runScopedRag({
+      caller: `character-whole:${mode}`,
+      query: [req, activeChar.name, activeChar.subtitle, activeChar.scenario.slice(0, 140)]
+        .filter(Boolean)
+        .join(' '),
+      keywords: [activeChar.name, ...activeChar.tags],
+      targetCharacterId: activeChar.id,
+      targetWorldviewId: activeWorldview?.id,
+      includeWorldview: true,
+      topK: 6,
+      allowEmptyQueryFallback: true,
+    });
+
     const userMsg = [
       `<user_request>\n${req || (mode === 'regenerate' ? '기존 테마를 살려 더 입체적이고 매력적인 버전으로 새롭게 재작성해 주세요.' : '입력된 기본 정보를 바탕으로 완성도 높은 캐릭터 카드를 작성해 주세요.')}\n</user_request>`,
       hasExistingContent || activeChar.name.trim()
         ? `<current_card>\n${currentCardJson}\n</current_card>`
+        : '',
+      ragRes.promptContextBlock
+        ? `<workshop_rag_context>\n${ragRes.promptContextBlock}\n</workshop_rag_context>`
         : '',
       includeLoreInWholeAi && (mode === 'generate' || (mode === 'regenerate' && activeChar.lorebook.length === 0))
         ? '로어북(lorebook)은 세계관·장소·인물·핵심 규칙 중심으로 3개 내외를 함께 생성해 주세요.'
@@ -1107,9 +1212,23 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       '절대 설명, 머리말("수정 결과:" 등), 마크다운 코드블록(```)을 붙이지 말고 해당 항목에 바로 들어갈 최종 텍스트만 출력하세요.',
     ].join('\n\n');
 
+    const ragRes = runScopedRag({
+      caller: `character-field:${field}`,
+      query: [req, meta.label, currentVal.slice(0, 180)].filter(Boolean).join(' '),
+      keywords: [activeChar.name, ...activeChar.tags],
+      targetCharacterId: activeChar.id,
+      targetWorldviewId: activeWorldview?.id,
+      includeWorldview: true,
+      topK: 5,
+      allowEmptyQueryFallback: true,
+    });
+
     const contextSummary = buildCardContextSummary(activeChar, field);
     const userMsg = [
       contextSummary ? `<card_context>\n${contextSummary}\n</card_context>` : '',
+      ragRes.promptContextBlock
+        ? `<workshop_rag_context>\n${ragRes.promptContextBlock}\n</workshop_rag_context>`
+        : '',
       mode === 'edit'
         ? `<current_value>\n${currentVal || '(비어 있음)'}\n</current_value>`
         : currentVal.trim()
@@ -1170,8 +1289,24 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       `언어: ${targetLang}. 설명이나 코드블록 없이 대체 첫 메시지 본문만 출력하세요.`,
     ].join('\n\n');
 
+    const ragRes = runScopedRag({
+      caller: 'character-alt-greeting',
+      query: [req, activeChar.scenario.slice(0, 160), currentVal.slice(0, 160)]
+        .filter(Boolean)
+        .join(' '),
+      keywords: [activeChar.name, ...activeChar.tags],
+      targetCharacterId: activeChar.id,
+      targetWorldviewId: activeWorldview?.id,
+      includeWorldview: true,
+      topK: 5,
+      allowEmptyQueryFallback: true,
+    });
+
     const userMsg = [
       `<card_context>\n${buildCardContextSummary(activeChar)}\n</card_context>`,
+      ragRes.promptContextBlock
+        ? `<workshop_rag_context>\n${ragRes.promptContextBlock}\n</workshop_rag_context>`
+        : '',
       mode === 'edit'
         ? `<current_value>\n${currentVal || '(비어 있음)'}\n</current_value>`
         : currentVal.trim()
@@ -1387,12 +1522,26 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       '{"name":"이름","subtitle":"한 줄 소개","personality":"성격 키워드 및 말투 요약","description":"외형·배경·관계·행동 습관 등 상세 프로필","scenario":"현재 상황과 만남의 배경","firstMessage":"{{user}}에게 건네는 생생한 첫 대사 및 지문","alternateGreetings":["대체 첫 상황 1"],"mesExample":"{{user}}: ...\\n{{char}}: ...","tags":["태그1","태그2"],"lorebook":[{"name":"항목 제목","keys":["키워드1","키워드2"],"content":"세계관/장소/인물 설정 본문","alwaysActive":false}]}',
     ].join('\n');
 
+    const ragRes = runScopedRag({
+      caller: 'ai-builder-full',
+      query: concept,
+      targetWorldviewId: activeWorldview?.id,
+      includeWorldview: true,
+      topK: 5,
+      allowEmptyQueryFallback: true,
+    });
+
     const userMsg = [
       `[캐릭터 컨셉 및 요청사항] ${concept}`,
       `[문체/언어] ${aiTone}`,
       `[생성할 로어북 항목 수] ${aiLoreCount}개`,
+      ragRes.promptContextBlock
+        ? `<workshop_rag_context>\n${ragRes.promptContextBlock}\n</workshop_rag_context>`
+        : '',
       '대사와 지문에는 {{char}}, {{user}} 매크로를 자연스럽게 활용해 주세요.',
-    ].join('\n');
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     await runAiTask('full-char', sys, userMsg, (raw) => {
       const parsed = parseLlmJsonSafe<GeneratedCharacterDraft>(raw);
@@ -1467,11 +1616,25 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       '형식: [{"name":"항목 제목","keys":["트리거키워드1","키워드2"],"content":"상세 세계관 설정","alwaysActive":false}]',
     ].join('\n');
 
+    const ragRes = runScopedRag({
+      caller: 'lorebook-batch-gen',
+      query: topic,
+      keywords: [activeChar.name, ...activeChar.tags],
+      targetCharacterId: activeChar.id,
+      targetWorldviewId: activeWorldview?.id,
+      includeWorldview: true,
+      topK: 6,
+      allowEmptyQueryFallback: true,
+    });
+
     const userMsg = [
       `캐릭터: ${activeChar.name}`,
       activeChar.description ? `배경 설정: ${activeChar.description.slice(0, 900)}` : '',
       activeChar.scenario ? `시나리오: ${activeChar.scenario.slice(0, 500)}` : '',
       `기존 로어북 제목들: ${activeChar.lorebook.map((l) => l.name).join(', ') || '없음'}`,
+      ragRes.promptContextBlock
+        ? `<workshop_rag_context>\n${ragRes.promptContextBlock}\n</workshop_rag_context>`
+        : '',
       `[추가할 로어북 주제/요청사항] ${topic}`,
       `[항목 수] ${aiLoreBatchCount}개`,
       '기존 로어북과 겹치지 않으면서 대화에서 키워드로 잘 발동되도록 작성해 주세요.',
@@ -1525,10 +1688,24 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       '설명이나 코드블록 없이 로어북 본문 텍스트만 출력하세요.',
     ].join('\n\n');
 
+    const ragRes = runScopedRag({
+      caller: `lorebook-entry:${mode}`,
+      query: [entry.name, entry.keys.join(' '), req].filter(Boolean).join(' '),
+      keywords: [activeChar.name, ...entry.keys],
+      targetCharacterId: activeChar.id,
+      targetWorldviewId: activeWorldview?.id,
+      includeWorldview: true,
+      topK: 5,
+      allowEmptyQueryFallback: true,
+    });
+
     const userMsg = [
       `캐릭터: ${activeChar.name}`,
       `항목 제목: ${entry.name}`,
       `트리거 키워드: ${entry.keys.join(', ') || '없음'}`,
+      ragRes.promptContextBlock
+        ? `<workshop_rag_context>\n${ragRes.promptContextBlock}\n</workshop_rag_context>`
+        : '',
       mode === 'edit'
         ? `<current_value>\n${entry.content || '(비어 있음)'}\n</current_value>`
         : entry.content.trim()
@@ -1621,6 +1798,144 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     updateCharField({
       lorebook: activeChar.lorebook.filter((item) => item.id !== entryId),
     });
+  };
+
+  const handleComposeWorkshopPrompt = (): WorkshopImagePromptResult | null => {
+    if (!activeChar) return null;
+    const outfitExplicitlyOmitted = activeChar.activeOutfitId === '__none__';
+    const selectedOutfit = outfitExplicitlyOmitted
+      ? null
+      : (activeChar.visualOutfits || []).find((o) => o.id === activeChar.activeOutfitId) ||
+        activeChar.visualOutfits?.[0] ||
+        null;
+
+    const composed = composeWorkshopImagePrompt({
+      index: workshopRagIndex,
+      character: activeChar,
+      worldview: activeWorldview,
+      mode: visualMode,
+      sheetPreset,
+      selectedOutfit,
+      outfitExplicitlyOmitted,
+      userPoseOverride,
+      userBackgroundOverride: userBgOverride,
+      userExtraPrompt: userVisualExtra,
+      ragEnabled,
+    });
+    setRagLogs(getWorkshopRagLogs());
+    setLastVisualComposition(composed);
+    setComposedImagePrompt(composed.prompt);
+    return composed;
+  };
+
+  const handleCancelWorkshopImage = () => {
+    workshopImgAbortRef.current?.abort();
+  };
+
+  const handleGenerateWorkshopImage = async () => {
+    if (!activeChar || generatingWorkshopImg) return;
+
+    let rawPrompt = composedImagePrompt.trim();
+    if (!rawPrompt || !lastVisualComposition) {
+      const composed = handleComposeWorkshopPrompt();
+      if (!rawPrompt) {
+        rawPrompt = composed?.prompt.trim() || '';
+      }
+    }
+    if (!rawPrompt) {
+      setErrorMsg('이미지 프롬프트가 비어 있습니다. 고정 외형이나 추가 키워드를 입력해 주세요.');
+      return;
+    }
+
+    const finalPrompt = combineImagePrompt(settings.imgPromptPrefix || '', rawPrompt);
+    const activeToolLabel =
+      WORKSHOP_BACKEND_LABELS[settings.imageBackend] || settings.imageBackend;
+
+    const controller = new AbortController();
+    workshopImgAbortRef.current = controller;
+    setGeneratingWorkshopImg(true);
+    setWorkshopImgProgress(null);
+    setWorkshopImgStatus(`${activeToolLabel}로 캐릭터 이미지 생성 중...`);
+    setErrorMsg(null);
+    setNotice(null);
+
+    try {
+      const res = await runWithImageBackendLifecycle(
+        settings,
+        () =>
+          generateStudioImage(settings, {
+            prompt: finalPrompt,
+            negativePrompt: settings.imgNegativePrompt,
+            promptOnly: true,
+            signal: controller.signal,
+            onProgress: (prog) => {
+              if (controller.signal.aborted) return;
+              setWorkshopImgProgress(prog);
+              if (prog.phase) {
+                setWorkshopImgStatus(prog.phase);
+              }
+            },
+          }),
+        {
+          onStatus: (msg) => {
+            if (controller.signal.aborted) return;
+            setWorkshopImgStatus(`${activeToolLabel} · ${msg}`);
+          },
+          signal: controller.signal,
+        }
+      );
+
+      if (controller.signal.aborted) return;
+
+      const resolvedSource =
+        res.backend === 'nightmare'
+          ? ('nightmare' as const)
+          : res.backend === 'comfyui' || res.backend === 'forge'
+            ? ('webui' as const)
+            : ('chat' as const);
+
+      const item: GeneratedImageItem = {
+        id: `workshop-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        dataUrl: res.dataUrl,
+        mediaType: 'image',
+        prompt: finalPrompt,
+        negativePrompt: settings.imgNegativePrompt,
+        width: settings.imgWidth,
+        height: settings.imgHeight,
+        steps: settings.imgSteps,
+        cfgScale: settings.imgCfgScale,
+        sampler: settings.imgSampler,
+        seed: res.seed,
+        model: res.model,
+        backend: res.backend,
+        source: resolvedSource,
+        createdAt: new Date().toISOString(),
+      };
+
+      await saveGalleryImageToIdb(item);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('kora:gallery-updated', { detail: { addedCount: 0 } })
+        );
+      }
+      setWorkshopImgPreview(res.dataUrl);
+      setNotice(`캐릭터 이미지를 생성해 통합 갤러리에 저장했습니다 (Seed: ${res.seed}).`);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        setNotice('캐릭터 이미지 생성을 중단했습니다.');
+      } else {
+        setErrorMsg(
+          err instanceof Error ? err.message : '캐릭터 이미지 생성에 실패했습니다.'
+        );
+      }
+    } finally {
+      if (workshopImgAbortRef.current === controller) {
+        workshopImgAbortRef.current = null;
+      }
+      setGeneratingWorkshopImg(false);
+      setWorkshopImgStatus(null);
+      setWorkshopImgProgress(null);
+    }
   };
 
   if (!activeChar) {
@@ -1831,6 +2146,121 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 {activeModelSummary}
               </button>
             </div>
+          </div>
+
+          {/* Global Lightweight Workshop RAG Strip & Live Trace Inspector */}
+          <div className="pt-2 border-t border-slate-200/70 dark:border-white/[0.08] space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <label className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer whitespace-nowrap">
+                  <input
+                    type="checkbox"
+                    checked={ragEnabled}
+                    onChange={(e) => setRagEnabled(e.target.checked)}
+                    className="accent-[#3B9EFF]"
+                  />
+                  <Database className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                  공방 경량 RAG
+                </label>
+                <span className="text-[11px] px-2 py-0.5 rounded-md bg-slate-900/[0.05] dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 font-mono">
+                  청크 {workshopRagIndex.chunks.length} (캐릭터 {workshopRagIndex.characterChunkCount} · 로어 {workshopRagIndex.lorebookChunkCount} · 세계관 {workshopRagIndex.worldviewChunkCount})
+                </span>
+                {ragLogs[0] && (
+                  <span className="text-[11px] px-2 py-0.5 rounded-md bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] font-mono">
+                    {ragLogs[0].called ? `hits=${ragLogs[0].hitCount} · ${ragLogs[0].durationMs}ms` : 'off'}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setRagDebugOpen((prev) => !prev)}
+                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
+              >
+                RAG 로그 ({ragLogs.length})
+                {ragDebugOpen ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+
+            {ragDebugOpen && (
+              <div className="rounded-xl border border-slate-200/80 dark:border-white/[0.1] bg-slate-900/[0.03] dark:bg-white/[0.03] p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={ragTestQuery}
+                    onChange={(e) => setRagTestQuery(e.target.value)}
+                    placeholder="RAG 검색 테스트 쿼리 (예: 초사이어인 꼬리, 아카데미, 의상)"
+                    className="kora-input flex-1 min-w-[180px] h-8 px-2.5 rounded-lg text-xs text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      runScopedRag({
+                        caller: `debug-test:${tab}`,
+                        query:
+                          ragTestQuery.trim() ||
+                          activeChar.name ||
+                          activeWorldview?.name ||
+                          '',
+                        targetCharacterId:
+                          tab === 'group_world' || tab === 'ai_builder'
+                            ? undefined
+                            : activeChar.id,
+                        targetWorldviewId: activeWorldview?.id,
+                        includeWorldview: true,
+                        allowEmptyQueryFallback: true,
+                      })
+                    }
+                    className="h-8 px-2.5 rounded-lg bg-[#3B9EFF]/15 hover:bg-[#3B9EFF]/25 text-[#1A7FE8] dark:text-[#7CC4FF] border border-[#3B9EFF]/35 text-[11px] font-semibold whitespace-nowrap"
+                  >
+                    검색 테스트
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearWorkshopRagLogs();
+                      setRagLogs([]);
+                    }}
+                    className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap"
+                  >
+                    로그 지우기
+                  </button>
+                </div>
+
+                {ragLogs.length === 0 ? (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    아직 실행된 RAG 검색 기록이 없습니다. AI 수정/생성 또는 이미지 프롬프트 조합을 실행하면 이력과 콘솔 로그([KORA:WorkshopRAG])가 기록됩니다.
+                  </p>
+                ) : (
+                  <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                    {ragLogs.map((log) => (
+                      <div
+                        key={log.id}
+                        className="rounded-lg bg-white/70 dark:bg-black/25 border border-slate-200/70 dark:border-white/[0.08] px-2.5 py-1.5 text-[11px] space-y-0.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1 font-mono">
+                          <span className="font-semibold text-slate-800 dark:text-slate-100">
+                            [{log.timestamp}] {log.caller}
+                          </span>
+                          <span className="text-[#1A7FE8] dark:text-[#7CC4FF]">
+                            called={String(log.called)} · hits={log.hitCount} (scope {log.scopedCandidates}/{log.totalIndexed}) · {log.durationMs}ms
+                          </span>
+                        </div>
+                        <p className="text-slate-600 dark:text-slate-300 truncate">
+                          쿼리: {log.querySummary}
+                        </p>
+                        <p className="text-slate-500 dark:text-slate-400 truncate">
+                          외형: {log.appearanceSummary} | 맥락: {log.contextSummary}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {(notice || errorMsg || aiBusyKey || undoSnapshot) && (
@@ -2413,6 +2843,231 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                         </div>
                       );
                     })}
+                  </div>
+                )}
+              </div>
+
+              {/* RAG Visual Prompt & Character Sheet Generation (known_char + custom_rag) */}
+              <div className="pt-3 border-t border-slate-200/70 dark:border-white/[0.08] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Sparkles className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                      RAG 이미지 프롬프트 · 캐릭터 시트 생성
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] border border-[#3B9EFF]/25">
+                    {WORKSHOP_BACKEND_LABELS[settings.imageBackend] || settings.imageBackend}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">
+                      외형 반영 모드
+                    </span>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setVisualMode('known_char')}
+                        className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                          visualMode === 'known_char'
+                            ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                            : 'border-slate-300/60 dark:border-white/10 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        known char (Base 우선)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVisualMode('custom_rag')}
+                        className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                          visualMode === 'custom_rag'
+                            ? 'bg-pink-500 border-pink-500 text-white'
+                            : 'border-slate-300/60 dark:border-white/10 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        RAG 보강 (커스텀·드래곤볼)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">
+                      구도 · 시트 프리셋
+                    </span>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(
+                        [
+                          { id: 'portrait', label: '포트레이트' },
+                          { id: 'sheet', label: '캐릭터 시트' },
+                          { id: 'full_body', label: '전신' },
+                          { id: 'scene', label: '자유 장면' },
+                        ] as const
+                      ).map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => setSheetPreset(p.id)}
+                          className={`h-8 px-1.5 rounded-lg text-[11px] font-medium border transition-colors truncate ${
+                            sheetPreset === p.id
+                              ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-transparent'
+                              : 'border-slate-300/60 dark:border-white/10 text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={userPoseOverride}
+                    onChange={(e) => setUserPoseOverride(e.target.value)}
+                    placeholder="포즈 · 표정 (최우선, 예: dynamic action pose)"
+                    className="kora-input h-9 px-2.5 rounded-lg text-xs text-slate-900 dark:text-white"
+                  />
+                  <input
+                    type="text"
+                    value={userBgOverride}
+                    onChange={(e) => setUserBgOverride(e.target.value)}
+                    placeholder="배경 · 장소 (최우선, 예: rocky canyon)"
+                    className="kora-input h-9 px-2.5 rounded-lg text-xs text-slate-900 dark:text-white"
+                  />
+                  <input
+                    type="text"
+                    value={userVisualExtra}
+                    onChange={(e) => setUserVisualExtra(e.target.value)}
+                    placeholder="추가 키워드 / RAG 쿼리 (예: 초사이어인)"
+                    className="kora-input h-9 px-2.5 rounded-lg text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={generatingWorkshopImg}
+                    onClick={() => handleComposeWorkshopPrompt()}
+                    className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 disabled:opacity-45"
+                  >
+                    <Database className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                    RAG 프롬프트 조합
+                  </button>
+                  <button
+                    type="button"
+                    disabled={generatingWorkshopImg}
+                    onClick={() => void handleGenerateWorkshopImage()}
+                    className="kora-btn-primary h-9 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-45"
+                  >
+                    {generatingWorkshopImg ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    이미지 / 시트 생성
+                  </button>
+                  {generatingWorkshopImg && (
+                    <button
+                      type="button"
+                      onClick={handleCancelWorkshopImage}
+                      className="h-9 px-3 rounded-xl border border-rose-500/40 bg-rose-500/15 text-rose-500 text-xs font-semibold flex items-center gap-1"
+                    >
+                      <Square className="w-3 h-3 fill-current" />
+                      중단
+                    </button>
+                  )}
+                </div>
+
+                {generatingWorkshopImg && (
+                  <div className="rounded-xl border border-[#3B9EFF]/35 bg-[#3B9EFF]/10 p-2.5 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#1A7FE8] dark:text-[#7CC4FF]">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      <span className="truncate">{workshopImgStatus || '이미지 생성 중...'}</span>
+                    </div>
+                    {typeof workshopImgProgress?.percent === 'number' && (
+                      <div className="w-full h-1.5 rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
+                        <div
+                          className="h-full bg-[#3B9EFF] transition-all duration-200"
+                          style={{
+                            width: `${Math.min(100, Math.max(0, workshopImgProgress.percent))}%`,
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <textarea
+                    rows={3}
+                    value={composedImagePrompt}
+                    onChange={(e) => setComposedImagePrompt(e.target.value)}
+                    placeholder="[RAG 프롬프트 조합]을 누르면 Base 외형 + RAG 외형/세계관·로어북 맥락 + 사용자 지정 옵션이 결합된 프롬프트가 채워집니다."
+                    className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
+                  />
+                  {lastVisualComposition && (
+                    <div className="flex flex-wrap gap-1.5 text-[10px]">
+                      <span className="px-2 py-0.5 rounded-md bg-slate-900/[0.05] dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 font-mono">
+                        hits={lastVisualComposition.ragResult.trace.hitCount} ({lastVisualComposition.ragResult.trace.durationMs}ms)
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-pink-500/10 text-pink-700 dark:text-pink-300">
+                        Base {lastVisualComposition.slots.baseAppearance.length}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF]">
+                        RAG 외형 {lastVisualComposition.slots.ragAppearance.length}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
+                        RAG 맥락 {lastVisualComposition.slots.ragContext.length}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {workshopImgPreview && (
+                  <div className="rounded-xl border border-slate-200/80 dark:border-white/[0.1] bg-black/20 p-2.5 flex flex-col sm:flex-row items-center gap-3">
+                    <img
+                      src={workshopImgPreview}
+                      alt="생성된 캐릭터 이미지"
+                      className="w-28 h-28 rounded-xl object-contain bg-black/40 shrink-0"
+                    />
+                    <div className="flex-1 min-w-0 space-y-2 text-center sm:text-left">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        통합 갤러리에 자동 저장되었습니다.
+                      </p>
+                      <div className="flex flex-wrap justify-center sm:justify-start gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updateCharField({ avatar: workshopImgPreview });
+                            setNotice('생성한 이미지를 캐릭터 아바타로 적용했습니다.');
+                          }}
+                          className="h-8 px-2.5 rounded-lg bg-[#3B9EFF] text-white text-[11px] font-semibold flex items-center gap-1"
+                        >
+                          <Check className="w-3 h-3" />
+                          아바타로 적용
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const meta = inferImageMetaFromDataUrl(workshopImgPreview);
+                            const newAsset: CharxAsset = {
+                              name: `rag_${sheetPreset}_${activeChar.assets.length + 1}`,
+                              type: meta.type,
+                              ext: meta.ext,
+                              dataUrl: workshopImgPreview,
+                            };
+                            updateCharField({ assets: [...activeChar.assets, newAsset] });
+                            setNotice('생성한 이미지를 캐릭터 에셋에 추가했습니다.');
+                          }}
+                          className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                        >
+                          에셋에 추가
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
