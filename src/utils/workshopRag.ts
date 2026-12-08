@@ -7,7 +7,7 @@ export type WorkshopRagCategory =
   | 'lorebook'
   | 'worldview';
 
-export type WorkshopVisualMode = 'known_char' | 'custom_rag';
+export type WorkshopVisualMode = 'auto' | 'known_char' | 'custom_rag';
 export type WorkshopSheetPreset = 'portrait' | 'sheet' | 'full_body' | 'scene';
 
 export interface WorkshopRagChunk {
@@ -21,6 +21,10 @@ export interface WorkshopRagChunk {
   title: string;
   content: string;
   keywords: string[];
+  secondaryKeys?: string[];
+  selective?: boolean;
+  insertionOrder?: number;
+  priorityWeight: number;
   alwaysActive?: boolean;
   tokens: string[];
 }
@@ -30,6 +34,7 @@ export interface WorkshopRagIndex {
   characterChunkCount: number;
   worldviewChunkCount: number;
   lorebookChunkCount: number;
+  termDocFreq: Record<string, number>;
   builtAt: number;
 }
 
@@ -41,6 +46,7 @@ export interface WorkshopRagQueryOptions {
   targetWorldviewId?: string;
   includeWorldview?: boolean;
   categories?: WorkshopRagCategory[];
+  preferredCategories?: WorkshopRagCategory[];
   topK?: number;
   maxChars?: number;
   enabled?: boolean;
@@ -104,6 +110,43 @@ export interface WorkshopImagePromptResult {
   ragResult: WorkshopRagSearchResult;
 }
 
+export interface WorkshopGlobalRagSyncSummary {
+  called: boolean;
+  characterHits: number;
+  lorebookHits: number;
+  worldviewHits: number;
+  totalHits: number;
+  durationMs: number;
+  appearanceTags: string[];
+  contextTags: string[];
+  trace: WorkshopRagTraceEntry;
+}
+
+const WORKSHOP_RAG_STORAGE_KEY = 'kora_workshop_global_rag_v1';
+
+export function loadWorkshopGlobalRagEnabled(): boolean {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(WORKSHOP_RAG_STORAGE_KEY);
+      if (raw === '0' || raw === 'false') return false;
+      if (raw === '1' || raw === 'true') return true;
+    }
+  } catch {
+    // Ignore storage read failure
+  }
+  return true;
+}
+
+export function saveWorkshopGlobalRagEnabled(enabled: boolean): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(WORKSHOP_RAG_STORAGE_KEY, enabled ? '1' : '0');
+    }
+  } catch {
+    // Ignore storage write failure
+  }
+}
+
 const MAX_TRACE_ENTRIES = 30;
 const ragTraceBuffer: WorkshopRagTraceEntry[] = [];
 
@@ -125,6 +168,25 @@ function recordWorkshopRagTrace(trace: WorkshopRagTraceEntry): void {
   );
 }
 
+const STOPWORDS = new Set([
+  '그리고',
+  '하지만',
+  '그러나',
+  '있다',
+  '없다',
+  '하는',
+  'the',
+  'and',
+  'for',
+  'with',
+  'that',
+  'this',
+  'from',
+]);
+
+const KO_PARTICLE_RE =
+  /([\uAC00-\uD7A3]{2,})(?:으로|에서|까지|부터|처럼|보다|에게|한테|은|는|이|가|을|를|의|에|로|와|과|도|만)$/;
+
 function tokenizeTerms(text: string): string[] {
   const raw = (text || '')
     .toLowerCase()
@@ -132,8 +194,19 @@ function tokenizeTerms(text: string): string[] {
     .replace(/[^\p{L}\p{N}\s_-]/gu, ' ')
     .split(/[\s_]+/)
     .map((w) => w.trim())
-    .filter((w) => w.length >= 2);
-  return Array.from(new Set(raw));
+    .filter((w) => w.length >= 2 && !STOPWORDS.has(w));
+
+  const expanded: string[] = [];
+  for (const token of raw) {
+    expanded.push(token);
+    if (token.length >= 3) {
+      const m = KO_PARTICLE_RE.exec(token);
+      if (m?.[1] && m[1].length >= 2 && !STOPWORDS.has(m[1])) {
+        expanded.push(m[1]);
+      }
+    }
+  }
+  return Array.from(new Set(expanded));
 }
 
 function chunkText(text: string, maxChars = 320): string[] {
@@ -203,14 +276,18 @@ export function buildWorkshopRagIndex(
   worldviews: GroupWorldview[],
 ): WorkshopRagIndex {
   const chunks: WorkshopRagChunk[] = [];
+  const termDocFreq: Record<string, number> = {};
   let characterChunkCount = 0;
   let worldviewChunkCount = 0;
   let lorebookChunkCount = 0;
 
   const pushChunk = (chunk: Omit<WorkshopRagChunk, 'tokens'>) => {
     const tokens = tokenizeTerms(
-      `${chunk.title} ${chunk.keywords.join(' ')} ${chunk.content}`,
+      `${chunk.title} ${chunk.keywords.join(' ')} ${(chunk.secondaryKeys || []).join(' ')} ${chunk.content}`,
     );
+    for (const tok of tokens) {
+      termDocFreq[tok] = (termDocFreq[tok] || 0) + 1;
+    }
     chunks.push({ ...chunk, tokens });
     if (chunk.scope === 'worldview') {
       worldviewChunkCount += 1;
@@ -236,6 +313,7 @@ export function buildWorkshopRagIndex(
           title: '고정 외형 (Base)',
           content: part,
           keywords: [...baseKeywords, '외형', 'appearance'],
+          priorityWeight: 1.35,
           alwaysActive: true,
         });
       }
@@ -253,6 +331,7 @@ export function buildWorkshopRagIndex(
         title: `의상: ${outfit.name || '기본'}`,
         content: outfit.prompt?.trim() || outfit.name,
         keywords: [...baseKeywords, outfit.name, '의상', '복장', 'outfit'].filter(Boolean),
+        priorityWeight: 1.2,
       });
     }
 
@@ -268,6 +347,7 @@ export function buildWorkshopRagIndex(
           title: isAppearance ? `캐릭터 외형·특징 #${idx + 1}` : `상세 설정 #${idx + 1}`,
           content: part,
           keywords: baseKeywords,
+          priorityWeight: isAppearance ? 1.2 : 1.0,
           alwaysActive: idx === 0,
         });
       }
@@ -284,6 +364,7 @@ export function buildWorkshopRagIndex(
           title: '성격 · 말투',
           content: part,
           keywords: baseKeywords,
+          priorityWeight: 1.0,
         });
       }
     }
@@ -299,21 +380,24 @@ export function buildWorkshopRagIndex(
           title: '시나리오 · 상황',
           content: part,
           keywords: baseKeywords,
+          priorityWeight: 1.0,
         });
       }
     }
 
     const summaryLine = [card.subtitle, ...(card.tags || [])].filter(Boolean).join(', ');
     if (summaryLine) {
+      const isAppearance = looksLikeAppearanceText(summaryLine);
       pushChunk({
         id: `char:${card.id}:meta`,
-        category: looksLikeAppearanceText(summaryLine) ? 'appearance' : 'character',
+        category: isAppearance ? 'appearance' : 'character',
         scope: 'character',
         characterId: card.id,
         characterName: card.name,
         title: '소개 · 태그',
         content: summaryLine,
         keywords: baseKeywords,
+        priorityWeight: isAppearance ? 1.2 : 1.0,
       });
     }
 
@@ -331,6 +415,10 @@ export function buildWorkshopRagIndex(
           title: parts.length > 1 ? `${entry.name} (${idx + 1})` : entry.name,
           content: part,
           keywords: [...(entry.keys || []), card.name].filter(Boolean),
+          secondaryKeys: entry.secondaryKeys,
+          selective: entry.selective,
+          insertionOrder: entry.insertionOrder,
+          priorityWeight: isAppearance ? 1.2 : 1.15,
           alwaysActive: Boolean(entry.alwaysActive || entry.constant),
         });
       }
@@ -350,6 +438,7 @@ export function buildWorkshopRagIndex(
           title: `세계관: ${world.name}`,
           content: part,
           keywords: worldKeys,
+          priorityWeight: 1.1,
           alwaysActive: idx === 0,
         });
       }
@@ -366,6 +455,7 @@ export function buildWorkshopRagIndex(
           title: `세계관 시나리오: ${world.name}`,
           content: part,
           keywords: worldKeys,
+          priorityWeight: 1.1,
           alwaysActive: true,
         });
       }
@@ -384,6 +474,10 @@ export function buildWorkshopRagIndex(
           title: parts.length > 1 ? `공유 로어: ${entry.name} (${idx + 1})` : `공유 로어: ${entry.name}`,
           content: part,
           keywords: [...(entry.keys || []), world.name].filter(Boolean),
+          secondaryKeys: entry.secondaryKeys,
+          selective: entry.selective,
+          insertionOrder: entry.insertionOrder,
+          priorityWeight: 1.1,
           alwaysActive: Boolean(entry.alwaysActive || entry.constant),
         });
       }
@@ -395,6 +489,7 @@ export function buildWorkshopRagIndex(
     characterChunkCount,
     worldviewChunkCount,
     lorebookChunkCount,
+    termDocFreq,
     builtAt: Date.now(),
   };
 }
@@ -617,7 +712,13 @@ export function searchWorkshopRag(
     .filter(Boolean)
     .join(' ');
   const queryLower = combinedQuery.toLowerCase();
+  const cleanQueryLower = cleanQuery.toLowerCase();
   const queryTerms = tokenizeTerms(combinedQuery);
+  const queryHasAppearanceCue = looksLikeAppearanceText(combinedQuery);
+
+  const totalDocs = Math.max(1, index.chunks.length);
+  const idf = (term: string): number =>
+    1 + Math.log((totalDocs + 1) / ((index.termDocFreq?.[term] || 0) + 1));
 
   const scored: WorkshopRagHit[] = [];
 
@@ -625,35 +726,61 @@ export function searchWorkshopRag(
     let score = 0;
     const matchedTerms: string[] = [];
 
+    let kwScore = 0;
     for (const kw of chunk.keywords) {
       const kwLower = kw.trim().toLowerCase();
       if (!kwLower) continue;
       if (queryLower && queryLower.includes(kwLower)) {
-        score += 40;
+        kwScore += 45;
         matchedTerms.push(kw);
       }
+    }
+    if (kwScore > 0) {
+      if (chunk.selective && chunk.secondaryKeys && chunk.secondaryKeys.length > 0) {
+        const secondaryMatched = chunk.secondaryKeys.some((sk) => {
+          const skLower = sk.trim().toLowerCase();
+          return Boolean(skLower && queryLower.includes(skLower));
+        });
+        if (!secondaryMatched) {
+          kwScore = 0;
+        }
+      }
+      score += Math.min(135, kwScore);
+    }
+
+    if (cleanQueryLower.length >= 3 && chunk.content.toLowerCase().includes(cleanQueryLower)) {
+      score += 32;
+      matchedTerms.push(cleanQuery.slice(0, 24));
     }
 
     if (queryTerms.length > 0) {
       const titleLower = chunk.title.toLowerCase();
       for (const qt of queryTerms) {
         if (titleLower.includes(qt)) {
-          score += 20;
+          score += 24;
           matchedTerms.push(qt);
         }
       }
 
       const tokenSet = new Set(chunk.tokens);
-      let overlap = 0;
+      let weightedOverlap = 0;
       for (const qt of queryTerms) {
         if (tokenSet.has(qt)) {
-          overlap += 1;
+          weightedOverlap += idf(qt);
           matchedTerms.push(qt);
+        } else if (qt.length >= 2) {
+          const partialMatch = chunk.tokens.some(
+            (ct) => ct.length >= 3 && (ct.includes(qt) || qt.includes(ct)),
+          );
+          if (partialMatch) {
+            weightedOverlap += 0.65 * idf(qt);
+            matchedTerms.push(qt);
+          }
         }
       }
-      if (overlap > 0) {
+      if (weightedOverlap > 0) {
         score += Math.round(
-          (overlap / Math.sqrt(chunk.tokens.length + 4)) * 90,
+          (weightedOverlap / Math.sqrt(chunk.tokens.length + 4)) * 75,
         );
       }
     }
@@ -662,26 +789,35 @@ export function searchWorkshopRag(
       score += 35;
     }
 
-    if (
-      options.allowEmptyQueryFallback &&
-      !cleanQuery &&
-      (chunk.category === 'appearance' ||
-        chunk.category === 'outfit' ||
-        chunk.alwaysActive)
-    ) {
-      score += chunk.category === 'appearance' ? 50 : 25;
+    if (options.allowEmptyQueryFallback && !cleanQuery) {
+      if (chunk.category === 'appearance') score += 50;
+      else if (chunk.category === 'outfit') score += 30;
+      else if (chunk.alwaysActive) score += 28;
     }
 
     if (score > 0) {
+      let weightedScore = score * (chunk.priorityWeight || 1);
+      if (
+        queryHasAppearanceCue &&
+        (chunk.category === 'appearance' || chunk.category === 'outfit')
+      ) {
+        weightedScore *= 1.25;
+      }
+      if (options.preferredCategories?.includes(chunk.category)) {
+        weightedScore *= 1.2;
+      }
       scored.push({
         chunk,
-        score,
+        score: Math.round(weightedScore),
         matchedTerms: Array.from(new Set(matchedTerms)).slice(0, 6),
       });
     }
   }
 
-  scored.sort((a, b) => b.score - a.score);
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return (a.chunk.insertionOrder ?? 9999) - (b.chunk.insertionOrder ?? 9999);
+  });
 
   const hits: WorkshopRagHit[] = [];
   let usedChars = 0;
@@ -770,6 +906,24 @@ export function searchWorkshopRag(
 const CUSTOM_OR_FUSION_CUE_RE =
   /드래곤볼|사이어인|초사이어인|오리지널|자캐|커스텀|혼혈|조합|미등록|saiyan|dragon\s*ball|original\s*character|\boc\b|custom/i;
 
+const DISTINCTIVE_TRAIT_TAGS = new Set([
+  'super saiyan',
+  'saiyan warrior',
+  'scouter',
+  'golden aura',
+  'glowing energy aura',
+  'monkey tail',
+  'tail',
+  'pointy ears',
+  'cat ears',
+  'fox ears',
+  'wings',
+  'horns',
+  'scar',
+  'glasses',
+  'heterochromia',
+]);
+
 const SHEET_FRAMING_MAP: Record<WorkshopSheetPreset, string[]> = {
   portrait: ['upper body portrait', 'detailed face', 'looking at viewer'],
   sheet: [
@@ -784,6 +938,69 @@ const SHEET_FRAMING_MAP: Record<WorkshopSheetPreset, string[]> = {
   scene: [],
 };
 
+export function runWorkshopGlobalRagSync(
+  index: WorkshopRagIndex,
+  character: CharacterCard | null | undefined,
+  worldview: GroupWorldview | null | undefined,
+  enabled: boolean,
+): WorkshopGlobalRagSyncSummary {
+  const query = [
+    character?.name,
+    character?.subtitle,
+    character?.visualAppearance,
+    ...(character?.tags || []),
+    character?.scenario?.slice(0, 140),
+    worldview?.name,
+    worldview?.description?.slice(0, 140),
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const keywords = [
+    character?.name || '',
+    ...(character?.tags || []),
+    worldview?.name || '',
+  ].filter(Boolean);
+
+  const res = searchWorkshopRag(index, {
+    caller: 'global-batch-sync',
+    query,
+    keywords,
+    targetCharacterId: character?.id,
+    targetWorldviewId: worldview?.id,
+    includeWorldview: true,
+    topK: 10,
+    maxChars: 2400,
+    enabled,
+    allowEmptyQueryFallback: true,
+  });
+
+  let characterHits = 0;
+  let lorebookHits = 0;
+  let worldviewHits = 0;
+  for (const hit of res.hits) {
+    if (hit.chunk.scope === 'worldview' || hit.chunk.category === 'worldview') {
+      worldviewHits += 1;
+    } else if (hit.chunk.category === 'lorebook') {
+      lorebookHits += 1;
+    } else {
+      characterHits += 1;
+    }
+  }
+
+  return {
+    called: res.trace.called,
+    characterHits,
+    lorebookHits,
+    worldviewHits,
+    totalHits: res.hits.length,
+    durationMs: res.trace.durationMs,
+    appearanceTags: res.appearanceTags,
+    contextTags: res.contextTags,
+    trace: res.trace,
+  };
+}
+
 export function composeWorkshopImagePrompt(
   params: ComposeWorkshopImagePromptParams,
 ): WorkshopImagePromptResult {
@@ -791,7 +1008,7 @@ export function composeWorkshopImagePrompt(
     index,
     character,
     worldview,
-    mode,
+    mode = 'auto',
     sheetPreset,
     selectedOutfit,
     outfitExplicitlyOmitted,
@@ -822,6 +1039,7 @@ export function composeWorkshopImagePrompt(
     targetCharacterId: character.id,
     targetWorldviewId: worldview?.id,
     includeWorldview: true,
+    preferredCategories: ['appearance', 'outfit', 'lorebook', 'worldview'],
     topK: 8,
     maxChars: 2200,
     enabled: ragEnabled,
@@ -843,31 +1061,43 @@ export function composeWorkshopImagePrompt(
   // Slot 2: Base fixed appearance (always preserved first when defined)
   const baseAppearance = splitUserPromptTags(character.visualAppearance);
 
-  // Slot 3: RAG appearance tags (used in custom_rag mode, or in known_char when Base is missing/sparse or custom/DragonBall fusion)
+  // Slot 3: RAG appearance tags
   const hasCustomOrFusionCue = CUSTOM_OR_FUSION_CUE_RE.test(
     `${character.name} ${character.visualAppearance || ''} ${character.description || ''} ${(character.tags || []).join(' ')} ${userExtraPrompt || ''}`,
   );
-  const shouldUseRagAppearance =
-    mode === 'custom_rag' ||
-    baseAppearance.length === 0 ||
-    baseAppearance.length < 3 ||
-    hasCustomOrFusionCue;
-
   const hasExplicitOutfitChoice =
     Boolean(outfitExplicitlyOmitted) || Boolean(selectedOutfit);
-  const ragAppearance = shouldUseRagAppearance
-    ? ragResult.appearanceTags.filter((tag) =>
-        hasExplicitOutfitChoice ? !OUTFIT_TAG_RE.test(tag) : true,
-      )
-    : [];
+
+  let ragAppearance: string[] = [];
+  if (ragEnabled) {
+    const filteredRagAppearance = ragResult.appearanceTags.filter((tag) =>
+      hasExplicitOutfitChoice ? !OUTFIT_TAG_RE.test(tag) : true,
+    );
+    const shouldIncludeFullRagAppearance =
+      mode === 'custom_rag' ||
+      baseAppearance.length === 0 ||
+      baseAppearance.length < 3 ||
+      hasCustomOrFusionCue;
+
+    if (shouldIncludeFullRagAppearance) {
+      ragAppearance = filteredRagAppearance;
+    } else if (mode === 'auto') {
+      // Preserve Base first, while still appending distinctive custom/species trait tags without overwriting Base
+      ragAppearance = filteredRagAppearance.filter((tag) =>
+        DISTINCTIVE_TRAIT_TAGS.has(tag.toLowerCase()),
+      );
+    }
+  }
 
   // Slot 4: Auxiliary context / worldview / lorebook tags
   const hasExplicitBg = Boolean(userBackgroundOverride?.trim());
-  const ragContext = ragResult.contextTags.filter((tag) => {
-    if (hasExplicitBg && BACKGROUND_TAG_RE.test(tag)) return false;
-    if (hasExplicitOutfitChoice && OUTFIT_TAG_RE.test(tag)) return false;
-    return true;
-  });
+  const ragContext = ragEnabled
+    ? ragResult.contextTags.filter((tag) => {
+        if (hasExplicitBg && BACKGROUND_TAG_RE.test(tag)) return false;
+        if (hasExplicitOutfitChoice && OUTFIT_TAG_RE.test(tag)) return false;
+        return true;
+      })
+    : [];
 
   // Slot 5: Sheet / framing tags
   const sheetFraming = SHEET_FRAMING_MAP[sheetPreset] || [];

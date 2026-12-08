@@ -61,12 +61,15 @@ import {
   clearWorkshopRagLogs,
   composeWorkshopImagePrompt,
   getWorkshopRagLogs,
+  loadWorkshopGlobalRagEnabled,
+  runWorkshopGlobalRagSync,
+  saveWorkshopGlobalRagEnabled,
   searchWorkshopRag,
+  type WorkshopGlobalRagSyncSummary,
   type WorkshopImagePromptResult,
   type WorkshopRagQueryOptions,
   type WorkshopRagTraceEntry,
   type WorkshopSheetPreset,
-  type WorkshopVisualMode,
 } from '../utils/workshopRag';
 import {
   applyPresetSampling,
@@ -326,7 +329,6 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
   const [usePresetForAi, setUsePresetForAi] = useState(true);
   const [aiRequest, setAiRequest] = useState('');
-  const [includeLoreInWholeAi, setIncludeLoreInWholeAi] = useState(true);
   const [translateTargetLang, setTranslateTargetLang] = useState<CardTranslateLang>('auto');
   const [undoSnapshot, setUndoSnapshot] = useState<CharacterCard | null>(null);
   const [aiStatusText, setAiStatusText] = useState<string | null>(null);
@@ -336,13 +338,17 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     () => buildWorkshopRagIndex(characters, worldviews),
     [characters, worldviews]
   );
-  const [ragEnabled, setRagEnabled] = useState(true);
+  const [ragEnabled, setRagEnabled] = useState<boolean>(() =>
+    loadWorkshopGlobalRagEnabled()
+  );
+  const includeLoreInWholeAi = ragEnabled;
   const [ragDebugOpen, setRagDebugOpen] = useState(false);
   const [ragTestQuery, setRagTestQuery] = useState('');
   const [ragLogs, setRagLogs] = useState<WorkshopRagTraceEntry[]>(() =>
     getWorkshopRagLogs()
   );
-  const [visualMode, setVisualMode] = useState<WorkshopVisualMode>('known_char');
+  const [lastGlobalRagSync, setLastGlobalRagSync] =
+    useState<WorkshopGlobalRagSyncSummary | null>(null);
   const [sheetPreset, setSheetPreset] = useState<WorkshopSheetPreset>('portrait');
   const [userPoseOverride, setUserPoseOverride] = useState('');
   const [userBgOverride, setUserBgOverride] = useState('');
@@ -399,6 +405,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     setComposedImagePrompt('');
     setLastVisualComposition(null);
     setWorkshopImgPreview(null);
+    setLastGlobalRagSync(null);
   }, [activeChar?.id]);
 
   const filteredWorldLorebook = useMemo(() => {
@@ -1800,7 +1807,9 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     });
   };
 
-  const handleComposeWorkshopPrompt = (): WorkshopImagePromptResult | null => {
+  const handleComposeWorkshopPrompt = (
+    overrideRagEnabled?: boolean
+  ): WorkshopImagePromptResult | null => {
     if (!activeChar) return null;
     const outfitExplicitlyOmitted = activeChar.activeOutfitId === '__none__';
     const selectedOutfit = outfitExplicitlyOmitted
@@ -1813,19 +1822,72 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       index: workshopRagIndex,
       character: activeChar,
       worldview: activeWorldview,
-      mode: visualMode,
+      mode: 'auto',
       sheetPreset,
       selectedOutfit,
       outfitExplicitlyOmitted,
       userPoseOverride,
       userBackgroundOverride: userBgOverride,
       userExtraPrompt: userVisualExtra,
-      ragEnabled,
+      ragEnabled: overrideRagEnabled ?? ragEnabled,
     });
     setRagLogs(getWorkshopRagLogs());
     setLastVisualComposition(composed);
     setComposedImagePrompt(composed.prompt);
     return composed;
+  };
+
+  const handleToggleGlobalRag = () => {
+    const next = !ragEnabled;
+    setRagEnabled(next);
+    saveWorkshopGlobalRagEnabled(next);
+    const summary = runWorkshopGlobalRagSync(
+      workshopRagIndex,
+      activeChar,
+      activeWorldview,
+      next
+    );
+    setLastGlobalRagSync(summary);
+    setRagLogs(getWorkshopRagLogs());
+    setErrorMsg(null);
+    setNotice(
+      next
+        ? `공방 전역 RAG(캐릭터 · 세계관 · 로어북)를 일괄 활성화했습니다 (hits=${summary.totalHits}, ${summary.durationMs}ms).`
+        : '공방 전역 RAG를 일괄 비활성화했습니다 (기본 설정/Base만 사용).'
+    );
+  };
+
+  const handleBatchApplyGlobalRag = () => {
+    setRagEnabled(true);
+    saveWorkshopGlobalRagEnabled(true);
+    const summary = runWorkshopGlobalRagSync(
+      workshopRagIndex,
+      activeChar,
+      activeWorldview,
+      true
+    );
+    setLastGlobalRagSync(summary);
+    handleComposeWorkshopPrompt(true);
+    setRagLogs(getWorkshopRagLogs());
+    setErrorMsg(null);
+    setNotice(
+      `공방 전역 RAG를 캐릭터·세계관·로어북에 일괄 적용했습니다 (hits=${summary.totalHits}, ${summary.durationMs}ms).`
+    );
+  };
+
+  const handleResetGlobalRag = () => {
+    clearWorkshopRagLogs();
+    setRagLogs([]);
+    setUserPoseOverride('');
+    setUserBgOverride('');
+    setUserVisualExtra('');
+    setComposedImagePrompt('');
+    setLastVisualComposition(null);
+    setLastGlobalRagSync(null);
+    setRagEnabled(true);
+    saveWorkshopGlobalRagEnabled(true);
+    setErrorMsg(null);
+    setNotice('공방 RAG 로그와 이미지 오버라이드 옵션을 초기화했습니다.');
   };
 
   const handleCancelWorkshopImage = () => {
@@ -2148,41 +2210,67 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             </div>
           </div>
 
-          {/* Global Lightweight Workshop RAG Strip & Live Trace Inspector */}
+          {/* One-Click Global Workshop RAG Batch Bar & Live Trace Inspector */}
           <div className="pt-2 border-t border-slate-200/70 dark:border-white/[0.08] space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <label className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer whitespace-nowrap">
-                  <input
-                    type="checkbox"
-                    checked={ragEnabled}
-                    onChange={(e) => setRagEnabled(e.target.checked)}
-                    className="accent-[#3B9EFF]"
-                  />
-                  <Database className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                  공방 경량 RAG
-                </label>
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={handleToggleGlobalRag}
+                  className={`h-8 px-3 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                    ragEnabled
+                      ? 'bg-[#3B9EFF] hover:bg-[#2a8ff0] text-white shadow-sm'
+                      : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Database className="w-3.5 h-3.5 shrink-0" />
+                  {ragEnabled ? '전역 RAG ON · 캐릭터·세계관·로어북' : '전역 RAG OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleBatchApplyGlobalRag}
+                  className="h-8 px-2.5 rounded-xl border border-[#3B9EFF]/40 bg-[#3B9EFF]/12 hover:bg-[#3B9EFF]/20 text-[#1A7FE8] dark:text-[#7CC4FF] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap transition-colors"
+                  title="캐릭터 · 세계관 · 로어북 · 이미지 프롬프트에 전역 RAG를 즉시 일괄 동기화"
+                >
+                  <RefreshCw className="w-3 h-3 shrink-0" />
+                  일괄 적용
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetGlobalRag}
+                  className="kora-btn-glass h-8 px-2.5 rounded-xl text-[11px] text-slate-600 dark:text-slate-300 flex items-center gap-1 whitespace-nowrap"
+                  title="RAG 검색 로그와 이미지 오버라이드 옵션을 초기화하고 전역 RAG를 기본 ON 상태로 복원"
+                >
+                  <RotateCcw className="w-3 h-3 shrink-0" />
+                  초기화
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] px-2 py-0.5 rounded-md bg-slate-900/[0.05] dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 font-mono">
                   청크 {workshopRagIndex.chunks.length} (캐릭터 {workshopRagIndex.characterChunkCount} · 로어 {workshopRagIndex.lorebookChunkCount} · 세계관 {workshopRagIndex.worldviewChunkCount})
                 </span>
-                {ragLogs[0] && (
+                {(lastGlobalRagSync || ragLogs[0]) && (
                   <span className="text-[11px] px-2 py-0.5 rounded-md bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] font-mono">
-                    {ragLogs[0].called ? `hits=${ragLogs[0].hitCount} · ${ragLogs[0].durationMs}ms` : 'off'}
+                    {ragLogs[0]
+                      ? ragLogs[0].called
+                        ? `hits=${ragLogs[0].hitCount} · ${ragLogs[0].durationMs}ms`
+                        : 'off'
+                      : `hits=${lastGlobalRagSync?.totalHits ?? 0} · ${lastGlobalRagSync?.durationMs ?? 0}ms`}
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setRagDebugOpen((prev) => !prev)}
+                  className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
+                >
+                  RAG 로그 ({ragLogs.length})
+                  {ragDebugOpen ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setRagDebugOpen((prev) => !prev)}
-                className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
-              >
-                RAG 로그 ({ragLogs.length})
-                {ragDebugOpen ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                )}
-              </button>
             </div>
 
             {ragDebugOpen && (
@@ -2232,7 +2320,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
                 {ragLogs.length === 0 ? (
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    아직 실행된 RAG 검색 기록이 없습니다. AI 수정/생성 또는 이미지 프롬프트 조합을 실행하면 이력과 콘솔 로그([KORA:WorkshopRAG])가 기록됩니다.
+                    아직 실행된 RAG 검색 기록이 없습니다. 상단 [일괄 적용], AI 수정/생성 또는 이미지 프롬프트 조합을 실행하면 이력과 콘솔 로그([KORA:WorkshopRAG])가 기록됩니다.
                   </p>
                 ) : (
                   <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
@@ -2255,6 +2343,11 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                         <p className="text-slate-500 dark:text-slate-400 truncate">
                           외형: {log.appearanceSummary} | 맥락: {log.contextSummary}
                         </p>
+                        {log.hitTitles.length > 0 && (
+                          <p className="text-[10px] text-slate-400 dark:text-slate-500 truncate">
+                            청크: {log.hitTitles.join(' · ')}
+                          </p>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -2367,15 +2460,15 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     여기에 적은 요청사항이 아래 [전체내용] 3개 버튼과 각 입력창의 [AI 수정 / 재생성] 모두에 그대로 반영됩니다.
                   </p>
                 </div>
-                <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap">
-                  <input
-                    type="checkbox"
-                    checked={includeLoreInWholeAi}
-                    onChange={(e) => setIncludeLoreInWholeAi(e.target.checked)}
-                    className="accent-[#3B9EFF]"
-                  />
-                  로어북도 함께 반영
-                </label>
+                <span
+                  className={`text-[11px] font-medium px-2 py-0.5 rounded-md whitespace-nowrap ${
+                    ragEnabled
+                      ? 'bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] border border-[#3B9EFF]/25'
+                      : 'bg-slate-900/[0.05] dark:bg-white/[0.06] text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {ragEnabled ? '전역 RAG 연동 · 로어북 자동 반영' : '전역 RAG 꺼짐'}
+                </span>
               </div>
 
               <div className="relative">
@@ -2861,34 +2954,24 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-end">
                   <div className="space-y-1">
                     <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block">
-                      외형 반영 모드
+                      외형 · RAG 반영 (상단 전역 RAG 연동)
                     </span>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setVisualMode('known_char')}
-                        className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors ${
-                          visualMode === 'known_char'
-                            ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
-                            : 'border-slate-300/60 dark:border-white/10 text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        known char (Base 우선)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setVisualMode('custom_rag')}
-                        className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors ${
-                          visualMode === 'custom_rag'
-                            ? 'bg-pink-500 border-pink-500 text-white'
-                            : 'border-slate-300/60 dark:border-white/10 text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        RAG 보강 (커스텀·드래곤볼)
-                      </button>
+                    <div
+                      className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 truncate ${
+                        ragEnabled
+                          ? 'bg-[#3B9EFF]/12 border-[#3B9EFF]/30 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                          : 'border-slate-300/60 dark:border-white/10 text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      <Database className="w-3 h-3 shrink-0" />
+                      <span className="truncate">
+                        {ragEnabled
+                          ? '전역 RAG ON · Base 우선 + 미등록/커스텀 자동 보강'
+                          : '전역 RAG OFF · 고정 외형(Base)만 사용'}
+                      </span>
                     </div>
                   </div>
 
