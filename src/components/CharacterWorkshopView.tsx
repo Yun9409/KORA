@@ -63,6 +63,7 @@ import {
   getWorkshopRagLogs,
   loadWorkshopGlobalRagEnabled,
   runWorkshopGlobalRagSync,
+  sanitizeBaseVisualTags,
   saveWorkshopGlobalRagEnabled,
   searchWorkshopRag,
   type WorkshopGlobalRagSyncSummary,
@@ -140,6 +141,11 @@ interface GeneratedCharacterDraft {
   postHistoryInstructions?: string;
   creatorNotes?: string;
   tags?: string[];
+  visualAppearance?: string;
+  visualOutfits?: Array<{
+    name?: string;
+    prompt?: string;
+  }>;
   lorebook?: Array<{
     name?: string;
     keys?: string[];
@@ -176,6 +182,19 @@ const WORKSHOP_BACKEND_LABELS: Record<EngineSettings['imageBackend'], string> = 
   custom_api: '커스텀 API',
 };
 
+const DETAILED_PROFILE_WRITING_RULES = [
+  '상세 프로필 작성 기준 (추상적·짧은 요약 금지, 구체적 묘사 필수):',
+  '1. description 항목에는 반드시 다음 5개 섹션 제목을 순서대로 포함하여 입체적으로 서술하세요:',
+  '   [외형 디테일] 헤어스타일·색상, 눈동자(색상·눈매·시선), 체형·인상, 시그니처 액세서리/소품, 기본 의상 구성',
+  '   [성격 및 내면] 겉으로 드러나는 태도, 내면의 가치관·핵심 동기, 약점/콤플렉스, 감정 기복 패턴',
+  '   [말투 및 행동 습관] 고유 어미·화법, {{user}} 및 타인 호칭 규칙, 상황별 대표 대사 예시 3가지 이상(평상시 / 당황 / 분노·진지함), 무의식적 버릇·제스처',
+  '   [배경 스토리 및 현재 목표] 출신·과거 주요 사건, 현재 처한 상황, 단기·장기 목표',
+  '   [관계 및 세계관 접점] 주변 인물·세력과의 구체적 관계, 세계관 규칙·질서 속 역할과 위치',
+  '2. personality 항목에는 겉태도·내면 동기·약점/콤플렉스·감정 패턴·고유 말투 및 호칭 핵심을 밀도 있게 정리하세요.',
+  '3. visualAppearance 항목에는 이미지 모델 전용 고정 외형(Base) 영어 태그만 쉼표(,)로 구분해 작성하세요(예: silver long hair, crimson eyes, slender build, silver hairpin). 서술문·성격·배경·한국어를 절대 섞지 마세요.',
+  '4. visualOutfits 항목에는 대표 기본 의상 1~2개를 {"name":"의상명","prompt":"clean English outfit tags"} 형태로 작성하세요.',
+].join('\n');
+
 const CARD_FIELD_META: Record<
   EditableCardField,
   { label: string; guide: string; singleLine?: boolean }
@@ -197,15 +216,15 @@ const CARD_FIELD_META: Record<
   },
   personality: {
     label: '성격 · 말투 요약',
-    guide: '캐릭터의 핵심 성격 키워드, 말투, 말버릇, 대인 태도를 정리한 본문만 출력하세요.',
+    guide: '추상적 단어 나열을 피하고, 겉으로 드러나는 태도, 내면의 가치관·핵심 동기, 약점/콤플렉스, 감정 기복 패턴, 고유 어미·화법·호칭 규칙, 무의식적 행동 버릇을 구체적으로 정리한 본문만 출력하세요.',
   },
   description: {
     label: '상세 설정 (외형 · 배경 · 관계)',
-    guide: '캐릭터의 외형, 배경 스토리, 능력, 가치관, 습관, {{user}}와의 관계 등 상세 프로필 본문만 출력하세요.',
+    guide: '반드시 [외형 디테일], [성격 및 내면], [말투 및 행동 습관](상황별 대표 대사 예시 3가지 이상 포함), [배경 스토리 및 현재 목표], [관계 및 세계관 접점] 섹션으로 구분해 매우 구체적이고 입체적인 프로필 본문만 출력하세요.',
   },
   scenario: {
     label: '시나리오 (초기 상황)',
-    guide: '{{user}}와 {{char}}가 처한 현재 상황, 장소, 분위기, 관계 맥락 본문만 출력하세요.',
+    guide: '{{user}}와 {{char}}가 처한 현재 시간·장소·분위기, 직전 사건의 맥락, 서로의 관계 및 당면한 목표를 생생하게 서술한 본문만 출력하세요.',
   },
   firstMessage: {
     label: '첫 메시지',
@@ -213,7 +232,7 @@ const CARD_FIELD_META: Record<
   },
   mesExample: {
     label: '예시 대화',
-    guide: '{{user}}와 {{char}}의 말투와 반응이 드러나는 예시 대화({{user}}: ... / {{char}}: ...) 본문만 출력하세요.',
+    guide: '평상시, 당황했을 때, 분노/진지할 때 등 3가지 이상의 상황별 {{user}}와 {{char}}의 대표 대화({{user}}: ... / {{char}}: ...)를 말투와 무의식적 버릇이 드러나게 작성하세요.',
   },
   systemPrompt: {
     label: '캐릭터 전용 시스템 프롬프트',
@@ -829,15 +848,26 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     taskSystemPrompt: string,
     userPrompt: string,
     signal: AbortSignal,
-    opts?: { skipPreset?: boolean; onStatus?: (msg: string) => void }
+    opts?: { skipPreset?: boolean; onStatus?: (msg: string) => void; minOutputTokens?: number }
   ): Promise<string> => {
     const { effectiveSettings, combinedSystem } = buildEffectiveAiRequest(
       taskSystemPrompt,
       opts
     );
+    let requestSettings = effectiveSettings;
+    if (opts?.minOutputTokens && opts.minOutputTokens > 0) {
+      const ctxCap = Math.max(
+        1024,
+        Math.floor((effectiveSettings.contextSize || 4096) * 0.65)
+      );
+      const desired = Math.min(ctxCap, opts.minOutputTokens);
+      if (effectiveSettings.maxTokens > 0 && effectiveSettings.maxTokens < desired) {
+        requestSettings = { ...effectiveSettings, maxTokens: desired };
+      }
+    }
     const runCall = () =>
       sendLocalLlmChat(
-        effectiveSettings,
+        requestSettings,
         combinedSystem,
         [{ role: 'user', content: userPrompt }],
         signal,
@@ -846,7 +876,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
     const res =
       settings.activeLlmRuntime !== 'api' && models.length > 0
-        ? await runWithLocalLlmLifecycle(effectiveSettings, models, runCall, {
+        ? await runWithLocalLlmLifecycle(requestSettings, models, runCall, {
             onStatus: opts?.onStatus,
           })
         : await runCall();
@@ -858,7 +888,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     taskSystemPrompt: string,
     userPrompt: string,
     onResult: (text: string) => T,
-    opts?: { skipPreset?: boolean; statusLabel?: string }
+    opts?: { skipPreset?: boolean; statusLabel?: string; minOutputTokens?: number }
   ) => {
     if (!hasLlmReady) {
       setErrorMsg('연결된 AI 모델이 없습니다. [설정 → 모델 · API]에서 먼저 연결해 주세요.');
@@ -879,6 +909,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         controller.signal,
         {
           skipPreset: opts?.skipPreset,
+          minOutputTokens: opts?.minOutputTokens,
           onStatus: (m) => setAiStatusText(m),
         }
       );
@@ -938,19 +969,19 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     if (excludeField !== 'subtitle' && card.subtitle.trim()) lines.push(`- 한 줄 소개: ${card.subtitle}`);
     if (excludeField !== 'tags' && card.tags.length > 0) lines.push(`- 태그: ${card.tags.join(', ')}`);
     if (excludeField !== 'personality' && card.personality.trim()) {
-      lines.push(`- 성격·말투:\n${card.personality.slice(0, 1200)}`);
+      lines.push(`- 성격·말투:\n${card.personality.slice(0, 1600)}`);
     }
     if (excludeField !== 'description' && card.description.trim()) {
-      lines.push(`- 상세 설정:\n${card.description.slice(0, 2400)}`);
+      lines.push(`- 상세 설정:\n${card.description.slice(0, 3200)}`);
     }
     if (excludeField !== 'scenario' && card.scenario.trim()) {
-      lines.push(`- 시나리오:\n${card.scenario.slice(0, 1200)}`);
+      lines.push(`- 시나리오:\n${card.scenario.slice(0, 1400)}`);
     }
     if (excludeField !== 'firstMessage' && card.firstMessage.trim()) {
-      lines.push(`- 첫 메시지:\n${card.firstMessage.slice(0, 1400)}`);
+      lines.push(`- 첫 메시지:\n${card.firstMessage.slice(0, 1600)}`);
     }
     if (excludeField !== 'mesExample' && card.mesExample.trim()) {
-      lines.push(`- 예시 대화:\n${card.mesExample.slice(0, 1000)}`);
+      lines.push(`- 예시 대화:\n${card.mesExample.slice(0, 1400)}`);
     }
     if (excludeField !== 'systemPrompt' && card.systemPrompt.trim()) {
       lines.push(`- 캐릭터 시스템 프롬프트:\n${card.systemPrompt.slice(0, 800)}`);
@@ -998,8 +1029,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
     const targetLang = getTargetOutputLanguage(activeChar);
     const schemaLine = includeLoreInWholeAi
-      ? '{"name":"이름","subtitle":"한 줄 소개","tags":["태그1","태그2"],"personality":"성격·말투 요약","description":"외형·배경·관계·습관 상세 설정","scenario":"초기 시나리오","firstMessage":"{{user}}에게 건네는 생생한 첫 메시지","alternateGreetings":["대체 첫 상황 1"],"mesExample":"{{user}}: ...\\n{{char}}: ...","systemPrompt":"캐릭터 전용 시스템 프롬프트(불필요 시 빈 문자열)","postHistoryInstructions":"대화 후 지시사항(불필요 시 빈 문자열)","creatorNotes":"제작자 메모(불필요 시 빈 문자열)","lorebook":[{"name":"항목 제목","keys":["키워드1","키워드2"],"content":"상세 설정 본문","alwaysActive":false}]}'
-      : '{"name":"이름","subtitle":"한 줄 소개","tags":["태그1","태그2"],"personality":"성격·말투 요약","description":"외형·배경·관계·습관 상세 설정","scenario":"초기 시나리오","firstMessage":"{{user}}에게 건네는 생생한 첫 메시지","alternateGreetings":["대체 첫 상황 1"],"mesExample":"{{user}}: ...\\n{{char}}: ...","systemPrompt":"캐릭터 전용 시스템 프롬프트(불필요 시 빈 문자열)","postHistoryInstructions":"대화 후 지시사항(불필요 시 빈 문자열)","creatorNotes":"제작자 메모(불필요 시 빈 문자열)"}';
+      ? '{"name":"이름","subtitle":"한 줄 소개","tags":["태그1","태그2"],"personality":"겉태도·내면동기·약점·감정패턴·말투·호칭 요약","description":"[외형 디테일]\\n...\\n[성격 및 내면]\\n...\\n[말투 및 행동 습관]\\n...\\n[배경 스토리 및 현재 목표]\\n...\\n[관계 및 세계관 접점]\\n...","scenario":"현재 시간·장소·사건 맥락과 당면 목표","firstMessage":"{{user}}에게 건네는 생생한 첫 메시지","alternateGreetings":["대체 첫 상황 1"],"mesExample":"{{user}}: ...\\n{{char}}: ...","visualAppearance":"clean English Base tags only","visualOutfits":[{"name":"기본 의상","prompt":"clean English outfit tags"}],"systemPrompt":"캐릭터 전용 시스템 프롬프트(불필요 시 빈 문자열)","postHistoryInstructions":"대화 후 지시사항(불필요 시 빈 문자열)","creatorNotes":"제작자 메모(불필요 시 빈 문자열)","lorebook":[{"name":"항목 제목","keys":["키워드1","키워드2"],"content":"상세 설정 본문","alwaysActive":false}]}'
+      : '{"name":"이름","subtitle":"한 줄 소개","tags":["태그1","태그2"],"personality":"겉태도·내면동기·약점·감정패턴·말투·호칭 요약","description":"[외형 디테일]\\n...\\n[성격 및 내면]\\n...\\n[말투 및 행동 습관]\\n...\\n[배경 스토리 및 현재 목표]\\n...\\n[관계 및 세계관 접점]\\n...","scenario":"현재 시간·장소·사건 맥락과 당면 목표","firstMessage":"{{user}}에게 건네는 생생한 첫 메시지","alternateGreetings":["대체 첫 상황 1"],"mesExample":"{{user}}: ...\\n{{char}}: ...","visualAppearance":"clean English Base tags only","visualOutfits":[{"name":"기본 의상","prompt":"clean English outfit tags"}],"systemPrompt":"캐릭터 전용 시스템 프롬프트(불필요 시 빈 문자열)","postHistoryInstructions":"대화 후 지시사항(불필요 시 빈 문자열)","creatorNotes":"제작자 메모(불필요 시 빈 문자열)"}';
 
     const modeRules =
       mode === 'edit'
@@ -1007,13 +1038,13 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             '작업 모드: [전체내용 수정]',
             '1. <user_request>에 적힌 사용자의 수정 요청사항을 최우선으로 정확하고 철저하게 반영하여 관련 있는 모든 항목을 일관되게 수정하세요.',
             '2. 사용자가 변경을 요청하지 않은 기존 설정, 고유명사, 관계, 서식, {{char}}/{{user}} 매크로, 분량은 절대 임의로 삭제하거나 축약하지 말고 그대로 유지하세요.',
-            '3. 수정이 반영된 전체 카드 JSON을 출력하세요.',
+            '3. 수정·확장이 필요한 부분은 아래 상세 프로필 작성 기준에 맞춰 입체적이고 구체적으로 보강하세요.',
           ].join('\n')
         : mode === 'regenerate'
           ? [
               '작업 모드: [전체내용 재생성]',
-              '1. 기존 카드의 핵심 정체성/테마와 <user_request>를 바탕으로 모든 항목을 처음부터 새롭고 더 생생한 표현·전개로 다시 작성하세요.',
-              '2. 기존 문장을 그대로 복사하지 말고 참신한 묘사, 뚜렷한 말투, 몰입감 있는 첫 메시지로 재구성하세요.',
+              '1. 기존 카드의 핵심 정체성/테마와 <user_request>를 바탕으로 모든 항목을 처음부터 새롭고 더 입체적인 설정·대표 대사·전개로 다시 작성하세요.',
+              '2. 기존 문장을 그대로 복사하지 말고 참신한 디테일, 뚜렷한 말투, 몰입감 있는 첫 메시지로 재구성하세요.',
               '3. <user_request>가 있다면 그 조건을 100% 최우선으로 반영하세요.',
             ].join('\n')
           : [
@@ -1025,7 +1056,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     const sys = [
       '당신은 RisuAI · SillyTavern 캐릭터 카드 및 로어북 전문 작가이자 정밀 편집자입니다.',
       modeRules,
-      `출력 언어: ${targetLang} (단, 사용자가 요청사항에서 다른 언어를 지정했다면 사용자 요청을 따르세요.)`,
+      DETAILED_PROFILE_WRITING_RULES,
+      `출력 언어: ${targetLang} (단, visualAppearance와 visualOutfits[].prompt는 이미지 모델용 영문 태그로 유지하고, 사용자가 다른 언어를 지정했다면 사용자 요청을 따르세요.)`,
       '대사와 지문에서는 {{char}}, {{user}} 매크로를 자연스럽게 유지·활용하세요.',
       '반드시 유효한 JSON 객체 하나만 출력하세요. JSON 바깥의 해설이나 인사말은 절대 출력하지 마세요.',
       `JSON 스키마: ${schemaLine}`,
@@ -1132,6 +1164,20 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               : incoming.trim() || fallback
             : fallback;
 
+        const cleanedBase = sanitizeBaseVisualTags(parsed.visualAppearance);
+        const existingOutfits = activeChar.visualOutfits || [];
+        const parsedOutfits =
+          existingOutfits.length === 0 && Array.isArray(parsed.visualOutfits)
+            ? parsed.visualOutfits
+                .filter((o) => o && (o.name?.trim() || o.prompt?.trim()))
+                .slice(0, 3)
+                .map((o, idx) => ({
+                  id: `outfit-ai-${Date.now()}-${idx}`,
+                  name: String(o.name || `기본 의상 ${idx + 1}`).trim(),
+                  prompt: sanitizeBaseVisualTags(o.prompt) || String(o.prompt || '').trim(),
+                }))
+            : existingOutfits;
+
         const updated: CharacterCard = {
           ...activeChar,
           name: pickStr(parsed.name, activeChar.name),
@@ -1159,10 +1205,26 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             typeof parsed.creatorNotes === 'string'
               ? parsed.creatorNotes.trim()
               : activeChar.creatorNotes,
+          visualAppearance: activeChar.visualAppearance?.trim()
+            ? activeChar.visualAppearance
+            : cleanedBase || activeChar.visualAppearance,
+          visualOutfits: parsedOutfits,
+          activeOutfitId:
+            activeChar.activeOutfitId ||
+            (existingOutfits.length === 0 && parsedOutfits[0]?.id ? parsedOutfits[0].id : activeChar.activeOutfitId),
           lorebook: nextLore,
         };
 
         onUpdateCharacter(updated);
+        if (ragEnabled) {
+          const nextIdx = buildWorkshopRagIndex(
+            characters.map((c) => (c.id === updated.id ? updated : c)),
+            worldviews
+          );
+          const syncSummary = runWorkshopGlobalRagSync(nextIdx, updated, activeWorldview, true);
+          setLastGlobalRagSync(syncSummary);
+          setRagLogs(getWorkshopRagLogs());
+        }
         setNotice(
           mode === 'edit'
             ? '요청사항을 반영해 카드 전체 내용을 수정했습니다. (마음에 들지 않으면 되돌리기 가능)'
@@ -1171,7 +1233,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               : `"${updated.name}" 캐릭터 카드 전체 내용을 생성했습니다.`
         );
       },
-      { statusLabel }
+      { statusLabel, minOutputTokens: 4096 }
     );
   };
 
@@ -1272,6 +1334,13 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       },
       {
         statusLabel: `[${meta.label}] ${mode === 'edit' ? 'AI 수정' : '재생성'} 중...`,
+        ...(field === 'description' ||
+        field === 'personality' ||
+        field === 'scenario' ||
+        field === 'firstMessage' ||
+        field === 'mesExample'
+          ? { minOutputTokens: 2048 }
+          : {}),
       }
     );
   };
@@ -1523,11 +1592,12 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     }
     const sys = [
       '당신은 RisuAI · SillyTavern 캐릭터 카드 및 로어북 전문 작가입니다.',
-      '사용자의 컨셉을 바탕으로 완성도 높은 캐릭터 카드와 로어북 초안을 반드시 유효한 JSON 객체 하나로만 출력하세요.',
+      '사용자의 컨셉을 바탕으로 입체적이고 디테일이 살아 있는 캐릭터 카드와 로어북 초안을 반드시 유효한 JSON 객체 하나로만 출력하세요.',
+      DETAILED_PROFILE_WRITING_RULES,
       'JSON 외의 설명 문장이나 마크다운 해설은 쓰지 마세요.',
       '스키마는 다음 키를 포함하세요:',
-      '{"name":"이름","subtitle":"한 줄 소개","personality":"성격 키워드 및 말투 요약","description":"외형·배경·관계·행동 습관 등 상세 프로필","scenario":"현재 상황과 만남의 배경","firstMessage":"{{user}}에게 건네는 생생한 첫 대사 및 지문","alternateGreetings":["대체 첫 상황 1"],"mesExample":"{{user}}: ...\\n{{char}}: ...","tags":["태그1","태그2"],"lorebook":[{"name":"항목 제목","keys":["키워드1","키워드2"],"content":"세계관/장소/인물 설정 본문","alwaysActive":false}]}',
-    ].join('\n');
+      '{"name":"이름","subtitle":"한 줄 소개","personality":"겉태도·내면동기·약점·감정패턴·말투·호칭 요약","description":"[외형 디테일]\\n...\\n[성격 및 내면]\\n...\\n[말투 및 행동 습관]\\n...\\n[배경 스토리 및 현재 목표]\\n...\\n[관계 및 세계관 접점]\\n...","scenario":"현재 시간·장소·사건 맥락과 당면 목표","firstMessage":"{{user}}에게 건네는 생생한 첫 대사 및 지문","alternateGreetings":["대체 첫 상황 1"],"mesExample":"{{user}}: ...\\n{{char}}: ...","tags":["태그1","태그2"],"visualAppearance":"clean English Base tags only","visualOutfits":[{"name":"기본 의상","prompt":"clean English outfit tags"}],"lorebook":[{"name":"항목 제목","keys":["키워드1","키워드2"],"content":"세계관/장소/인물 설정 본문","alwaysActive":false}]}',
+    ].join('\n\n');
 
     const ragRes = runScopedRag({
       caller: 'ai-builder-full',
@@ -1550,11 +1620,17 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       .filter(Boolean)
       .join('\n');
 
-    await runAiTask('full-char', sys, userMsg, (raw) => {
-      const parsed = parseLlmJsonSafe<GeneratedCharacterDraft>(raw);
-      setAiDraft(parsed);
-      setNotice(`"${parsed.name || '새 캐릭터'}" 초안을 생성했습니다. 아래에서 검토 후 적용하세요.`);
-    });
+    await runAiTask(
+      'full-char',
+      sys,
+      userMsg,
+      (raw) => {
+        const parsed = parseLlmJsonSafe<GeneratedCharacterDraft>(raw);
+        setAiDraft(parsed);
+        setNotice(`"${parsed.name || '새 캐릭터'}" 상세 초안을 생성했습니다. 아래에서 검토 후 적용하세요.`);
+      },
+      { minOutputTokens: 4096 }
+    );
   };
 
   const applyAiDraftToCard = (mode: 'new' | 'overwrite') => {
@@ -1579,6 +1655,21 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           }))
       : base.lorebook;
 
+    const cleanedDraftBase = sanitizeBaseVisualTags(aiDraft.visualAppearance);
+    const shouldReplaceOutfits =
+      mode === 'new' || !(base.visualOutfits && base.visualOutfits.length > 0);
+    const nextOutfits =
+      shouldReplaceOutfits && Array.isArray(aiDraft.visualOutfits)
+        ? aiDraft.visualOutfits
+            .filter((o) => o && (o.name?.trim() || o.prompt?.trim()))
+            .slice(0, 3)
+            .map((o, idx) => ({
+              id: `outfit-ai-${Date.now()}-${idx}`,
+              name: String(o.name || `기본 의상 ${idx + 1}`).trim(),
+              prompt: sanitizeBaseVisualTags(o.prompt) || String(o.prompt || '').trim(),
+            }))
+        : base.visualOutfits;
+
     const built: CharacterCard = {
       ...base,
       avatar: aiDraftAvatar || base.avatar,
@@ -1595,6 +1686,13 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       tags: Array.isArray(aiDraft.tags)
         ? aiDraft.tags.map((t) => String(t).trim()).filter(Boolean)
         : base.tags,
+      visualAppearance:
+        mode === 'overwrite' && base.visualAppearance?.trim()
+          ? base.visualAppearance
+          : cleanedDraftBase || base.visualAppearance,
+      visualOutfits: nextOutfits,
+      activeOutfitId:
+        base.activeOutfitId || (nextOutfits && nextOutfits[0]?.id ? nextOutfits[0].id : base.activeOutfitId),
       lorebook: mode === 'new' ? nextLore : [...base.lorebook, ...nextLore],
     };
 
@@ -1605,6 +1703,16 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     } else {
       onUpdateCharacter(built);
       setNotice(`"${built.name}"에 AI 초안을 반영했습니다.`);
+    }
+    if (ragEnabled) {
+      const nextChars =
+        mode === 'new'
+          ? [built, ...characters]
+          : characters.map((c) => (c.id === built.id ? built : c));
+      const nextIdx = buildWorkshopRagIndex(nextChars, worldviews);
+      const syncSummary = runWorkshopGlobalRagSync(nextIdx, built, activeWorldview, true);
+      setLastGlobalRagSync(syncSummary);
+      setRagLogs(getWorkshopRagLogs());
     }
     setAiDraftAvatar('');
     setTab('character');
@@ -3678,6 +3786,16 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   </div>
                 </div>
 
+                {aiDraft.visualAppearance && sanitizeBaseVisualTags(aiDraft.visualAppearance) && (
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-semibold text-pink-600 dark:text-pink-300">
+                      고정 외형 (Base · 이미지 전용)
+                    </span>
+                    <p className="text-[11px] font-mono text-slate-700 dark:text-slate-200 bg-pink-500/5 border border-pink-500/20 rounded-xl px-2.5 py-1.5 break-words">
+                      {sanitizeBaseVisualTags(aiDraft.visualAppearance)}
+                    </p>
+                  </div>
+                )}
                 {aiDraft.personality && (
                   <div className="space-y-1">
                     <span className="text-[11px] font-semibold text-slate-500">성격</span>

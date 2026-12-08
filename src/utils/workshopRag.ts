@@ -265,10 +265,82 @@ function chunkText(text: string, maxChars = 320): string[] {
 }
 
 const APPEARANCE_HINT_RE =
-  /(hair|eyes?|eyebrow|skin|build|height|physique|muscular|slender|outfit|costume|armor|cloak|dress|uniform|robe|gi|ears?|tail|wings?|horns?|scar|glasses|aura|saiyan|spiky|머리|헤어|장발|단발|은발|금발|흑발|적발|청발|백발|갈발|눈동자|눈빛|적안|금안|벽안|녹안|자안|오드아이|체형|체격|근육|피부|외형|외모|인상|복장|의상|도복|교복|갑옷|전투복|망토|드레스|정장|코트|후드|꼬리|원숭이\s*꼬리|귀|엘프|고양이|여우|날개|뿔|흉터|안경|초사이어인|사이어인|스카우터|오라)/i;
+  /(hair|eyes?|eyebrow|skin|build|height|physique|muscular|slender|outfit|costume|armor|cloak|dress|uniform|robe|gi|ears?|tail|wings?|horns?|scar|glasses|aura|saiyan|spiky|earrings?|necklace|pendant|choker|ribbon|hat|beret|gloves?|sword|katana|staff|wand|eyepatch|headphones|mask|tattoo|freckles|머리|헤어|장발|단발|은발|금발|흑발|적발|청발|백발|갈발|눈동자|눈빛|적안|금안|벽안|녹안|자안|오드아이|체형|체격|근육|피부|외형|외모|인상|복장|의상|도복|교복|갑옷|전투복|망토|드레스|정장|코트|후드|꼬리|원숭이\s*꼬리|귀|엘프|고양이|여우|날개|뿔|흉터|안경|초사이어인|사이어인|스카우터|오라|귀걸이|목걸이|펜던트|초커|리본|모자|베레모|장갑|대검|카타나|지팡이|안대|헤드폰|가면|마스크|문신|타투|주근깨)/i;
 
 function looksLikeAppearanceText(text: string): boolean {
   return APPEARANCE_HINT_RE.test(text || '');
+}
+
+type ProfileSectionKind =
+  | 'appearance'
+  | 'personality'
+  | 'speech'
+  | 'background'
+  | 'relation'
+  | 'general';
+
+function classifyProfileHeading(heading: string): ProfileSectionKind {
+  if (/외형|외모|복장|의상|액세서리|소품|appearance|visual/i.test(heading)) {
+    return 'appearance';
+  }
+  if (/말투|화법|습관|버릇|대사|호칭|speech|dialogue|manner/i.test(heading)) {
+    return 'speech';
+  }
+  if (/성격|내면|가치관|동기|약점|콤플렉스|감정|personality|temperament/i.test(heading)) {
+    return 'personality';
+  }
+  if (/관계|세계관|세력|접점|인물|relation|world|faction/i.test(heading)) {
+    return 'relation';
+  }
+  if (/배경|스토리|과거|목표|출신|사건|backstory|goal|history/i.test(heading)) {
+    return 'background';
+  }
+  return 'general';
+}
+
+function splitProfileSections(
+  description: string,
+): Array<{ heading: string; kind: ProfileSectionKind; body: string }> {
+  const clean = (description || '').trim();
+  if (!clean) return [];
+
+  const lines = clean.split(/\r?\n/);
+  const headingLineRe =
+    /^(?:#{1,4}\s*(.+?)\s*|\[([^\]\n]{2,40})\]\s*:?|\*\*([^*]{2,40})\*\*\s*:?)$/;
+
+  const sections: Array<{ heading: string; kind: ProfileSectionKind; body: string }> = [];
+  let currentHeading = '상세 설정';
+  let currentKind: ProfileSectionKind = 'general';
+  let buffer: string[] = [];
+
+  const flush = () => {
+    const body = buffer.join('\n').trim();
+    if (body) {
+      sections.push({ heading: currentHeading, kind: currentKind, body });
+    }
+    buffer = [];
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const m = headingLineRe.exec(trimmed);
+    if (m) {
+      const candidate = (m[1] || m[2] || m[3] || '').trim();
+      const detected = classifyProfileHeading(candidate);
+      if (detected !== 'general' || candidate.length <= 28) {
+        flush();
+        currentHeading = candidate || '상세 설정';
+        currentKind = detected;
+        continue;
+      }
+    }
+    buffer.push(line);
+  }
+  flush();
+
+  return sections.length > 0
+    ? sections
+    : [{ heading: '상세 설정', kind: 'general', body: clean }];
 }
 
 export function buildWorkshopRagIndex(
@@ -336,20 +408,50 @@ export function buildWorkshopRagIndex(
     }
 
     if (card.description?.trim()) {
-      for (const [idx, part] of chunkText(card.description, 320).entries()) {
-        const isAppearance = looksLikeAppearanceText(part);
-        pushChunk({
-          id: `char:${card.id}:desc:${idx}`,
-          category: isAppearance ? 'appearance' : 'character',
-          scope: 'character',
-          characterId: card.id,
-          characterName: card.name,
-          title: isAppearance ? `캐릭터 외형·특징 #${idx + 1}` : `상세 설정 #${idx + 1}`,
-          content: part,
-          keywords: baseKeywords,
-          priorityWeight: isAppearance ? 1.2 : 1.0,
-          alwaysActive: idx === 0,
-        });
+      const sections = splitProfileSections(card.description);
+      let descChunkSeq = 0;
+      for (const section of sections) {
+        const parts = chunkText(section.body, 320);
+        for (const [idx, part] of parts.entries()) {
+          const isAppearance =
+            section.kind === 'appearance'
+              ? true
+              : section.kind === 'personality' || section.kind === 'speech'
+                ? false
+                : section.kind === 'general' && looksLikeAppearanceText(part);
+
+          const category: WorkshopRagCategory = isAppearance ? 'appearance' : 'character';
+          const priorityWeight =
+            section.kind === 'appearance'
+              ? 1.25
+              : section.kind === 'background' || section.kind === 'relation'
+                ? 1.12
+                : isAppearance
+                  ? 1.2
+                  : 1.0;
+
+          const extraKeywords =
+            section.kind === 'background' || section.kind === 'relation'
+              ? ['세계관', '관계', '배경']
+              : [];
+
+          pushChunk({
+            id: `char:${card.id}:desc:${descChunkSeq}`,
+            category,
+            scope: 'character',
+            characterId: card.id,
+            characterName: card.name,
+            title:
+              parts.length > 1
+                ? `${section.heading} #${idx + 1}`
+                : section.heading,
+            content: part,
+            keywords: [...baseKeywords, ...extraKeywords],
+            priorityWeight,
+            alwaysActive: descChunkSeq === 0 || (section.kind === 'appearance' && idx === 0),
+          });
+          descChunkSeq += 1;
+        }
       }
     }
 
@@ -536,6 +638,20 @@ const VISUAL_APPEARANCE_MAP: Array<[RegExp, string]> = [
   [/안경|glasses/i, 'glasses'],
   [/근육질|건장한|muscular/i, 'muscular build'],
   [/날씬한|가녀린|slender/i, 'slender build'],
+  // Signature Accessories & Props
+  [/귀걸이|earrings?/i, 'earrings'],
+  [/목걸이|펜던트|necklace|pendant/i, 'necklace'],
+  [/초커|choker/i, 'choker'],
+  [/리본|ribbon/i, 'ribbon'],
+  [/모자|베레모|hat|beret/i, 'hat'],
+  [/장갑|gloves?/i, 'gloves'],
+  [/대검|카타나|\b검\b|sword|katana/i, 'holding sword'],
+  [/지팡이|스태프|staff|wand/i, 'magic staff'],
+  [/안대|eyepatch/i, 'eyepatch'],
+  [/헤드폰|headphones/i, 'headphones'],
+  [/가면|마스크|mask/i, 'mask'],
+  [/문신|타투|tattoo/i, 'tattoo'],
+  [/주근깨|freckles/i, 'freckles'],
   // Outfits
   [/사이어인\s*전투복|전투\s*갑옷|battle\s*armor|saiyan\s*armor/i, 'saiyan battle armor'],
   [/무술\s*도복|도복|martial\s*arts\s*gi|\bgi\b/i, 'martial arts gi'],
@@ -628,6 +744,30 @@ export function extractContextTags(text: string): string[] {
     }
   }
   return dedupeTags([found]).slice(0, 10);
+}
+
+/**
+ * Sanitizes LLM-generated visualAppearance into clean, comma-separated visual Base tags
+ * without narrative prose, personality traits, or template macros.
+ */
+export function sanitizeBaseVisualTags(raw?: string): string {
+  if (!raw?.trim()) return '';
+  const cleaned = raw
+    .replace(/\{\{[^}]+\}\}/g, ' ')
+    .replace(/^[#*\-\s]+/gm, '')
+    .replace(/["'「『」』]/g, '')
+    .trim();
+  if (!cleaned) return '';
+
+  const segments = cleaned
+    .split(/[,;\n\r]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2 && s.length <= 48)
+    .filter((s) => !/(?:이다|한다|한다\.|입니다|습니다|다\.|요\.|[.!?]$)/.test(s));
+
+  const englishDirect = extractInlineEnglishTags(segments.join(', '));
+  const mappedVisual = extractVisualAppearanceTags(segments.join(', '));
+  return dedupeTags([englishDirect, mappedVisual]).slice(0, 16).join(', ');
 }
 
 function splitUserPromptTags(text?: string): string[] {
@@ -829,14 +969,17 @@ export function searchWorkshopRag(
     hits.push(hit);
   }
 
-  const appearanceCorpus = hits
-    .filter(
-      (h) =>
-        h.chunk.category === 'appearance' ||
-        h.chunk.category === 'outfit' ||
-        h.chunk.category === 'character' ||
-        h.chunk.category === 'lorebook',
-    )
+  const dedicatedAppearanceHits = hits.filter(
+    (h) => h.chunk.category === 'appearance' || h.chunk.category === 'outfit',
+  );
+  const appearanceCorpus = (
+    dedicatedAppearanceHits.length > 0
+      ? dedicatedAppearanceHits
+      : hits.filter(
+          (h) =>
+            h.chunk.category === 'character' || h.chunk.category === 'lorebook',
+        )
+  )
     .map((h) => h.chunk.content)
     .join('\n');
 
