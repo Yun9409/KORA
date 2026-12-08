@@ -68,8 +68,8 @@ import {
   type LtmTurnInput,
 } from '../utils/ltmEngine';
 import {
+  assembleThreeStageImagePrompt,
   buildScenePromptFromChat,
-  combineImagePrompt,
   generateStudioImage,
   testImageBackendConnection,
   type ImageGenerationProgress,
@@ -1681,9 +1681,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       if (controller.signal.aborted) return;
 
-      // Always remember the extracted Positive Prompt in Image Studio settings
-      onUpdateSettings({ imgPositivePrompt: scenePrompt });
-      const finalPrompt = combineImagePrompt(settings.imgPromptPrefix || '', scenePrompt);
+      const finalPrompt = assembleThreeStageImagePrompt({
+        prefix: settings.imgPromptPrefix || '',
+        fixedAppearance: activeChar.visualAppearance?.trim() || '',
+        selectedOutfit: (activeOutfit?.prompt || activeOutfit?.name || '').trim(),
+        scenePrompt,
+      });
+      // Always remember the assembled Positive Prompt in Image Studio settings
+      onUpdateSettings({ imgPositivePrompt: finalPrompt });
 
       const toolLabelMap: Record<EngineSettings['imageBackend'], string> = {
         nightmare: 'Nightmare',

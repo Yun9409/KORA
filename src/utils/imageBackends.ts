@@ -173,13 +173,47 @@ export function mapSchedulerForBackend(rawScheduler: string, backend: ImageBacke
 }
 
 /**
+ * Three-stage prompt assembler:
+ *   1) Style Prefix (`prefix`)
+ *   2) Character Card Fixed Appearance + Selected Outfit (`fixedAppearance`, `selectedOutfit`)
+ *   3) LLM Scene Description (`scenePrompt`)
+ * Empty stages/slots, duplicate commas (`, ,`), and exact duplicate tokens across stages are stripped cleanly.
+ */
+export function assembleThreeStageImagePrompt(stages: {
+  prefix?: string;
+  fixedAppearance?: string;
+  selectedOutfit?: string;
+  scenePrompt?: string;
+}): string {
+  const orderedStages = [
+    stages.prefix,
+    stages.fixedAppearance,
+    stages.selectedOutfit,
+    stages.scenePrompt,
+  ];
+  const seen = new Set<string>();
+  const tokens: string[] = [];
+
+  for (const stage of orderedStages) {
+    if (!stage || !stage.trim()) continue;
+    for (const rawPart of stage.split(',')) {
+      const cleaned = rawPart.trim();
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      tokens.push(cleaned);
+    }
+  }
+
+  return tokens.join(', ');
+}
+
+/**
  * Cleanly combines Prefix Prompt + Positive Prompt without duplicate commas
  */
 export function combineImagePrompt(prefix: string, positive: string): string {
-  const p = (prefix || '').trim().replace(/,\s*$/, '');
-  const m = (positive || '').trim().replace(/^,\s*/, '');
-  if (p && m) return `${p}, ${m}`;
-  return p || m;
+  return assembleThreeStageImagePrompt({ prefix, scenePrompt: positive });
 }
 
 /**
@@ -1564,17 +1598,29 @@ function injectParamsIntoComfyApiGraph(
     height: number;
     steps: number;
     cfg: number;
+    manualPositiveNodeId?: string;
+    preserveWorkflowNegative?: boolean;
   }
 ): Record<string, unknown> {
-  const hasPlaceholders = /\{\{(prompt|negative_prompt|seed|width|height|steps|cfg)\}\}/.test(
-    rawWorkflowJson
-  );
+  const hasPositivePlaceholder = /\{\{(positive|prompt)\}\}/.test(rawWorkflowJson);
+  const hasNegativePlaceholder = /\{\{(negative_prompt|negative)\}\}/.test(rawWorkflowJson);
+  const hasSeedPlaceholder = /\{\{seed\}\}/.test(rawWorkflowJson);
+  const hasAnyPlaceholder =
+    /\{\{(positive|prompt|negative_prompt|negative|seed|width|height|steps|cfg)\}\}/.test(
+      rawWorkflowJson
+    );
+
+  const preserveNeg = options.preserveWorkflowNegative !== false;
+  const trimmedNeg = options.negativePrompt.trim();
 
   let textToParse = rawWorkflowJson;
-  if (hasPlaceholders) {
+  if (hasAnyPlaceholder) {
+    const escapedPrompt = JSON.stringify(options.prompt).slice(1, -1);
+    const escapedNeg =
+      !preserveNeg && trimmedNeg ? JSON.stringify(trimmedNeg).slice(1, -1) : '';
     textToParse = rawWorkflowJson
-      .replace(/\{\{prompt\}\}/g, JSON.stringify(options.prompt).slice(1, -1))
-      .replace(/\{\{negative_prompt\}\}/g, JSON.stringify(options.negativePrompt).slice(1, -1))
+      .replace(/\{\{(positive|prompt)\}\}/g, escapedPrompt)
+      .replace(/\{\{(negative_prompt|negative)\}\}/g, escapedNeg)
       .replace(/"\{\{seed\}\}"|\{\{seed\}\}/g, String(options.seed))
       .replace(/"\{\{width\}\}"|\{\{width\}\}/g, String(options.width))
       .replace(/"\{\{height\}\}"|\{\{height\}\}/g, String(options.height))
@@ -1596,10 +1642,6 @@ function injectParamsIntoComfyApiGraph(
     }
   >;
 
-  if (hasPlaceholders) {
-    return rootGraph;
-  }
-
   const entries = Object.entries(rootGraph).filter(
     ([, node]) => node && typeof node === 'object' && typeof node.class_type === 'string'
   );
@@ -1614,11 +1656,19 @@ function injectParamsIntoComfyApiGraph(
   const negativeNodeIds = new Set<string>();
 
   const collectUpstreamConditioning = (startId: string, targetSet: Set<string>, depth = 0) => {
-    if (depth > 4 || !startId || targetSet.has(startId)) return;
+    if (depth > 8 || !startId || targetSet.has(startId)) return;
     targetSet.add(startId);
     const node = nodeMap.get(startId);
     if (!node?.inputs) return;
-    for (const edgeKey of ['conditioning', 'conditioning_1', 'conditioning_2', 'conditioning_to', 'conditioning_from', 'positive'] as const) {
+    for (const edgeKey of [
+      'conditioning',
+      'conditioning_1',
+      'conditioning_2',
+      'conditioning_to',
+      'conditioning_from',
+      'positive',
+      'guider',
+    ] as const) {
       const ref = node.inputs[edgeKey];
       if (Array.isArray(ref) && typeof ref[0] === 'string') {
         collectUpstreamConditioning(ref[0], targetSet, depth + 1);
@@ -1629,91 +1679,161 @@ function injectParamsIntoComfyApiGraph(
   for (const [, node] of entries) {
     const inputs = node.inputs;
     if (!inputs) continue;
-    for (const posKey of ['positive', 'conditioning'] as const) {
-      const cls = (node.class_type || '').toLowerCase();
-      if (posKey === 'conditioning' && !cls.includes('guider')) continue;
-      const posRef = inputs[posKey];
-      if (Array.isArray(posRef) && typeof posRef[0] === 'string') {
-        collectUpstreamConditioning(posRef[0], positiveNodeIds);
+    const cls = (node.class_type || '').toLowerCase();
+    const isSamplerOrGuider =
+      cls.includes('sampler') ||
+      cls.includes('guider') ||
+      cls.includes('detailer') ||
+      'positive' in inputs;
+    if (isSamplerOrGuider) {
+      for (const posKey of ['positive', 'conditioning'] as const) {
+        if (posKey === 'conditioning' && !cls.includes('guider')) continue;
+        const posRef = inputs[posKey];
+        if (Array.isArray(posRef) && typeof posRef[0] === 'string') {
+          collectUpstreamConditioning(posRef[0], positiveNodeIds);
+        }
+      }
+      const negRef = inputs.negative;
+      if (Array.isArray(negRef) && typeof negRef[0] === 'string') {
+        collectUpstreamConditioning(negRef[0], negativeNodeIds);
       }
     }
-    const negRef = inputs.negative;
-    if (Array.isArray(negRef) && typeof negRef[0] === 'string') {
-      collectUpstreamConditioning(negRef[0], negativeNodeIds);
+
+    // Randomize seed / noise_seed on numeric seed fields unless overridden via {{seed}} placeholder
+    if (!hasSeedPlaceholder) {
+      if (typeof inputs.seed === 'number') {
+        inputs.seed = options.seed;
+      }
+      if (typeof inputs.noise_seed === 'number') {
+        inputs.noise_seed = options.seed;
+      }
     }
   }
 
-  const TEXT_KEYS = ['text', 'prompt', 'clip_l', 't5xxl', 'text_g', 'text_l', 'string', 'value'] as const;
+  const isClipTextEncoderNode = (cls: string): boolean =>
+    cls.includes('textencode') ||
+    cls.includes('cliptext') ||
+    cls.includes('promptencode');
 
-  // Trace upstream string nodes (e.g. PrimitiveString, CR Prompt Text, StringConstant, Wildcard) if encoder input is linked
-  const injectTextIntoNodeOrUpstream = (
+  const POSITIVE_TEXT_KEYS = [
+    'text',
+    'clip_l',
+    't5xxl',
+    'text_g',
+    'text_l',
+    'prompt',
+  ] as const;
+
+  const directOverwriteNodeText = (
     nodeId: string,
     value: string,
-    depth = 0
+    allowGenericStringKeys = false
   ): boolean => {
-    if (depth > 3) return false;
     const node = nodeMap.get(nodeId);
     if (!node?.inputs) return false;
     const cls = (node.class_type || '').toLowerCase();
-    let injected = false;
-    for (const key of TEXT_KEYS) {
-      if (key === 'value' && !cls.includes('string') && !cls.includes('primitive') && !cls.includes('text')) {
+    let updated = false;
+    const keys = allowGenericStringKeys
+      ? ([...POSITIVE_TEXT_KEYS, 'string', 'value'] as const)
+      : POSITIVE_TEXT_KEYS;
+    for (const key of keys) {
+      if (!(key in node.inputs)) continue;
+      if (
+        key === 'value' &&
+        !cls.includes('string') &&
+        !cls.includes('primitive') &&
+        !cls.includes('text')
+      ) {
         continue;
       }
       const cur = node.inputs[key];
-      if (typeof cur === 'string') {
+      // Directly overwrite string values AND upstream link arrays so wildcard/merge nodes cannot override
+      if (typeof cur === 'string' || Array.isArray(cur)) {
         node.inputs[key] = value;
-        injected = true;
-      } else if (Array.isArray(cur) && typeof cur[0] === 'string') {
-        if (injectTextIntoNodeOrUpstream(cur[0], value, depth + 1)) {
-          injected = true;
+        updated = true;
+      }
+    }
+    if (!updated && isClipTextEncoderNode(cls)) {
+      node.inputs.text = value;
+      updated = true;
+    }
+    return updated;
+  };
+
+  // Priority 1: {{positive}} / {{prompt}} placeholder already injected directly into rawWorkflowJson
+  let injectedPositive = hasPositivePlaceholder;
+
+  // Priority 2: User-specified manual Positive node ID
+  const manualPosId = options.manualPositiveNodeId?.trim() || '';
+  if (!injectedPositive && manualPosId && nodeMap.has(manualPosId)) {
+    if (directOverwriteNodeText(manualPosId, options.prompt, true)) {
+      injectedPositive = true;
+    }
+  }
+
+  // Priority 3: Automatic graph backtracking from samplers/guiders to Positive CLIPTextEncode nodes
+  if (!injectedPositive) {
+    for (const posId of positiveNodeIds) {
+      const node = nodeMap.get(posId);
+      if (!node) continue;
+      const cls = (node.class_type || '').toLowerCase();
+      const title = (node._meta?.title || node.class_type || '').toLowerCase();
+      if (negativeNodeIds.has(posId) && !title.includes('pos') && !title.includes('긍정')) {
+        continue;
+      }
+      if (isClipTextEncoderNode(cls) && directOverwriteNodeText(posId, options.prompt)) {
+        injectedPositive = true;
+      }
+    }
+    // Secondary pass along positive chain if encoder class name differs from standard CLIPTextEncode
+    if (!injectedPositive) {
+      for (const posId of positiveNodeIds) {
+        const node = nodeMap.get(posId);
+        if (!node) continue;
+        const title = (node._meta?.title || node.class_type || '').toLowerCase();
+        if (negativeNodeIds.has(posId) && !title.includes('pos') && !title.includes('긍정')) {
+          continue;
+        }
+        if (directOverwriteNodeText(posId, options.prompt)) {
+          injectedPositive = true;
+          break;
         }
       }
     }
-    return injected;
-  };
+  }
 
-  let injectedPositive = false;
-  for (const [nodeId, node] of entries) {
-    const inputs = node.inputs;
-    if (!inputs) continue;
-    const title = (node._meta?.title || node.class_type || '').toLowerCase();
-    const cls = (node.class_type || '').toLowerCase();
-
-    // Update seed / noise_seed on samplers & RandomNoise / Seed nodes ONLY (preserve steps/CFG/resolution/model/LoRAs!)
-    if (typeof inputs.seed === 'number') {
-      inputs.seed = options.seed;
-    }
-    if (typeof inputs.noise_seed === 'number') {
-      inputs.noise_seed = options.seed;
-    }
-
-    const isTextEncoder =
-      cls.includes('textencode') ||
-      cls.includes('cliptext') ||
-      cls.includes('promptencode') ||
-      cls.includes('prompt');
-
-    const isNeg =
-      negativeNodeIds.has(nodeId) ||
-      title.includes('neg') ||
-      title.includes('부정');
-    const isPos =
-      positiveNodeIds.has(nodeId) ||
-      title.includes('pos') ||
-      title.includes('긍정');
-
-    if (isNeg && !isPos) {
-      if (options.negativePrompt.trim()) {
-        injectTextIntoNodeOrUpstream(nodeId, options.negativePrompt.trim());
+  // Priority 4: Safe fallback -> first non-negative CLIPTextEncode node (preferring explicit Positive title)
+  if (!injectedPositive) {
+    const fallbackCandidates = entries.filter(([nodeId, node]) => {
+      const cls = (node.class_type || '').toLowerCase();
+      const title = (node._meta?.title || node.class_type || '').toLowerCase();
+      if (!isClipTextEncoderNode(cls)) return false;
+      if (negativeNodeIds.has(nodeId) || title.includes('neg') || title.includes('부정')) {
+        return false;
       }
-    } else if (isPos) {
-      if (injectTextIntoNodeOrUpstream(nodeId, options.prompt)) {
-        injectedPositive = true;
-      }
-    } else if (!injectedPositive && isTextEncoder) {
-      if (injectTextIntoNodeOrUpstream(nodeId, options.prompt)) {
-        injectedPositive = true;
+      return true;
+    });
+    const preferred =
+      fallbackCandidates.find(([, node]) => {
+        const title = (node._meta?.title || node.class_type || '').toLowerCase();
+        return title.includes('pos') || title.includes('긍정');
+      }) || fallbackCandidates[0];
+    if (preferred) {
+      directOverwriteNodeText(preferred[0], options.prompt);
+    }
+  }
+
+  // Negative protection: never overwrite workflow negative nodes when preserveWorkflowNegative is ON (default) or KORA negative is empty
+  if (!preserveNeg && !hasNegativePlaceholder && trimmedNeg) {
+    for (const [nodeId, node] of entries) {
+      const cls = (node.class_type || '').toLowerCase();
+      const title = (node._meta?.title || node.class_type || '').toLowerCase();
+      const isNeg =
+        negativeNodeIds.has(nodeId) ||
+        title.includes('neg') ||
+        title.includes('부정');
+      if (isNeg && !positiveNodeIds.has(nodeId) && isClipTextEncoderNode(cls)) {
+        directOverwriteNodeText(nodeId, trimmedNeg);
       }
     }
   }
@@ -1791,6 +1911,8 @@ async function generateViaComfyUi(
       height,
       steps: Math.max(1, settings.imgSteps),
       cfg: settings.imgCfgScale,
+      manualPositiveNodeId: settings.comfyPositiveNodeId?.trim() || '',
+      preserveWorkflowNegative: settings.comfyPreserveWorkflowNegative !== false,
     });
   } else {
     // Fallback only when ComfyUI /history has no prior execution and no workflow was saved yet
@@ -3294,16 +3416,26 @@ export async function buildScenePromptFromChat(
     try {
       const preferNatural =
         settings.imageBackend === 'openrouter' || settings.imageBackend === 'custom_api';
-      const sysPrompt = preferNatural
-        ? 'You are an expert visual scene director for multimodal image generation models (Nano Banana, GPT Image, Imagen, FLUX.2). Read the character profile and latest chat scene, then output ONE concise, vivid English visual description capturing the exact current moment: character appearance, expression, pose, clothing, camera framing, lighting, and background. When Fixed Physical Appearance or Selected Outfit is provided, strictly include and preserve those exact traits and outfit details without contradicting them. Output ONLY the English visual prompt with zero commentary or markdown.'
-        : 'You are an expert visual scene prompt generator for anime/illustration diffusion models (Nightmare, ComfyUI, Forge, NovelAI V5, Illustrious XL, MOSS-Image, FLUX.2). Read the character profile and latest chat scene, then output ONE concise, vivid comma-separated English visual prompt/tags describing the current moment: character appearance, facial expression, pose, clothing, lighting, camera framing, and background. When Fixed Physical Appearance or Selected Outfit is provided, strictly preserve those exact visual tags/traits and clothing without contradicting them. Output ONLY the English visual prompt/tags with zero explanation or markdown.';
+      const hasFixed = Boolean(fixedAppearance);
+      const hasSelectedOutfit = Boolean(selectedOutfit);
+      const sysPrompt = hasFixed
+        ? preferNatural
+          ? hasSelectedOutfit
+            ? 'You are an expert visual scene director for multimodal image generation models (Nano Banana, GPT Image, Imagen, FLUX.2). KORA automatically prepends the character fixed physical appearance and selected outfit before your output. Do NOT describe or repeat hair style/color, eye color, body build, facial traits, or clothing. Read the latest chat scene and output ONE concise, vivid English visual description covering ONLY current facial expression, pose/action, camera framing, lighting, and background/environment. Output ONLY the English scene description with zero commentary or markdown.'
+            : 'You are an expert visual scene director for multimodal image generation models (Nano Banana, GPT Image, Imagen, FLUX.2). KORA automatically prepends the character fixed physical appearance before your output. Do NOT describe or repeat hair style/color, eye color, body build, or permanent facial traits. Read the latest chat scene and output ONE concise, vivid English visual description covering ONLY facial expression, scene-appropriate clothing, pose/action, camera framing, lighting, and background/environment. Output ONLY the English scene description with zero commentary or markdown.'
+          : hasSelectedOutfit
+            ? 'You are an expert visual scene prompt generator for anime/illustration diffusion models (Nightmare, ComfyUI, Forge, NovelAI V5, Illustrious XL, MOSS-Image, FLUX.2). KORA automatically prepends the character fixed physical appearance and selected outfit tags before your output. Do NOT repeat hair, eyes, body build, identity traits, or clothing tags. Read the latest chat scene and output ONE concise comma-separated English tag prompt covering ONLY facial expression, pose/action, camera framing, lighting, and background. Output ONLY comma-separated English tags with zero explanation or markdown.'
+            : 'You are an expert visual scene prompt generator for anime/illustration diffusion models (Nightmare, ComfyUI, Forge, NovelAI V5, Illustrious XL, MOSS-Image, FLUX.2). KORA automatically prepends the character fixed physical appearance tags before your output. Do NOT repeat hair, eyes, body build, or permanent identity tags. Read the latest chat scene and output ONE concise comma-separated English tag prompt covering ONLY facial expression, scene-appropriate clothing, pose/action, camera framing, lighting, and background. Output ONLY comma-separated English tags with zero explanation or markdown.'
+        : preferNatural
+          ? 'You are an expert visual scene director for multimodal image generation models (Nano Banana, GPT Image, Imagen, FLUX.2). Read the character profile and latest chat scene, then output ONE concise, vivid English visual description capturing the exact current moment: character appearance, expression, pose, clothing, camera framing, lighting, and background. When Selected Outfit is provided, strictly preserve it without contradicting it. Output ONLY the English visual prompt with zero commentary or markdown.'
+          : 'You are an expert visual scene prompt generator for anime/illustration diffusion models (Nightmare, ComfyUI, Forge, NovelAI V5, Illustrious XL, MOSS-Image, FLUX.2). Read the character profile and latest chat scene, then output ONE concise, vivid comma-separated English visual prompt/tags describing the current moment: character appearance, facial expression, pose, clothing, lighting, camera framing, and background. When Selected Outfit is provided, strictly preserve those clothing tags without contradicting them. Output ONLY the English visual prompt/tags with zero explanation or markdown.';
       const userMsg = [
         `Character: ${options.charName}`,
         fixedAppearance
-          ? `Fixed Physical Appearance (MUST preserve): ${fixedAppearance.slice(0, 500)}`
+          ? `Fixed Physical Appearance (AUTO-PREPENDED by system — reference only, DO NOT repeat hair/eyes/body traits): ${fixedAppearance.slice(0, 500)}`
           : '',
         selectedOutfit
-          ? `Selected Outfit (${options.selectedOutfitName || 'Active'}): ${selectedOutfit.slice(0, 400)}`
+          ? `Selected Outfit (${options.selectedOutfitName || 'Active'}, ${hasFixed ? 'AUTO-PREPENDED by system — reference only, DO NOT repeat or alter clothing' : 'MUST match'}): ${selectedOutfit.slice(0, 400)}`
           : '',
         !fixedAppearance && options.charAppearance
           ? `Appearance/Traits: ${options.charAppearance.slice(0, 400)}`
@@ -3326,11 +3458,13 @@ export async function buildScenePromptFromChat(
     }
   }
 
-  // Fallback: clean direct scene prompt using character name + fixed appearance + selected outfit + dialogue
+  // Fallback: when fixedAppearance is configured, Stage 2 prepends fixedAppearance + selectedOutfit separately
   const excerpt = cleanDialogue.slice(0, 260);
+  if (fixedAppearance) {
+    return ['cinematic anime illustration scene', excerpt].filter(Boolean).join(', ');
+  }
   return [
     options.charName,
-    fixedAppearance,
     selectedOutfit,
     'cinematic anime illustration scene',
     excerpt,

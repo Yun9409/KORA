@@ -1,6 +1,7 @@
 import type {
   CharacterCard,
   EngineSettings,
+  ImagePrefixPreset,
   LocalModel,
   RisuPreset,
 } from '../types/studio';
@@ -13,6 +14,25 @@ export const GENERATED_ASSETS = {
  * Starts strictly empty — ONLY real LLM / Image model files scanned or picked from the user's device appear in "로컬 모델".
  */
 export const INITIAL_MODELS: LocalModel[] = [];
+
+export const DEFAULT_IMAGE_PREFIX_PRESETS: ImagePrefixPreset[] = [
+  { id: 'none', label: '사용 안 함', prefix: '' },
+  {
+    id: 'anime2d',
+    label: '2D 애니',
+    prefix: 'masterpiece, best quality, absurdres, anime illustration, clean lineart, vibrant lighting',
+  },
+  {
+    id: 'photoreal',
+    label: '실사',
+    prefix: 'photorealistic, ultra-detailed, raw photo, 8k uhd, natural lighting, cinematic depth of field',
+  },
+  {
+    id: 'semireal',
+    label: '반실사',
+    prefix: 'semi-realistic, digital painting, intricate details, cinematic lighting, high resolution',
+  },
+];
 
 export const INITIAL_CHARACTERS: CharacterCard[] = [
   {
@@ -141,6 +161,8 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   comfyCustomWorkflowJson: '',
   comfySavedWorkflows: [],
   comfySelectedWorkflowId: '',
+  comfyPositiveNodeId: '',
+  comfyPreserveWorkflowNegative: true,
 
   customImageApiUrl: '',
   customImageApiModel: '',
@@ -164,6 +186,7 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   imgScheduler: 'karras',
   imgSeed: -1,
   imgPromptPrefix: '',
+  imgPromptPrefixPresets: DEFAULT_IMAGE_PREFIX_PRESETS,
   imgPositivePrompt: '',
   imgNegativePrompt:
     'lowres, worst quality, low quality, bad anatomy, deformed hands, extra digits, blurry, watermark',

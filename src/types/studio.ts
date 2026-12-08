@@ -413,6 +413,12 @@ export type ActiveLlmRuntime = 'api' | 'llama_native' | 'litert_native';
 export type AppThemeMode = 'system' | 'dark' | 'light';
 export type AppLanguage = 'ko' | 'en' | 'ja' | 'zh' | 'fr';
 
+export interface ImagePrefixPreset {
+  id: string;
+  label: string;
+  prefix: string;
+}
+
 export interface EngineSettings {
   theme: AppThemeMode;
   /** App-wide UI language (default: 'ko') */
@@ -457,6 +463,10 @@ export interface EngineSettings {
   comfySavedWorkflows: SavedComfyWorkflow[];
   /** '' or '__last__' = auto-connect to ComfyUI's last-used workflow (/history); otherwise SavedComfyWorkflow.id */
   comfySelectedWorkflowId: string;
+  /** Optional manual Positive node ID in ComfyUI API graph (empty = auto-detect) */
+  comfyPositiveNodeId?: string;
+  /** Keep workflow's original Negative prompt intact instead of overwriting from KORA (default: true) */
+  comfyPreserveWorkflowNegative?: boolean;
 
   customImageApiUrl: string;
   customImageApiModel: string;
@@ -481,6 +491,7 @@ export interface EngineSettings {
   imgScheduler: string;
   imgSeed: number;
   imgPromptPrefix: string;
+  imgPromptPrefixPresets?: ImagePrefixPreset[];
   imgPositivePrompt: string;
   imgNegativePrompt: string;
   imgDenoisingStrength: number;

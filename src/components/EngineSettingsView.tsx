@@ -6,6 +6,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   CloudDownload,
+  Copy,
   Cpu,
   Download,
   Edit3,
@@ -33,15 +34,20 @@ import {
 import { motion } from 'motion/react';
 import type {
   AppLanguage,
+  CharacterCard,
   ChatTemplatePreset,
   ChatTextColorSettings,
   EngineSettings,
+  ImagePrefixPreset,
   KvCacheQuantType,
   LocalModel,
   RisuPreset,
   UserPersona,
 } from '../types/studio';
-import { DEFAULT_ENGINE_SETTINGS } from '../data/defaults';
+import {
+  DEFAULT_ENGINE_SETTINGS,
+  DEFAULT_IMAGE_PREFIX_PRESETS,
+} from '../data/defaults';
 import { estimateKvCacheMB, parseRisuPresetFile } from '../utils/fileParsers';
 import {
   clearRuntimeHttpCache,
@@ -49,6 +55,7 @@ import {
   testLocalLlmConnection,
 } from '../utils/localBackends';
 import {
+  assembleThreeStageImagePrompt,
   CUSTOM_IMAGE_API_TEMPLATES,
   testImageBackendConnection,
 } from '../utils/imageBackends';
@@ -125,6 +132,7 @@ interface EngineSettingsViewProps {
   initialSection?: SettingsSectionTab;
   messageCount: number;
   modelCount: number;
+  activeCharacter?: CharacterCard | null;
 }
 
 const API_PRESETS = [
@@ -200,6 +208,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   initialSection,
   messageCount,
   modelCount,
+  activeCharacter,
 }) => {
   const { t } = useI18n();
   const isNative = isNativeAndroidApp();
@@ -209,6 +218,56 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   useEffect(() => {
     if (initialSection) setActiveSection(initialSection);
   }, [initialSection]);
+
+  const [copiedPositivePlaceholder, setCopiedPositivePlaceholder] = useState(false);
+  const [prefixPresetEditor, setPrefixPresetEditor] = useState<{
+    mode: 'add' | 'edit';
+    id?: string;
+    label: string;
+    prefix: string;
+  } | null>(null);
+
+  const prefixPresets = useMemo<ImagePrefixPreset[]>(
+    () =>
+      settings.imgPromptPrefixPresets && settings.imgPromptPrefixPresets.length > 0
+        ? settings.imgPromptPrefixPresets
+        : DEFAULT_IMAGE_PREFIX_PRESETS,
+    [settings.imgPromptPrefixPresets]
+  );
+
+  const previewPromptData = useMemo(() => {
+    const samplePrefix = (settings.imgPromptPrefix || '').trim();
+    const fixedAppearance = activeCharacter?.visualAppearance?.trim() || '';
+    const activeOutfitObj =
+      (activeCharacter?.visualOutfits || []).find((o) => o.id === activeCharacter?.activeOutfitId) ||
+      activeCharacter?.visualOutfits?.[0] ||
+      null;
+    const activeOutfit = fixedAppearance
+      ? (activeOutfitObj?.prompt || activeOutfitObj?.name || '').trim()
+      : '';
+    const previewAppearance =
+      fixedAppearance || '1girl, silver long hair, amber eyes, slender build';
+    const previewAppearanceSource = fixedAppearance
+      ? activeCharacter?.name || '현재 캐릭터'
+      : '샘플';
+    const previewSceneSample =
+      'gentle smile, looking at viewer, sunlit cafe window, upper body, soft afternoon lighting';
+    const previewFinalPositive = assembleThreeStageImagePrompt({
+      prefix: samplePrefix,
+      fixedAppearance: previewAppearance,
+      selectedOutfit: activeOutfit,
+      scenePrompt: previewSceneSample,
+    });
+    return {
+      samplePrefix,
+      fixedStageDisplay: [previewAppearance, activeOutfit].filter(Boolean).join(', '),
+      previewAppearanceSource,
+      previewSceneSample,
+      previewFinalPositive,
+    };
+  }, [activeCharacter, settings.imgPromptPrefix]);
+
+  const preserveWorkflowNegative = settings.comfyPreserveWorkflowNegative !== false;
 
   const [openBlocks, setOpenBlocks] = useState({
     localModels: true,
@@ -2931,6 +2990,361 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   spellCheck={false}
                   className={numInputClass}
                 />
+              </div>
+            </div>
+
+            {/* 프롬프트 전송 설정 (ComfyUI & 이미지 API 공통 3단 조립 · 주입 옵션) */}
+            <div className="kora-glass-tile p-3.5 rounded-xl space-y-3 border border-emerald-500/20 dark:border-emerald-400/20">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    프롬프트 전송 설정
+                  </span>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    최종 Positive 프롬프트 맨 앞에 붙는 지정 프리픽스, 조립 미리보기 및 ComfyUI 노드 주입 방식을 설정합니다.
+                  </p>
+                </div>
+              </div>
+
+              {/* (1) API 전송용 지정 프리픽스 (Style Prefix) + 프리셋 */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    API 전송용 지정 프리픽스 (Style Prefix)
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPrefixPresetEditor({
+                          mode: 'add',
+                          label: '',
+                          prefix: settings.imgPromptPrefix || '',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 transition-colors"
+                    >
+                      <Plus className="w-3 h-3" />
+                      프리셋 추가
+                    </button>
+                    {settings.imgPromptPrefixPresets && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({
+                            imgPromptPrefixPresets: DEFAULT_IMAGE_PREFIX_PRESETS,
+                          })
+                        }
+                        title="기본 프리셋으로 복원"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-500/10 transition-colors"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        기본값
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Preset chips */}
+                <div className="flex flex-wrap gap-1.5">
+                  {prefixPresets.map((preset) => {
+                    const isSelected =
+                      (settings.imgPromptPrefix || '').trim() === preset.prefix.trim();
+                    return (
+                      <div
+                        key={preset.id}
+                        className={`inline-flex items-center rounded-lg border text-[11px] transition-colors ${
+                          isSelected
+                            ? 'border-indigo-500 bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 font-semibold'
+                            : 'border-slate-300/60 dark:border-slate-700/60 bg-white/50 dark:bg-slate-900/40 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onUpdateSettings({ imgPromptPrefix: preset.prefix })}
+                          className="px-2.5 py-1 rounded-l-lg hover:opacity-85 transition-opacity"
+                        >
+                          {preset.label}
+                        </button>
+                        <button
+                          type="button"
+                          title="프리셋 수정"
+                          onClick={() =>
+                            setPrefixPresetEditor({
+                              mode: 'edit',
+                              id: preset.id,
+                              label: preset.label,
+                              prefix: preset.prefix,
+                            })
+                          }
+                          className="p-1 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                        </button>
+                        {prefixPresets.length > 1 && (
+                          <button
+                            type="button"
+                            title="프리셋 삭제"
+                            onClick={() => {
+                              const nextPresets = prefixPresets.filter((p) => p.id !== preset.id);
+                              onUpdateSettings({ imgPromptPrefixPresets: nextPresets });
+                              if (prefixPresetEditor?.id === preset.id) {
+                                setPrefixPresetEditor(null);
+                              }
+                            }}
+                            className="p-1 pr-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-500 transition-colors"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Inline preset add/edit form */}
+                {prefixPresetEditor && (
+                  <div className="p-2.5 rounded-lg border border-indigo-400/30 bg-indigo-50/60 dark:bg-indigo-950/30 space-y-2">
+                    <div className="flex items-center justify-between text-[11px] font-medium text-indigo-800 dark:text-indigo-200">
+                      <span>
+                        {prefixPresetEditor.mode === 'add' ? '새 프리픽스 프리셋 추가' : '프리픽스 프리셋 수정'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setPrefixPresetEditor(null)}
+                        className="text-slate-500 hover:text-slate-700 dark:hover:text-slate-200"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={prefixPresetEditor.label}
+                      onChange={(e) =>
+                        setPrefixPresetEditor((prev) =>
+                          prev ? { ...prev, label: e.target.value } : null
+                        )
+                      }
+                      placeholder="프리셋 이름 (예: 실사 인물, 수채화 일러스트)"
+                      className="w-full px-2.5 py-1.5 rounded-lg kora-glass-input text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
+                    />
+                    <textarea
+                      rows={2}
+                      value={prefixPresetEditor.prefix}
+                      onChange={(e) =>
+                        setPrefixPresetEditor((prev) =>
+                          prev ? { ...prev, prefix: e.target.value } : null
+                        )
+                      }
+                      placeholder="프리픽스 태그/문구 (비워 두면 '사용 안 함' 프리셋)"
+                      className="w-full px-2.5 py-1.5 rounded-lg kora-glass-input text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none resize-y"
+                    />
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPrefixPresetEditor(null)}
+                        className="px-2.5 py-1 rounded-lg text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-500/10"
+                      >
+                        취소
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const label = prefixPresetEditor.label.trim();
+                          if (!label) return;
+                          const nextPrefix = prefixPresetEditor.prefix.trim();
+                          if (prefixPresetEditor.mode === 'add') {
+                            const newPreset: ImagePrefixPreset = {
+                              id: `preset-${Date.now()}`,
+                              label,
+                              prefix: nextPrefix,
+                            };
+                            onUpdateSettings({
+                              imgPromptPrefixPresets: [...prefixPresets, newPreset],
+                              imgPromptPrefix: nextPrefix,
+                            });
+                          } else if (prefixPresetEditor.id) {
+                            const targetPreset = prefixPresets.find(
+                              (p) => p.id === prefixPresetEditor.id
+                            );
+                            const wasActive =
+                              targetPreset &&
+                              (settings.imgPromptPrefix || '').trim() ===
+                                targetPreset.prefix.trim();
+                            const nextPresets = prefixPresets.map((p) =>
+                              p.id === prefixPresetEditor.id
+                                ? { ...p, label, prefix: nextPrefix }
+                                : p
+                            );
+                            onUpdateSettings({
+                              imgPromptPrefixPresets: nextPresets,
+                              ...(wasActive ? { imgPromptPrefix: nextPrefix } : {}),
+                            });
+                          }
+                          setPrefixPresetEditor(null);
+                        }}
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-indigo-600 text-white hover:bg-indigo-500"
+                      >
+                        저장
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <textarea
+                  rows={2}
+                  value={settings.imgPromptPrefix || ''}
+                  onChange={(e) => onUpdateSettings({ imgPromptPrefix: e.target.value })}
+                  placeholder="예: masterpiece, best quality, anime illustration (비워 두면 프리픽스 없이 전송)"
+                  className="w-full px-3 py-2 rounded-lg kora-glass-input text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 resize-y"
+                />
+              </div>
+
+              {/* (2) 전송 프롬프트 실시간 미리보기 (프리픽스 입력칸 바로 아래 배치) */}
+              <div className="p-3 rounded-xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/80 dark:bg-slate-950/50 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                    전송 프롬프트 실시간 미리보기 (읽기 전용)
+                  </span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                    3단 조립: 프리픽스 → 고정 외형 → 장면 묘사
+                  </span>
+                </div>
+
+                {/* 3단 구분 표시 */}
+                <div className="space-y-1 text-[11px]">
+                  <div className="flex items-start gap-1.5">
+                    <span className="shrink-0 px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-medium text-[10px]">
+                      [지정 프리픽스]
+                    </span>
+                    <span className="font-mono text-slate-700 dark:text-slate-300 break-all">
+                      {previewPromptData.samplePrefix || '(없음 · 생략)'}
+                    </span>
+                  </div>
+                  <div className="flex items-start gap-1.5">
+                    <span className="shrink-0 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-medium text-[10px]">
+                      [캐릭터 고정 외형 · {previewPromptData.previewAppearanceSource}]
+                    </span>
+                    <span className="font-mono text-slate-700 dark:text-slate-300 break-all">
+                      {previewPromptData.fixedStageDisplay}
+                    </span>
+                  </div>
+                  <div className="flex items-start gap-1.5">
+                    <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium text-[10px]">
+                      [LLM 장면 묘사 · 샘플]
+                    </span>
+                    <span className="font-mono text-slate-700 dark:text-slate-300 break-all">
+                      {previewPromptData.previewSceneSample}
+                    </span>
+                  </div>
+                </div>
+
+                {/* 최종 Positive 결합 문자열 */}
+                <div className="pt-1.5 border-t border-slate-200/70 dark:border-slate-800/80 space-y-1">
+                  <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                    최종 결합 Positive 전송 문자열
+                  </div>
+                  <pre className="p-2 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-800 text-[11px] font-mono text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-all leading-relaxed select-text">
+                    {previewPromptData.previewFinalPositive}
+                  </pre>
+                </div>
+
+                {/* 하단 Negative 처리 상태 요약 */}
+                <div className="flex items-center justify-between gap-2 pt-0.5 flex-wrap">
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                      preserveWorkflowNegative
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    <ShieldCheck className="w-3 h-3" />
+                    {preserveWorkflowNegative
+                      ? '워크플로우 원본 Negative 유지 ON'
+                      : '워크플로우 원본 Negative 유지 OFF (KORA Negative 덮어쓰기)'}
+                  </span>
+                </div>
+              </div>
+
+              {/* (3) ComfyUI 플레이스홀더 및 주입 옵션 */}
+              <div className="pt-1 space-y-2.5 border-t border-slate-200/60 dark:border-slate-800/60">
+                <div className="flex items-start justify-between gap-2 flex-wrap">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed flex-1 min-w-[200px]">
+                    워크플로우 JSON 내 원하는 텍스트 노드에{' '}
+                    <code className="px-1 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 font-mono text-[10px] text-indigo-700 dark:text-indigo-300">
+                      {'{{positive}}'}
+                    </code>
+                    를 적어 두면 해당 위치가 최종 Positive 프롬프트로 자동 치환됩니다.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText('{{positive}}').catch(() => undefined);
+                      setCopiedPositivePlaceholder(true);
+                      window.setTimeout(() => setCopiedPositivePlaceholder(false), 1800);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-300/70 dark:hover:bg-slate-700 transition-colors shrink-0"
+                  >
+                    {copiedPositivePlaceholder ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-500" />
+                        복사됨
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        {'{{positive}} 복사'}
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                      수동 Positive 노드 ID (선택)
+                    </label>
+                    <input
+                      type="text"
+                      value={settings.comfyPositiveNodeId || ''}
+                      onChange={(e) => onUpdateSettings({ comfyPositiveNodeId: e.target.value })}
+                      placeholder="자동 감지 (비워 두면 샘플러 역추적, 예: 6)"
+                      className="w-full px-2.5 py-1.5 rounded-lg kora-glass-input text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg border border-slate-200/70 dark:border-slate-700/60 bg-white/40 dark:bg-slate-900/30">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-medium text-slate-800 dark:text-slate-200">
+                        워크플로우 원본 Negative 유지
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                        켜 두면 ComfyUI 워크플로우의 부정 프롬프트를 보호합니다.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={preserveWorkflowNegative}
+                      onClick={() =>
+                        onUpdateSettings({
+                          comfyPreserveWorkflowNegative: !preserveWorkflowNegative,
+                        })
+                      }
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        preserveWorkflowNegative
+                          ? 'bg-emerald-500'
+                          : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                          preserveWorkflowNegative ? 'translate-x-4' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 

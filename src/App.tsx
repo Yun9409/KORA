@@ -2079,6 +2079,9 @@ export default function App() {
               <EngineSettingsView
                 settings={settings}
                 models={models}
+                activeCharacter={
+                  characters.find((c) => c.id === activeCharId) || characters[0] || null
+                }
                 onAddModel={(m) => setModels((prev) => [m, ...prev])}
                 onUpdateModel={(m) =>
                   setModels((prev) => prev.map((x) => (x.id === m.id ? m : x)))
