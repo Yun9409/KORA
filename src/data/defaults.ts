@@ -204,6 +204,7 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
     boldColor: '',
     applyToUserMessages: true,
   },
+  preventUserImpersonation: true,
   risuAutoUpdate: true,
   risuOtaManifestUrl:
     'https://github.com/Yun9409/KORA/releases/download/risu-latest/risu-version.json',

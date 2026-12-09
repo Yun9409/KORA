@@ -60,7 +60,11 @@ import {
   testLocalLlmConnection,
   type LlmChatMessage,
 } from '../utils/localBackends';
-import { applyPresetSampling, resolveActivePreset } from '../utils/presetUtils';
+import {
+  applyPresetSampling,
+  buildChatStyleRuleBlocks,
+  resolveActivePreset,
+} from '../utils/presetUtils';
 import {
   formatLtmPromptBlock,
   retrieveRelevantLtmNodes,
@@ -648,6 +652,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       loreSection ? `[활성 로어북 · RAG 컨텍스트]\n${loreSection}` : '',
       evalPromptCbs(effectiveGlobalNote),
       evalPromptCbs(activeChar.postHistoryInstructions || ''),
+      ...buildChatStyleRuleBlocks(settings),
     ].filter(Boolean);
 
     return blocks.join('\n\n');
@@ -665,6 +670,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     firstMsgGreetingIdx,
     settings.llmModelName,
     settings.contextSize,
+    settings.chatTextColors?.enabled,
+    settings.preventUserImpersonation,
   ]);
 
   const contextUsage = useMemo(() => {

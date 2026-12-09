@@ -500,6 +500,8 @@ export interface EngineSettings {
   userPersonaName: string;
   renderRisuCustomUi: boolean;
   chatTextColors: ChatTextColorSettings;
+  /** Auto-inject anti-user-impersonation rule into chat LLM system prompts (default: true) */
+  preventUserImpersonation?: boolean;
   risuAutoUpdate: boolean;
   risuOtaManifestUrl: string;
   componentManifestUrl: string;

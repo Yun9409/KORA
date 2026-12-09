@@ -766,6 +766,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       },
     });
   };
+  const preventUserImpersonation = settings.preventUserImpersonation !== false;
 
   const handleClearAppCache = async () => {
     if (clearingCache) return;
@@ -1876,55 +1877,141 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {activeSection === 'system' && (
           <CollapsibleBlock
             title="채팅 텍스트 색상"
-            subtitle={
+            subtitle={`${
               chatColors.enabled
-                ? '일반 · *별표* · "큰 따옴표" · \'작은 따옴표\' 색상 구분 활성'
-                : '색상 구분 비활성'
-            }
+                ? '서술 형식 · 색상 구분 활성'
+                : '서술 형식 · 색상 구분 비활성'
+            } · USER 사칭 방지 ${preventUserImpersonation ? 'ON' : 'OFF'}`}
             open={openBlocks.chatColors}
             onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, chatColors: v }))}
           >
             <div className="space-y-4 pt-2">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <label className="kora-glass-tile flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl cursor-pointer">
-                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                    출력 색상 구분
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={chatColors.enabled}
+                  onClick={() => updateChatColors({ enabled: !chatColors.enabled })}
+                  className="kora-glass-tile w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]/60"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      RisuAI 스타일 · 서술 형식 적용
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      색상 하이라이트 및 출력 형식·문체 규칙 프롬프트 자동 주입
+                    </div>
+                  </div>
+                  <span
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                      chatColors.enabled
+                        ? 'bg-[#3B9EFF]'
+                        : 'bg-slate-300/80 dark:bg-white/15'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                        chatColors.enabled ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
                   </span>
-                  <input
-                    type="checkbox"
-                    checked={chatColors.enabled}
-                    onChange={(e) => updateChatColors({ enabled: e.target.checked })}
-                    className="accent-[#3B9EFF] w-4 h-4 shrink-0"
-                  />
-                </label>
+                </button>
 
-                <label className="kora-glass-tile flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl cursor-pointer">
-                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                    내 입력에도 적용
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={chatColors.applyToUserMessages}
-                    onChange={(e) =>
-                      updateChatColors({ applyToUserMessages: e.target.checked })
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={chatColors.applyToUserMessages}
+                    onClick={() =>
+                      updateChatColors({
+                        applyToUserMessages: !chatColors.applyToUserMessages,
+                      })
                     }
-                    className="accent-[#3B9EFF] w-4 h-4 shrink-0"
-                  />
-                </label>
+                    className={`kora-glass-tile w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]/60 ${
+                      !chatColors.enabled ? 'opacity-60' : ''
+                    }`}
+                  >
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      내 입력에도 적용
+                    </span>
+                    <span
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                        chatColors.applyToUserMessages
+                          ? 'bg-[#3B9EFF]'
+                          : 'bg-slate-300/80 dark:bg-white/15'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                          chatColors.applyToUserMessages ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </span>
+                  </button>
 
-                <label className="kora-glass-tile flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl cursor-pointer">
-                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                    *별표* 기울임
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={chatColors.asteriskItalic}
-                    onChange={(e) =>
-                      updateChatColors({ asteriskItalic: e.target.checked })
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={chatColors.asteriskItalic}
+                    onClick={() =>
+                      updateChatColors({ asteriskItalic: !chatColors.asteriskItalic })
                     }
-                    className="accent-[#3B9EFF] w-4 h-4 shrink-0"
-                  />
-                </label>
+                    className={`kora-glass-tile w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]/60 ${
+                      !chatColors.enabled ? 'opacity-60' : ''
+                    }`}
+                  >
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      *별표* 기울임
+                    </span>
+                    <span
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                        chatColors.asteriskItalic
+                          ? 'bg-[#3B9EFF]'
+                          : 'bg-slate-300/80 dark:bg-white/15'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                          chatColors.asteriskItalic ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={preventUserImpersonation}
+                  onClick={() =>
+                    onUpdateSettings({
+                      preventUserImpersonation: !preventUserImpersonation,
+                    })
+                  }
+                  className="kora-glass-tile w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF]/60"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      USER 사칭 방지
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      AI가 사용자의 행동·대사·속마음을 대신 서술하거나 반복하지 않도록 제한
+                    </div>
+                  </div>
+                  <span
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                      preventUserImpersonation
+                        ? 'bg-[#3B9EFF]'
+                        : 'bg-slate-300/80 dark:bg-white/15'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                        preventUserImpersonation ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </span>
+                </button>
               </div>
 
               {/* RisuAI Style Presets */}

@@ -46,7 +46,12 @@ import {
 } from '../utils/onDeviceLifecycle';
 import { appLanguageToTargetName } from '../utils/i18n';
 import { useOverlayBackHandler } from '../utils/backNavigation';
-import { applyPresetSampling, buildPresetGuidanceText, resolveActivePreset } from '../utils/presetUtils';
+import {
+  applyPresetSampling,
+  buildChatStyleRuleBlocks,
+  buildPresetGuidanceText,
+  resolveActivePreset,
+} from '../utils/presetUtils';
 import {
   formatLtmPromptBlock,
   retrieveRelevantLtmNodes,
@@ -547,6 +552,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       speaker.responseLang && speaker.responseLang !== '자동 (원문 유지)'
         ? `[응답 언어] ${speaker.responseLang}`
         : `[응답 언어] ${appLanguageToTargetName(settings.language)}`,
+      ...buildChatStyleRuleBlocks(settings),
     ]
       .filter(Boolean)
       .join('\n\n');
