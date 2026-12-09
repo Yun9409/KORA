@@ -3224,7 +3224,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           </option>
                         ))}
                         {settings.comfyCustomWorkflowJson.trim() && (
-                          <option value="">ComfyChair 현재 편집 JSON</option>
+                          <option value="__custom__">ComfyChair 현재 편집 JSON</option>
                         )}
                       </select>
                     </div>

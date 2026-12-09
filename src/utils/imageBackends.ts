@@ -551,6 +551,7 @@ export async function resolveRemoteOrJsonCall(options: {
   extraHeaders?: Record<string, string>;
   payload?: Record<string, unknown>;
   expectBinary?: boolean;
+  noCache?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<{ isBinary: boolean; contentType: string; data?: unknown; bytes?: Uint8Array }> {
@@ -561,6 +562,7 @@ export async function resolveRemoteOrJsonCall(options: {
     extraHeaders = {},
     payload,
     expectBinary = false,
+    noCache = false,
     timeoutMs = 180000,
     signal,
   } = options;
@@ -597,6 +599,7 @@ export async function resolveRemoteOrJsonCall(options: {
         method,
         headers,
         body: method === 'POST' && payload ? JSON.stringify(payload) : undefined,
+        ...(noCache ? { cache: 'no-store' as RequestCache } : {}),
       },
       timeoutMs,
       signal
@@ -1515,73 +1518,121 @@ export async function fetchLastUsedComfyWorkflow(
   settings: EngineSettings,
   signal?: AbortSignal
 ): Promise<LastComfyWorkflowResult | null> {
-  try {
-    const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
-    const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
-    const token = getEffectiveImageToken(settings, 'comfyui');
+  const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
+  const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
+  const token = getEffectiveImageToken(settings, 'comfyui');
 
-    const res = await resolveRemoteOrJsonCall({
-      targetUrl: `${base}/history?max_items=15`,
-      method: 'GET',
-      token,
-      extraHeaders,
-      timeoutMs: 10000,
-      signal,
-    });
+  const res = await resolveRemoteOrJsonCall({
+    targetUrl: `${base}/history?_t=${Date.now()}`,
+    method: 'GET',
+    token,
+    extraHeaders,
+    noCache: true,
+    timeoutMs: 15000,
+    signal,
+  });
 
-    const rawHistory = res?.data as Record<
-      string,
-      {
-        prompt?: [number, string, Record<string, { class_type?: string; inputs?: Record<string, unknown> }>, ...unknown[]];
-      }
-    > | null;
-
-    if (!rawHistory || typeof rawHistory !== 'object' || Array.isArray(rawHistory)) return null;
-
-    const candidates = Object.entries(rawHistory)
-      .map(([promptId, entry]) => {
-        const tuple = Array.isArray(entry?.prompt) ? entry.prompt : null;
-        const queueNum = typeof tuple?.[0] === 'number' ? tuple[0] : -1;
-        const graph = tuple?.[2];
-        const hasNodes =
-          graph &&
-          typeof graph === 'object' &&
-          !Array.isArray(graph) &&
-          Object.values(graph).some((n) => n && typeof n === 'object' && typeof n.class_type === 'string');
-        return hasNodes ? { promptId, queueNum, graph } : null;
-      })
-      .filter((item): item is { promptId: string; queueNum: number; graph: Record<string, { class_type?: string; inputs?: Record<string, unknown> }> } => Boolean(item))
-      .sort((a, b) => b.queueNum - a.queueNum);
-
-    const latest = candidates[0];
-    if (!latest) return null;
-
-    // Summarize primary checkpoint / UNET model for clear UI feedback
-    let modelLabel = '';
-    for (const node of Object.values(latest.graph)) {
-      const inp = node?.inputs;
-      if (!inp) continue;
-      const candidate =
-        (typeof inp.ckpt_name === 'string' && inp.ckpt_name) ||
-        (typeof inp.unet_name === 'string' && inp.unet_name) ||
-        (typeof inp.model_name === 'string' && inp.model_name);
-      if (candidate) {
-        modelLabel = candidate.split(/[\\/]/).pop() || candidate;
-        break;
-      }
+  type ComfyNodeMap = Record<string, { class_type?: string; inputs?: Record<string, unknown> }>;
+  const rawHistory = res?.data as Record<
+    string,
+    {
+      prompt?: unknown;
+      status?: {
+        status_str?: string;
+        completed?: boolean;
+        messages?: Array<[string, Record<string, unknown>]>;
+      };
     }
+  > | null;
 
-    return {
-      promptId: latest.promptId,
-      workflowJson: JSON.stringify(latest.graph, null, 2),
-      summary: modelLabel || `노드 ${Object.keys(latest.graph).length}개 워크플로우`,
-    };
-  } catch (err) {
-    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
-      throw err;
+  if (!rawHistory || typeof rawHistory !== 'object' || Array.isArray(rawHistory)) return null;
+
+  const candidates = Object.entries(rawHistory)
+    .map(([promptId, entry], orderIndex) => {
+      const rawPrompt = entry?.prompt;
+      const tuple = Array.isArray(rawPrompt)
+        ? Array.isArray(rawPrompt[0]) && rawPrompt.length === 1
+          ? rawPrompt[0]
+          : rawPrompt
+        : null;
+      const graphCandidate = tuple
+        ? tuple[2]
+        : rawPrompt && typeof rawPrompt === 'object' && !Array.isArray(rawPrompt)
+          ? rawPrompt
+          : null;
+      const graph = graphCandidate as ComfyNodeMap | null;
+      const hasNodes =
+        graph &&
+        typeof graph === 'object' &&
+        !Array.isArray(graph) &&
+        Object.values(graph).some(
+          (n) => n && typeof n === 'object' && typeof n.class_type === 'string'
+        );
+      if (!hasNodes || !graph) return null;
+
+      let timestamp = 0;
+      const messages = entry?.status?.messages;
+      if (Array.isArray(messages)) {
+        for (const msgEntry of messages) {
+          if (!Array.isArray(msgEntry)) continue;
+          const payload = msgEntry[1] as { timestamp?: unknown } | undefined;
+          if (typeof payload?.timestamp === 'number' && Number.isFinite(payload.timestamp)) {
+            if (payload.timestamp > timestamp) timestamp = payload.timestamp;
+          }
+        }
+      }
+      const queueSeq =
+        typeof tuple?.[0] === 'number' && Number.isFinite(tuple[0]) ? Math.abs(tuple[0]) : -1;
+      const isError = entry?.status?.status_str === 'error';
+
+      return { promptId, orderIndex, timestamp, queueSeq, isError, graph };
+    })
+    .filter(
+      (
+        item
+      ): item is {
+        promptId: string;
+        orderIndex: number;
+        timestamp: number;
+        queueSeq: number;
+        isError: boolean;
+        graph: ComfyNodeMap;
+      } => Boolean(item)
+    );
+
+  if (candidates.length === 0) return null;
+
+  const nonError = candidates.filter((c) => !c.isError);
+  const pool = nonError.length > 0 ? nonError : candidates;
+  pool.sort((a, b) => {
+    if (a.timestamp !== b.timestamp) return b.timestamp - a.timestamp;
+    if (a.queueSeq !== b.queueSeq) return b.queueSeq - a.queueSeq;
+    return b.orderIndex - a.orderIndex;
+  });
+
+  const latest = pool[0];
+  if (!latest) return null;
+
+  // Summarize primary checkpoint / UNET model for clear UI feedback
+  let modelLabel = '';
+  for (const node of Object.values(latest.graph)) {
+    const inp = node?.inputs;
+    if (!inp) continue;
+    const candidate =
+      (typeof inp.ckpt_name === 'string' && inp.ckpt_name) ||
+      (typeof inp.unet_name === 'string' && inp.unet_name) ||
+      (typeof inp.model_name === 'string' && inp.model_name);
+    if (candidate) {
+      modelLabel = candidate.split(/[\\/]/).pop() || candidate;
+      break;
     }
-    return null;
   }
+
+  return {
+    promptId: latest.promptId,
+    workflowJson: JSON.stringify(latest.graph, null, 2),
+    summary: modelLabel || `노드 ${Object.keys(latest.graph).length}개 워크플로우`,
+  };
 }
 
 /**
@@ -1845,10 +1896,8 @@ function injectParamsIntoComfyApiGraph(
  * 6. ComfyUI (`/prompt` + `/history/{id}` + `/view`)
  * Workflow priority:
  *  1) Selected saved workflow (`settings.comfySelectedWorkflowId`)
- *  2) Explicit `'__last__'` -> last executed workflow from ComfyUI `/history`
- *  3) Custom workflow JSON in ComfyChair (`settings.comfyCustomWorkflowJson`)
- *  4) Automatic fallback to last executed workflow from ComfyUI `/history`
- *  5) Minimal `/object_info`-validated fallback graph only if `/history` is completely empty
+ *  2) Explicit `'__custom__'` -> custom workflow JSON in ComfyChair (`settings.comfyCustomWorkflowJson`)
+ *  3) `'__last__'` or `''` -> last executed workflow from ComfyUI `/history` (no dummy default fallback)
  */
 async function generateViaComfyUi(
   settings: EngineSettings,
@@ -1858,8 +1907,6 @@ async function generateViaComfyUi(
   const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
   const token = getEffectiveImageToken(settings, 'comfyui');
   const usedSeed = resolveSeed(settings.imgSeed);
-  const width = Math.max(256, Math.round(settings.imgWidth / 8) * 8);
-  const height = Math.max(256, Math.round(settings.imgHeight / 8) * 8);
   const negText = (params.negativePrompt ?? settings.imgNegativePrompt).trim();
 
   params.onProgress?.({
@@ -1869,7 +1916,7 @@ async function generateViaComfyUi(
   const savedWorkflows = settings.comfySavedWorkflows || [];
   const selectedId = (settings.comfySelectedWorkflowId || '').trim();
   const matchedSaved =
-    selectedId && selectedId !== '__last__'
+    selectedId && selectedId !== '__last__' && selectedId !== '__custom__'
       ? savedWorkflows.find((w) => w.id === selectedId)
       : undefined;
 
@@ -1879,243 +1926,45 @@ async function generateViaComfyUi(
   if (matchedSaved?.workflowJson?.trim()) {
     chosenWorkflowJson = matchedSaved.workflowJson.trim();
     resolvedWorkflowLabel = `ComfyUI (${matchedSaved.name})`;
-  } else if (selectedId === '__last__') {
-    const lastRun = await fetchLastUsedComfyWorkflow(settings, params.signal).catch(() => null);
-    if (lastRun?.workflowJson) {
-      chosenWorkflowJson = lastRun.workflowJson;
-      resolvedWorkflowLabel = `ComfyUI (최근 워크플로우 · ${lastRun.summary})`;
-    } else if (settings.comfyCustomWorkflowJson.trim()) {
-      chosenWorkflowJson = settings.comfyCustomWorkflowJson.trim();
-      resolvedWorkflowLabel = 'ComfyUI (ComfyChair 워크플로우)';
-    }
-  } else if (settings.comfyCustomWorkflowJson.trim()) {
+  } else if (selectedId === '__custom__' && settings.comfyCustomWorkflowJson.trim()) {
     chosenWorkflowJson = settings.comfyCustomWorkflowJson.trim();
     resolvedWorkflowLabel = 'ComfyUI (ComfyChair 워크플로우)';
   } else {
-    // No saved/custom workflow selected -> automatically connect to ComfyUI's last-executed workflow!
-    const lastRun = await fetchLastUsedComfyWorkflow(settings, params.signal).catch(() => null);
-    if (lastRun?.workflowJson) {
-      chosenWorkflowJson = lastRun.workflowJson;
-      resolvedWorkflowLabel = `ComfyUI (최근 워크플로우 · ${lastRun.summary})`;
+    let lastRun: LastComfyWorkflowResult | null = null;
+    try {
+      lastRun = await fetchLastUsedComfyWorkflow(settings, params.signal);
+    } catch (histErr) {
+      if (params.signal?.aborted || (histErr instanceof Error && histErr.name === 'AbortError')) {
+        throw histErr;
+      }
+      const detail = histErr instanceof Error ? histErr.message : '응답 오류';
+      throw new Error(
+        `ComfyUI 최근 실행 워크플로우(/history)를 불러오지 못했습니다 (${detail}). ComfyUI에서 먼저 워크플로우를 1회 실행해 주세요.`
+      );
     }
+    if (!lastRun?.workflowJson) {
+      throw new Error(
+        'ComfyUI에서 최근 실행된 워크플로우를 찾을 수 없습니다. ComfyUI에서 먼저 워크플로우를 1회 실행해 주세요.'
+      );
+    }
+    chosenWorkflowJson = lastRun.workflowJson;
+    resolvedWorkflowLabel = `ComfyUI (최근 워크플로우 · ${lastRun.summary})`;
   }
 
-  let promptGraph: Record<string, unknown>;
+  const width = Math.max(256, Math.round(settings.imgWidth / 8) * 8);
+  const height = Math.max(256, Math.round(settings.imgHeight / 8) * 8);
 
-  if (chosenWorkflowJson) {
-    promptGraph = injectParamsIntoComfyApiGraph(chosenWorkflowJson, {
-      prompt: params.prompt.trim(),
-      negativePrompt: negText,
-      seed: usedSeed,
-      width,
-      height,
-      steps: Math.max(1, settings.imgSteps),
-      cfg: settings.imgCfgScale,
-      manualPositiveNodeId: settings.comfyPositiveNodeId?.trim() || '',
-      preserveWorkflowNegative: settings.comfyPreserveWorkflowNegative !== false,
-    });
-  } else {
-    // Fallback only when ComfyUI /history has no prior execution and no workflow was saved yet
-    const probe = await testImageBackendConnection(settings, 'comfyui');
-    const cat = probe.comfyCatalog;
-    const ckpts = cat?.checkpoints || [];
-    const unets = cat?.unets || [];
-    const clips = cat?.clips || [];
-    const vaes = cat?.vaes || [];
-    const clipTypes = cat?.clipTypes || [];
-    const serverLoras = cat?.loras || [];
-    const serverSamplers = probe.samplers || [];
-    const serverSchedulers = probe.schedulers || [];
-
-    const wantUnet =
-      settings.comfyModelLoader === 'unet' ||
-      (ckpts.length === 0 && unets.length > 0) ||
-      (Boolean(settings.comfyModelName.trim()) &&
-        !ckpts.includes(settings.comfyModelName.trim()) &&
-        unets.includes(settings.comfyModelName.trim()));
-
-    let samplerName = mapSamplerForBackend(settings.imgSampler, 'comfyui');
-    if (serverSamplers.length > 0 && !serverSamplers.includes(samplerName)) {
-      samplerName = serverSamplers.includes('euler') ? 'euler' : serverSamplers[0];
-    }
-    let scheduler = mapSchedulerForBackend(settings.imgScheduler, 'comfyui');
-    if (serverSchedulers.length > 0 && !serverSchedulers.includes(scheduler)) {
-      scheduler = serverSchedulers.includes('normal') ? 'normal' : serverSchedulers[0];
-    }
-
-    const graph: Record<string, unknown> = {};
-    let modelRef: [string, number];
-    let clipRef: [string, number];
-    let vaeRef: [string, number];
-
-    if (wantUnet) {
-      let unetName = settings.comfyModelName.trim();
-      if (!unetName || (unets.length > 0 && !unets.includes(unetName))) {
-        unetName = unets[0] || '';
-      }
-      if (!unetName) {
-        throw new Error(
-          'PC ComfyUI에서 실행 이력 또는 모델을 찾지 못했습니다. ComfyUI에서 워크플로우를 1회 실행하거나 [ComfyChair] 탭에 워크플로우 JSON을 등록해 주세요.'
-        );
-      }
-      const clipName =
-        (settings.comfyClipName?.trim() &&
-        (clips.length === 0 || clips.includes(settings.comfyClipName.trim()))
-          ? settings.comfyClipName.trim()
-          : clips[0]) || '';
-      const vaeName =
-        (settings.comfyVaeName?.trim() &&
-        (vaes.length === 0 || vaes.includes(settings.comfyVaeName.trim()))
-          ? settings.comfyVaeName.trim()
-          : vaes[0]) || '';
-      if (!clipName || !vaeName) {
-        throw new Error(
-          `PC ComfyUI에 분리 DiT 모델(${unetName}) 실행용 CLIP 또는 VAE 파일이 부족합니다. ComfyUI에서 워크플로우를 1회 실행해 두면 자동으로 마지막 워크플로우에 연결됩니다.`
-        );
-      }
-
-      let clipType = (settings.comfyClipType || '').trim() || 'flux2';
-      if (clipTypes.length > 0 && !clipTypes.includes(clipType)) {
-        clipType =
-          clipTypes.find((t) => /flux2|qwen|lumina2|sd3|stable_diffusion/i.test(t)) ||
-          clipTypes[0];
-      }
-
-      graph['1'] = {
-        inputs: { unet_name: unetName, weight_dtype: 'default' },
-        class_type: 'UNETLoader',
-      };
-      graph['2'] = {
-        inputs: { clip_name: clipName, type: clipType },
-        class_type: 'CLIPLoader',
-      };
-      graph['3v'] = {
-        inputs: { vae_name: vaeName },
-        class_type: 'VAELoader',
-      };
-      modelRef = ['1', 0];
-      clipRef = ['2', 0];
-      vaeRef = ['3v', 0];
-      resolvedWorkflowLabel = `ComfyUI (${unetName})`;
-    } else {
-      let ckptName = settings.comfyModelName.trim();
-      if (!ckptName || (ckpts.length > 0 && !ckpts.includes(ckptName))) {
-        if (ckpts.length > 0) {
-          ckptName = ckpts[0];
-        } else {
-          throw new Error(
-            'PC ComfyUI에 실행 이력이나 체크포인트 모델이 없습니다. ComfyUI에서 워크플로우를 1회 실행하거나 [ComfyChair] 탭에서 워크플로우를 등록해 주세요.'
-          );
-        }
-      }
-      graph['4'] = {
-        inputs: { ckpt_name: ckptName },
-        class_type: 'CheckpointLoaderSimple',
-      };
-      modelRef = ['4', 0];
-      clipRef = ['4', 1];
-      vaeRef = ['4', 2];
-      resolvedWorkflowLabel = `ComfyUI (${ckptName})`;
-    }
-
-    let latentRef: [string, number] = ['5', 0];
-    let denoiseVal = 1;
-    if (params.initImageDataUrl) {
-      const uploadedName = await uploadImageToComfyUi(
-        base,
-        params.initImageDataUrl,
-        token,
-        extraHeaders,
-        params.signal
-      );
-      if (uploadedName) {
-        graph['10'] = {
-          inputs: { image: uploadedName, upload: 'image' },
-          class_type: 'LoadImage',
-        };
-        graph['11'] = {
-          inputs: { pixels: ['10', 0], vae: vaeRef },
-          class_type: 'VAEEncode',
-        };
-        latentRef = ['11', 0];
-        denoiseVal = Math.max(0.05, Math.min(1, settings.imgDenoisingStrength || 0.65));
-      }
-    }
-    if (latentRef[0] === '5') {
-      graph['5'] = {
-        inputs: { width, height, batch_size: 1 },
-        class_type: wantUnet ? 'EmptySD3LatentImage' : 'EmptyLatentImage',
-      };
-    }
-
-    if (!params.promptOnly) {
-      const activeLoras = (settings.activeLoras || []).filter(
-        (l) => l.name.trim() && l.weight !== 0
-      );
-      activeLoras.forEach((lora, idx) => {
-        const candidateName = lora.name.endsWith('.safetensors')
-          ? lora.name
-          : `${lora.name}.safetensors`;
-        const matchedServerLora =
-          serverLoras.length === 0
-            ? candidateName
-            : serverLoras.find(
-                (sl) =>
-                  sl.toLowerCase() === candidateName.toLowerCase() ||
-                  sl.toLowerCase().endsWith(`/${candidateName.toLowerCase()}`) ||
-                  sl.toLowerCase().endsWith(`\\${candidateName.toLowerCase()}`)
-              );
-        if (!matchedServerLora) return;
-        const nodeId = String(20 + idx);
-        graph[nodeId] = {
-          inputs: {
-            lora_name: matchedServerLora,
-            strength_model: lora.weight,
-            strength_clip: lora.weight,
-            model: modelRef,
-            clip: clipRef,
-          },
-          class_type: 'LoraLoader',
-        };
-        modelRef = [nodeId, 0];
-        clipRef = [nodeId, 1];
-      });
-    }
-
-    graph['6'] = {
-      inputs: { text: params.prompt.trim(), clip: clipRef },
-      class_type: 'CLIPTextEncode',
-    };
-    graph['7'] = {
-      inputs: { text: negText, clip: clipRef },
-      class_type: 'CLIPTextEncode',
-    };
-    graph['3'] = {
-      inputs: {
-        seed: usedSeed,
-        steps: Math.max(1, settings.imgSteps),
-        cfg: settings.imgCfgScale,
-        sampler_name: samplerName,
-        scheduler,
-        denoise: denoiseVal,
-        model: modelRef,
-        positive: ['6', 0],
-        negative: ['7', 0],
-        latent_image: latentRef,
-      },
-      class_type: 'KSampler',
-    };
-    graph['8'] = {
-      inputs: { samples: ['3', 0], vae: vaeRef },
-      class_type: 'VAEDecode',
-    };
-    graph['9'] = {
-      inputs: { filename_prefix: 'KoraStudio', images: ['8', 0] },
-      class_type: 'SaveImage',
-    };
-
-    promptGraph = graph;
-  }
+  const promptGraph = injectParamsIntoComfyApiGraph(chosenWorkflowJson, {
+    prompt: params.prompt.trim(),
+    negativePrompt: negText,
+    seed: usedSeed,
+    width,
+    height,
+    steps: Math.max(1, settings.imgSteps),
+    cfg: settings.imgCfgScale,
+    manualPositiveNodeId: settings.comfyPositiveNodeId?.trim() || '',
+    preserveWorkflowNegative: settings.comfyPreserveWorkflowNegative !== false,
+  });
 
   const clientId = `kora-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -2351,46 +2200,78 @@ async function generateViaComfyUi(
       }
 
       if (record?.outputs && typeof record.outputs === 'object') {
-        let sawCandidateOutput = false;
-        let lastViewErr: unknown = null;
+        const hasValidImageMagicBytes = (bytes: Uint8Array): boolean => {
+          if (bytes.length < 12) return false;
+          const isPng =
+            bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+          const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+          const isWebp =
+            bytes[0] === 0x52 &&
+            bytes[1] === 0x49 &&
+            bytes[2] === 0x46 &&
+            bytes[3] === 0x46 &&
+            bytes[8] === 0x57 &&
+            bytes[9] === 0x45 &&
+            bytes[10] === 0x42 &&
+            bytes[11] === 0x50;
+          const isGif =
+            bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38;
+          return isPng || isJpeg || isWebp || isGif;
+        };
+
+        const rawImages: Array<{ filename: string; subfolder: string; type: string }> = [];
         for (const nodeOut of Object.values(record.outputs)) {
           const imgs = Array.isArray(nodeOut?.images) ? nodeOut.images : [];
           for (const imgMeta of imgs) {
             if (!imgMeta?.filename) continue;
-            sawCandidateOutput = true;
-            const qs = new URLSearchParams({
+            rawImages.push({
               filename: imgMeta.filename,
               subfolder: imgMeta.subfolder || '',
               type: imgMeta.type || 'output',
             });
-            try {
-              const viewRes = await resolveRemoteOrJsonCall({
-                targetUrl: `${base}/view?${qs.toString()}`,
-                method: 'GET',
-                token,
-                extraHeaders,
-                expectBinary: true,
-                timeoutMs: 60000,
-                signal: params.signal,
-              });
-              if (viewRes.bytes && viewRes.bytes.length > 0) {
-                const mime = detectImageMime(viewRes.bytes);
-                return {
-                  dataUrl: `data:${mime};base64,${uint8ToBase64(viewRes.bytes)}`,
-                  seed: usedSeed,
-                  model: resolvedWorkflowLabel || settings.comfyModelName || 'ComfyUI',
-                  backend: 'comfyui',
-                };
-              }
-            } catch (viewErr) {
-              if (
-                params.signal?.aborted ||
-                (viewErr instanceof Error && viewErr.name === 'AbortError')
-              ) {
-                throw viewErr;
-              }
-              lastViewErr = viewErr;
+          }
+        }
+        const orderedImages = [
+          ...rawImages.filter((im) => im.type.toLowerCase() === 'output'),
+          ...rawImages.filter((im) => im.type.toLowerCase() !== 'output'),
+        ];
+
+        let sawCandidateOutput = orderedImages.length > 0;
+        let lastViewErr: unknown = null;
+        for (const imgMeta of orderedImages) {
+          const qs = new URLSearchParams({
+            filename: imgMeta.filename,
+            subfolder: imgMeta.subfolder,
+            type: imgMeta.type,
+          });
+          try {
+            const viewRes = await resolveRemoteOrJsonCall({
+              targetUrl: `${base}/view?${qs.toString()}`,
+              method: 'GET',
+              token,
+              extraHeaders,
+              expectBinary: true,
+              noCache: true,
+              timeoutMs: 60000,
+              signal: params.signal,
+            });
+            if (viewRes.bytes && viewRes.bytes.length > 0 && hasValidImageMagicBytes(viewRes.bytes)) {
+              const mime = detectImageMime(viewRes.bytes);
+              return {
+                dataUrl: `data:${mime};base64,${uint8ToBase64(viewRes.bytes)}`,
+                seed: usedSeed,
+                model: resolvedWorkflowLabel || settings.comfyModelName || 'ComfyUI',
+                backend: 'comfyui',
+              };
             }
+          } catch (viewErr) {
+            if (
+              params.signal?.aborted ||
+              (viewErr instanceof Error && viewErr.name === 'AbortError')
+            ) {
+              throw viewErr;
+            }
+            lastViewErr = viewErr;
           }
         }
         if (sawCandidateOutput && lastViewErr) {

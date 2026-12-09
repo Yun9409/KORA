@@ -1732,10 +1732,19 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  return false;" +
             "}" +
             "function isAutoSaveOutputUrl(u){" +
-            "  if(!isOriginalOutputUrl(u))return false;" +
-            "  var l=u.toLowerCase();" +
-            "  if(l.indexOf('/view?')>=0&&l.indexOf('type=temp')>=0)return false;" +
-            "  return true;" +
+            "  if(!u)return false;" +
+            "  try{" +
+            "    var parsed=new URL(u,location.href);" +
+            "    var p=(parsed.pathname||'').toLowerCase();" +
+            "    var typeParam=(parsed.searchParams.get('type')||'').trim().toLowerCase();" +
+            "    var fnParam=(parsed.searchParams.get('filename')||'').trim();" +
+            "    if(typeParam==='temp'||typeParam==='input'||typeParam==='preview')return false;" +
+            "    if(p==='/view'||p.endsWith('/view')){" +
+            "      return typeParam==='output'&&fnParam.length>0&&fnParam.toLowerCase().indexOf('comfyui_temp_')!==0;" +
+            "    }" +
+            "    if(p.indexOf('/temp/')>=0||u.toLowerCase().indexOf('type=temp')>=0)return false;" +
+            "    return isOriginalOutputUrl(u);" +
+            "  }catch(e){return false;}" +
             "}" +
             "function toLosslessOriginalUrl(u){" +
             "  try{" +
@@ -1743,6 +1752,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "    if(parsed.pathname.toLowerCase().indexOf('/view')>=0){" +
             "      parsed.searchParams.delete('preview');" +
             "      parsed.searchParams.delete('channel');" +
+            "      parsed.searchParams.delete('rand');" +
             "      return parsed.href;" +
             "    }" +
             "    return parsed.href;" +
@@ -1804,7 +1814,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  if(!isAutoSaveOutputUrl(s))return;" +
             "  var run=function(){" +
             "    if(!window.__koraAutoDownload)return;" +
-            "    if(img.naturalWidth>=256&&img.naturalHeight>=256){downloadOutputSrc(img.currentSrc||img.src,'',false);}" +
+            "    var cur=img.currentSrc||img.src||'';" +
+            "    if(!isAutoSaveOutputUrl(cur))return;" +
+            "    if(img.complete&&img.naturalWidth>=256&&img.naturalHeight>=256){downloadOutputSrc(cur,'',false);}" +
             "  };" +
             "  if(img.complete)run();else img.addEventListener('load',run,{once:true});" +
             "}" +
@@ -1821,7 +1833,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  var run=function(){" +
             "    if(!window.__koraAutoDownload||v.error)return;" +
             "    var cur=getVideoSrc(v);" +
-            "    if(cur)downloadOutputSrc(cur,'',false);" +
+            "    if(!isAutoSaveOutputUrl(cur))return;" +
+            "    if(v.videoWidth<=0||v.videoHeight<=0)return;" +
+            "    downloadOutputSrc(cur,'',false);" +
             "  };" +
             "  if(!v.error&&v.readyState>=1)run();else v.addEventListener('loadedmetadata',run,{once:true});" +
             "}" +
@@ -1898,6 +1912,31 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         downloadOriginalImageUrl(fileUrl, suggestedFileName, "", currentPage, manual);
     }
 
+    private boolean isAllowedAutoSaveUrl(String fileUrl) {
+        if (fileUrl == null || fileUrl.trim().isEmpty()) return false;
+        String lowerRaw = fileUrl.trim().toLowerCase(Locale.ROOT);
+        if (lowerRaw.contains("type=temp") || lowerRaw.contains("type=input") || lowerRaw.contains("type=preview")) {
+            return false;
+        }
+        try {
+            Uri uri = Uri.parse(fileUrl.trim());
+            String path = uri.getPath() != null ? uri.getPath().toLowerCase(Locale.ROOT) : "";
+            String typeParam = uri.getQueryParameter("type");
+            String typeLower = typeParam != null ? typeParam.trim().toLowerCase(Locale.ROOT) : "";
+            if ("temp".equals(typeLower) || "input".equals(typeLower) || "preview".equals(typeLower)) {
+                return false;
+            }
+            if ("/view".equals(path) || path.endsWith("/view")) {
+                String fn = uri.getQueryParameter("filename");
+                String fnLower = fn != null ? fn.trim().toLowerCase(Locale.ROOT) : "";
+                return "output".equals(typeLower) && !fnLower.isEmpty() && !fnLower.startsWith("comfyui_temp_");
+            }
+            return !path.contains("/temp/");
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
     private void downloadOriginalImageUrl(
         String fileUrl,
         String suggestedFileName,
@@ -1908,6 +1947,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         if (fileUrl == null || fileUrl.trim().isEmpty() || !isActivityAlive()) return;
         if (fileUrl.startsWith("data:image/") || fileUrl.startsWith("data:video/")) {
             runOnIoExecutor(() -> persistOriginalOutputDataUrl(fileUrl, suggestedFileName, prompt, pageUrl, manual));
+            return;
+        }
+        if (!manual && !isAllowedAutoSaveUrl(fileUrl)) {
             return;
         }
         String tempCookies = null;
@@ -1925,21 +1967,34 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 conn.setReadTimeout(180000);
                 if (cookies != null) conn.setRequestProperty("Cookie", cookies);
                 int code = conn.getResponseCode();
-                if (code < 200 || code >= 300) {
+                if (code < 200 || code >= 300 || code == 204 || code == 205) {
                     if (manual) {
                         showSafeToast("원본 다운로드 실패 (HTTP " + code + ")");
                     }
                     return;
                 }
                 String ct = conn.getContentType();
-                if (ct != null) {
-                    String ctLower = ct.toLowerCase(Locale.ROOT);
-                    if (ctLower.startsWith("text/") || ctLower.contains("application/json") || ctLower.contains("application/xml")) {
+                if (ct != null && !ct.trim().isEmpty()) {
+                    String ctBase = ct.split(";")[0].trim().toLowerCase(Locale.ROOT);
+                    boolean allowedCt =
+                        (ctBase.startsWith("image/") && !ctBase.contains("svg")) ||
+                        ctBase.startsWith("video/") ||
+                        "application/octet-stream".equals(ctBase);
+                    if (!allowedCt) {
                         if (manual) {
-                            showSafeToast("원본 파일 대신 오류 응답을 받았습니다.");
+                            showSafeToast("원본 파일 대신 비이미지 응답을 받았습니다.");
                         }
                         return;
                     }
+                }
+                long expectedLen = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                    ? conn.getContentLengthLong()
+                    : conn.getContentLength();
+                if (expectedLen == 0L) {
+                    if (manual) {
+                        showSafeToast("원본 파일 응답이 비어 있습니다 (0바이트).");
+                    }
+                    return;
                 }
                 File queueDir = new File(getFilesDir(), GALLERY_QUEUE_DIR);
                 if (!queueDir.exists()) queueDir.mkdirs();
@@ -1964,12 +2019,26 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     }
                     fos.flush();
                 }
+                if (totalBytes <= 0L || (expectedLen > 0L && totalBytes < expectedLen)) {
+                    if (tempFile.exists()) tempFile.delete();
+                    if (manual) {
+                        showSafeToast("원본 파일이 불완전하거나 비어 있습니다.");
+                    }
+                    return;
+                }
                 byte[] dig = md.digest();
                 StringBuilder hashSb = new StringBuilder(dig.length * 2);
                 for (byte b : dig) hashSb.append(String.format(Locale.ROOT, "%02x", b));
                 byte[] headBytes = new byte[headLen];
                 System.arraycopy(headBuf, 0, headBytes, 0, headLen);
                 String mime = detectImageMime(headBytes, ct);
+                if (mime == null) {
+                    if (tempFile.exists()) tempFile.delete();
+                    if (manual) {
+                        showSafeToast("지원되는 이미지/영상 형식이 아닙니다.");
+                    }
+                    return;
+                }
                 persistOriginalOutputFile(
                     tempFile, totalBytes, hashSb.toString(), mime, suggestedFileName, prompt, pageUrl, manual
                 );
@@ -2000,7 +2069,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         boolean manual
     ) {
         try {
-            if (tempFile == null || !tempFile.isFile() || totalBytes < 2048L) {
+            if (tempFile == null || !tempFile.isFile() || totalBytes < 2048L || mime == null || mime.trim().isEmpty()) {
                 if (tempFile != null && tempFile.exists()) tempFile.delete();
                 return;
             }
@@ -2012,7 +2081,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 }
             }
 
-            boolean isVideo = mime != null && mime.toLowerCase(Locale.ROOT).startsWith("video/");
+            boolean isVideo = mime.toLowerCase(Locale.ROOT).startsWith("video/");
             int finalW = isVideo ? 720 : 1024;
             int finalH = isVideo ? 1280 : 1024;
             if (!isVideo) {
@@ -2028,6 +2097,36 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 if (!manual && (finalW < 256 || finalH < 256)) {
                     tempFile.delete();
                     return;
+                }
+                BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+                decodeOpts.inSampleSize = Math.max(1, Math.max(finalW, finalH) / 256);
+                decodeOpts.inPreferredConfig = Bitmap.Config.RGB_565;
+                Bitmap decoded = BitmapFactory.decodeFile(tempFile.getAbsolutePath(), decodeOpts);
+                if (decoded == null || decoded.getWidth() <= 0 || decoded.getHeight() <= 0) {
+                    if (decoded != null) decoded.recycle();
+                    tempFile.delete();
+                    return;
+                }
+                decoded.recycle();
+            } else {
+                MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+                try {
+                    mmr.setDataSource(tempFile.getAbsolutePath());
+                    String vw = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
+                    String vh = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
+                    int pw = vw != null ? Integer.parseInt(vw.trim()) : 0;
+                    int ph = vh != null ? Integer.parseInt(vh.trim()) : 0;
+                    if (pw <= 0 || ph <= 0) {
+                        tempFile.delete();
+                        return;
+                    }
+                    finalW = pw;
+                    finalH = ph;
+                } catch (Throwable ignored) {
+                    tempFile.delete();
+                    return;
+                } finally {
+                    try { mmr.release(); } catch (Throwable ignored) {}
                 }
             }
 
@@ -2124,26 +2223,6 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 tempFile.delete();
             }
 
-            if (isVideo) {
-                MediaMetadataRetriever mmr = new MediaMetadataRetriever();
-                try {
-                    mmr.setDataSource(imgFile.getAbsolutePath());
-                    String vw = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
-                    String vh = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
-                    if (vw != null) {
-                        int pw = Integer.parseInt(vw.trim());
-                        if (pw > 0) finalW = pw;
-                    }
-                    if (vh != null) {
-                        int ph = Integer.parseInt(vh.trim());
-                        if (ph > 0) finalH = ph;
-                    }
-                } catch (Throwable ignored) {
-                } finally {
-                    try { mmr.release(); } catch (Throwable ignored) {}
-                }
-            }
-
             String modelLabel = guessSourceLabel(pageUrl);
             String createdAt = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(new Date(now));
             JSONObject meta = new JSONObject();
@@ -2211,7 +2290,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             if (commaIdx <= 0) return;
             String header = dataUrl.substring(5, commaIdx);
             byte[] bytes = Base64.decode(dataUrl.substring(commaIdx + 1), Base64.DEFAULT);
+            if (bytes == null || bytes.length == 0) return;
             String mime = detectImageMime(bytes, header);
+            if (mime == null) return;
             persistOriginalOutputBytes(bytes, mime, suggestedFileName, prompt, pageUrl, manual);
         } catch (Throwable e) {
             if (manual) {
@@ -2229,7 +2310,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         boolean manual
     ) {
         try {
-            if (bytes == null || bytes.length < 2048) return;
+            if (bytes == null || bytes.length < 2048 || mime == null || mime.trim().isEmpty()) return;
             long totalBytes = bytes.length;
 
             String hash = sha256Hex(bytes).trim().toLowerCase(Locale.ROOT);
@@ -2239,7 +2320,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 }
             }
 
-            boolean isVideo = mime != null && mime.toLowerCase(Locale.ROOT).startsWith("video/");
+            boolean isVideo = mime.toLowerCase(Locale.ROOT).startsWith("video/");
             int finalW = isVideo ? 720 : 1024;
             int finalH = isVideo ? 1280 : 1024;
             if (!isVideo) {
@@ -2250,6 +2331,15 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 finalW = opts.outWidth;
                 finalH = opts.outHeight;
                 if (!manual && (finalW < 256 || finalH < 256)) return;
+                BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+                decodeOpts.inSampleSize = Math.max(1, Math.max(finalW, finalH) / 256);
+                decodeOpts.inPreferredConfig = Bitmap.Config.RGB_565;
+                Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, decodeOpts);
+                if (decoded == null || decoded.getWidth() <= 0 || decoded.getHeight() <= 0) {
+                    if (decoded != null) decoded.recycle();
+                    return;
+                }
+                decoded.recycle();
             }
 
             String ext = "png";
@@ -2547,34 +2637,30 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     }
 
     private String detectImageMime(byte[] bytes, String hint) {
-        if (bytes.length >= 8 && bytes[4] == 'f' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p') {
-            return "video/mp4";
+        if (bytes == null || bytes.length < 8) return null;
+        String hintLower = hint != null ? hint.toLowerCase(Locale.ROOT) : "";
+        if (bytes.length >= 12 && bytes[4] == 'f' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p') {
+            return hintLower.contains("video/quicktime") ? "video/quicktime" : "video/mp4";
         }
-        if (bytes.length >= 4 && (bytes[0] & 0xFF) == 0x1A && (bytes[1] & 0xFF) == 0x45 && (bytes[2] & 0xFF) == 0xDF && (bytes[3] & 0xFF) == 0xA3) {
+        if ((bytes[0] & 0xFF) == 0x1A && (bytes[1] & 0xFF) == 0x45 && (bytes[2] & 0xFF) == 0xDF && (bytes[3] & 0xFF) == 0xA3) {
             return "video/webm";
         }
-        if (bytes.length >= 4 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8') {
+        if (bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8'
+            && (bytes[4] == '7' || bytes[4] == '9') && bytes[5] == 'a') {
             return "image/gif";
         }
-        if (bytes.length >= 3 && (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xD8) {
+        if ((bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xD8 && (bytes[2] & 0xFF) == 0xFF) {
             return "image/jpeg";
         }
-        if (bytes.length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[8] == 'W' && bytes[9] == 'E') {
+        if (bytes.length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+            && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P') {
             return "image/webp";
         }
-        if (bytes.length >= 4 && (bytes[0] & 0xFF) == 0x89 && (bytes[1] == 'P') && (bytes[2] == 'N') && (bytes[3] == 'G')) {
+        if ((bytes[0] & 0xFF) == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G'
+            && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A) {
             return "image/png";
         }
-        if (hint != null) {
-            String lh = hint.toLowerCase(Locale.ROOT);
-            if (lh.contains("video/webm")) return "video/webm";
-            if (lh.contains("video/quicktime")) return "video/quicktime";
-            if (lh.contains("video/")) return "video/mp4";
-            if (lh.contains("gif")) return "image/gif";
-            if (lh.contains("jpeg")) return "image/jpeg";
-            if (lh.contains("webp")) return "image/webp";
-        }
-        return "image/png";
+        return null;
     }
 
     private String sha256Hex(byte[] data) {
