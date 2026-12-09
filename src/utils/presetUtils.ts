@@ -117,44 +117,443 @@ export function buildPresetGuidanceText(
   return parts.join('\n\n').slice(0, 6000);
 }
 
-/**
- * Extracts a JSON object or array from an LLM response that may include markdown code fences or prose.
- */
-export function extractJsonFromLlm<T>(rawText: string): T {
-  const trimmed = rawText.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
+export interface ExtractJsonOptions {
+  expectArray?: boolean;
+  debugLabel?: string;
+}
 
-  try {
-    return JSON.parse(candidate) as T;
-  } catch {
-    // Try finding outermost object or array brackets
-    const firstObj = candidate.indexOf('{');
-    const lastObj = candidate.lastIndexOf('}');
-    const firstArr = candidate.indexOf('[');
-    const lastArr = candidate.lastIndexOf(']');
+function stripLlmNoise(rawText: string): { primary: string; fencedCandidates: string[] } {
+  let text = (rawText || '').replace(/^\uFEFF/, '').trim();
+  // Remove closed <think>...</think> and <thought>...</thought> blocks
+  text = text.replace(/<(think|thought)>[\s\S]*?<\/\1>/gi, '').trim();
+  // If an unclosed <think>/<thought> tag remains, drop only the opening tag so embedded JSON is still scannable
+  text = text.replace(/^<(think|thought)>\s*/i, '').trim();
 
-    const trySlice = (start: number, end: number) => {
-      if (start < 0 || end <= start) return null;
-      try {
-        return JSON.parse(candidate.slice(start, end + 1)) as T;
-      } catch {
-        return null;
-      }
-    };
-
-    if (firstArr >= 0 && (firstObj < 0 || firstArr < firstObj)) {
-      const arrResult = trySlice(firstArr, lastArr);
-      if (arrResult !== null) return arrResult;
-    }
-    const objResult = trySlice(firstObj, lastObj);
-    if (objResult !== null) return objResult;
-
-    const fallbackArr = trySlice(firstArr, lastArr);
-    if (fallbackArr !== null) return fallbackArr;
-
-    throw new Error('AI 응답에서 JSON 구조를 해석하지 못했습니다. 다시 시도해 주세요.');
+  const fencedCandidates: string[] = [];
+  const fenceRegex = /```(?:json|jsonc|javascript|js)?\s*\r?\n?([\s\S]*?)(?:\r?\n?```|$)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fenceRegex.exec(text)) !== null) {
+    const inner = (match[1] || '').trim();
+    if (inner) fencedCandidates.push(inner);
+    if (fencedCandidates.length >= 4) break;
   }
+
+  let primary = text;
+  if (/^```(?:json|jsonc|javascript|js)?\b/i.test(primary)) {
+    primary = primary
+      .replace(/^```(?:json|jsonc|javascript|js)?[ \t]*\r?\n?/i, '')
+      .replace(/\r?\n?```\s*$/, '')
+      .trim();
+  }
+
+  return { primary, fencedCandidates };
+}
+
+function collectJsonSpans(
+  text: string,
+  expectArray: boolean
+): Array<{ slice: string; complete: boolean }> {
+  const objStarts: number[] = [];
+  const arrStarts: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '{' && objStarts.length < 12) objStarts.push(i);
+    else if (ch === '[' && arrStarts.length < 12) arrStarts.push(i);
+    if (objStarts.length >= 12 && arrStarts.length >= 12) break;
+  }
+
+  const orderedStarts = expectArray
+    ? [...arrStarts, ...objStarts]
+    : [...objStarts, ...arrStarts];
+
+  const spans: Array<{ slice: string; complete: boolean }> = [];
+  const seen = new Set<string>();
+
+  for (const start of orderedStarts) {
+    const stack: Array<'{' | '['> = [];
+    let inString = false;
+    let escaped = false;
+    let endIdx = -1;
+    let invalid = false;
+
+    for (let i = start; i < text.length; i++) {
+      const ch = text[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{' || ch === '[') {
+        stack.push(ch);
+      } else if (ch === '}' || ch === ']') {
+        const expected = ch === '}' ? '{' : '[';
+        if (stack.length === 0 || stack[stack.length - 1] !== expected) {
+          invalid = true;
+          break;
+        }
+        stack.pop();
+        if (stack.length === 0) {
+          endIdx = i;
+          break;
+        }
+      }
+    }
+
+    if (invalid) continue;
+    const slice = endIdx >= start ? text.slice(start, endIdx + 1) : text.slice(start);
+    if (!slice || seen.has(slice)) continue;
+    seen.add(slice);
+    spans.push({ slice, complete: endIdx >= start });
+  }
+
+  return spans;
+}
+
+function sanitizeJsonCandidate(input: string): string {
+  const out: string[] = [];
+  let inString = false;
+  let escaped = false;
+  const len = input.length;
+
+  const peekNextMeaningfulChar = (fromIdx: number): string => {
+    let idx = fromIdx;
+    while (idx < len) {
+      const c = input[idx];
+      if (c === ' ' || c === '\t' || c === '\r' || c === '\n') {
+        idx += 1;
+        continue;
+      }
+      if (c === '/' && input[idx + 1] === '/') {
+        idx += 2;
+        while (idx < len && input[idx] !== '\n') idx += 1;
+        continue;
+      }
+      if (c === '/' && input[idx + 1] === '*') {
+        const close = input.indexOf('*/', idx + 2);
+        idx = close >= 0 ? close + 2 : len;
+        continue;
+      }
+      return c;
+    }
+    return '';
+  };
+
+  for (let i = 0; i < len; i++) {
+    const ch = input[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+        if (ch === '\r') {
+          if (input[i + 1] === '\n') i += 1;
+          out.push('\\n');
+        } else if (ch === '\n') {
+          out.push('\\n');
+        } else if (ch === "'") {
+          out.push("'");
+        } else if ('"\\/bfnrt'.includes(ch)) {
+          out.push('\\' + ch);
+        } else if (ch === 'u') {
+          const hex = input.slice(i + 1, i + 5);
+          if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+            out.push('\\u');
+          } else {
+            out.push('\\\\u');
+          }
+        } else {
+          out.push('\\\\' + ch);
+        }
+        continue;
+      }
+      if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+        out.push('"');
+      } else if (ch === '\r') {
+        if (input[i + 1] === '\n') i += 1;
+        out.push('\\n');
+      } else if (ch === '\n') {
+        out.push('\\n');
+      } else if (ch === '\t') {
+        out.push('\\t');
+      } else if (ch.charCodeAt(0) < 0x20) {
+        out.push(' ');
+      } else {
+        out.push(ch);
+      }
+      continue;
+    }
+
+    // Outside string
+    if (ch === '/' && input[i + 1] === '/') {
+      i += 2;
+      while (i < len && input[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && input[i + 1] === '*') {
+      const close = input.indexOf('*/', i + 2);
+      if (close >= 0) {
+        i = close + 1;
+        continue;
+      }
+      break;
+    }
+    if (ch === '"') {
+      inString = true;
+      out.push('"');
+      continue;
+    }
+    if (ch === ',') {
+      const next = peekNextMeaningfulChar(i + 1);
+      if (next === '}' || next === ']' || next === '') {
+        continue;
+      }
+    }
+    out.push(ch);
+  }
+
+  if (inString && escaped) {
+    out.push('\\\\');
+  }
+  return out.join('');
+}
+
+function scanBracketState(text: string): {
+  inString: boolean;
+  escaped: boolean;
+  stack: Array<'{' | '['>;
+  checkpoints: number[];
+} {
+  const stack: Array<'{' | '['> = [];
+  const checkpoints: number[] = [];
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{' || ch === '[') {
+      stack.push(ch);
+    } else if (ch === '}' || ch === ']') {
+      const expected = ch === '}' ? '{' : '[';
+      if (stack.length > 0 && stack[stack.length - 1] === expected) {
+        stack.pop();
+        checkpoints.push(i + 1);
+      }
+    } else if (ch === ',') {
+      checkpoints.push(i);
+    }
+  }
+
+  return { inString, escaped, stack, checkpoints };
+}
+
+function buildClosedJson(prefix: string): string {
+  let work = prefix.replace(/[\s,]+$/, '');
+  for (let pass = 0; pass < 8; pass++) {
+    const prev = work;
+    work = work.replace(/[\s,]+$/, '');
+    work = work.replace(
+      /([:\[,]\s*)(?:t(?:r(?:u)?)?|f(?:a(?:l(?:s)?)?)?|n(?:u(?:l)?)?|-)$/,
+      '$1'
+    );
+    work = work.replace(/(^|[{,])\s*"(?:\\.|[^"\\])*"\s*:\s*$/, '$1');
+    const st = scanBracketState(work);
+    if (st.stack[st.stack.length - 1] === '{') {
+      work = work.replace(/(^|[{,])\s*"(?:\\.|[^"\\])*"\s*$/, '$1');
+    }
+    work = work.replace(/[\s,]+$/, '');
+    if (work === prev) break;
+  }
+  const finalState = scanBracketState(work);
+  const closers = finalState.stack
+    .slice()
+    .reverse()
+    .map((b) => (b === '{' ? '}' : ']'))
+    .join('');
+  return work + closers;
+}
+
+function closeTruncatedJson(sanitized: string): unknown | null {
+  const state = scanBracketState(sanitized);
+  if (!state.inString && state.stack.length === 0) {
+    try {
+      const parsed = JSON.parse(sanitized);
+      return typeof parsed === 'object' && parsed !== null ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  let base = sanitized;
+  if (state.inString) {
+    if (state.escaped && base.endsWith('\\')) {
+      base = base.slice(0, -1);
+    }
+    base += '"';
+  }
+
+  const directClosed = buildClosedJson(base);
+  try {
+    const parsed = JSON.parse(directClosed);
+    if (typeof parsed === 'object' && parsed !== null) return parsed;
+  } catch {
+    // Fall back to bounded rewind to the last clean comma or closed nested structure
+  }
+
+  const { checkpoints } = scanBracketState(base);
+  for (let i = checkpoints.length - 1, tried = 0; i >= 0 && tried < 16; i--, tried++) {
+    const cut = base.slice(0, checkpoints[i]);
+    const repaired = buildClosedJson(cut);
+    try {
+      const parsed = JSON.parse(repaired);
+      if (typeof parsed === 'object' && parsed !== null) return parsed;
+    } catch {
+      // Keep rewinding
+    }
+  }
+
+  return null;
+}
+
+function escapeLikelyInnerQuotes(input: string): string {
+  const out: string[] = [];
+  let inString = false;
+  let escaped = false;
+  const len = input.length;
+
+  for (let i = 0; i < len; i++) {
+    const ch = input[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+        out.push(ch);
+      } else if (ch === '\\') {
+        escaped = true;
+        out.push(ch);
+      } else if (ch === '"') {
+        let j = i + 1;
+        while (j < len && (input[j] === ' ' || input[j] === '\t' || input[j] === '\r' || input[j] === '\n')) {
+          j += 1;
+        }
+        const next = j < len ? input[j] : '';
+        if (next === ':' || next === ',' || next === '}' || next === ']' || next === '') {
+          inString = false;
+          out.push('"');
+        } else {
+          out.push('\\"');
+        }
+      } else {
+        out.push(ch);
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    }
+    out.push(ch);
+  }
+  return out.join('');
+}
+
+function tryParseWithRepairs(candidate: string): { value: unknown | null; lastError: string } {
+  let lastError = '유효한 JSON 객체/배열을 찾지 못했습니다.';
+
+  const tryDirect = (src: string): unknown | null => {
+    try {
+      const parsed = JSON.parse(src);
+      return typeof parsed === 'object' && parsed !== null ? parsed : null;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      return null;
+    }
+  };
+
+  const direct = tryDirect(candidate);
+  if (direct !== null) return { value: direct, lastError };
+
+  const sanitized = sanitizeJsonCandidate(candidate);
+  const afterSanitize = tryDirect(sanitized);
+  if (afterSanitize !== null) return { value: afterSanitize, lastError };
+
+  const afterTruncRepair = closeTruncatedJson(sanitized);
+  if (afterTruncRepair !== null) return { value: afterTruncRepair, lastError };
+
+  const innerQuoteFixed = sanitizeJsonCandidate(escapeLikelyInnerQuotes(candidate));
+  const afterQuoteFix = tryDirect(innerQuoteFixed) ?? closeTruncatedJson(innerQuoteFixed);
+  if (afterQuoteFix !== null) return { value: afterQuoteFix, lastError };
+
+  return { value: null, lastError };
+}
+
+/**
+ * Extracts and repairs a JSON object or array from an LLM response that may include
+ * think tags, markdown code fences, surrounding prose, trailing commas, unescaped newlines/quotes,
+ * or token-limit truncation.
+ */
+export function extractJsonFromLlm<T>(
+  rawText: string,
+  options?: ExtractJsonOptions
+): T {
+  const raw = typeof rawText === 'string' ? rawText : '';
+  if (!raw.trim()) {
+    console.error('[KORA SafeJson] JSON 파싱 실패', {
+      label: options?.debugLabel || 'unknown',
+      reason: '빈 응답',
+      rawLength: raw.length,
+    });
+    throw new Error('AI 응답에서 JSON 구조를 해석하지 못했습니다. 다시 시도해 주세요. (빈 응답)');
+  }
+
+  const expectArray = Boolean(options?.expectArray);
+  const { primary, fencedCandidates } = stripLlmNoise(raw);
+  const sources = Array.from(new Set([...fencedCandidates, primary].filter(Boolean)));
+  let lastReason = 'JSON 시작 기호({ 또는 [)를 찾지 못했습니다.';
+
+  for (const src of sources) {
+    const directRes = tryParseWithRepairs(src);
+    if (directRes.value !== null) {
+      if (!expectArray || Array.isArray(directRes.value) || typeof directRes.value === 'object') {
+        return directRes.value as T;
+      }
+    }
+    if (directRes.lastError) lastReason = directRes.lastError;
+
+    const spans = collectJsonSpans(src, expectArray);
+    for (const span of spans) {
+      const spanRes = tryParseWithRepairs(span.slice);
+      if (spanRes.value !== null) {
+        return spanRes.value as T;
+      }
+      if (spanRes.lastError) lastReason = spanRes.lastError;
+    }
+  }
+
+  const conciseReason = lastReason.slice(0, 120);
+  console.error('[KORA SafeJson] JSON 파싱 실패', {
+    label: options?.debugLabel || 'unknown',
+    reason: conciseReason,
+    rawLength: raw.length,
+    rawHead: raw.slice(0, 600),
+    rawTail: raw.slice(-300),
+  });
+  throw new Error(
+    `AI 응답에서 JSON 구조를 해석하지 못했습니다. 다시 시도해 주세요. (${conciseReason})`
+  );
 }
 
 export const CHAT_OUTPUT_STYLE_PROMPT_BLOCK = `[출력 형식 및 문체 규칙]

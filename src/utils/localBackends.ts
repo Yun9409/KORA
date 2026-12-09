@@ -869,13 +869,19 @@ export function fitMessagesToContextBudget(
  * 2) llama_native  -> Embedded llama.cpp server (127.0.0.1:8080/v1) inside Android app
  * 3) api           -> OpenRouter or any OpenAI-compatible HTTP endpoint
  */
+export interface SendLlmChatOptions {
+  /** Request structured JSON object output when supported by the endpoint/model */
+  jsonMode?: boolean;
+}
+
 export async function sendLocalLlmChat(
   settings: EngineSettings,
   systemInstruction: string,
   messages: LlmChatMessage[],
   signal?: AbortSignal,
   userPersonaName?: string,
-  onStream?: (update: LlmStreamUpdate) => void
+  onStream?: (update: LlmStreamUpdate) => void,
+  options?: SendLlmChatOptions
 ): Promise<LlmChatResult> {
   if (signal?.aborted) {
     throw createAbortError();
@@ -1123,7 +1129,7 @@ export async function sendLocalLlmChat(
     body.cache_prompt = settings.cachePrompt;
     if (settings.useJinja !== false && (!settings.enableThinking || isThinkingCapableModel)) {
       body.chat_template_kwargs = {
-        enable_thinking: settings.enableThinking,
+        enable_thinking: options?.jsonMode ? false : settings.enableThinking,
       };
     }
     if (settings.topK > 0) body.top_k = settings.topK;
@@ -1161,6 +1167,27 @@ export async function sendLocalLlmChat(
     if (settings.minP > 0) body.min_p = settings.minP;
     if (settings.repeatPenalty !== 1) body.repetition_penalty = settings.repeatPenalty;
   }
+
+  if (options?.jsonMode) {
+    body.response_format = { type: 'json_object' };
+  }
+
+  const buildJsonModeFallbackBody = (
+    baseBody: Record<string, unknown>,
+    errText: string
+  ): Record<string, unknown> => {
+    const next: Record<string, unknown> = { ...baseBody };
+    delete next.response_format;
+    if (/max_tokens|max_completion_tokens|n_predict/i.test(errText)) {
+      if (typeof next.max_tokens === 'number' && next.max_tokens > 4096) {
+        next.max_tokens = 4096;
+      }
+      if (typeof next.n_predict === 'number' && next.n_predict > 4096) {
+        next.n_predict = 4096;
+      }
+    }
+    return next;
+  };
 
   const buildMinimalOpenAiBody = (): Record<string, unknown> => ({
     model: body.model,
@@ -1258,6 +1285,18 @@ export async function sendLocalLlmChat(
               signal: streamController.signal,
             });
           }
+        } else if (options?.jsonMode && (res.status === 400 || res.status === 422)) {
+          const firstErrBody = await res.clone().text().catch(() => '');
+          resetIdleTimer(initialTimeoutMs);
+          res = await streamFetch(streamUrl, {
+            method: 'POST',
+            headers: { ...headers, Accept: 'text/event-stream, application/json' },
+            body: JSON.stringify({
+              ...buildJsonModeFallbackBody(body, firstErrBody),
+              stream: true,
+            }),
+            signal: streamController.signal,
+          });
         }
 
         if (!res.ok) {
@@ -1444,6 +1483,18 @@ export async function sendLocalLlmChat(
           signal
         );
       }
+    } else if (options?.jsonMode && (res.status === 400 || res.status === 422)) {
+      const firstErrBody = await res.clone().text().catch(() => '');
+      res = await safeFetch(
+        completionsUrl,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(buildJsonModeFallbackBody(body, firstErrBody)),
+        },
+        initialTimeoutMs,
+        signal
+      );
     }
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
@@ -1465,9 +1516,13 @@ export async function sendLocalLlmChat(
     const rawContent = msgObj?.content ?? data.choices?.[0]?.text ?? '';
     const reasoning = (msgObj?.reasoning_content || msgObj?.reasoning || '').trim();
     const parsed = extractThinkingAndContent(rawContent, reasoning);
-    onStream?.({ ...parsed, isThinking: false });
+    const finalText =
+      options?.jsonMode && !parsed.content.trim()
+        ? (rawContent || reasoning).trim()
+        : parsed.content;
+    onStream?.({ ...parsed, content: finalText, isThinking: false });
     return {
-      text: parsed.content,
+      text: finalText,
       thinking: parsed.thinking || undefined,
       model:
         settings.activeLlmRuntime === 'llama_native'
@@ -1477,28 +1532,46 @@ export async function sendLocalLlmChat(
   }
 
   // Web preview remote HTTPS via Express proxy
-  const res = await safeFetch(
-    '/api/llm/chat',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        completionsUrl,
-        token: settings.llmAccessToken?.trim() || '',
-        extraHeaders: parseExtraHeadersJson(settings.llmExtraHeadersJson),
-        payload: body,
-      }),
-    },
-    90000,
-    signal
-  );
-  const data = (await res.json()) as { text?: string; model?: string; error?: string };
+  const sendViaProxy = async (payloadBody: Record<string, unknown>) => {
+    const proxyRes = await safeFetch(
+      '/api/llm/chat',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          completionsUrl,
+          token: settings.llmAccessToken?.trim() || '',
+          extraHeaders: parseExtraHeadersJson(settings.llmExtraHeadersJson),
+          payload: payloadBody,
+        }),
+      },
+      90000,
+      signal
+    );
+    const proxyData = (await proxyRes.json()) as {
+      text?: string;
+      model?: string;
+      error?: string;
+    };
+    return { proxyRes, proxyData };
+  };
+
+  let { proxyRes: res, proxyData: data } = await sendViaProxy(body);
+  if (!res.ok && options?.jsonMode && (res.status === 400 || res.status === 422)) {
+    ({ proxyRes: res, proxyData: data } = await sendViaProxy(
+      buildJsonModeFallbackBody(body, data.error || '')
+    ));
+  }
   if (!res.ok) {
     throw new Error(data.error || `원격 LLM API 오류 (HTTP ${res.status})`);
   }
   const parsedProxy = extractThinkingAndContent(data.text ?? '');
+  const finalProxyText =
+    options?.jsonMode && !parsedProxy.content.trim()
+      ? (data.text ?? '').trim()
+      : parsedProxy.content;
   return {
-    text: parsedProxy.content,
+    text: finalProxyText,
     thinking: parsedProxy.thinking || undefined,
     model: data.model || settings.llmModelName,
   };

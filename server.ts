@@ -187,9 +187,10 @@ app.post('/api/chat/gemini', async (req, res) => {
       });
     }
 
-    const { systemInstruction, messages } = req.body as {
+    const { systemInstruction, messages, jsonMode } = req.body as {
       systemInstruction?: string;
       messages?: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
+      jsonMode?: boolean;
     };
 
     if (!Array.isArray(messages) || messages.length === 0) {
@@ -203,10 +204,14 @@ app.post('/api/chat/gemini', async (req, res) => {
         parts: [{ text: m.content }],
       }));
 
+    const config: Record<string, unknown> = {};
+    if (systemInstruction) config.systemInstruction = systemInstruction;
+    if (jsonMode) config.responseMimeType = 'application/json';
+
     const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
       contents,
-      config: systemInstruction ? { systemInstruction } : undefined,
+      config: Object.keys(config).length > 0 ? config : undefined,
     });
 
     res.json({

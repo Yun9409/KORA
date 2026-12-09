@@ -155,6 +155,7 @@ interface GeneratedCharacterDraft {
 }
 
 interface GeneratedLoreDraft {
+  id?: string;
   name?: string;
   keys?: string[];
   content?: string;
@@ -168,9 +169,136 @@ function stripThinkAndFences(raw: string): string {
   return out.trim();
 }
 
-function parseLlmJsonSafe<T>(raw: string): T {
-  const cleaned = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-  return extractJsonFromLlm<T>(cleaned);
+function parseLlmJsonSafe<T>(
+  raw: string,
+  opts?: { expectArray?: boolean; debugLabel?: string }
+): T {
+  return extractJsonFromLlm<T>(raw, opts);
+}
+
+const STRICT_JSON_OBJECT_OUTPUT_RULE = [
+  '[출력 형식 엄수 규칙]',
+  '- 마크다운 코드블록(```json, ```), 인사말, 부연 설명 없이 오직 유효한 단일 JSON 객체({ ... })만 출력하세요.',
+  '- 문자열 값 내부의 큰따옴표(")는 반드시 백슬래시로 이스케이프(\\")하고, 줄바꿈은 실제 개행 대신 \\n을 사용하세요.',
+  '- 마지막 항목 뒤에 불필요한 후행 쉼표(trailing comma)를 절대 넣지 마세요.',
+].join('\n');
+
+const STRICT_JSON_ARRAY_OUTPUT_RULE = [
+  '[출력 형식 엄수 규칙]',
+  '- 마크다운 코드블록(```json, ```), 인사말, 부연 설명 없이 오직 유효한 단일 JSON 배열([ ... ])만 출력하세요.',
+  '- 문자열 값 내부의 큰따옴표(")는 반드시 백슬래시로 이스케이프(\\")하고, 줄바꿈은 실제 개행 대신 \\n을 사용하세요.',
+  '- 마지막 항목 뒤에 불필요한 후행 쉼표(trailing comma)를 절대 넣지 마세요.',
+].join('\n');
+
+function coerceOptionalText(val: unknown): string | undefined {
+  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  if (Array.isArray(val)) {
+    const joined = val
+      .map((item) => (typeof item === 'string' ? item.trim() : ''))
+      .filter(Boolean)
+      .join('\n');
+    return joined || undefined;
+  }
+  return undefined;
+}
+
+function coerceStringArray(val: unknown): string[] | undefined {
+  if (Array.isArray(val)) {
+    return val.map((item) => String(item ?? '').trim()).filter(Boolean);
+  }
+  if (typeof val === 'string') {
+    return val
+      .split(/[,\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return undefined;
+}
+
+function normalizeGeneratedLoreList(raw: unknown): GeneratedLoreDraft[] {
+  let list: unknown[] = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    const candidate = obj.lorebook ?? obj.entries ?? obj.items ?? obj.data;
+    if (Array.isArray(candidate)) {
+      list = candidate;
+    } else if (typeof obj.name === 'string' || typeof obj.content === 'string') {
+      list = [obj];
+    }
+  }
+  return list
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      ...(typeof item.id === 'string' && item.id.trim() ? { id: item.id.trim() } : {}),
+      name: coerceOptionalText(item.name) ?? '',
+      keys: coerceStringArray(item.keys ?? item.keywords) ?? [],
+      content: coerceOptionalText(item.content ?? item.description) ?? '',
+      alwaysActive: Boolean(item.alwaysActive ?? item.constant),
+    }));
+}
+
+function normalizeGeneratedCharacterDraft(
+  raw: unknown,
+  fillMissingDefaults = false
+): GeneratedCharacterDraft {
+  let src: Record<string, unknown> = {};
+  if (Array.isArray(raw)) {
+    const first = raw.find((x) => x && typeof x === 'object');
+    if (first && typeof first === 'object') src = first as Record<string, unknown>;
+  } else if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    const wrapped = obj.character ?? obj.card ?? obj.data ?? obj.result;
+    src =
+      wrapped && typeof wrapped === 'object' && !Array.isArray(wrapped)
+        ? (wrapped as Record<string, unknown>)
+        : obj;
+  }
+
+  const pickStr = (key: string): string | undefined => {
+    const v = coerceOptionalText(src[key]);
+    if (v !== undefined) return v;
+    return fillMissingDefaults ? '' : undefined;
+  };
+  const pickArr = (key: string): string[] | undefined => {
+    const v = coerceStringArray(src[key]);
+    if (v !== undefined) return v;
+    return fillMissingDefaults ? [] : undefined;
+  };
+
+  const outfitsRaw = Array.isArray(src.visualOutfits) ? src.visualOutfits : undefined;
+  const visualOutfits = outfitsRaw
+    ? outfitsRaw
+        .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
+        .map((o) => ({
+          name: coerceOptionalText(o.name) ?? '',
+          prompt: coerceOptionalText(o.prompt) ?? '',
+        }))
+    : fillMissingDefaults
+      ? []
+      : undefined;
+
+  const loreRaw = src.lorebook !== undefined ? normalizeGeneratedLoreList(src.lorebook) : undefined;
+
+  return {
+    name: pickStr('name'),
+    subtitle: pickStr('subtitle'),
+    personality: pickStr('personality'),
+    description: pickStr('description'),
+    scenario: pickStr('scenario'),
+    firstMessage: pickStr('firstMessage'),
+    alternateGreetings: pickArr('alternateGreetings'),
+    mesExample: pickStr('mesExample'),
+    systemPrompt: pickStr('systemPrompt'),
+    postHistoryInstructions: pickStr('postHistoryInstructions'),
+    creatorNotes: pickStr('creatorNotes'),
+    tags: pickArr('tags'),
+    visualAppearance: pickStr('visualAppearance'),
+    visualOutfits,
+    lorebook: loreRaw ?? (fillMissingDefaults ? [] : undefined),
+  };
 }
 
 const WORKSHOP_BACKEND_LABELS: Record<EngineSettings['imageBackend'], string> = {
@@ -538,6 +666,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       const sys = [
         '당신은 다인 그룹 롤플레잉(그룹 채팅)용 세계관 및 공유 로어북 전문 작가입니다.',
         '모든 캐릭터가 함께 공유할 수 있는 세계관 설정과 로어북 항목을 반드시 유효한 JSON 객체 하나로만 출력하세요.',
+        STRICT_JSON_OBJECT_OUTPUT_RULE,
         '스키마: {"name":"세계관 이름","description":"세계관 핵심 개요(3~5문장)","scenario":"그룹 캐릭터들이 함께 모이는 기본 시나리오","lorebook":[{"name":"항목 제목","keys":["키워드1","키워드2"],"content":"상세 설정 본문","alwaysActive":false}]}',
       ].join('\n');
       const userMsg = [
@@ -548,45 +677,52 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       ]
         .filter(Boolean)
         .join('\n');
-      await runAiTask('world-full', sys, userMsg, (raw) => {
-        const parsed = extractJsonFromLlm<{
-          name?: string;
-          description?: string;
-          scenario?: string;
-          lorebook?: GeneratedLoreDraft[];
-        }>(raw);
-        const generatedLore: LorebookEntry[] = Array.isArray(parsed.lorebook)
-          ? parsed.lorebook
-              .filter((l) => l && (l.name || l.content))
-              .map((l, idx) => ({
-                id: `wlore-ai-${Date.now()}-${idx}`,
-                name: String(l.name || `공유 설정 ${idx + 1}`).trim(),
-                keys: Array.isArray(l.keys)
-                  ? l.keys.map((k) => String(k).trim()).filter(Boolean)
-                  : [],
-                secondaryKeys: [],
-                content: String(l.content || '').trim(),
-                enabled: true,
-                alwaysActive: Boolean(l.alwaysActive),
-                constant: Boolean(l.alwaysActive),
-                insertionOrder: (idx + 1) * 10,
-              }))
-          : [];
-        updateWorldviewField({
-          name: parsed.name?.trim() || activeWorldview.name,
-          description: parsed.description?.trim() || activeWorldview.description,
-          scenario: parsed.scenario?.trim() || activeWorldview.scenario,
-          lorebook:
-            generatedLore.length > 0 ? generatedLore : activeWorldview.lorebook,
-        });
-        setNotice(
-          `AI가 그룹 세계관과 공유 로어북 ${generatedLore.length}개를 생성해 반영했습니다.`
-        );
-      });
+      await runAiTask(
+        'world-full',
+        sys,
+        userMsg,
+        (raw) => {
+          const parsed = parseLlmJsonSafe<{
+            name?: unknown;
+            description?: unknown;
+            scenario?: unknown;
+            lorebook?: unknown;
+          }>(raw, { debugLabel: 'world-full' });
+          const normalizedLore = normalizeGeneratedLoreList(parsed.lorebook);
+          const generatedLore: LorebookEntry[] = normalizedLore
+            .filter((l) => Boolean(l.name || l.content))
+            .map((l, idx) => ({
+              id: `wlore-ai-${Date.now()}-${idx}`,
+              name: (l.name || `공유 설정 ${idx + 1}`).trim(),
+              keys: Array.isArray(l.keys) ? l.keys : [],
+              secondaryKeys: [],
+              content: (l.content || '').trim(),
+              enabled: true,
+              alwaysActive: Boolean(l.alwaysActive),
+              constant: Boolean(l.alwaysActive),
+              insertionOrder: (idx + 1) * 10,
+            }));
+          const nextName = coerceOptionalText(parsed.name);
+          const nextDesc = coerceOptionalText(parsed.description);
+          const nextScenario = coerceOptionalText(parsed.scenario);
+          updateWorldviewField({
+            name: nextName || activeWorldview.name,
+            description: nextDesc || activeWorldview.description,
+            scenario: nextScenario || activeWorldview.scenario,
+            lorebook:
+              generatedLore.length > 0 ? generatedLore : activeWorldview.lorebook,
+          });
+          setNotice(
+            `AI가 그룹 세계관과 공유 로어북 ${generatedLore.length}개를 생성해 반영했습니다.`
+          );
+        },
+        { minOutputTokens: 4096, jsonMode: true }
+      );
     } else {
       const sys = [
         '당신은 다인 그룹 채팅용 공유 로어북 작가입니다.',
         '현재 세계관에 자연스럽게 이어지는 새 공유 로어북 항목을 JSON 배열로만 출력하세요.',
+        STRICT_JSON_ARRAY_OUTPUT_RULE,
         '스키마: [{"name":"항목 제목","keys":["키워드1","키워드2"],"content":"상세 설정 본문","alwaysActive":false}]',
       ].join('\n');
       const userMsg = [
@@ -598,30 +734,37 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       ]
         .filter(Boolean)
         .join('\n');
-      await runAiTask('world-lore', sys, userMsg, (raw) => {
-        const parsed = extractJsonFromLlm<GeneratedLoreDraft[]>(raw);
-        const list = Array.isArray(parsed) ? parsed : [];
-        const baseOrder = activeWorldview.lorebook.length * 10;
-        const added: LorebookEntry[] = list
-          .filter((l) => l && (l.name || l.content))
-          .map((l, idx) => ({
-            id: `wlore-ai-${Date.now()}-${idx}`,
-            name: String(l.name || `공유 설정 ${idx + 1}`).trim(),
-            keys: Array.isArray(l.keys)
-              ? l.keys.map((k) => String(k).trim()).filter(Boolean)
-              : [],
-            secondaryKeys: [],
-            content: String(l.content || '').trim(),
-            enabled: true,
-            alwaysActive: Boolean(l.alwaysActive),
-            constant: Boolean(l.alwaysActive),
-            insertionOrder: baseOrder + (idx + 1) * 10,
-          }));
-        updateWorldviewField({
-          lorebook: [...activeWorldview.lorebook, ...added],
-        });
-        setNotice(`공유 로어북 ${added.length}개를 추가했습니다.`);
-      });
+      await runAiTask(
+        'world-lore',
+        sys,
+        userMsg,
+        (raw) => {
+          const parsed = parseLlmJsonSafe<unknown>(raw, {
+            expectArray: true,
+            debugLabel: 'world-lore',
+          });
+          const list = normalizeGeneratedLoreList(parsed);
+          const baseOrder = activeWorldview.lorebook.length * 10;
+          const added: LorebookEntry[] = list
+            .filter((l) => Boolean(l.name || l.content))
+            .map((l, idx) => ({
+              id: `wlore-ai-${Date.now()}-${idx}`,
+              name: (l.name || `공유 설정 ${idx + 1}`).trim(),
+              keys: Array.isArray(l.keys) ? l.keys : [],
+              secondaryKeys: [],
+              content: (l.content || '').trim(),
+              enabled: true,
+              alwaysActive: Boolean(l.alwaysActive),
+              constant: Boolean(l.alwaysActive),
+              insertionOrder: baseOrder + (idx + 1) * 10,
+            }));
+          updateWorldviewField({
+            lorebook: [...activeWorldview.lorebook, ...added],
+          });
+          setNotice(`공유 로어북 ${added.length}개를 추가했습니다.`);
+        },
+        { minOutputTokens: 4096 }
+      );
     }
   };
 
@@ -848,7 +991,12 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     taskSystemPrompt: string,
     userPrompt: string,
     signal: AbortSignal,
-    opts?: { skipPreset?: boolean; onStatus?: (msg: string) => void; minOutputTokens?: number }
+    opts?: {
+      skipPreset?: boolean;
+      onStatus?: (msg: string) => void;
+      minOutputTokens?: number;
+      jsonMode?: boolean;
+    }
   ): Promise<string> => {
     const { effectiveSettings, combinedSystem } = buildEffectiveAiRequest(
       taskSystemPrompt,
@@ -856,13 +1004,22 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     );
     let requestSettings = effectiveSettings;
     if (opts?.minOutputTokens && opts.minOutputTokens > 0) {
-      const ctxCap = Math.max(
-        1024,
-        Math.floor((effectiveSettings.contextSize || 4096) * 0.65)
-      );
-      const desired = Math.min(ctxCap, opts.minOutputTokens);
-      if (effectiveSettings.maxTokens > 0 && effectiveSettings.maxTokens < desired) {
-        requestSettings = { ...effectiveSettings, maxTokens: desired };
+      if (effectiveSettings.activeLlmRuntime === 'api') {
+        if (
+          effectiveSettings.maxTokens <= 0 ||
+          effectiveSettings.maxTokens < opts.minOutputTokens
+        ) {
+          requestSettings = { ...effectiveSettings, maxTokens: opts.minOutputTokens };
+        }
+      } else {
+        const ctxCap = Math.max(
+          2048,
+          Math.floor((effectiveSettings.contextSize || 8192) * 0.7)
+        );
+        const desired = Math.min(ctxCap, opts.minOutputTokens);
+        if (effectiveSettings.maxTokens <= 0 || effectiveSettings.maxTokens < desired) {
+          requestSettings = { ...effectiveSettings, maxTokens: desired };
+        }
       }
     }
     const runCall = () =>
@@ -871,7 +1028,9 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         combinedSystem,
         [{ role: 'user', content: userPrompt }],
         signal,
-        settings.userPersonaName || '사용자'
+        settings.userPersonaName || '사용자',
+        undefined,
+        opts?.jsonMode ? { jsonMode: true } : undefined
       );
 
     const res =
@@ -888,7 +1047,12 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     taskSystemPrompt: string,
     userPrompt: string,
     onResult: (text: string) => T,
-    opts?: { skipPreset?: boolean; statusLabel?: string; minOutputTokens?: number }
+    opts?: {
+      skipPreset?: boolean;
+      statusLabel?: string;
+      minOutputTokens?: number;
+      jsonMode?: boolean;
+    }
   ) => {
     if (!hasLlmReady) {
       setErrorMsg('연결된 AI 모델이 없습니다. [설정 → 모델 · API]에서 먼저 연결해 주세요.');
@@ -910,6 +1074,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         {
           skipPreset: opts?.skipPreset,
           minOutputTokens: opts?.minOutputTokens,
+          jsonMode: opts?.jsonMode,
           onStatus: (m) => setAiStatusText(m),
         }
       );
@@ -1059,7 +1224,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       DETAILED_PROFILE_WRITING_RULES,
       `출력 언어: ${targetLang} (단, visualAppearance와 visualOutfits[].prompt는 이미지 모델용 영문 태그로 유지하고, 사용자가 다른 언어를 지정했다면 사용자 요청을 따르세요.)`,
       '대사와 지문에서는 {{char}}, {{user}} 매크로를 자연스럽게 유지·활용하세요.',
-      '반드시 유효한 JSON 객체 하나만 출력하세요. JSON 바깥의 해설이나 인사말은 절대 출력하지 마세요.',
+      STRICT_JSON_OBJECT_OUTPUT_RULE,
       `JSON 스키마: ${schemaLine}`,
     ].join('\n\n');
 
@@ -1116,6 +1281,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       includeLoreInWholeAi && (mode === 'generate' || (mode === 'regenerate' && activeChar.lorebook.length === 0))
         ? '로어북(lorebook)은 세계관·장소·인물·핵심 규칙 중심으로 3개 내외를 함께 생성해 주세요.'
         : '',
+      '반드시 ``` 코드블록이나 서문·후문 없이 { 로 시작해 } 로 끝나는 단일 JSON 객체만 출력하세요. 문자열 내부 큰따옴표는 \\", 줄바꿈은 \\n으로 이스케이프하세요.',
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -1132,7 +1298,10 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       sys,
       userMsg,
       (raw) => {
-        const parsed = parseLlmJsonSafe<GeneratedCharacterDraft>(raw);
+        const parsed = normalizeGeneratedCharacterDraft(
+          parseLlmJsonSafe<unknown>(raw, { debugLabel: `whole-${mode}` }),
+          mode === 'generate'
+        );
         saveUndoSnapshot(activeChar);
 
         const nextLore: LorebookEntry[] =
@@ -1233,7 +1402,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               : `"${updated.name}" 캐릭터 카드 전체 내용을 생성했습니다.`
         );
       },
-      { statusLabel, minOutputTokens: 4096 }
+      { statusLabel, minOutputTokens: 8192, jsonMode: true }
     );
   };
 
@@ -1476,18 +1645,26 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           '필수 규칙:',
           '1. {{char}}, {{user}}, {{original}}, HTML 태그, CSS, 정규식, 마크다운 기호(*, ", ```, <...>) 등 구조와 매크로는 절대 변형하지 말고 그대로 유지하세요.',
           '2. 내용을 생략하거나 요약하지 말고 원문의 의미·뉘앙스·말투를 빠짐없이 번역하세요.',
-          '3. JSON 키 이름은 절대 바꾸지 말고, JSON 바깥에 설명을 출력하지 마세요.',
+          '3. JSON 키 이름은 절대 바꾸지 마세요.',
+          STRICT_JSON_OBJECT_OUTPUT_RULE,
         ].join('\n');
 
         const raw = await invokeWorkshopLlm(
           sys,
           JSON.stringify(payload, null, 2),
           controller.signal,
-          { skipPreset: true, onStatus: (m) => setAiStatusText(m) }
+          {
+            skipPreset: true,
+            minOutputTokens: 8192,
+            jsonMode: true,
+            onStatus: (m) => setAiStatusText(m),
+          }
         );
         if (controller.signal.aborted) return;
 
-        const parsed = parseLlmJsonSafe<GeneratedCharacterDraft>(raw);
+        const parsed = normalizeGeneratedCharacterDraft(
+          parseLlmJsonSafe<unknown>(raw, { debugLabel: 'translate-card' })
+        );
         translatedCore = {
           ...(typeof parsed.subtitle === 'string' ? { subtitle: parsed.subtitle.trim() } : {}),
           ...(typeof parsed.personality === 'string' ? { personality: parsed.personality.trim() } : {}),
@@ -1526,28 +1703,29 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           `당신은 RisuAI 로어북 전문 번역가입니다.`,
           `입력된 JSON 배열 각 항목의 name, keys, content를 자연스러운 ${targetLang}(으)로 번역하여 동일한 id와 키 구조의 JSON 배열로만 반환하세요.`,
           '{{char}}, {{user}}, 매크로, 마크다운/HTML 서식은 유지하고, 트리거 키워드(keys)는 번역어와 핵심 원문 키워드가 잘 매칭되도록 자연스럽게 번역하세요.',
+          STRICT_JSON_ARRAY_OUTPUT_RULE,
         ].join('\n');
 
         const rawLore = await invokeWorkshopLlm(
           loreSys,
           JSON.stringify(loreInput, null, 2),
           controller.signal,
-          { skipPreset: true, onStatus: (m) => setAiStatusText(m) }
+          { skipPreset: true, minOutputTokens: 4096, onStatus: (m) => setAiStatusText(m) }
         );
         if (controller.signal.aborted) return;
 
-        const parsedLore = parseLlmJsonSafe<
-          Array<{ id?: string; name?: string; keys?: string[]; content?: string }>
-        >(rawLore);
+        const parsedLore = normalizeGeneratedLoreList(
+          parseLlmJsonSafe<unknown>(rawLore, {
+            expectArray: true,
+            debugLabel: 'translate-lore',
+          })
+        );
         const byId = new Map(
-          (Array.isArray(parsedLore) ? parsedLore : []).map((item, i) => [
-            item.id || chunk[i]?.id,
-            item,
-          ])
+          parsedLore.map((item, i) => [item.id || chunk[i]?.id, item])
         );
         for (let i = 0; i < chunk.length; i++) {
           const orig = chunk[i];
-          const tr = byId.get(orig.id) || (Array.isArray(parsedLore) ? parsedLore[i] : undefined);
+          const tr = byId.get(orig.id) || parsedLore[i];
           translatedLore.push({
             ...orig,
             name: typeof tr?.name === 'string' && tr.name.trim() ? tr.name.trim() : orig.name,
@@ -1594,7 +1772,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       '당신은 RisuAI · SillyTavern 캐릭터 카드 및 로어북 전문 작가입니다.',
       '사용자의 컨셉을 바탕으로 입체적이고 디테일이 살아 있는 캐릭터 카드와 로어북 초안을 반드시 유효한 JSON 객체 하나로만 출력하세요.',
       DETAILED_PROFILE_WRITING_RULES,
-      'JSON 외의 설명 문장이나 마크다운 해설은 쓰지 마세요.',
+      STRICT_JSON_OBJECT_OUTPUT_RULE,
       '스키마는 다음 키를 포함하세요:',
       '{"name":"이름","subtitle":"한 줄 소개","personality":"겉태도·내면동기·약점·감정패턴·말투·호칭 요약","description":"[외형 디테일]\\n...\\n[성격 및 내면]\\n...\\n[말투 및 행동 습관]\\n...\\n[배경 스토리 및 현재 목표]\\n...\\n[관계 및 세계관 접점]\\n...","scenario":"현재 시간·장소·사건 맥락과 당면 목표","firstMessage":"{{user}}에게 건네는 생생한 첫 대사 및 지문","alternateGreetings":["대체 첫 상황 1"],"mesExample":"{{user}}: ...\\n{{char}}: ...","tags":["태그1","태그2"],"visualAppearance":"clean English Base tags only","visualOutfits":[{"name":"기본 의상","prompt":"clean English outfit tags"}],"lorebook":[{"name":"항목 제목","keys":["키워드1","키워드2"],"content":"세계관/장소/인물 설정 본문","alwaysActive":false}]}',
     ].join('\n\n');
@@ -1616,6 +1794,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         ? `<workshop_rag_context>\n${ragRes.promptContextBlock}\n</workshop_rag_context>`
         : '',
       '대사와 지문에는 {{char}}, {{user}} 매크로를 자연스럽게 활용해 주세요.',
+      '반드시 ``` 코드블록이나 서문·후문 없이 { 로 시작해 } 로 끝나는 단일 JSON 객체만 출력하세요. 문자열 내부 큰따옴표는 \\", 줄바꿈은 \\n으로 이스케이프하세요.',
     ]
       .filter(Boolean)
       .join('\n');
@@ -1625,11 +1804,14 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       sys,
       userMsg,
       (raw) => {
-        const parsed = parseLlmJsonSafe<GeneratedCharacterDraft>(raw);
+        const parsed = normalizeGeneratedCharacterDraft(
+          parseLlmJsonSafe<unknown>(raw, { debugLabel: 'full-char' }),
+          true
+        );
         setAiDraft(parsed);
         setNotice(`"${parsed.name || '새 캐릭터'}" 상세 초안을 생성했습니다. 아래에서 검토 후 적용하세요.`);
       },
-      { minOutputTokens: 4096 }
+      { minOutputTokens: 8192, jsonMode: true }
     );
   };
 
@@ -1670,19 +1852,22 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             }))
         : base.visualOutfits;
 
+    const strOr = (v: unknown, fallback: string) =>
+      typeof v === 'string' ? v.trim() : fallback.trim();
+
     const built: CharacterCard = {
       ...base,
       avatar: aiDraftAvatar || base.avatar,
-      name: (aiDraft.name || base.name || '새 캐릭터').trim(),
-      subtitle: (aiDraft.subtitle ?? base.subtitle).trim(),
-      personality: (aiDraft.personality ?? base.personality).trim(),
-      description: (aiDraft.description ?? base.description).trim(),
-      scenario: (aiDraft.scenario ?? base.scenario).trim(),
-      firstMessage: (aiDraft.firstMessage ?? base.firstMessage).trim(),
+      name: strOr(aiDraft.name, '') || base.name || '새 캐릭터',
+      subtitle: strOr(aiDraft.subtitle, base.subtitle),
+      personality: strOr(aiDraft.personality, base.personality),
+      description: strOr(aiDraft.description, base.description),
+      scenario: strOr(aiDraft.scenario, base.scenario),
+      firstMessage: strOr(aiDraft.firstMessage, base.firstMessage),
       alternateGreetings: Array.isArray(aiDraft.alternateGreetings)
         ? aiDraft.alternateGreetings.map((g) => String(g).trim()).filter(Boolean)
         : base.alternateGreetings,
-      mesExample: (aiDraft.mesExample ?? base.mesExample).trim(),
+      mesExample: strOr(aiDraft.mesExample, base.mesExample),
       tags: Array.isArray(aiDraft.tags)
         ? aiDraft.tags.map((t) => String(t).trim()).filter(Boolean)
         : base.tags,
@@ -1728,6 +1913,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     const sys = [
       '당신은 롤플레잉 세계관 로어북 설계자입니다.',
       '요청한 주제에 맞는 로어북 항목들을 반드시 유효한 JSON 배열로만 출력하세요.',
+      STRICT_JSON_ARRAY_OUTPUT_RULE,
       '형식: [{"name":"항목 제목","keys":["트리거키워드1","키워드2"],"content":"상세 세계관 설정","alwaysActive":false}]',
     ].join('\n');
 
@@ -1757,36 +1943,39 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       .filter(Boolean)
       .join('\n');
 
-    await runAiTask('lore-gen', sys, userMsg, (raw) => {
-      const parsed = parseLlmJsonSafe<GeneratedLoreDraft[] | { entries?: GeneratedLoreDraft[]; lorebook?: GeneratedLoreDraft[] }>(raw);
-      const list = Array.isArray(parsed)
-        ? parsed
-        : parsed.entries || parsed.lorebook || [];
-      const baseOrder = (activeChar.lorebook.length + 1) * 10;
-      const newEntries: LorebookEntry[] = list
-        .filter((item) => item && (item.content || item.name))
-        .map((item, idx) => ({
-          id: `lore-ai-${Date.now()}-${idx}`,
-          name: String(item.name || `로어북 ${activeChar.lorebook.length + idx + 1}`).trim(),
-          keys: Array.isArray(item.keys)
-            ? item.keys.map((k) => String(k).trim()).filter(Boolean)
-            : [],
-          secondaryKeys: [],
-          content: String(item.content || '').trim(),
-          enabled: true,
-          alwaysActive: Boolean(item.alwaysActive),
-          constant: Boolean(item.alwaysActive),
-          insertionOrder: baseOrder + idx * 10,
-        }));
-      if (newEntries.length === 0) {
-        setErrorMsg('생성된 로어북 항목이 비어 있습니다.');
-        return;
-      }
-      saveUndoSnapshot(activeChar);
-      updateCharField({ lorebook: [...activeChar.lorebook, ...newEntries] });
-      setAiLoreTopic('');
-      setNotice(`AI가 로어북 항목 ${newEntries.length}개를 추가했습니다.`);
-    });
+    await runAiTask(
+      'lore-gen',
+      sys,
+      userMsg,
+      (raw) => {
+        const list = normalizeGeneratedLoreList(
+          parseLlmJsonSafe<unknown>(raw, { expectArray: true, debugLabel: 'lore-gen' })
+        );
+        const baseOrder = (activeChar.lorebook.length + 1) * 10;
+        const newEntries: LorebookEntry[] = list
+          .filter((item) => Boolean(item.content || item.name))
+          .map((item, idx) => ({
+            id: `lore-ai-${Date.now()}-${idx}`,
+            name: (item.name || `로어북 ${activeChar.lorebook.length + idx + 1}`).trim(),
+            keys: Array.isArray(item.keys) ? item.keys : [],
+            secondaryKeys: [],
+            content: (item.content || '').trim(),
+            enabled: true,
+            alwaysActive: Boolean(item.alwaysActive),
+            constant: Boolean(item.alwaysActive),
+            insertionOrder: baseOrder + idx * 10,
+          }));
+        if (newEntries.length === 0) {
+          setErrorMsg('생성된 로어북 항목이 비어 있습니다.');
+          return;
+        }
+        saveUndoSnapshot(activeChar);
+        updateCharField({ lorebook: [...activeChar.lorebook, ...newEntries] });
+        setAiLoreTopic('');
+        setNotice(`AI가 로어북 항목 ${newEntries.length}개를 추가했습니다.`);
+      },
+      { minOutputTokens: 4096 }
+    );
   };
 
   const handleAiLoreEntryAction = async (
