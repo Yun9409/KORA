@@ -292,6 +292,9 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [activeGroup?.messages.length, isSending, streamingContent, streamingThinking, settings.autoScrollOnStream]);
 
+  const latestSettingsRef = useRef(settings);
+  latestSettingsRef.current = settings;
+
   useEffect(() => {
     return () => {
       generationRunIdRef.current += 1;
@@ -300,10 +303,11 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       ltmAbortRef.current?.abort();
       ltmAbortRef.current = null;
       sendingLockRef.current = false;
+      const latestSettings = latestSettingsRef.current;
       if (
-        (settings.activeLlmRuntime === 'llama_native' ||
-          settings.activeLlmRuntime === 'litert_native') &&
-        settings.llmIdleUnloadSec === 0
+        (latestSettings.activeLlmRuntime === 'llama_native' ||
+          latestSettings.activeLlmRuntime === 'litert_native') &&
+        latestSettings.llmIdleUnloadSec === 0
       ) {
         scheduleLocalLlmIdleUnload(0);
       }

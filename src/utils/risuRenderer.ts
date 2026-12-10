@@ -260,13 +260,18 @@ function evalSingleComp(tokenRaw: string): boolean {
   return isCbsTruthy(token);
 }
 
+function hasOwnKey(obj: Record<string, string>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 function lookupVar(vars: Record<string, string>, rawKey: string): string {
   const k = rawKey.trim();
   if (!k) return '';
-  if (k in vars) return vars[k];
+  if (hasOwnKey(vars, k)) return vars[k];
   const bare = k.replace(/^toggle_/i, '');
-  if (bare in vars) return vars[bare];
-  if (`toggle_${bare}` in vars) return vars[`toggle_${bare}`];
+  if (hasOwnKey(vars, bare)) return vars[bare];
+  const prefixed = `toggle_${bare}`;
+  if (hasOwnKey(vars, prefixed)) return vars[prefixed];
   return '';
 }
 
@@ -355,6 +360,26 @@ function evalWhenCondition(
     }
 
     const t1 = (tokens[1] || '').toLowerCase();
+    // Recursive 4-token `#when` comparison / negation (e.g. `not::var::x`, `A::not::is::B`, `var::x::is::1`, `toggle::k::is::1`)
+    if (tokens.length >= 4 && (t0 === 'var' || t0 === 'toggle')) {
+      const op2 = (tokens[2] || '').toLowerCase();
+      if (['is', 'isnot', '>', '<', '>=', '<='].includes(op2)) {
+        const lhs = lookupVar(vars, tokens[1]);
+        const rhs = tokens.slice(3).join('::');
+        if (op2 === 'is') return cbsValuesMatch(lhs, rhs);
+        if (op2 === 'isnot') return !cbsValuesMatch(lhs, rhs);
+        if (op2 === '>') return Number(lhs) > Number(rhs);
+        if (op2 === '<') return Number(lhs) < Number(rhs);
+        if (op2 === '>=') return Number(lhs) >= Number(rhs);
+        if (op2 === '<=') return Number(lhs) <= Number(rhs);
+      }
+    }
+    if (tokens.length >= 4 && t1 === 'not') {
+      const op2 = (tokens[2] || '').toLowerCase();
+      if (['is', 'isnot', 'tis', 'tisnot', 'vis', 'visnot', '>', '<', '>=', '<='].includes(op2)) {
+        return !evalAtom([tokens[0], tokens[2], ...tokens.slice(3)]);
+      }
+    }
     if ((t1 === 'tis' || t1 === 'vis') && tokens.length >= 3) {
       const v = lookupVar(vars, tokens[0]);
       return cbsValuesMatch(v || '0', tokens.slice(2).join('::'));
@@ -477,6 +502,7 @@ function resolveLeafMacro(innerRaw: string, ctx: Required<Pick<CbsEvalContext, '
       return '}';
     case 'persona':
     case 'user_persona':
+    case 'userpersona':
       return ctx.personaDesc || '';
     case 'description':
     case 'char_desc':
@@ -496,6 +522,7 @@ function resolveLeafMacro(innerRaw: string, ctx: Required<Pick<CbsEvalContext, '
     case 'globalnote':
     case 'ujb':
     case 'jb':
+    case 'jailbreak':
       return ctx.globalNote || ctx.card?.replaceGlobalNote || ctx.card?.postHistoryInstructions || '';
     case 'model':
       return ctx.modelName || '';
@@ -1364,11 +1391,14 @@ export function processRisuDisplayContent(
     : formatNarrativeSegments(escapeHtml(working), false);
   const safeHtml = sanitizeRisuHtml(formattedHtml);
 
-  const plainText = working
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|figure|figcaption|li|tr)>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
+  const plainText = (hasHtmlMarkup
+    ? working
+        .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/(p|div|figure|figcaption|li|tr)>/gi, '\n')
+        .replace(/<[^>]+>/g, '')
+    : working
+  )
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 

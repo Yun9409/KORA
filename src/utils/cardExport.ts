@@ -83,9 +83,10 @@ function buildCharacterCardV2Payload(card: CharacterCard) {
           ...(card.largePortrait ? { largePortrait: true } : {}),
           ...(card.removedQuotes ? { removedQuotes: true } : {}),
         },
-        ...(card.visualAppearance || (card.visualOutfits && card.visualOutfits.length > 0) || card.activeOutfitId
+        ...(card.subtitle || card.visualAppearance || (card.visualOutfits && card.visualOutfits.length > 0) || card.activeOutfitId
           ? {
               kora_visual: {
+                subtitle: card.subtitle || '',
                 visualAppearance: card.visualAppearance || '',
                 visualOutfits: card.visualOutfits || [],
                 activeOutfitId: card.activeOutfitId || '',
@@ -97,8 +98,11 @@ function buildCharacterCardV2Payload(card: CharacterCard) {
   };
 }
 
-function triggerBlobDownload(blob: Blob, fileName: string): void {
-  void downloadBlobCrossPlatform(blob, fileName, 'KoraStudio').catch(() => undefined);
+function triggerBlobDownload(
+  blob: Blob,
+  fileName: string
+): Promise<{ savedOnNative: boolean; displayPath?: string }> {
+  return downloadBlobCrossPlatform(blob, fileName, 'KoraStudio');
 }
 
 function safeFileSlug(name: string, fallback: string): string {
@@ -110,12 +114,12 @@ function safeFileSlug(name: string, fallback: string): string {
   return cleaned || fallback;
 }
 
-export function exportCharacterCardJson(card: CharacterCard): void {
+export async function exportCharacterCardJson(card: CharacterCard): Promise<void> {
   const payload = buildCharacterCardV2Payload(card);
   const blob = new Blob([JSON.stringify(payload, null, 2)], {
     type: 'application/json',
   });
-  triggerBlobDownload(blob, `${safeFileSlug(card.name, 'character')}.json`);
+  await triggerBlobDownload(blob, `${safeFileSlug(card.name, 'character')}.json`);
 }
 
 function decodeDataUrlToBytes(
@@ -452,16 +456,16 @@ export async function exportCharacterCardPng(card: CharacterCard): Promise<void>
   const safeBytes = new Uint8Array(embedded.byteLength);
   safeBytes.set(embedded);
   const blob = new Blob([safeBytes.buffer], { type: 'image/png' });
-  triggerBlobDownload(blob, `${safeFileSlug(card.name, 'character')}.png`);
+  await triggerBlobDownload(blob, `${safeFileSlug(card.name, 'character')}.png`);
 }
 
 /**
  * Exports standalone Lorebook JSON compatible with SillyTavern World Info & RisuAI lorebook import.
  */
-export function exportLorebookJson(
+export async function exportLorebookJson(
   entries: LorebookEntry[],
   bookName: string
-): void {
+): Promise<void> {
   const mapEntries: Record<string, unknown> = {};
   entries.forEach((entry, idx) => {
     mapEntries[String(idx)] = {
@@ -475,6 +479,8 @@ export function exportLorebookJson(
       order: entry.insertionOrder ?? (idx + 1) * 10,
       disable: entry.enabled === false,
       use_regex: Boolean(entry.useRegex),
+      case_sensitive: Boolean(entry.caseSensitive),
+      ...(entry.folder ? { folder: entry.folder } : {}),
       probability: entry.activationPercent ?? 100,
     };
   });
@@ -486,7 +492,7 @@ export function exportLorebookJson(
   const blob = new Blob([JSON.stringify(payload, null, 2)], {
     type: 'application/json',
   });
-  triggerBlobDownload(blob, `${safeFileSlug(bookName, 'lorebook')}-lorebook.json`);
+  await triggerBlobDownload(blob, `${safeFileSlug(bookName, 'lorebook')}-lorebook.json`);
 }
 
 /**

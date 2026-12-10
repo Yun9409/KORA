@@ -513,11 +513,45 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const [undoSnapshot, setUndoSnapshot] = useState<CharacterCard | null>(null);
   const [aiStatusText, setAiStatusText] = useState<string | null>(null);
 
-  // Workshop Global Lightweight RAG & Visual Sheet Generation State
-  const workshopRagIndex = useMemo(
-    () => buildWorkshopRagIndex(characters, worldviews),
-    [characters, worldviews]
-  );
+  // Workshop Global Lightweight RAG & Visual Sheet Generation State (lazily indexed on demand / debounced)
+  const ragIndexCacheRef = useRef<{
+    characters: CharacterCard[];
+    worldviews: GroupWorldview[];
+    index: ReturnType<typeof buildWorkshopRagIndex>;
+  } | null>(null);
+  const getWorkshopRagIndex = () => {
+    const cached = ragIndexCacheRef.current;
+    if (cached && cached.characters === characters && cached.worldviews === worldviews) {
+      return cached.index;
+    }
+    const index = buildWorkshopRagIndex(characters, worldviews);
+    ragIndexCacheRef.current = { characters, worldviews, index };
+    return index;
+  };
+  const [ragChunkSummary, setRagChunkSummary] = useState<{
+    total: number;
+    characterChunkCount: number;
+    lorebookChunkCount: number;
+    worldviewChunkCount: number;
+  }>(() => ({
+    total: 0,
+    characterChunkCount: 0,
+    lorebookChunkCount: 0,
+    worldviewChunkCount: 0,
+  }));
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      const idx = getWorkshopRagIndex();
+      setRagChunkSummary({
+        total: idx.chunks.length,
+        characterChunkCount: idx.characterChunkCount,
+        lorebookChunkCount: idx.lorebookChunkCount,
+        worldviewChunkCount: idx.worldviewChunkCount,
+      });
+    }, 350);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [characters, worldviews]);
   const [ragEnabled, setRagEnabled] = useState<boolean>(() =>
     loadWorkshopGlobalRagEnabled()
   );
@@ -544,7 +578,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const workshopImgAbortRef = useRef<AbortController | null>(null);
 
   const runScopedRag = (opts: Omit<WorkshopRagQueryOptions, 'enabled'>) => {
-    const res = searchWorkshopRag(workshopRagIndex, {
+    const res = searchWorkshopRag(getWorkshopRagIndex(), {
       ...opts,
       enabled: ragEnabled,
     });
@@ -2310,7 +2344,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         null;
 
     const composed = composeWorkshopImagePrompt({
-      index: workshopRagIndex,
+      index: getWorkshopRagIndex(),
       character: activeChar,
       worldview: activeWorldview,
       mode: 'auto',
@@ -2333,7 +2367,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     setRagEnabled(next);
     saveWorkshopGlobalRagEnabled(next);
     const summary = runWorkshopGlobalRagSync(
-      workshopRagIndex,
+      getWorkshopRagIndex(),
       activeChar,
       activeWorldview,
       next
@@ -2352,7 +2386,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     setRagEnabled(true);
     saveWorkshopGlobalRagEnabled(true);
     const summary = runWorkshopGlobalRagSync(
-      workshopRagIndex,
+      getWorkshopRagIndex(),
       activeChar,
       activeWorldview,
       true
@@ -2761,7 +2795,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] px-2 py-0.5 rounded-md bg-slate-900/[0.05] dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 font-mono">
-                  청크 {workshopRagIndex.chunks.length} (캐릭터 {workshopRagIndex.characterChunkCount} · 로어 {workshopRagIndex.lorebookChunkCount} · 세계관 {workshopRagIndex.worldviewChunkCount})
+                  청크 {ragChunkSummary.total} (캐릭터 {ragChunkSummary.characterChunkCount} · 로어 {ragChunkSummary.lorebookChunkCount} · 세계관 {ragChunkSummary.worldviewChunkCount})
                 </span>
                 {(lastGlobalRagSync || ragLogs[0]) && (
                   <span className="text-[11px] px-2 py-0.5 rounded-md bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] font-mono">

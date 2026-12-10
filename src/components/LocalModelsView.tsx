@@ -207,9 +207,10 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     const lower = fileName.toLowerCase();
     if (!isSupportedLocalLlmFile(lower)) return false;
 
+    const normPath = filePath.trim().toLowerCase();
     const alreadyExists = models.some(
       (m) =>
-        (filePath && m.filePath === filePath) ||
+        (normPath && (m.filePath || '').trim().toLowerCase() === normPath) ||
         m.fileName.toLowerCase() === lower
     );
     if (alreadyExists) return false;
@@ -248,6 +249,19 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       engine: 'llama.cpp',
       baseArch: 'LLM',
     });
+    const settingsPatch: Partial<EngineSettings> = {};
+    if (nextCategory === 'encoder' && settings.activeLocalModelId === model.id) {
+      settingsPatch.activeLocalModelId = '';
+      if (settings.activeLlmRuntime !== 'api') {
+        settingsPatch.activeLlmRuntime = 'api';
+      }
+    }
+    if (nextCategory === 'llm' && settings.llamaMmprojModelId === model.id) {
+      settingsPatch.llamaMmprojModelId = '';
+    }
+    if (Object.keys(settingsPatch).length > 0) {
+      onUpdateSettings(settingsPatch);
+    }
     setNotice(
       `${model.fileName} 용도를 [${CATEGORY_LABELS[nextCategory]}](으)로 전환했습니다.`
     );
@@ -281,8 +295,12 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       const res = await KoraOnDevice.scanLocalModels();
       let added = 0;
       let validFound = 0;
+      const seenScanKeys = new Set<string>();
       for (const f of res.files || []) {
         if (!isSupportedLocalLlmFile(f.name)) continue;
+        const dedupKey = (f.path || f.name).trim().toLowerCase();
+        if (seenScanKeys.has(dedupKey)) continue;
+        seenScanKeys.add(dedupKey);
         validFound++;
         if (registerLocalFile(f.name, f.path, f.sizeBytes, f.category)) {
           added++;
@@ -811,7 +829,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2 pt-1">
-                      {running || (isSelected && !isMmproj) ? (
+                      {isSelected && !isMmproj ? (
                         <>
                           <button
                             type="button"
@@ -833,22 +851,36 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                           )}
                         </>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => void handleLoadModel(model)}
-                          className={`flex-1 min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap ${
-                            isSelected
-                              ? 'border border-[#3B9EFF]/60 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF]'
-                              : 'kora-btn-primary'
-                          }`}
-                        >
-                          <Play className="w-3.5 h-3.5" />
-                          {isMmproj
-                            ? isSelected
-                              ? 'mmproj 비전 프로젝터 연결됨'
-                              : 'mmproj 비전 프로젝터로 연결'
-                            : '채팅 모델로 선택 (자동 로드)'}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleLoadModel(model)}
+                            className={`flex-1 min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                              isSelected
+                                ? 'border border-[#3B9EFF]/60 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                                : 'kora-btn-primary'
+                            }`}
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                            {isMmproj
+                              ? isSelected
+                                ? 'mmproj 비전 프로젝터 연결됨'
+                                : 'mmproj 비전 프로젝터로 연결'
+                              : running
+                                ? '실행 중 · 채팅 모델로 다시 선택'
+                                : '채팅 모델로 선택 (자동 로드)'}
+                          </button>
+                          {running && (
+                            <button
+                              type="button"
+                              disabled={unloading}
+                              onClick={() => void handleUnloadAll()}
+                              className="kora-btn-glass min-h-[42px] px-3 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-rose-500 whitespace-nowrap shrink-0"
+                            >
+                              언로드
+                            </button>
+                          )}
+                        </>
                       )}
 
                       {canSwitchCategory && (

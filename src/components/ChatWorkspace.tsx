@@ -442,6 +442,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     return subscribeLocalEngineActivity(setEngineActivity);
   }, []);
 
+  const latestSettingsRef = useRef(settings);
+  latestSettingsRef.current = settings;
+
   // Abort in-flight completions, scene generation, and summarization on unmount
   useEffect(() => {
     return () => {
@@ -453,10 +456,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       summarizeAbortRef.current?.abort();
       summarizeAbortRef.current = null;
       sceneAbortRef.current?.abort();
+      const latestSettings = latestSettingsRef.current;
       if (
-        (settings.activeLlmRuntime === 'llama_native' ||
-          settings.activeLlmRuntime === 'litert_native') &&
-        settings.llmIdleUnloadSec === 0
+        (latestSettings.activeLlmRuntime === 'llama_native' ||
+          latestSettings.activeLlmRuntime === 'litert_native') &&
+        latestSettings.llmIdleUnloadSec === 0
       ) {
         scheduleLocalLlmIdleUnload(0);
       }
@@ -705,7 +709,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         charName: effectiveCharName,
         userName: effectiveUserName,
         assets: activeChar.assets,
-        vars: { ...cbsVars },
+        vars: cbsVars,
         messageIndex: Math.max(0, historySource.length - 1),
         lastMessageId: Math.max(0, historySource.length - 1),
         firstMsgIndex: greetingIdxForHistory,

@@ -38,7 +38,10 @@ export function resolveGalleryVideoUrl(item?: Partial<GeneratedImageItem> | null
       // Fallback to dataUrl below
     }
   }
-  return item.dataUrl || '';
+  if (item.dataUrl && item.dataUrl.toLowerCase().startsWith('data:video/')) {
+    return item.dataUrl;
+  }
+  return '';
 }
 
 const DB_NAME = 'kora_image_gallery_v1';
@@ -386,8 +389,22 @@ let inFlightNativeSync: Promise<SyncUnifiedGalleryResult> | null = null;
 let inFlightNativeSyncDrainAll = false;
 let pendingDrainAllSync: Promise<SyncUnifiedGalleryResult> | null = null;
 
+function parseGalleryTimestampMs(raw?: string): number {
+  if (!raw) return 0;
+  const ms = Date.parse(raw);
+  if (Number.isFinite(ms)) return ms;
+  return 0;
+}
+
+function compareCreatedAtDesc(a?: string, b?: string): number {
+  const ta = parseGalleryTimestampMs(a);
+  const tb = parseGalleryTimestampMs(b);
+  if (ta !== tb) return tb - ta;
+  return (b || '').localeCompare(a || '');
+}
+
 function sortGalleryNewestFirst(list: GeneratedImageItem[]): GeneratedImageItem[] {
-  return [...list].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  return [...list].sort((a, b) => compareCreatedAtDesc(a.createdAt, b.createdAt));
 }
 
 function isRenderableGalleryItem(item: unknown): item is GeneratedImageItem {
@@ -418,7 +435,7 @@ function deduplicateGalleryItems(items: GeneratedImageItem[]): {
   duplicateIds: string[];
 } {
   const ordered = [...items].sort((a, b) => {
-    const cmp = (b.createdAt || '').localeCompare(a.createdAt || '');
+    const cmp = compareCreatedAtDesc(a.createdAt, b.createdAt);
     if (cmp !== 0) return cmp;
     return itemRichnessScore(b) - itemRichnessScore(a);
   });

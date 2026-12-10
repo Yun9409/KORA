@@ -279,6 +279,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
     // Component auto-updater progress state (Web OTA / RisuAI OTA / In-place APK update)
     private final AtomicBoolean updateInProgress = new AtomicBoolean(false);
+    private final AtomicBoolean risuOtaInProgress = new AtomicBoolean(false);
     private volatile boolean updateActive = false;
     private volatile String updateStage = "idle";
     private volatile String updateComponent = "";
@@ -1592,6 +1593,23 @@ public class KoraOnDevicePlugin extends Plugin {
             return;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                List<String> runtimePerms = new ArrayList<>();
+                if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_MEDIA_IMAGES) != PackageManager.PERMISSION_GRANTED) {
+                    runtimePerms.add(Manifest.permission.READ_MEDIA_IMAGES);
+                }
+                if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_MEDIA_VIDEO) != PackageManager.PERMISSION_GRANTED) {
+                    runtimePerms.add(Manifest.permission.READ_MEDIA_VIDEO);
+                }
+                if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    runtimePerms.add(Manifest.permission.POST_NOTIFICATIONS);
+                }
+                if (!runtimePerms.isEmpty()) {
+                    try {
+                        activity.requestPermissions(runtimePerms.toArray(new String[0]), 1002);
+                    } catch (Throwable ignored) {}
+                }
+            }
             if (Environment.isExternalStorageManager()) {
                 JSObject ret = new JSObject();
                 ret.put("granted", true);
@@ -5204,7 +5222,12 @@ public class KoraOnDevicePlugin extends Plugin {
             call.reject("보안상 신뢰된 HTTPS RisuAI 업데이트 매니페스트 URL만 지원합니다.");
             return;
         }
+        if (!risuOtaInProgress.compareAndSet(false, true)) {
+            call.reject("이미 RisuAI OTA 업데이트가 진행 중입니다.");
+            return;
+        }
 
+        try {
         IO_EXECUTOR.execute(() -> {
             File zipTemp = null;
             File stagingDir = new File(getContext().getFilesDir(), "risu_ota_staging");
@@ -5327,11 +5350,16 @@ public class KoraOnDevicePlugin extends Plugin {
                 deleteDirRecursive(stagingDir);
                 call.reject("RisuAI OTA 업데이트 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
             } finally {
+                risuOtaInProgress.set(false);
                 if (zipTemp != null && zipTemp.exists()) {
                     zipTemp.delete();
                 }
             }
         });
+        } catch (Throwable t) {
+            risuOtaInProgress.set(false);
+            call.reject("RisuAI OTA 실행 예약 실패: " + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName()));
+        }
     }
 
     @PluginMethod

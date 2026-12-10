@@ -1705,24 +1705,33 @@ public class MainActivity extends BridgeActivity {
                     if (end >= fileLen) end = fileLen - 1L;
                     if (start <= end) {
                         long contentLen = (end - start) + 1L;
-                        FileInputStream fis = new FileInputStream(target);
-                        long toSkip = start;
-                        while (toSkip > 0) {
-                            long skipped = fis.skip(toSkip);
-                            if (skipped <= 0) break;
-                            toSkip -= skipped;
+                        FileInputStream fis = null;
+                        try {
+                            fis = new FileInputStream(target);
+                            long toSkip = start;
+                            while (toSkip > 0) {
+                                long skipped = fis.skip(toSkip);
+                                if (skipped <= 0) break;
+                                toSkip -= skipped;
+                            }
+                            headers.put("Accept-Ranges", "bytes");
+                            headers.put("Content-Range", "bytes " + start + "-" + end + "/" + fileLen);
+                            headers.put("Content-Length", String.valueOf(contentLen));
+                            WebResourceResponse partialResp = new WebResourceResponse(
+                                mime,
+                                encoding,
+                                206,
+                                "Partial Content",
+                                headers,
+                                new BoundedInputStream(fis, contentLen)
+                            );
+                            fis = null;
+                            return partialResp;
+                        } finally {
+                            if (fis != null) {
+                                try { fis.close(); } catch (IOException ignored) {}
+                            }
                         }
-                        headers.put("Accept-Ranges", "bytes");
-                        headers.put("Content-Range", "bytes " + start + "-" + end + "/" + fileLen);
-                        headers.put("Content-Length", String.valueOf(contentLen));
-                        return new WebResourceResponse(
-                            mime,
-                            encoding,
-                            206,
-                            "Partial Content",
-                            headers,
-                            new BoundedInputStream(fis, contentLen)
-                        );
                     }
                 } catch (Exception ignored) {
                     // Fall back to full 200 response
@@ -1789,10 +1798,16 @@ public class MainActivity extends BridgeActivity {
         return "application/octet-stream";
     }
 
+    private synchronized void clearSystemFontCache() {
+        cachedSystemFontBytes = null;
+        systemFontResolved = false;
+    }
+
     public void clearRuntimeCaches() {
         rpgResolvedFileCache.clear();
         cachedLocaleConfig = null;
         localeConfigLastMod = -1L;
+        clearSystemFontCache();
     }
 
     @Override

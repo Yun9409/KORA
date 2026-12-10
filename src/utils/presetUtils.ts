@@ -67,7 +67,7 @@ export function buildPresetGuidanceText(
       charName: ctx?.charName || '캐릭터',
       userName: ctx?.userName || '사용자',
       assets: [],
-      vars: { ...vars },
+      vars,
       role: 'system',
       globalNote: preset.postHistory || '',
       modelName: ctx?.modelName || '',

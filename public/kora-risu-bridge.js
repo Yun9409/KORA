@@ -640,18 +640,27 @@
   function flushRisuDbNow() {
     try {
       if (typeof window.__koraFlushRisuDb === 'function') {
-        window.__koraFlushRisuDb();
+        return Promise.resolve(window.__koraFlushRisuDb());
       }
     } catch (e) {
       // Ignore
     }
+    return Promise.resolve(false);
   }
 
   try {
     window.addEventListener('message', function (ev) {
-      if (!ev || ev.origin !== window.location.origin) return;
-      if (ev.data && ev.data.type === 'kora:flush-risu') {
-        flushRisuDbNow();
+      if (!ev || ev.origin !== window.location.origin || ev.source !== window.parent) return;
+      if (ev.data && (ev.data.type === 'kora:flush-risu' || ev.data.type === 'kora:flush-risu-db')) {
+        var reqId = ev.data.requestId;
+        Promise.resolve(flushRisuDbNow()).finally(function () {
+          try {
+            window.parent.postMessage(
+              { type: 'kora:flush-risu-ack', requestId: reqId },
+              window.location.origin
+            );
+          } catch (e) {}
+        });
       } else if (ev.data && ev.data.type === 'kora:set-language') {
         applyRisuLanguage(ev.data.language);
       } else if (ev.data && ev.data.type === 'kora:import-card' && ev.data.bytes) {
@@ -814,8 +823,15 @@
           }
         },
         close: async function () {
-          await flushPending();
-          await plugin.finishNativeFileSave({ sessionId: sessionId, abort: false });
+          try {
+            await flushPending();
+            await plugin.finishNativeFileSave({ sessionId: sessionId, abort: false });
+          } catch (err) {
+            try {
+              await plugin.finishNativeFileSave({ sessionId: sessionId, abort: true });
+            } catch (e) {}
+            throw err;
+          }
         },
         abort: async function () {
           pendingChunks = [];

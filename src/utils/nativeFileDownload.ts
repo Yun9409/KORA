@@ -50,7 +50,14 @@ export async function downloadBlobCrossPlatform(
   const a = document.createElement('a');
   a.href = url;
   a.download = safeName;
-  a.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  a.style.display = 'none';
+  if (document.body) {
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } else {
+    a.click();
+  }
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
   return { savedOnNative: false };
 }

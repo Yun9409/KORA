@@ -160,14 +160,14 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
         .then((st) => {
           if (!mountedRef.current) return;
           setDlStatus(st);
-          if (st.active && st.fileName) {
+          if (st.fileName && (st.active || st.status === 'completed')) {
             const lower = st.fileName.toLowerCase();
             const isLiteRt = lower.endsWith('.litertlm') || lower.endsWith('.task');
             const isMmproj = isMmprojModelFile(st.fileName);
             const resumedItem: HubDownloadItem = {
               id: `resumed-${st.fileName}`,
               name: st.fileName,
-              subtitle: '진행 중인 다운로드',
+              subtitle: st.active ? '진행 중인 다운로드' : '완료된 다운로드',
               source: 'huggingface',
               category: isMmproj ? 'encoder' : 'llm',
               subdir: isMmproj ? 'encoders' : 'llm',
@@ -179,8 +179,17 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
               autoSlot: isMmproj ? 'mmproj' : 'llm',
             };
             void isLiteRt;
-            setActiveDlItem(resumedItem);
-            startDownloadPoll(resumedItem);
+            if (st.active) {
+              setActiveDlItem(resumedItem);
+              startDownloadPoll(resumedItem);
+            } else if (st.targetPath) {
+              registerDownloadedFile(
+                resumedItem,
+                st.targetPath,
+                st.totalBytes || st.downloadedBytes
+              );
+              setHubNotice(`다운로드 및 자동 등록 완료: ${st.fileName} (${st.targetPath})`);
+            }
           }
         })
         .catch(() => undefined);

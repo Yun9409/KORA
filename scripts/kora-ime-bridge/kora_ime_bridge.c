@@ -259,7 +259,14 @@ static BOOL has_visible_game_window(DWORD *outBestPid, HWND *outBestHwnd) {
     return probe.found;
 }
 
+static HWND normalize_root_hwnd(HWND hwnd) {
+    if (!hwnd) return NULL;
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    return root ? root : hwnd;
+}
+
 static BOOL is_desktop_or_shell_hwnd(HWND hwnd) {
+    hwnd = normalize_root_hwnd(hwnd);
     if (!hwnd || !IsWindow(hwnd)) return TRUE;
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
@@ -411,7 +418,7 @@ static BOOL set_wine_clipboard_unicode(const WCHAR *text, size_t count) {
 }
 
 static HWND resolve_focus_window(void) {
-    HWND fg = GetForegroundWindow();
+    HWND fg = normalize_root_hwnd(GetForegroundWindow());
     if (fg && !is_desktop_or_shell_hwnd(fg)) {
         DWORD tid = GetWindowThreadProcessId(fg, NULL);
         if (tid != 0) {
@@ -500,8 +507,9 @@ static void inject_ime_payload(const uint8_t *buf, DWORD size) {
     }
 
     HWND target = resolve_focus_window();
-    if (target && GetForegroundWindow() != target) {
-        SetForegroundWindow(target);
+    HWND rootTarget = normalize_root_hwnd(target);
+    if (rootTarget && normalize_root_hwnd(GetForegroundWindow()) != rootTarget) {
+        SetForegroundWindow(rootTarget);
         Sleep(25);
     }
 
@@ -945,7 +953,7 @@ static DWORD resolve_target_process(DWORD requestedPid) {
     }
 
     /* 1. Try foreground window PID */
-    HWND fg = GetForegroundWindow();
+    HWND fg = normalize_root_hwnd(GetForegroundWindow());
     if (fg) {
         DWORD fgPid = 0;
         GetWindowThreadProcessId(fg, &fgPid);
@@ -1101,10 +1109,13 @@ static BOOL perform_first_scan(DWORD pid, uint8_t scanType, const char *valStr, 
         if (mbi.Type == MEM_MAPPED && regionSize > (32ULL * 1024ULL * 1024ULL)) continue;
 
         SIZE_T offset = 0;
+        BOOL isOverlapTail = FALSE;
         while (offset < regionSize && !g_scanTruncated) {
             SIZE_T toRead = regionSize - offset;
             if (toRead > SCAN_CHUNK_BYTES) toRead = SCAN_CHUNK_BYTES;
             SIZE_T got = 0;
+            SIZE_T advance = toRead;
+            BOOL nextOverlapTail = FALSE;
             if (ReadProcessMemory(hProc, (LPCVOID)(regionBase + offset), g_scanChunk, toRead, &got) && got >= 2) {
                 if (checkI16) {
                     for (SIZE_T i = 0; i + 2 <= got; i += 2) {
@@ -1118,22 +1129,24 @@ static BOOL perform_first_scan(DWORD pid, uint8_t scanType, const char *valStr, 
                     }
                 } else {
                     for (SIZE_T i = 0; i + 4 <= got; i += 4) {
-                        if (checkI32) {
-                            int32_t v;
-                            memcpy(&v, g_scanChunk + i, 4);
-                            if (v == targetI32) {
-                                uint64_t raw = 0;
-                                memcpy(&raw, &v, 4);
-                                if (!append_hit((uint64_t)(regionBase + offset + i), raw, VAL_I32)) break;
+                        if (!(isOverlapTail && i == 0)) {
+                            if (checkI32) {
+                                int32_t v;
+                                memcpy(&v, g_scanChunk + i, 4);
+                                if (v == targetI32) {
+                                    uint64_t raw = 0;
+                                    memcpy(&raw, &v, 4);
+                                    if (!append_hit((uint64_t)(regionBase + offset + i), raw, VAL_I32)) break;
+                                }
                             }
-                        }
-                        if (checkF32) {
-                            float vf;
-                            memcpy(&vf, g_scanChunk + i, 4);
-                            if (isfinite(vf) && fabs((double)vf - targetVal) <= floatTol) {
-                                uint64_t raw = 0;
-                                memcpy(&raw, &vf, 4);
-                                if (!append_hit((uint64_t)(regionBase + offset + i), raw, VAL_F32)) break;
+                            if (checkF32) {
+                                float vf;
+                                memcpy(&vf, g_scanChunk + i, 4);
+                                if (isfinite(vf) && fabs((double)vf - targetVal) <= floatTol) {
+                                    uint64_t raw = 0;
+                                    memcpy(&raw, &vf, 4);
+                                    if (!append_hit((uint64_t)(regionBase + offset + i), raw, VAL_F32)) break;
+                                }
                             }
                         }
                         if (i + 8 <= got) {
@@ -1157,9 +1170,18 @@ static BOOL perform_first_scan(DWORD pid, uint8_t scanType, const char *valStr, 
                             }
                         }
                     }
+                    if ((checkF64 || checkI64) && got >= 8 && (offset + got) < regionSize) {
+                        SIZE_T aligned = got - (got % 4);
+                        if (aligned >= 8) {
+                            advance = aligned - 4;
+                            nextOverlapTail = TRUE;
+                        }
+                    }
                 }
             }
-            offset += toRead;
+            if (advance == 0) advance = toRead;
+            isOverlapTail = nextOverlapTail;
+            offset += advance;
         }
     }
 

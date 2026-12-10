@@ -72,6 +72,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
     repairedCount: number;
     samples: Array<{ before: string; after: string }>;
     applied: boolean;
+    charset: LocaleCharset;
   } | null>(null);
 
   const loadAll = useCallback(async () => {
@@ -176,6 +177,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
         repairedCount: res.repairedCount,
         samples: res.samples || [],
         applied: false,
+        charset: repairCharset,
       });
       if (res.repairedCount === 0) {
         setNotice({
@@ -197,10 +199,11 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
     if (!isAndroid || !repairPath.trim()) return;
     setNotice(null);
     setRepairBusy(true);
+    const activeCharset = repairPreview?.charset || repairCharset;
     try {
       const res = await KoraOnDevice.repairMojibakeFolder({
         path: repairPath.trim(),
-        sourceCharset: repairCharset,
+        sourceCharset: activeCharset,
         dryRun: false,
       });
       setRepairPreview({
@@ -209,6 +212,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
         repairedCount: res.repairedCount,
         samples: res.samples || [],
         applied: true,
+        charset: activeCharset,
       });
       setNotice({
         kind: 'info',

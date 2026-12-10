@@ -522,7 +522,7 @@ export async function runOneClickComponentUpdate(options: {
         ? 'error'
         : webShaMatches
           ? 'up_to_date'
-          : apkUpdateAvailable
+          : apkUpdateAvailable || (Boolean(remoteWebSha) && !webShaMatches)
             ? 'apk_ready'
             : remoteManifest
               ? 'up_to_date'
@@ -537,9 +537,11 @@ export async function runOneClickComponentUpdate(options: {
           : '최신 내장 버전 사용 중'
         : apkUpdateAvailable
           ? `신규 통합 빌드 v${remoteVersionName} 준비됨 (웹 변경사항은 OTA로 자동 반영)`
-          : installed.installedInfo?.hasWebOtaOverride
-            ? 'OTA 최신 버전 적용 중'
-            : '최신 내장 버전 사용 중',
+          : remoteWebSha && !webShaMatches
+            ? '새 웹 OTA 번들이 준비되어 있습니다.'
+            : installed.installedInfo?.hasWebOtaOverride
+              ? 'OTA 최신 버전 적용 중'
+              : '최신 내장 버전 사용 중',
   });
 
   // Row 2: RPG Maker (쯔꾸르) Player & Runtime Bridge (bundled inside Kora Web Core OTA!)

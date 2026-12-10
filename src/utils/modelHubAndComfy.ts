@@ -466,7 +466,11 @@ export function parseComfyWorkflowJson(rawJson: string): ParsedComfyWorkflow {
     if (parsed.prompt && typeof parsed.prompt === 'object' && !Array.isArray(parsed.prompt)) {
       const inner = parsed.prompt as Record<string, unknown>;
       const entries = Object.entries(inner).filter(
-        ([, v]) => v && typeof v === 'object' && 'class_type' in (v as Record<string, unknown>)
+        ([, v]) =>
+          v &&
+          typeof v === 'object' &&
+          typeof (v as Record<string, unknown>).class_type === 'string' &&
+          ((v as Record<string, unknown>).class_type as string).trim().length > 0
       );
       if (entries.length > 0) {
         return {
@@ -479,7 +483,11 @@ export function parseComfyWorkflowJson(rawJson: string): ParsedComfyWorkflow {
 
     // Standard ComfyUI API format (`{ "3": { class_type: "...", inputs: {...} } }`)
     const apiEntries = Object.entries(parsed).filter(
-      ([, v]) => v && typeof v === 'object' && 'class_type' in (v as Record<string, unknown>)
+      ([, v]) =>
+        v &&
+        typeof v === 'object' &&
+        typeof (v as Record<string, unknown>).class_type === 'string' &&
+        ((v as Record<string, unknown>).class_type as string).trim().length > 0
     );
     if (apiEntries.length > 0) {
       return {
@@ -828,10 +836,11 @@ export async function inspectComfyWorkflowOnPc(
             candidate === val || normalizeModelBasename(candidate) === wantedBase
         );
         if (!found) {
+          const wantedStem = wantedBase.replace(/\.[^.]+$/, '');
           const matchedRegistry = managerModels.find(
             (m) =>
               (m.filename && normalizeModelBasename(m.filename) === wantedBase) ||
-              (m.name && m.name.toLowerCase().includes(wantedBase.replace(/\.\w+$/, '')))
+              (m.name && m.name.trim().toLowerCase() === wantedStem)
           );
           const curatedMatch = CURATED_ONDEVICE_PACKAGES.find(
             (c) => normalizeModelBasename(c.fileName) === wantedBase
@@ -912,6 +921,31 @@ export async function installComfyMissingModelOnPc(
   if (!item.downloadUrl) {
     throw new Error(`'${item.fileName}'의 자동 다운로드 URL을 찾지 못했습니다.`);
   }
+  const rawFileName = String(item.fileName || '').trim();
+  if (
+    !rawFileName ||
+    rawFileName.includes('..') ||
+    rawFileName.startsWith('/') ||
+    rawFileName.startsWith('\\') ||
+    /[\x00-\x1f]/.test(rawFileName)
+  ) {
+    throw new Error('유효하지 않은 모델 파일명입니다.');
+  }
+  const safeFileName = rawFileName.split(/[\\/]/).pop()?.trim() || '';
+  if (!safeFileName || safeFileName === '.' || safeFileName === '..') {
+    throw new Error('유효하지 않은 모델 파일명입니다.');
+  }
+  const safeTargetFolder = String(item.targetFolder || 'checkpoints').trim();
+  if (
+    !safeTargetFolder ||
+    safeTargetFolder.includes('..') ||
+    safeTargetFolder.startsWith('/') ||
+    safeTargetFolder.startsWith('\\') ||
+    /[\x00-\x1f:]/.test(safeTargetFolder)
+  ) {
+    throw new Error('유효하지 않은 ComfyUI 대상 폴더 경로입니다.');
+  }
+
   const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
   const token = getEffectiveImageToken(settings, 'comfyui');
   const extraHeaders: Record<string, string> = {};
@@ -922,17 +956,17 @@ export async function installComfyMissingModelOnPc(
     token,
     extraHeaders,
     payload: {
-      name: item.fileName,
-      filename: item.fileName,
+      name: safeFileName,
+      filename: safeFileName,
       url: item.downloadUrl,
-      type: item.modelType || item.targetFolder,
-      save_path: item.targetFolder,
+      type: item.modelType || safeTargetFolder,
+      save_path: safeTargetFolder,
       base: 'custom',
     },
     timeoutMs: 180000,
   });
 
-  return `${item.fileName} PC 자동 다운로드 완료 (${item.targetFolder})`;
+  return `${safeFileName} PC 자동 다운로드 완료 (${safeTargetFolder})`;
 }
 
 /**
@@ -1145,9 +1179,10 @@ export async function runComfyWorkflowOnPc(
           };
         }
       }
-      if (record.status?.completed) {
-        throw new Error('PC ComfyUI 실행은 완료되었지만 이미지 출력 노드가 없습니다.');
-      }
+    }
+
+    if (record?.status?.completed) {
+      throw new Error('PC ComfyUI 실행은 완료되었지만 이미지 출력 노드가 없습니다.');
     }
   }
 }

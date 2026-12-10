@@ -462,7 +462,7 @@ export async function parseRisumBuffer(bytes: Uint8Array): Promise<{
           : 100,
     folder: typeof entry.folder === 'string' ? entry.folder : undefined,
     content: String(entry.content || ''),
-    enabled: entry.enabled !== false,
+    enabled: entry.disable !== true && entry.enabled !== false,
     insertionOrder: Number(entry.insertorder ?? entry.insertion_order ?? 100),
     constant: Boolean(entry.alwaysActive || entry.constant),
     alwaysActive: Boolean(entry.alwaysActive || entry.constant),
@@ -554,18 +554,28 @@ function normalizeCharacterJson(
         scan_depth?: number;
         token_budget?: number;
         recursive_scanning?: boolean;
-        entries?: Array<Record<string, unknown>>;
+        full_word_matching?: boolean;
+        extensions?: { full_word_matching?: boolean };
+        entries?: Array<Record<string, unknown>> | Record<string, Record<string, unknown>>;
       }
     | undefined;
 
+  const rawBookEntriesList: Array<Record<string, unknown>> = Array.isArray(rawBook?.entries)
+    ? rawBook.entries
+    : rawBook?.entries && typeof rawBook.entries === 'object'
+      ? Object.values(rawBook.entries).filter(
+          (v): v is Record<string, unknown> => Boolean(v && typeof v === 'object')
+        )
+      : [];
+
   const lorebook: LorebookEntry[] = [
-    ...(Array.isArray(rawBook?.entries)
-      ? rawBook.entries.map((entry, idx) => {
+    ...rawBookEntriesList.map((entry, idx) => {
           const entryExt = (entry.extensions || {}) as Record<string, unknown>;
-          const secKeys = Array.isArray(entry.secondary_keys)
-            ? entry.secondary_keys.map(String).filter(Boolean)
-            : typeof entry.secondkey === 'string'
-              ? entry.secondkey
+          const rawSec = entry.secondary_keys ?? entry.keysecondary ?? entry.secondkey;
+          const secKeys = Array.isArray(rawSec)
+            ? rawSec.map(String).filter(Boolean)
+            : typeof rawSec === 'string'
+              ? rawSec
                   .split(',')
                   .map((s) => s.trim())
                   .filter(Boolean)
@@ -575,12 +585,14 @@ function normalizeCharacterJson(
             name: String(entry.name || entry.comment || `로어북 항목 #${idx + 1}`),
             keys: Array.isArray(entry.keys)
               ? entry.keys.map(String).filter(Boolean)
-              : typeof entry.key === 'string'
-                ? entry.key
-                    .split(',')
-                    .map((s) => s.trim())
-                    .filter(Boolean)
-                : [],
+              : Array.isArray(entry.key)
+                ? entry.key.map(String).filter(Boolean)
+                : typeof entry.key === 'string'
+                  ? entry.key
+                      .split(',')
+                      .map((s) => s.trim())
+                      .filter(Boolean)
+                  : [],
             secondaryKeys: secKeys,
             selective: Boolean(entry.selective),
             caseSensitive: Boolean(entry.case_sensitive ?? entryExt.case_sensitive),
@@ -595,13 +607,12 @@ function normalizeCharacterJson(
                     : 100,
             folder: typeof entry.folder === 'string' ? entry.folder : undefined,
             content: String(entry.content || ''),
-            enabled: entry.enabled !== false,
-            insertionOrder: Number(entry.insertion_order ?? entry.priority ?? 100),
+            enabled: entry.disable !== true && entry.enabled !== false,
+            insertionOrder: Number(entry.insertion_order ?? entry.order ?? entry.priority ?? 100),
             constant: Boolean(entry.constant || entry.alwaysActive),
             alwaysActive: Boolean(entry.constant || entry.alwaysActive),
           };
-        })
-      : []),
+        }),
     ...(extra?.lorebook || []),
   ];
 
@@ -700,9 +711,13 @@ function normalizeCharacterJson(
     name: String(data.name || fallbackName),
     nickname: typeof data.nickname === 'string' ? data.nickname : undefined,
     subtitle: String(
-      data.creator_notes
-        ? String(data.creator_notes).replace(/<[^>]+>/g, '').trim().slice(0, 80)
-        : `${spec.toUpperCase()} 캐릭터 카드`
+      typeof koraVisual.subtitle === 'string' && koraVisual.subtitle.trim()
+        ? koraVisual.subtitle.trim()
+        : typeof data.subtitle === 'string' && data.subtitle.trim()
+          ? data.subtitle.trim()
+          : data.creator_notes
+            ? String(data.creator_notes).replace(/<[^>]+>/g, '').trim().slice(0, 80)
+            : `${spec.toUpperCase()} 캐릭터 카드`
     ),
     creator: String(data.creator || '로컬 가져오기'),
     creatorNotes: String(data.creator_notes || ''),
@@ -737,7 +752,11 @@ function normalizeCharacterJson(
       tokenBudget: Number(rawBook?.token_budget ?? risuai.loreBookToken ?? 2048),
       recursiveScanning:
         rawBook?.recursive_scanning !== false && risuai.loreBookRecursive !== false,
-      fullWordMatching: Boolean(risuai.fullWordMatching),
+      fullWordMatching: Boolean(
+        rawBook?.extensions?.full_word_matching ??
+          rawBook?.full_word_matching ??
+          risuai.fullWordMatching
+      ),
     },
     regexScripts,
     assets,
@@ -1506,9 +1525,16 @@ export function applyRegexScripts(
     );
   }
 
+  const HAS_NESTED_QUANTIFIER_RE = /\([^)]*(?:[+*]|\{\d+,?\d*\})[^)]*\)[+*{]/;
+
   for (const script of active) {
     try {
-      const cleanFlags = (script.flags || 'g').replace(/[^gimsuy]/g, '') || 'g';
+      if (script.pattern.length > 500 || HAS_NESTED_QUANTIFIER_RE.test(script.pattern)) {
+        continue;
+      }
+      const cleanFlags =
+        Array.from(new Set((script.flags || 'g').replace(/[^gimsuy]/g, '').split(''))).join('') ||
+        'g';
       const re = new RegExp(script.pattern, cleanFlags);
       working = working.replace(re, script.replacement);
     } catch {
@@ -1517,7 +1543,7 @@ export function applyRegexScripts(
   }
 
   shielded.forEach((orig, idx) => {
-    working = working.replace(`__ENVELOPE_SHIELD_${idx}__`, orig);
+    working = working.replace(`__ENVELOPE_SHIELD_${idx}__`, () => orig);
   });
 
   return working;

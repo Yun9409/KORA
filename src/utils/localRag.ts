@@ -105,7 +105,7 @@ export function retrieveLocalContext(
     .filter(Boolean)
     .join('\n');
 
-  const queryTokens = tokenizeKoreanAndLatin(scanWindowText);
+  const queryTokens = Array.from(new Set(tokenizeKoreanAndLatin(scanWindowText)));
   const activatedIds = new Set<string>();
   const activatedEntries: Array<{ entry: LorebookEntry; score: number }> = [];
 

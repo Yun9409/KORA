@@ -1066,7 +1066,11 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
             ...(item.mimeType ? { mimeType: item.mimeType } : {}),
           })),
         });
-        showToast(`${res.savedCount || targets.length}개를 기기 갤러리(KoraSaved)에 저장했습니다.`);
+        if (!res.savedCount || res.savedCount <= 0) {
+          showToast('기기 갤러리(KoraSaved)에 저장할 수 있는 미디어가 없습니다.');
+          return;
+        }
+        showToast(`${res.savedCount}개를 기기 갤러리(KoraSaved)에 저장했습니다.`);
       } else {
         for (const item of targets) {
           const a = document.createElement('a');
@@ -1087,7 +1091,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   const handleDownload = async (item: GeneratedImageItem) => {
     if (isNative) {
       try {
-        await KoraOnDevice.saveGalleryImagesToDevice({
+        const res = await KoraOnDevice.saveGalleryImagesToDevice({
           items: [
             {
               dataUrl: item.dataUrl,
@@ -1098,8 +1102,10 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
             },
           ],
         });
-        showToast('기기 갤러리(KoraSaved)에 저장했습니다.');
-        return;
+        if (res.savedCount > 0) {
+          showToast('기기 갤러리(KoraSaved)에 저장했습니다.');
+          return;
+        }
       } catch {
         // Fall through to anchor download
       }
@@ -1192,6 +1198,8 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     const remixSettings: EngineSettings = {
       ...settings,
       imgSeed: nextSeed,
+      imgNegativePrompt: options.negativePrompt,
+      ...(options.negativePrompt.trim() ? { comfyPreserveWorkflowNegative: false } : {}),
     };
 
     try {

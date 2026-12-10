@@ -39,6 +39,7 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
   const [images, setImages] = useState<GeneratedImageItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(40);
   const [brokenIds, setBrokenIds] = useState<Set<string>>(() => new Set());
   const mountedRef = useRef(true);
 
@@ -69,7 +70,12 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
 
   useEffect(() => {
     if (isOpen) {
+      setVisibleLimit(40);
       void fetchGallery();
+    } else {
+      setImages([]);
+      setBrokenIds(new Set());
+      setQuery('');
     }
   }, [isOpen, fetchGallery]);
 
@@ -179,25 +185,30 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
               </p>
             </div>
           ) : (
-            <div className="columns-2 sm:columns-3 md:columns-4 gap-2.5">
-              {filtered.map((item) => {
-                const isSelected = Boolean(currentImageUrl && currentImageUrl === item.dataUrl);
-                const backendLabel = BACKEND_LABELS[item.backend] || item.backend;
-                const isBroken = brokenIds.has(item.id) || !item.dataUrl;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      onSelect(item);
-                      onClose();
-                    }}
-                    className={`group relative block w-full break-inside-avoid mb-2.5 rounded-2xl overflow-hidden text-left transition-all border ${
-                      isSelected
-                        ? 'border-[#3B9EFF] ring-2 ring-[#3B9EFF]/50'
-                        : 'border-slate-200/70 dark:border-white/[0.08] hover:border-[#3B9EFF]/60'
-                    } bg-slate-900/40`}
-                  >
+            <div className="space-y-3">
+              <div className="columns-2 sm:columns-3 md:columns-4 gap-2.5">
+                {filtered.slice(0, visibleLimit).map((item) => {
+                  const isSelected = Boolean(currentImageUrl && currentImageUrl === item.dataUrl);
+                  const backendLabel = BACKEND_LABELS[item.backend] || item.backend;
+                  const isBroken = brokenIds.has(item.id) || !item.dataUrl;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={isBroken}
+                      onClick={() => {
+                        if (isBroken) return;
+                        onSelect(item);
+                        onClose();
+                      }}
+                      className={`group relative block w-full break-inside-avoid mb-2.5 rounded-2xl overflow-hidden text-left transition-all border ${
+                        isBroken
+                          ? 'opacity-45 cursor-not-allowed border-slate-300/40 dark:border-white/[0.06]'
+                          : isSelected
+                            ? 'border-[#3B9EFF] ring-2 ring-[#3B9EFF]/50'
+                            : 'border-slate-200/70 dark:border-white/[0.08] hover:border-[#3B9EFF]/60'
+                      } bg-slate-900/40`}
+                    >
                     <div className="w-full overflow-hidden bg-black/30">
                       {isBroken ? (
                         <div className="aspect-[4/3] w-full flex flex-col items-center justify-center gap-1 text-slate-400 p-2 text-center">
@@ -244,6 +255,18 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
                   </button>
                 );
               })}
+              </div>
+              {filtered.length > visibleLimit && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((n) => n + 40)}
+                    className="kora-btn-glass h-9 px-4 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    더 보기 ({filtered.length - visibleLimit}개 남음)
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

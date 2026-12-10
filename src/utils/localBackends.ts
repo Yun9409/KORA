@@ -248,13 +248,24 @@ export function recordHttpsUpgradeForOrigin(rawUrl: string): string | null {
   }
 }
 
+function isOpenRouterEndpoint(rawUrl: string): boolean {
+  try {
+    const host = new URL(normalizeUrl(rawUrl) || rawUrl).hostname.toLowerCase();
+    return host === 'openrouter.ai' || host.endsWith('.openrouter.ai');
+  } catch {
+    return false;
+  }
+}
+
 export function deriveChatCompletionsUrl(rawUrl: string): string {
   const clean = normalizeUrl(rawUrl);
   if (!clean) return 'http://127.0.0.1:8080/v1/chat/completions';
   if (/\/chat\/completions$/i.test(clean)) return clean;
   if (/\/completions$/i.test(clean)) return clean;
   if (/\/models$/i.test(clean)) return clean.replace(/\/models$/i, '/chat/completions');
-  if (/\/v\d+$/i.test(clean)) return `${clean}/chat/completions`;
+  if (/\/(?:v\d+(?:beta|alpha)?|openai|v1beta\/openai)$/i.test(clean)) {
+    return `${clean}/chat/completions`;
+  }
   return `${clean}/v1/chat/completions`;
 }
 
@@ -268,7 +279,9 @@ export function deriveModelsUrl(rawUrl: string): string {
   if (/\/completions$/i.test(clean)) {
     return clean.replace(/\/completions$/i, '/models');
   }
-  if (/\/v\d+$/i.test(clean)) return `${clean}/models`;
+  if (/\/(?:v\d+(?:beta|alpha)?|openai|v1beta\/openai)$/i.test(clean)) {
+    return `${clean}/models`;
+  }
   return `${clean}/v1/models`;
 }
 
@@ -501,7 +514,7 @@ function buildDirectRemoteHeaders(
   if (cleanToken) {
     headers.Authorization = `Bearer ${cleanToken}`;
   }
-  if (endpointUrl.toLowerCase().includes('openrouter.ai')) {
+  if (isOpenRouterEndpoint(endpointUrl)) {
     headers['HTTP-Referer'] = 'https://kora-studio.local';
     headers['X-Title'] = 'Kora Studio';
   }
@@ -575,7 +588,7 @@ export async function testLocalLlmConnection(
     }
 
     const cleanToken = sanitizeBearerToken(accessToken);
-    const isOpenRouter = modelsUrl.toLowerCase().includes('openrouter.ai');
+    const isOpenRouter = isOpenRouterEndpoint(modelsUrl);
 
     if (isOpenRouter) {
       if (!cleanToken) {
@@ -1140,6 +1153,34 @@ export async function sendLocalLlmChat(
     return parts;
   };
 
+  const mergeConsecutiveStrictMessages = (
+    items: Array<{ role: string; content: unknown }>
+  ): Array<{ role: string; content: unknown }> => {
+    const mergeContents = (a: unknown, b: unknown): unknown => {
+      if (typeof a === 'string' && typeof b === 'string') {
+        return a && b ? `${a}\n\n${b}` : a || b;
+      }
+      const toParts = (val: unknown): Array<Record<string, unknown>> =>
+        Array.isArray(val)
+          ? (val as Array<Record<string, unknown>>)
+          : typeof val === 'string' && val
+            ? [{ type: 'text', text: val }]
+            : [];
+      return [...toParts(a), ...toParts(b)];
+    };
+    const merged: Array<{ role: string; content: unknown }> = [];
+    for (const entry of items) {
+      const role = entry.role === 'system' ? 'user' : entry.role;
+      const last = merged[merged.length - 1];
+      if (last && last.role === role) {
+        last.content = mergeContents(last.content, entry.content);
+      } else {
+        merged.push({ role, content: entry.content });
+      }
+    }
+    return merged;
+  };
+
   const buildFormattedMessages = (fit: ContextBudgetFitResult) => {
     const out: Array<{ role: string; content: unknown }> = [];
     if (fit.systemInstruction.trim()) {
@@ -1165,6 +1206,7 @@ export async function sendLocalLlmChat(
         if (!merged) {
           out.push({ role: 'user', content: fit.systemInstruction.trim() });
         }
+        return mergeConsecutiveStrictMessages(out);
       } else {
         out.push({
           role: settings.systemRoleMode === 'developer' ? 'developer' : 'system',
@@ -1177,6 +1219,9 @@ export async function sendLocalLlmChat(
     } else {
       for (const m of fit.messages) {
         out.push({ role: m.role, content: toOpenAiContent(m) });
+      }
+      if (settings.systemRoleMode === 'merge_user') {
+        return mergeConsecutiveStrictMessages(out);
       }
     }
     return out;
@@ -1260,7 +1305,7 @@ export async function sendLocalLlmChat(
     if (samplerSeq.length > 0 && normalizedSamplers !== DEFAULT_SAMPLERS_ORDER) {
       body.samplers = samplerSeq;
     }
-  } else if (completionsUrl.toLowerCase().includes('openrouter.ai')) {
+  } else if (isOpenRouterEndpoint(completionsUrl)) {
     // OpenRouter also supports min_p, top_k, and repetition_penalty natively
     if (settings.topK > 0) body.top_k = settings.topK;
     if (settings.minP > 0) body.min_p = settings.minP;
@@ -1438,18 +1483,33 @@ export async function sendLocalLlmChat(
             if (!line.startsWith('data:')) return;
             const payloadStr = line.slice(5).trim();
             if (!payloadStr || payloadStr === '[DONE]') return;
+            type SseDeltaEvent = {
+              error?: { message?: string } | string;
+              model?: string;
+              choices?: Array<{
+                delta?: {
+                  content?: string | null;
+                  reasoning_content?: string | null;
+                  reasoning?: string | null;
+                };
+                text?: string | null;
+              }>;
+            };
+            let parsedEvt: SseDeltaEvent | null = null;
             try {
-              const evt = JSON.parse(payloadStr) as {
-                model?: string;
-                choices?: Array<{
-                  delta?: {
-                    content?: string | null;
-                    reasoning_content?: string | null;
-                    reasoning?: string | null;
-                  };
-                  text?: string | null;
-                }>;
-              };
+              parsedEvt = JSON.parse(payloadStr) as SseDeltaEvent;
+            } catch {
+              // Ignore partial/keepalive JSON line
+            }
+            if (parsedEvt !== null) {
+              const evt: SseDeltaEvent = parsedEvt;
+              if (evt.error) {
+                const errMsg =
+                  typeof evt.error === 'string'
+                    ? evt.error
+                    : evt.error.message || 'SSE 스트림 오류가 발생했습니다.';
+                throw new Error(errMsg);
+              }
               if (evt.model && !resolvedModel) resolvedModel = evt.model;
               const ch = evt.choices?.[0];
               const d = ch?.delta;
@@ -1457,8 +1517,6 @@ export async function sendLocalLlmChat(
               else if (d?.reasoning) reasoningAcc += d.reasoning;
               if (typeof d?.content === 'string') rawContentAcc += d.content;
               else if (typeof ch?.text === 'string') rawContentAcc += ch.text;
-            } catch {
-              // Ignore partial/keepalive JSON line
             }
           };
 
@@ -1711,19 +1769,54 @@ export async function sendVisionLlmPrompt(
     if (!isNativeAndroidApp()) {
       throw new Error('LiteRT-LM (.litertlm) 온디바이스 비전 추론은 Android APK에서만 실행됩니다.');
     }
-    const res = await KoraOnDevice.chatLiteRt({
-      systemInstruction: systemInstruction.trim(),
-      messages: [
-        {
-          role: 'user',
-          content: userPrompt,
-          images: [imageDataUrl],
-        },
-      ],
-      temperature: 0.15,
-      topP: 0.9,
-      topK: 40,
-    });
+    const res = await new Promise<{ text: string; model: string; backend: string }>(
+      (resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(createAbortError());
+        };
+        const timer = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
+          reject(new Error('LiteRT-LM 비전 추론 시간이 초과되었습니다 (90초).'));
+        }, 90000);
+        if (signal) {
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+        KoraOnDevice.chatLiteRt({
+          systemInstruction: systemInstruction.trim(),
+          messages: [
+            {
+              role: 'user',
+              content: userPrompt,
+              images: [imageDataUrl],
+            },
+          ],
+          temperature: 0.15,
+          topP: 0.9,
+          topK: 40,
+        }).then(
+          (val) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', onAbort);
+            resolve(val);
+          },
+          (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', onAbort);
+            reject(err);
+          }
+        );
+      }
+    );
     const parsed = extractThinkingAndContent(res.text || '');
     return {
       text: parsed.content || (res.text || ''),

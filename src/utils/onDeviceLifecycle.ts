@@ -253,7 +253,7 @@ export function updateLocalLlmIdleUnloadSetting(idleUnloadSec: number): void {
     cancelLocalLlmIdleUnload();
     return;
   }
-  if (activeLlmRequests === 0 && idleUnloadTimer !== null) {
+  if (activeLlmRequests === 0) {
     scheduleLocalLlmIdleUnload(idleUnloadSec);
   }
 }

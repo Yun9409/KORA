@@ -42,6 +42,7 @@ export const PERSIST_KEYS = {
 } as const;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+let cachedDbSync: IDBDatabase | null = null;
 let persistenceRequested = false;
 
 const pendingWrites = new Map<string, unknown>();
@@ -113,16 +114,20 @@ function openStudioDb(): Promise<IDBDatabase> {
     };
     req.onsuccess = () => {
       const db = req.result;
+      cachedDbSync = db;
       db.onclose = () => {
+        if (cachedDbSync === db) cachedDbSync = null;
         dbPromise = null;
       };
       db.onversionchange = () => {
         db.close();
+        if (cachedDbSync === db) cachedDbSync = null;
         dbPromise = null;
       };
       resolve(db);
     };
     req.onerror = () => {
+      cachedDbSync = null;
       dbPromise = null;
       reject(req.error || new Error('Failed to open studio persistence DB'));
     };
@@ -194,9 +199,11 @@ export async function idbSetValue(key: string, value: unknown): Promise<void> {
       } satisfies KvRecord);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB write aborted'));
     });
   } catch {
     // Reset handle on broken connection so next write retries cleanly
+    cachedDbSync = null;
     dbPromise = null;
   }
 }
@@ -271,18 +278,41 @@ export function flushAllPendingPersistedWrites(): void {
   if (pendingWrites.size > 0 && typeof indexedDB !== 'undefined') {
     const entries = Array.from(pendingWrites.entries());
     pendingWrites.clear();
-    void openStudioDb()
-      .then((db) => {
-        const tx = db.transaction(STORE_KV, 'readwrite');
-        const store = tx.objectStore(STORE_KV);
-        const now = Date.now();
-        for (const [key, value] of entries) {
-          store.put({ key, value, updatedAt: now } satisfies KvRecord);
+    const requeueEntries = () => {
+      for (const [k, v] of entries) {
+        if (!pendingWrites.has(k)) {
+          pendingWrites.set(k, v);
         }
-      })
-      .catch(() => {
-        // Ignore on tear-down
-      });
+      }
+    };
+    const commitEntries = (db: IDBDatabase) => {
+      const tx = db.transaction(STORE_KV, 'readwrite');
+      const store = tx.objectStore(STORE_KV);
+      const now = Date.now();
+      for (const [key, value] of entries) {
+        store.put({ key, value, updatedAt: now } satisfies KvRecord);
+      }
+      tx.onerror = () => requeueEntries();
+      tx.onabort = () => requeueEntries();
+    };
+
+    if (cachedDbSync) {
+      try {
+        commitEntries(cachedDbSync);
+      } catch {
+        cachedDbSync = null;
+        dbPromise = null;
+        requeueEntries();
+      }
+    } else {
+      void openStudioDb()
+        .then((db) => {
+          commitEntries(db);
+        })
+        .catch(() => {
+          requeueEntries();
+        });
+    }
   }
 
   for (const cb of extraFlushCallbacks) {

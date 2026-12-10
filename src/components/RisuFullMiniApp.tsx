@@ -50,22 +50,40 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [updatePendingReload, setUpdatePendingReload] = useState(false);
 
-  const flushRisuIframe = useCallback(() => {
-    try {
-      const win = iframeRef.current?.contentWindow as
-        | (Window & { __koraFlushRisuDb?: () => void })
-        | null
-        | undefined;
-      if (!win) return;
-      if (typeof win.__koraFlushRisuDb === 'function') {
-        win.__koraFlushRisuDb();
-        return;
+  const pendingFlushAckRef = useRef<{ requestId: string; onAck: () => void } | null>(null);
+
+  const flushRisuIframe = useCallback(
+    (onDone?: () => void) => {
+      try {
+        const win = iframeRef.current?.contentWindow as
+          | (Window & { __koraFlushRisuDb?: () => Promise<unknown> | void })
+          | null
+          | undefined;
+        if (!win) {
+          onDone?.();
+          return;
+        }
+        const requestId = `flush-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        if (onDone) {
+          pendingFlushAckRef.current = { requestId, onAck: onDone };
+        }
+        if (typeof win.__koraFlushRisuDb === 'function') {
+          Promise.resolve(win.__koraFlushRisuDb()).finally(() => {
+            if (pendingFlushAckRef.current?.requestId === requestId) {
+              const cb = pendingFlushAckRef.current.onAck;
+              pendingFlushAckRef.current = null;
+              cb();
+            }
+          });
+          return;
+        }
+        win.postMessage({ type: 'kora:flush-risu-db', requestId }, window.location.origin);
+      } catch {
+        onDone?.();
       }
-      win.postMessage({ type: 'kora:flush-risu' }, window.location.origin);
-    } catch {
-      // Ignore cross-frame timing errors during reload
-    }
-  }, []);
+    },
+    []
+  );
 
   const syncRisuLanguage = useCallback(() => {
     const lang = settings.language || 'ko';
@@ -103,15 +121,23 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
   }, []);
 
   const scheduleDelayedReload = useCallback(() => {
-    flushRisuIframe();
+    let reloaded = false;
+    const triggerReload = () => {
+      if (reloaded) return;
+      reloaded = true;
+      if (reloadTimerRef.current !== null) {
+        window.clearTimeout(reloadTimerRef.current);
+        reloadTimerRef.current = null;
+      }
+      pendingFlushAckRef.current = null;
+      iframeLoadedRef.current = false;
+      setReloadNonce((n) => n + 1);
+    };
     if (reloadTimerRef.current !== null) {
       window.clearTimeout(reloadTimerRef.current);
     }
-    reloadTimerRef.current = window.setTimeout(() => {
-      reloadTimerRef.current = null;
-      iframeLoadedRef.current = false;
-      setReloadNonce((n) => n + 1);
-    }, 320);
+    reloadTimerRef.current = window.setTimeout(triggerReload, 800);
+    flushRisuIframe(triggerReload);
   }, [flushRisuIframe]);
 
   useEffect(() => {
@@ -124,7 +150,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
   }, [scheduleDelayedReload, settings.language, syncRisuLanguage]);
 
   useEffect(() => {
-    return registerGlobalFlushHook(flushRisuIframe);
+    return registerGlobalFlushHook(() => flushRisuIframe());
   }, [flushRisuIframe]);
 
   const pendingCardImportRef = useRef<PendingRisuCardImport | null>(pendingCardImport || null);
@@ -162,12 +188,18 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
       ) {
         return;
       }
-      const data = ev.data as { type?: string; ok?: boolean } | undefined;
+      const data = ev.data as { type?: string; ok?: boolean; requestId?: string } | undefined;
       if (data?.type === 'kora:risu-ready') {
         deliverPendingCardImport();
       } else if (data?.type === 'kora:import-card-ack' && data.ok) {
         if (pendingCardImportRef.current) {
           onConsumePendingCardImportRef.current?.();
+        }
+      } else if (data?.type === 'kora:flush-risu-ack') {
+        const pending = pendingFlushAckRef.current;
+        if (pending && (!data.requestId || data.requestId === pending.requestId)) {
+          pendingFlushAckRef.current = null;
+          pending.onAck();
         }
       }
     };

@@ -238,12 +238,13 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         String extraCustom = intent != null ? intent.getStringExtra(EXTRA_CUSTOM_URL) : null;
         if (extraCustom != null && !extraCustom.trim().isEmpty()) customUrl = normalizeUrl(extraCustom);
 
-        String csvPayload = null;
-        if (intent != null) {
-            String csvFilePath = intent.getStringExtra(EXTRA_KOREAN_CSV_FILE);
-            if (csvFilePath != null && !csvFilePath.trim().isEmpty()) {
+        final String csvFilePathExtra = intent != null ? intent.getStringExtra(EXTRA_KOREAN_CSV_FILE) : null;
+        final String csvFallbackExtra = intent != null ? intent.getStringExtra(EXTRA_KOREAN_CSV) : null;
+        runOnIoExecutor(() -> {
+            String csvPayload = null;
+            if (csvFilePathExtra != null && !csvFilePathExtra.trim().isEmpty()) {
                 try {
-                    File csvFile = new File(csvFilePath.trim());
+                    File csvFile = new File(csvFilePathExtra.trim());
                     if (csvFile.isFile()) {
                         try (FileInputStream fis = new FileInputStream(csvFile);
                              ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
@@ -258,13 +259,14 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 }
             }
             if (csvPayload == null || csvPayload.isEmpty()) {
-                csvPayload = intent.getStringExtra(EXTRA_KOREAN_CSV);
+                csvPayload = csvFallbackExtra;
             }
-        }
-        parseKoreanTagsCsv(csvPayload);
-        synchronized (downloadedHashes) {
-            downloadedHashes.addAll(loadGallerySyncSet(this, KEY_DOWNLOADED_HASHES));
-        }
+            parseKoreanTagsCsv(csvPayload);
+            Set<String> hashes = loadGallerySyncSet(WebUiBrowserActivity.this, KEY_DOWNLOADED_HASHES);
+            synchronized (downloadedHashes) {
+                downloadedHashes.addAll(hashes);
+            }
+        });
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -1197,6 +1199,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         "})();";
 
     private WebResourceResponse fetchAndPatchMainHtml(String urlStr, Map<String, String> reqHeaders) {
+        if (!isTrustedWebUiUrl(urlStr)) {
+            return null;
+        }
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
@@ -2409,7 +2414,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             }
 
             String modelLabel = guessSourceLabel(pageUrl);
-            String createdAt = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(new Date(now));
+            SimpleDateFormat isoFmt = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+            isoFmt.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            String createdAt = isoFmt.format(new Date(now));
             JSONObject meta = new JSONObject();
             meta.put("id", itemId);
             meta.put("fileName", imgFile.getName());
@@ -2646,7 +2653,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             }
 
             String modelLabel = guessSourceLabel(pageUrl);
-            String createdAt = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(new Date(now));
+            SimpleDateFormat isoFmt = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+            isoFmt.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            String createdAt = isoFmt.format(new Date(now));
             JSONObject meta = new JSONObject();
             meta.put("id", itemId);
             meta.put("fileName", imgFile.getName());
@@ -2737,12 +2746,17 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, labels);
         listView.setAdapter(adapter);
 
+        List<TagPair> tagSnapshot;
+        synchronized (koreanTags) {
+            tagSnapshot = new ArrayList<>(koreanTags);
+        }
+
         Runnable refreshList = () -> {
             String q = searchInput.getText().toString().trim().toLowerCase(Locale.ROOT);
             String qCompact = q.replaceAll("\\s+", "");
             filtered.clear();
             labels.clear();
-            for (TagPair tp : koreanTags) {
+            for (TagPair tp : tagSnapshot) {
                 if (q.isEmpty() || tp.koCompact.contains(qCompact) || tp.enLower.contains(q)) {
                     filtered.add(tp);
                     labels.add(tp.ko.isEmpty() ? tp.en : (tp.ko + "  →  " + tp.en));
@@ -2760,7 +2774,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         });
 
         AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle("한국어 CSV 태그 입력 (" + koreanTags.size() + "개)")
+            .setTitle("한국어 CSV 태그 입력 (" + tagSnapshot.size() + "개)")
             .setView(box)
             .setNegativeButton("닫기", null)
             .create();
@@ -2799,7 +2813,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     }
 
     private void parseKoreanTagsCsv(String csv) {
-        koreanTags.clear();
+        List<TagPair> parsed = new ArrayList<>();
         String source = (csv != null && !csv.trim().isEmpty()) ? csv : DEFAULT_FALLBACK_CSV;
         String[] lines = source.split("\\r?\\n");
         for (String line : lines) {
@@ -2811,8 +2825,12 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             String col2 = trimmed.substring(comma + 1).trim().replace("\"", "");
             if (col1.isEmpty()) continue;
             String en = col1.replace('_', ' ');
-            koreanTags.add(new TagPair(en, col2));
-            if (koreanTags.size() >= 15000) break;
+            parsed.add(new TagPair(en, col2));
+            if (parsed.size() >= 15000) break;
+        }
+        synchronized (koreanTags) {
+            koreanTags.clear();
+            koreanTags.addAll(parsed);
         }
     }
 
@@ -3125,6 +3143,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         cancelSplashWatchdog();
+        mainHandler.removeCallbacksAndMessages(null);
         ioExecutor.shutdownNow();
         if (webView != null) {
             try {

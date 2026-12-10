@@ -856,7 +856,7 @@ async function generateViaSdApi(
   const payload: Record<string, unknown> = params.promptOnly
     ? {
         prompt: promptWithLoras,
-        ...(settings.comfyPreserveWorkflowNegative === false &&
+        ...((backendTag === 'forge' || settings.comfyPreserveWorkflowNegative === false) &&
         (params.negativePrompt ?? settings.imgNegativePrompt).trim()
           ? { negative_prompt: (params.negativePrompt ?? settings.imgNegativePrompt).trim() }
           : {}),
@@ -872,7 +872,9 @@ async function generateViaSdApi(
         steps: Math.max(1, settings.imgSteps),
         cfg_scale: settings.imgCfgScale,
         distilled_cfg_scale: settings.imgDistilledCfg,
-        ...(samplerName && samplerName !== 'default' ? { sampler_name: samplerName } : {}),
+        ...(settings.imgSampler !== 'default' && samplerName && samplerName !== 'default'
+          ? { sampler_name: samplerName }
+          : {}),
         ...(schedulerName && schedulerName !== 'default' ? { scheduler: schedulerName } : {}),
         seed: usedSeed,
         batch_size: 1,
@@ -2364,9 +2366,9 @@ async function generateViaComfyUi(
             'ComfyUI output 폴더에서 결과 이미지를 불러올 수 없습니다 (파일이 삭제되었거나 404 응답).'
           );
         }
-        if (record.status?.completed) {
-          throw new Error('ComfyUI 실행이 완료되었지만 SaveImage/PreviewImage 출력이 없습니다.');
-        }
+      }
+      if (record?.status?.completed) {
+        throw new Error('ComfyUI 실행이 완료되었지만 SaveImage/PreviewImage 출력이 없습니다.');
       }
     }
   } finally {

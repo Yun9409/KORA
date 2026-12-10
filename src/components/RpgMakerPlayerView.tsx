@@ -1047,6 +1047,10 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   // Launch a game (Native Android same-origin OR Web IndexedDB virtual runner)
   const handleLaunchGame = useCallback(
     async (game: RpgMakerGameEntry) => {
+      cheatTrAbortRef.current?.abort();
+      cheatTrAbortRef.current = null;
+      setCheatTranslating(false);
+      setCheatTranslateProgress(null);
       setStatusNotice(null);
       setGameRuntimeError(null);
       setTrSubtitle(null);
@@ -1081,7 +1085,18 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           });
           return;
         }
-        const rt = pcRuntime?.installed ? pcRuntime : await refreshPcRuntimeStatus();
+        let rt = pcRuntime;
+        if (!rt?.installed) {
+          try {
+            rt = await refreshPcRuntimeStatus();
+          } catch (err) {
+            setStatusNotice({
+              kind: 'error',
+              text: err instanceof Error ? err.message : 'PC 런타임 상태를 확인하지 못했습니다.',
+            });
+            return;
+          }
+        }
         if (!rt?.installed) {
           setStatusNotice({
             kind: 'error',
@@ -1163,7 +1178,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
         setBusyMessage('');
       }
     },
-    [localeConfig]
+    [isAndroid, localeConfig, pcRuntime, refreshPcRuntimeStatus]
   );
 
   // Upsert a newly imported game entry
@@ -1783,6 +1798,27 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             aria-label="상단 툴바 아래로 내려서 열기"
           >
             <div className="w-14 h-1.5 rounded-full bg-white/35 backdrop-blur-sm border border-white/20 shadow" />
+          </div>
+        )}
+
+        {/* In-game Status / Error Toast */}
+        {statusNotice && !busyMessage && (
+          <div
+            className={`kora-glass-dark absolute top-[54px] left-1/2 -translate-x-1/2 z-50 max-w-[min(92vw,420px)] rounded-2xl px-3.5 py-2.5 text-xs flex items-center justify-between gap-2.5 border shadow-xl ${
+              statusNotice.kind === 'error'
+                ? '!border-rose-400/45 bg-rose-950/85 text-rose-100'
+                : '!border-sky-400/40 bg-slate-900/90 text-sky-100'
+            }`}
+          >
+            <span className="leading-snug">{statusNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setStatusNotice(null)}
+              className="min-h-[28px] min-w-[28px] rounded-lg hover:bg-white/10 flex items-center justify-center shrink-0"
+              aria-label="알림 닫기"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 

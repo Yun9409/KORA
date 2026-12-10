@@ -1455,8 +1455,9 @@ public class KoraPcImeOverlayService extends Service {
 
     private void applyCheatResponse(String body) {
         String msg = "";
-        long pid = selectedPid;
-        String procName = selectedProcName;
+        long pid = 0L;
+        boolean hasPid = false;
+        String procName = "";
         long total = totalHitCount;
         List<ProcItem> newProcs = new ArrayList<>();
         List<HitItem> newHits = new ArrayList<>();
@@ -1469,6 +1470,7 @@ public class KoraPcImeOverlayService extends Service {
             if (line.startsWith("msg=")) {
                 msg = line.substring(4);
             } else if (line.startsWith("pid=")) {
+                hasPid = true;
                 try { pid = Long.parseLong(line.substring(4).trim()); } catch (Throwable ignored) {}
             } else if (line.startsWith("proc=")) {
                 procName = line.substring(5).trim();
@@ -1498,6 +1500,9 @@ public class KoraPcImeOverlayService extends Service {
         if (pid > 0) {
             selectedPid = pid;
             if (!procName.isEmpty()) selectedProcName = procName;
+        } else if (hasPid) {
+            selectedPid = 0L;
+            selectedProcName = "";
         }
         if (hasProcRows) {
             procList.clear();

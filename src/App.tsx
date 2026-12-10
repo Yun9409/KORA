@@ -450,31 +450,32 @@ export default function App() {
   );
 
   const navigateToTab = useCallback((nextTab: AppTab) => {
+    const resolvedTab: AppTab = nextTab === 'models' ? 'settings' : nextTab;
+    const prevTab = activeTabRef.current;
+    if (resolvedTab !== 'ltm') {
+      setLtmInitialSessionId(null);
+    }
+    if (nextTab === 'models') {
+      setSettingsInitialSection('inference');
+    }
+    if (prevTab !== resolvedTab) {
+      if (resolvedTab === 'home') {
+        tabStackRef.current = ['home'];
+      } else {
+        const stack = tabStackRef.current;
+        if (stack[stack.length - 1] !== resolvedTab) {
+          tabStackRef.current = [...stack, resolvedTab];
+        }
+      }
+      activeTabRef.current = resolvedTab;
+      try {
+        window.history.pushState({ koraTab: resolvedTab }, '');
+      } catch {
+        // Ignore history state restrictions in sandboxed frames
+      }
+    }
     startTransition(() => {
-      const resolvedTab: AppTab = nextTab === 'models' ? 'settings' : nextTab;
-      if (nextTab === 'models') {
-        setSettingsInitialSection('inference');
-      }
-      if (resolvedTab !== 'ltm') {
-        setLtmInitialSessionId(null);
-      }
-      setActiveTab((prev) => {
-        if (prev === resolvedTab) return prev;
-        if (resolvedTab === 'home') {
-          tabStackRef.current = ['home'];
-        } else {
-          const stack = tabStackRef.current;
-          if (stack[stack.length - 1] !== resolvedTab) {
-            tabStackRef.current = [...stack, resolvedTab];
-          }
-        }
-        try {
-          window.history.pushState({ koraTab: resolvedTab }, '');
-        } catch {
-          // Ignore history state restrictions in sandboxed frames
-        }
-        return resolvedTab;
-      });
+      setActiveTab(resolvedTab);
     });
   }, []);
 
@@ -489,6 +490,7 @@ export default function App() {
       const nextStack = stack.slice(0, -1);
       const target = nextStack[nextStack.length - 1] || 'home';
       tabStackRef.current = nextStack;
+      activeTabRef.current = target;
       startTransition(() => {
         setActiveTab(target);
       });
@@ -496,6 +498,7 @@ export default function App() {
     }
     if (activeTabRef.current !== 'home') {
       tabStackRef.current = ['home'];
+      activeTabRef.current = 'home';
       startTransition(() => {
         setActiveTab('home');
       });
@@ -509,14 +512,7 @@ export default function App() {
   useEffect(() => {
     window.__koraHandleBack = () => stepBackNavigation();
     const onPopState = () => {
-      const res = stepBackNavigation();
-      if (res === 'handled') {
-        try {
-          window.history.pushState({ koraTab: activeTabRef.current }, '');
-        } catch {
-          // Ignore
-        }
-      }
+      stepBackNavigation();
     };
     window.addEventListener('popstate', onPopState);
     return () => {
@@ -1345,6 +1341,31 @@ export default function App() {
     }));
   };
 
+  const handleDeletePersona = useCallback(
+    (id: string) => {
+      const remaining = personas.filter((x) => x.id !== id);
+      if (remaining.length === 0) {
+        const fallback: UserPersona = {
+          id: 'persona-default',
+          name: '사용자',
+          memo: '기본 프로필',
+          description: '',
+          updatedAt: '기본값',
+        };
+        setPersonas([fallback]);
+        setActivePersonaId(fallback.id);
+        updateSettings({ userPersonaName: fallback.name });
+        return;
+      }
+      setPersonas(remaining);
+      if (activePersonaId === id) {
+        setActivePersonaId(remaining[0].id);
+        updateSettings({ userPersonaName: remaining[0].name });
+      }
+    },
+    [personas, activePersonaId, updateSettings]
+  );
+
   const handleExportBackup = async () => {
     const safeSettings: EngineSettings = {
       ...settings,
@@ -2014,24 +2035,7 @@ export default function App() {
                 onUpdatePersona={(p) =>
                   setPersonas((prev) => prev.map((x) => (x.id === p.id ? p : x)))
                 }
-                onDeletePersona={(id) => {
-                  setPersonas((prev) => {
-                    const next = prev.filter((x) => x.id !== id);
-                    if (next.length === 0) {
-                      const fallback: UserPersona = {
-                        id: 'persona-default',
-                        name: '사용자',
-                        memo: '기본 프로필',
-                        description: '',
-                        updatedAt: '기본값',
-                      };
-                      setActivePersonaId(fallback.id);
-                      return [fallback];
-                    }
-                    if (activePersonaId === id) setActivePersonaId(next[0].id);
-                    return next;
-                  });
-                }}
+                onDeletePersona={handleDeletePersona}
                 models={models}
                 settings={settings}
                 onUpdateSettings={updateSettings}
@@ -2353,24 +2357,7 @@ export default function App() {
                 onUpdatePersona={(p) =>
                   setPersonas((prev) => prev.map((x) => (x.id === p.id ? p : x)))
                 }
-                onDeletePersona={(id) => {
-                  setPersonas((prev) => {
-                    const next = prev.filter((x) => x.id !== id);
-                    if (next.length === 0) {
-                      const fallback: UserPersona = {
-                        id: 'persona-default',
-                        name: '사용자',
-                        memo: '기본 프로필',
-                        description: '',
-                        updatedAt: '기본값',
-                      };
-                      setActivePersonaId(fallback.id);
-                      return [fallback];
-                    }
-                    if (activePersonaId === id) setActivePersonaId(next[0].id);
-                    return next;
-                  });
-                }}
+                onDeletePersona={handleDeletePersona}
                 onUpdateSettings={updateSettings}
                 onExportBackup={handleExportBackup}
                 onImportBackup={handleImportBackup}

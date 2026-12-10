@@ -225,14 +225,16 @@ function resolveParticipantByName(
     );
   }
   const exact = participants.find(
-    (p) => p.name.toLowerCase() === lower || p.id === trimmed
+    (p) => (p.name || '').trim().toLowerCase() === lower || p.id === trimmed
   );
   if (exact) return exact;
-  const partial = participants.find(
-    (p) =>
-      p.name.toLowerCase().includes(lower) || lower.includes(p.name.toLowerCase())
-  );
-  if (partial) return partial;
+  if (lower.length >= 2) {
+    const partial = participants.find((p) => {
+      const pLower = (p.name || '').trim().toLowerCase();
+      return pLower.length >= 2 && (pLower.includes(lower) || lower.includes(pLower));
+    });
+    if (partial) return partial;
+  }
   return {
     id: `npc:${trimmed || 'unknown'}`,
     name: trimmed || '인물',
@@ -522,8 +524,13 @@ export function retrieveRelevantLtmNodes(params: {
       (m.primaryCharId && charSet.has(m.primaryCharId)) ||
       m.participants.some((p) => p.kind === 'char' && charSet.has(p.id));
     if (!involvesAnyChar) return false;
-    if (scope === 'solo' && m.scope === 'group' && !includeCharToCharInSolo) {
-      return false;
+    if (scope === 'solo') {
+      if (m.scope === 'group') {
+        return Boolean(includeCharToCharInSolo);
+      }
+      if (sessionId && m.sessionId !== sessionId) {
+        return false;
+      }
     }
     return true;
   });

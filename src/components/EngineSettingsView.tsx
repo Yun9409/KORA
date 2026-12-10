@@ -607,6 +607,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         }
         setApiError(res.message);
       }
+    } catch (err) {
+      setApiError(
+        err instanceof Error ? err.message : 'API 연결 테스트 중 오류가 발생했습니다.'
+      );
     } finally {
       setTestingApi(false);
     }
@@ -5744,7 +5748,19 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={onExportBackup}
+                onClick={async () => {
+                  try {
+                    await onExportBackup();
+                    setBackupNotice('JSON 백업 파일을 내보냈습니다.');
+                    setTimeout(() => setBackupNotice(null), 4000);
+                  } catch (err) {
+                    setBackupNotice(
+                      err instanceof Error
+                        ? err.message
+                        : '백업 파일 내보내기에 실패했습니다.'
+                    );
+                  }
+                }}
                 className="kora-btn-glass min-h-[44px] px-4 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 whitespace-nowrap"
               >
                 <Download className="w-4 h-4 text-[#3B9EFF] shrink-0" />
@@ -5864,6 +5880,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 onClick={() => {
                   onClearSavedTokens();
                   setApiNotice('기기에 저장된 API 토큰을 삭제했습니다.');
+                  setBackupNotice('기기에 저장된 API 토큰을 삭제했습니다.');
+                  setTimeout(() => setBackupNotice(null), 4000);
                 }}
                 className="kora-btn-glass w-full min-h-[44px] px-4 rounded-xl text-slate-700 dark:text-slate-200 text-xs font-semibold hover:text-rose-500 flex items-center justify-center gap-2 whitespace-nowrap"
               >

@@ -513,7 +513,7 @@ export function buildWorkshopRagIndex(
         const isAppearance = looksLikeAppearanceText(`${entry.name} ${part}`);
         pushChunk({
           id: `char:${card.id}:lore:${entry.id}:${idx}`,
-          category: isAppearance ? 'appearance' : 'lorebook',
+          category: 'lorebook',
           scope: 'character',
           characterId: card.id,
           characterName: card.name,
@@ -1004,15 +1004,16 @@ export function searchWorkshopRag(
   const appearanceTags = extractVisualAppearanceTags(appearanceCorpus);
   const contextTags = extractContextTags(contextCorpus);
 
+  const escapeRagMarkup = (raw: string) => raw.replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const promptContextBlock =
     hits.length > 0
       ? hits
           .map((h) => {
             const scopeTag =
               h.chunk.scope === 'worldview'
-                ? `세계관:${h.chunk.worldviewName || '공유'}`
+                ? `세계관:${escapeRagMarkup(h.chunk.worldviewName || '공유')}`
                 : h.chunk.category;
-            return `- [${scopeTag} · ${h.chunk.title}] ${h.chunk.content}`;
+            return `- [${scopeTag} · ${escapeRagMarkup(h.chunk.title)}] ${escapeRagMarkup(h.chunk.content)}`;
           })
           .join('\n')
       : '';

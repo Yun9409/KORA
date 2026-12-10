@@ -48,6 +48,34 @@ app.use('/api/image', requireServerTokenIfConfigured);
 app.use('/api/chat', requireServerTokenIfConfigured);
 app.use('/api/prompt', requireServerTokenIfConfigured);
 
+const aiRouteHits = new Map<string, { count: number; resetAt: number }>();
+
+function rateLimitBuiltInAi(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const key = req.ip || 'local';
+  const now = Date.now();
+  const windowMs = 60_000;
+  const maxReqs = 30;
+  const entry = aiRouteHits.get(key);
+  if (!entry || now >= entry.resetAt) {
+    aiRouteHits.set(key, { count: 1, resetAt: now + windowMs });
+    return next();
+  }
+  if (entry.count >= maxReqs) {
+    return res.status(429).json({
+      error: '요청 횟수 제한을 초과했습니다. 잠시 후 다시 시도해 주세요.',
+    });
+  }
+  entry.count += 1;
+  return next();
+}
+
+app.use('/api/chat', rateLimitBuiltInAi);
+app.use('/api/prompt', rateLimitBuiltInAi);
+
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
@@ -221,25 +249,39 @@ app.post('/api/chat/gemini', async (req, res) => {
     }
 
     const { systemInstruction, messages, jsonMode } = req.body as {
-      systemInstruction?: string;
-      messages?: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
-      jsonMode?: boolean;
+      systemInstruction?: unknown;
+      messages?: unknown;
+      jsonMode?: unknown;
     };
 
     if (!Array.isArray(messages) || messages.length === 0) {
       return res.status(400).json({ error: '전송할 메시지가 비어 있습니다.' });
     }
+    if (systemInstruction !== undefined && typeof systemInstruction !== 'string') {
+      return res.status(400).json({ error: 'systemInstruction 형식이 올바르지 않습니다.' });
+    }
 
-    const contents = messages
-      .filter((m) => m.role !== 'system' && m.content.trim().length > 0)
-      .map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }],
-      }));
+    const contents: Array<{ role: 'model' | 'user'; parts: Array<{ text: string }> }> = [];
+    for (const rawMsg of messages) {
+      if (!rawMsg || typeof rawMsg !== 'object') continue;
+      const m = rawMsg as { role?: unknown; content?: unknown };
+      if (typeof m.content !== 'string') {
+        return res.status(400).json({ error: '메시지 content는 문자열이어야 합니다.' });
+      }
+      if (m.role !== 'system' && m.content.trim().length > 0) {
+        contents.push({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: m.content }],
+        });
+      }
+    }
+    if (contents.length === 0) {
+      return res.status(400).json({ error: '전송할 유효한 메시지 내용이 비어 있습니다.' });
+    }
 
     const config: Record<string, unknown> = {};
     if (systemInstruction) config.systemInstruction = systemInstruction;
-    if (jsonMode) config.responseMimeType = 'application/json';
+    if (jsonMode === true) config.responseMimeType = 'application/json';
 
     const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
@@ -266,9 +308,15 @@ app.post('/api/prompt/enhance', async (req, res) => {
         error: '프롬프트 자동 보정을 위해 로컬 LLM 엔드포인트 또는 내장 무료 엔진이 필요합니다.',
       });
     }
-    const { prompt, style } = req.body as { prompt?: string; style?: string };
-    if (!prompt?.trim()) {
+    const { prompt, style } = req.body as { prompt?: unknown; style?: unknown };
+    if (typeof prompt !== 'string' || !prompt.trim()) {
       return res.status(400).json({ error: '프롬프트를 입력해 주세요.' });
+    }
+    if (prompt.length > 8000) {
+      return res.status(400).json({ error: '프롬프트 길이가 허용 상한(8000자)을 초과했습니다.' });
+    }
+    if (style !== undefined && typeof style !== 'string') {
+      return res.status(400).json({ error: 'style 파라미터 형식이 올바르지 않습니다.' });
     }
 
     const modeHint =

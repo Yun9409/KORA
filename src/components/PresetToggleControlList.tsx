@@ -80,7 +80,20 @@ export const PresetToggleControlList: React.FC<PresetToggleControlListProps> = (
                 </div>
                 <button
                   type="button"
-                  onClick={() => onUpdateToggle(toggle.id, { multiSelect: !isMulti })}
+                  onClick={() => {
+                    if (isMulti) {
+                      const firstIdx = selectedIndices[0] ?? '0';
+                      const firstLabel = toggle.options?.[Number(firstIdx)] || firstIdx;
+                      onUpdateToggle(toggle.id, {
+                        multiSelect: false,
+                        value: firstIdx,
+                        enabled: firstIdx !== '0',
+                        promptSnippet: `${toggle.label}: ${firstLabel}`,
+                      });
+                    } else {
+                      onUpdateToggle(toggle.id, { multiSelect: true });
+                    }
+                  }}
                   className={`h-7 px-2.5 rounded-lg text-[10px] font-mono font-semibold border transition-colors whitespace-nowrap shrink-0 ${
                     isMulti
                       ? 'border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'

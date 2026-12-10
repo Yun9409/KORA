@@ -561,6 +561,14 @@ if (saveDbLoopRegex.test(globalApi)) {
   globalApi = globalApi.replace(
     saveDbLoopRegex,
     `let koraWakeSave: (() => void) | null = null;
+    let koraFlushWaiters: Array<() => void> = [];
+    const koraResolveFlushWaiters = () => {
+        const list = koraFlushWaiters;
+        koraFlushWaiters = [];
+        for (const fn of list) {
+            try { fn(); } catch {}
+        }
+    };
     const koraSleepOrWake = (ms: number) =>
         new Promise<void>((resolve) => {
             const t = setTimeout(() => {
@@ -574,18 +582,35 @@ if (saveDbLoopRegex.test(globalApi)) {
             };
         });
     (window as any).__koraFlushRisuDb = () => {
+        let hadPending = false;
+        try {
+            hadPending = Boolean(changed);
+        } catch {}
         try {
             if (typeof debounceTimer !== 'undefined' && debounceTimer) {
                 clearTimeout(debounceTimer);
                 debounceTimer = null;
+                changed = true;
+                hadPending = true;
             }
         } catch {}
-        changed = true;
-        if (koraWakeSave) koraWakeSave();
+        if (!hadPending) {
+            koraResolveFlushWaiters();
+            return Promise.resolve(false);
+        }
+        return new Promise<boolean>((resolve) => {
+            const timer = setTimeout(() => resolve(true), 1200);
+            koraFlushWaiters.push(() => {
+                clearTimeout(timer);
+                resolve(true);
+            });
+            if (koraWakeSave) koraWakeSave();
+        });
     };
     while (true) {
         try {
             if (!changed) {
+                koraResolveFlushWaiters();
                 await koraSleepOrWake(250);
                 continue;
             }`

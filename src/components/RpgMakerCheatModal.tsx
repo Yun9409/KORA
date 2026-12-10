@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Backpack,
   Coins,
@@ -150,6 +150,10 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
   const [selectedMapId, setSelectedMapId] = useState<number>(0);
   const [teleportX, setTeleportX] = useState('1');
   const [teleportY, setTeleportY] = useState('1');
+
+  useEffect(() => {
+    setVarEdits({});
+  }, [open, snapshot]);
 
   const getTranslated = (raw?: string): string | null => {
     if (!showTranslated || !raw) return null;
@@ -697,8 +701,8 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                         disabled={!goldInput.trim()}
                         onClick={() => {
                           const val = Number(goldInput);
-                          if (!Number.isNaN(val) && val >= 0) {
-                            onAction('setGold', { amount: val });
+                          if (Number.isFinite(val) && val >= 0) {
+                            onAction('setGold', { amount: Math.floor(val) });
                             setGoldInput('');
                           }
                         }}
@@ -1125,12 +1129,14 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                             <button
                               type="button"
                               disabled={!rawFlagId}
-                              onClick={() =>
+                              onClick={() => {
+                                const id = Number(rawFlagId);
+                                if (!Number.isFinite(id) || id < 1) return;
                                 onAction('setSwitch', {
-                                  id: Number(rawFlagId),
+                                  id: Math.floor(id),
                                   value: true,
-                                })
-                              }
+                                });
+                              }}
                               className="min-h-[40px] px-3.5 rounded-xl bg-emerald-500 text-slate-950 text-xs font-bold disabled:opacity-40"
                             >
                               ON 적용
@@ -1138,12 +1144,14 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                             <button
                               type="button"
                               disabled={!rawFlagId}
-                              onClick={() =>
+                              onClick={() => {
+                                const id = Number(rawFlagId);
+                                if (!Number.isFinite(id) || id < 1) return;
                                 onAction('setSwitch', {
-                                  id: Number(rawFlagId),
+                                  id: Math.floor(id),
                                   value: false,
-                                })
-                              }
+                                });
+                              }}
                               className="min-h-[40px] px-3.5 rounded-xl bg-white/12 text-white text-xs font-semibold disabled:opacity-40"
                             >
                               OFF 적용
@@ -1161,12 +1169,14 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                             <button
                               type="button"
                               disabled={!rawFlagId}
-                              onClick={() =>
+                              onClick={() => {
+                                const id = Number(rawFlagId);
+                                if (!Number.isFinite(id) || id < 1) return;
                                 onAction('setVariable', {
-                                  id: Number(rawFlagId),
+                                  id: Math.floor(id),
                                   value: rawVarVal,
-                                })
-                              }
+                                });
+                              }}
                               className="min-h-[40px] px-3.5 rounded-xl bg-sky-500 text-slate-950 text-xs font-bold disabled:opacity-40"
                             >
                               값 적용
@@ -1227,10 +1237,12 @@ export const RpgMakerCheatModal: React.FC<RpgMakerCheatModalProps> = ({
                         type="button"
                         disabled={!effectiveMapId}
                         onClick={() => {
+                          const tx = Number(teleportX);
+                          const ty = Number(teleportY);
                           onAction('teleport', {
                             mapId: effectiveMapId,
-                            x: Number(teleportX) || 0,
-                            y: Number(teleportY) || 0,
+                            x: Number.isFinite(tx) ? Math.max(0, Math.floor(tx)) : 0,
+                            y: Number.isFinite(ty) ? Math.max(0, Math.floor(ty)) : 0,
                           });
                           onClose();
                         }}
