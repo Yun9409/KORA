@@ -5724,10 +5724,8 @@ public class KoraOnDevicePlugin extends Plugin {
         double temperature = Math.max(0.0, Math.min(1.5, safeDouble(call, "temperature", 0.8)));
         double topP = Math.max(0.1, Math.min(0.98, safeDouble(call, "topP", 0.95)));
         int rawTopK = safeInt(call, "topK", 64);
-        int topK = rawTopK <= 0 ? 64 : Math.max(1, Math.min(128, rawTopK));
-        if (topK == 1 && temperature > 0.05) {
-            topK = 40;
-        }
+        int clampedTopK = rawTopK <= 0 ? 64 : Math.max(1, Math.min(128, rawTopK));
+        final int topK = (clampedTopK == 1 && temperature > 0.05) ? 40 : clampedTopK;
         int seed = safeInt(call, "seed", -1);
 
         if (messagesArr == null || messagesArr.length() == 0) {
