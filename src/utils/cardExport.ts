@@ -1,5 +1,20 @@
 import { strToU8, zipSync } from 'fflate';
-import type { CharacterCard, LorebookEntry } from '../types/studio';
+import type { CharacterCard, LorebookCategory, LorebookEntry } from '../types/studio';
+
+const VALID_LOREBOOK_CATEGORIES = new Set<LorebookCategory>([
+  'character',
+  'location',
+  'faction',
+  'event',
+  'rule',
+  'general',
+]);
+
+function coerceLorebookCategory(raw: unknown): LorebookCategory | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const normalized = raw.trim().toLowerCase() as LorebookCategory;
+  return VALID_LOREBOOK_CATEGORIES.has(normalized) ? normalized : undefined;
+}
 import { downloadBlobCrossPlatform } from './nativeFileDownload';
 
 function buildCharacterCardV2Payload(card: CharacterCard) {
@@ -19,8 +34,12 @@ function buildCharacterCardV2Payload(card: CharacterCard) {
     use_regex: Boolean(entry.useRegex),
     case_sensitive: Boolean(entry.caseSensitive),
     ...(entry.folder ? { folder: entry.folder } : {}),
+    ...(entry.category ? { category: entry.category } : {}),
+    ...(entry.aliases && entry.aliases.length > 0 ? { aliases: entry.aliases } : {}),
     extensions: {
       probability: entry.activationPercent ?? 100,
+      ...(entry.category ? { category: entry.category } : {}),
+      ...(entry.aliases && entry.aliases.length > 0 ? { aliases: entry.aliases } : {}),
     },
   }));
 
@@ -507,6 +526,8 @@ export async function exportLorebookJson(
       use_regex: Boolean(entry.useRegex),
       case_sensitive: Boolean(entry.caseSensitive),
       ...(entry.folder ? { folder: entry.folder } : {}),
+      ...(entry.category ? { category: entry.category } : {}),
+      ...(entry.aliases && entry.aliases.length > 0 ? { aliases: entry.aliases } : {}),
       probability: entry.activationPercent ?? 100,
     };
   });
@@ -591,10 +612,29 @@ export function parseLorebookJsonText(rawText: string): LorebookEntry[] {
           (item.extensions as Record<string, unknown> | undefined)?.probability
       );
 
+      const rawAliases =
+        item.aliases ??
+        (item.extensions as Record<string, unknown> | undefined)?.aliases ??
+        [];
+      const aliases = Array.isArray(rawAliases)
+        ? rawAliases.map((a) => String(a).trim()).filter(Boolean)
+        : typeof rawAliases === 'string'
+          ? rawAliases
+              .split(',')
+              .map((a) => a.trim())
+              .filter(Boolean)
+          : [];
+      const category = coerceLorebookCategory(
+        item.category ??
+          (item.extensions as Record<string, unknown> | undefined)?.category
+      );
+
       return {
         id: `lore-imp-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
         name,
         keys,
+        ...(aliases.length > 0 ? { aliases } : {}),
+        ...(category ? { category } : {}),
         secondaryKeys,
         content,
         enabled,

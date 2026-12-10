@@ -38,6 +38,7 @@ import type {
   GroupWorldview,
   LocalModel,
   LorebookEntry,
+  LtmMemoryNode,
   RisuPreset,
 } from '../types/studio';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
@@ -72,13 +73,21 @@ import {
   runWorkshopGlobalRagSync,
   sanitizeBaseVisualTags,
   saveWorkshopGlobalRagEnabled,
-  searchWorkshopRag,
   type WorkshopGlobalRagSyncSummary,
   type WorkshopImagePromptResult,
   type WorkshopRagQueryOptions,
   type WorkshopRagTraceEntry,
   type WorkshopSheetPreset,
 } from '../utils/workshopRag';
+import {
+  clearUnifiedRagLogs,
+  getUnifiedRagEngine,
+  getUnifiedRagLogs,
+  syncUnifiedRagIndex,
+  type UnifiedRagResult,
+  type UnifiedRagTraceEntry,
+} from '../utils/unifiedRagEngine';
+import { RagContextBadge } from './RagContextBadge';
 import {
   applyPresetSampling,
   buildPresetGuidanceText,
@@ -138,6 +147,7 @@ interface CharacterWorkshopViewProps {
   onAddPreset: (preset: RisuPreset) => void;
   models?: LocalModel[];
   settings: EngineSettings;
+  ltmMemories?: LtmMemoryNode[];
   initialTab?: WorkshopTab;
   onSyncFirstMessage?: (charId: string, firstMessage: string) => void;
   onSendToRisuAI?: (card: CharacterCard) => void | Promise<void>;
@@ -462,6 +472,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   onAddPreset,
   models = [],
   settings,
+  ltmMemories = [],
   initialTab,
   onSyncFirstMessage,
   onSendToRisuAI,
@@ -545,18 +556,20 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     worldviewChunkCount: 0,
   }));
   useEffect(() => {
+    syncUnifiedRagIndex(characters, worldviews, ltmMemories);
+    const stats = getUnifiedRagEngine().getStats();
     const t = window.setTimeout(() => {
       const idx = getWorkshopRagIndex();
       setRagChunkSummary({
-        total: idx.chunks.length,
-        characterChunkCount: idx.characterChunkCount,
-        lorebookChunkCount: idx.lorebookChunkCount,
-        worldviewChunkCount: idx.worldviewChunkCount,
+        total: stats.totalChunks || idx.chunks.length,
+        characterChunkCount: stats.charChunks || idx.characterChunkCount,
+        lorebookChunkCount: stats.loreChunks || idx.lorebookChunkCount,
+        worldviewChunkCount: stats.worldChunks || idx.worldviewChunkCount,
       });
-    }, 350);
+    }, 150);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [characters, worldviews]);
+  }, [characters, worldviews, ltmMemories]);
   const [ragEnabled, setRagEnabled] = useState<boolean>(() =>
     loadWorkshopGlobalRagEnabled()
   );
@@ -566,6 +579,11 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const [ragLogs, setRagLogs] = useState<WorkshopRagTraceEntry[]>(() =>
     getWorkshopRagLogs()
   );
+  const [unifiedRagLogs, setUnifiedRagLogs] = useState<UnifiedRagTraceEntry[]>(() =>
+    getUnifiedRagLogs()
+  );
+  const [lastWorkshopRagResult, setLastWorkshopRagResult] =
+    useState<UnifiedRagResult | null>(null);
   const [lastGlobalRagSync, setLastGlobalRagSync] =
     useState<WorkshopGlobalRagSyncSummary | null>(null);
   const [sheetPreset, setSheetPreset] = useState<WorkshopSheetPreset>('portrait');
@@ -583,12 +601,36 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const workshopImgAbortRef = useRef<AbortController | null>(null);
 
   const runScopedRag = (opts: Omit<WorkshopRagQueryOptions, 'enabled'>) => {
-    const res = searchWorkshopRag(getWorkshopRagIndex(), {
-      ...opts,
+    syncUnifiedRagIndex(characters, worldviews, ltmMemories);
+    const resolvedWorldviewId =
+      opts.targetWorldviewId ||
+      (opts.targetCharacterId
+        ? characters.find((c) => c.id === opts.targetCharacterId)?.worldviewId
+        : undefined) ||
+      activeWorldview?.id;
+    const linkedCharIds = resolvedWorldviewId
+      ? characters.filter((c) => c.worldviewId === resolvedWorldviewId).map((c) => c.id)
+      : [];
+    const unified = getUnifiedRagEngine().search({
+      caller: `workshop:${opts.caller}`,
+      mode: 'workshop',
+      query: opts.query,
+      keywords: opts.keywords,
+      activeCharacterId: opts.targetCharacterId,
+      linkedCharacterIds: opts.targetCharacterId ? [] : linkedCharIds,
+      worldviewId: opts.includeWorldview === false ? undefined : resolvedWorldviewId,
+      settings,
+      loreSettings: activeChar?.loreSettings || activeWorldview?.loreSettings,
+      tokenBudgetOverride: opts.maxChars ? Math.round(opts.maxChars / 3.5) : undefined,
       enabled: ragEnabled,
+      silentPreview: false,
     });
-    setRagLogs(getWorkshopRagLogs());
-    return res;
+    setLastWorkshopRagResult(unified);
+    setUnifiedRagLogs(getUnifiedRagLogs());
+    return {
+      promptContextBlock: unified.promptBlock,
+      unified,
+    };
   };
 
   const [loreSearch, setLoreSearch] = useState('');
@@ -2422,7 +2464,10 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
   const handleResetGlobalRag = () => {
     clearWorkshopRagLogs();
+    clearUnifiedRagLogs();
     setRagLogs([]);
+    setUnifiedRagLogs([]);
+    setLastWorkshopRagResult(null);
     setUserPoseOverride('');
     setUserBgOverride('');
     setUserVisualExtra('');
@@ -2753,15 +2798,17 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     입력한 요청이 전체 생성과 항목별 수정에 함께 반영됩니다.
                   </p>
                 </div>
-                <span
-                  className={`text-[11px] font-medium px-2 py-0.5 rounded-md whitespace-nowrap ${
-                    ragEnabled
-                      ? 'bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] border border-[#3B9EFF]/25'
-                      : 'bg-slate-900/[0.05] dark:bg-white/[0.06] text-slate-500 dark:text-slate-400'
-                  }`}
-                >
-                  {ragEnabled ? '전역 RAG 연동 · 로어북 자동 반영' : '전역 RAG 꺼짐'}
-                </span>
+                <RagContextBadge
+                  result={lastWorkshopRagResult}
+                  ragEnabled={ragEnabled}
+                  label="통합 RAG"
+                  compact
+                  onToggleRag={handleToggleGlobalRag}
+                  onOpenLogs={() => {
+                    setManageMenuOpen(true);
+                    setRagDebugOpen(true);
+                  }}
+                />
               </div>
 
               <div className="relative">
@@ -4616,7 +4663,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     onClick={() => setRagDebugOpen((prev) => !prev)}
                     className="kora-btn-glass h-8 px-3 rounded-full text-[11px] font-semibold text-slate-700 dark:text-[#E3E3E3] flex items-center gap-1 whitespace-nowrap"
                   >
-                    로그 ({ragLogs.length})
+                    로그 ({unifiedRagLogs.length + ragLogs.length})
                     {ragDebugOpen ? (
                       <ChevronUp className="w-3.5 h-3.5" />
                     ) : (
@@ -4662,7 +4709,9 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                         type="button"
                         onClick={() => {
                           clearWorkshopRagLogs();
+                          clearUnifiedRagLogs();
                           setRagLogs([]);
+                          setUnifiedRagLogs([]);
                         }}
                         className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] whitespace-nowrap"
                       >
@@ -4670,12 +4719,30 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                       </button>
                     </div>
 
-                    {ragLogs.length === 0 ? (
+                    {unifiedRagLogs.length === 0 && ragLogs.length === 0 ? (
                       <p className="text-[11px] text-slate-500 dark:text-[#9AA0A6]">
                         아직 실행된 RAG 검색 기록이 없습니다.
                       </p>
                     ) : (
                       <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
+                        {unifiedRagLogs.map((log) => (
+                          <div
+                            key={log.id}
+                            className="rounded-lg bg-black/15 px-2.5 py-1.5 text-[11px] space-y-0.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1 font-mono">
+                              <span className="font-semibold">
+                                [{log.timestamp}] {log.caller}
+                              </span>
+                              <span className="text-[var(--kora-accent-text)]">
+                                T1:{log.tierCounts.tier1}/T2:{log.tierCounts.tier2}/T3:{log.tierCounts.tier3} · {log.totalTokensUsed}t · {log.durationMs}ms
+                              </span>
+                            </div>
+                            <p className="text-slate-500 dark:text-[#9AA0A6] truncate">
+                              쿼리: {log.querySummary}
+                            </p>
+                          </div>
+                        ))}
                         {ragLogs.map((log) => (
                           <div
                             key={log.id}

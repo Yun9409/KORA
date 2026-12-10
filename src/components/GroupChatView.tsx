@@ -38,7 +38,11 @@ import type {
 } from '../types/studio';
 import { applyRegexScripts } from '../utils/fileParsers';
 import { evaluateRisuCbs } from '../utils/risuRenderer';
-import { retrieveLocalContext } from '../utils/localRag';
+import {
+  getUnifiedRagEngine,
+  syncUnifiedRagIndex,
+  type UnifiedRagResult,
+} from '../utils/unifiedRagEngine';
 import {
   compressImageFileToDataUrl,
   extractThinkingAndContent,
@@ -64,12 +68,12 @@ import {
 } from '../utils/presetUtils';
 import {
   formatLtmPromptBlock,
-  retrieveRelevantLtmNodes,
   summarizeTurnsToLtmNode,
   type LtmTurnInput,
 } from '../utils/ltmEngine';
 import { ChatFormattedText } from './ChatFormattedText';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
+import { RagContextBadge } from './RagContextBadge';
 
 interface GroupChatViewProps {
   characters: CharacterCard[];
@@ -189,6 +193,50 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [ltmBusy, setLtmBusy] = useState(false);
   const [ltmNotice, setLtmNotice] = useState<string | null>(null);
+  const [lastGroupRagResult, setLastGroupRagResult] = useState<UnifiedRagResult | null>(null);
+
+  const ltmById = useMemo(
+    () => new Map(ltmMemories.map((m) => [m.id, m])),
+    [ltmMemories]
+  );
+
+  useEffect(() => {
+    setLastGroupRagResult(null);
+  }, [activeGroupId]);
+
+  const previewGroupRagResult = useMemo(() => {
+    if (!activeGroup) return null;
+    syncUnifiedRagIndex(characters, worldviews, ltmMemories);
+    const activeMsgs = activeGroup.messages.filter((m) => !m.disabled);
+    const latestContent =
+      activeMsgs[activeMsgs.length - 1]?.content || inputText || '';
+    const world = worldviews.find((w) => w.id === activeGroup.worldviewId) || null;
+    return getUnifiedRagEngine().search({
+      caller: 'group:preview',
+      mode: 'group',
+      query: latestContent,
+      recentTurns: activeMsgs.slice(-8).map((m) => `${m.speakerName}: ${m.content}`),
+      participantCharacterIds: activeGroup.memberCharIds,
+      worldviewId: activeGroup.worldviewId,
+      sessionId: activeGroup.id,
+      ltmEnabled: ltmSettings.enabled,
+      maxLtmHits: ltmSettings.enabled ? ltmSettings.maxInjectedMemories : 0,
+      activeTurnCount: activeMsgs.filter((m) => m.role !== 'system').length,
+      sentHistoryWindow: settings.contextMaxHistoryMessages ?? 20,
+      settings,
+      loreSettings: world?.loreSettings,
+      silentPreview: true,
+    });
+  }, [
+    activeGroup,
+    characters,
+    worldviews,
+    ltmMemories,
+    inputText,
+    ltmSettings.enabled,
+    ltmSettings.maxInjectedMemories,
+    settings,
+  ]);
 
   useEffect(() => {
     if (!isSending) {
@@ -614,48 +662,43 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       .filter((c): c is CharacterCard => Boolean(c));
     const world = worldviews.find((w) => w.id === groupSnapshot.worldviewId) || null;
 
-    // 1. Shared Worldview Lorebook + Speaker Lorebook RAG
-    const mergedLorebook = [
-      ...(world?.lorebook || []),
-      ...(speaker.lorebook || []),
-    ];
-    const pseudoChatHistory = groupSnapshot.messages.map((m) => ({
-      id: m.id,
-      role: m.role,
-      content: `${m.speakerName}: ${m.content}`,
-      createdAt: m.createdAt,
-      disabled: m.disabled,
-    }));
+    // 1. Unified 3-Tier Hierarchical RAG (Shared Worldview + All Participating Members + 1-Hop + Group LTM)
+    syncUnifiedRagIndex(characters, worldviews, ltmMemories);
+    const activeGroupHistory = groupSnapshot.messages.filter((m) => !m.disabled);
     const latestContent =
-      groupSnapshot.messages[groupSnapshot.messages.length - 1]?.content || '';
-    const loreHits = retrieveLocalContext(
-      latestContent,
-      mergedLorebook,
-      pseudoChatHistory,
-      world?.loreSettings || speaker.loreSettings,
-      0
-    );
-
+      activeGroupHistory[activeGroupHistory.length - 1]?.content || '';
     const groupMaxHistory = settings.contextMaxHistoryMessages ?? 20;
 
-    // 2. Relevant Constellation LTM Memories (includes user<->char AND char<->char!)
-    const relevantLtm = ltmSettings.enabled
-      ? retrieveRelevantLtmNodes({
-          memories: ltmMemories,
-          query: groupSnapshot.messages
-            .slice(-6)
-            .map((m) => m.content)
-            .join('\n'),
-          sessionId: groupSnapshot.id,
-          participantCharIds: members.map((m) => m.id),
-          maxHits: ltmSettings.maxInjectedMemories,
-          scope: 'group',
-          activeTurnCount: groupSnapshot.messages.filter(
-            (m) => !m.disabled && m.role !== 'system'
-          ).length,
-          sentHistoryWindow: groupMaxHistory,
-        })
-      : [];
+    const unifiedRag = getUnifiedRagEngine().search({
+      caller: `group:reply:${speaker.name}`,
+      mode: 'group',
+      query: latestContent,
+      recentTurns: activeGroupHistory.map((m) => `${m.speakerName}: ${m.content}`),
+      keywords: [
+        speaker.name,
+        ...(speaker.tags || []),
+        ...(world ? [world.name] : []),
+      ].filter(Boolean),
+      activeCharacterId: speaker.id,
+      participantCharacterIds: members.map((m) => m.id),
+      worldviewId: groupSnapshot.worldviewId,
+      sessionId: groupSnapshot.id,
+      excludeSelfProfileCharId: speaker.id,
+      ltmEnabled: ltmSettings.enabled,
+      maxLtmHits: ltmSettings.enabled ? ltmSettings.maxInjectedMemories : 0,
+      activeTurnCount: activeGroupHistory.filter((m) => m.role !== 'system').length,
+      sentHistoryWindow: groupMaxHistory,
+      settings,
+      loreSettings: world?.loreSettings || speaker.loreSettings,
+      silentPreview: false,
+    });
+    setLastGroupRagResult(unifiedRag);
+
+    // 2. Map retrieved Group LTM Nodes in chronological order
+    const relevantLtm = unifiedRag.ltmHits
+      .map((h) => (h.chunk.ltmNodeId ? ltmById.get(h.chunk.ltmNodeId) : undefined))
+      .filter((n): n is LtmMemoryNode => Boolean(n))
+      .sort((a, b) => a.turnRange[0] - b.turnRange[0] || a.turnRange[1] - b.turnRange[1]);
     const ltmBlock = formatLtmPromptBlock(relevantLtm);
 
     // 3. Roster Profile Block so speaker knows every other character in the room
@@ -696,8 +739,18 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       modelName: settings.llmModelName,
       maxContext: settings.contextSize,
     });
-    const loreBlock = loreHits
-      .map((h) => `[공유 로어북: ${h.title}]\n${evalGroupCbs(h.content)}`)
+    const loreBlock = unifiedRag.loreHits
+      .map((h) => {
+        const tag =
+          h.chunk.sourceType === 'world_overview' || h.chunk.sourceType === 'world_lore'
+            ? `공유 세계관`
+            : h.chunk.sourceType === 'char_profile'
+              ? `동석 인물:${h.chunk.characterName || '동료'}`
+              : h.tier === 3 && h.hopFromTitle
+                ? `연관:${h.hopFromTitle}`
+                : `로어:${h.chunk.characterName || speaker.name}`;
+        return `[${tag}: ${h.chunk.title}]\n${evalGroupCbs(h.chunk.content)}`;
+      })
       .join('\n\n');
     const speakerRegexScripts = [
       ...(activePreset?.regexScripts || []),
@@ -1203,6 +1256,12 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                   + 이어 말하기
                 </button>
               )}
+              <div className="shrink-0 ml-auto">
+                <RagContextBadge
+                  result={lastGroupRagResult || previewGroupRagResult}
+                  compact
+                />
+              </div>
             </div>
           )}
 

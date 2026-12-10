@@ -42,6 +42,7 @@ import type {
   ChatMessage,
   ChatSession,
   EngineSettings,
+  GroupWorldview,
   LocalModel,
   LtmMemoryNode,
   LtmSettings,
@@ -54,7 +55,12 @@ import {
   parseCharacterFile,
   parseRisuPresetFile,
 } from '../utils/fileParsers';
-import { retrieveLocalContext, type RagHit } from '../utils/localRag';
+import { retrieveLocalContext } from '../utils/localRag';
+import {
+  getUnifiedRagEngine,
+  syncUnifiedRagIndex,
+  type UnifiedRagResult,
+} from '../utils/unifiedRagEngine';
 import {
   compressImageFileToDataUrl,
   extractThinkingAndContent,
@@ -70,7 +76,6 @@ import {
 } from '../utils/presetUtils';
 import {
   formatLtmPromptBlock,
-  retrieveRelevantLtmNodes,
   summarizeTurnsToLtmNode,
   type LtmTurnInput,
 } from '../utils/ltmEngine';
@@ -111,6 +116,7 @@ import {
   PresetToggleControlList,
 } from './PresetToggleControlList';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
+import { RagContextBadge } from './RagContextBadge';
 
 interface ChatWorkspaceProps {
   characters: CharacterCard[];
@@ -158,6 +164,7 @@ interface ChatWorkspaceProps {
   onOpenWorkshop?: () => void;
   onOpenLtm?: (sessionId?: string) => void;
   onBack?: () => void;
+  worldviews?: GroupWorldview[];
 }
 
 function isImageAsset(asset: CharxAsset): boolean {
@@ -216,6 +223,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onOpenWorkshop,
   onOpenLtm,
   onBack,
+  worldviews = [],
 }) => {
   const activeChar =
     characters.find((c) => c.id === activeCharId) || characters[0];
@@ -637,17 +645,83 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     activeSession?.authorNote,
   ]);
 
-  const ragHits = useMemo(() => {
-    if (!activeChar || !charxEnabled) return [];
-    return retrieveLocalContext(
-      inputText,
-      activeChar.lorebook,
-      messages,
-      activeChar.loreSettings,
-      ltmSettings?.enabled ? 0 : 3,
-      { firstMessageDisabled: activeSession?.firstMessageDisabled }
+  const linkedWorldview = useMemo(
+    () =>
+      activeChar?.worldviewId
+        ? worldviews.find((w) => w.id === activeChar.worldviewId) || null
+        : null,
+    [activeChar?.worldviewId, worldviews]
+  );
+
+  const ltmById = useMemo(
+    () => new Map(ltmMemories.map((m) => [m.id, m])),
+    [ltmMemories]
+  );
+
+  const [lastTurnRagResult, setLastTurnRagResult] = useState<UnifiedRagResult | null>(
+    null
+  );
+
+  useEffect(() => {
+    setLastTurnRagResult(null);
+  }, [activeChar?.id, activeSession?.id]);
+
+  const effectiveMaxHistoryTurns = settings.contextMaxHistoryMessages ?? 20;
+
+  const runSoloUnifiedRag = (
+    historySource: ChatMessage[],
+    queryText: string,
+    silentPreview: boolean
+  ): UnifiedRagResult | null => {
+    if (!activeChar) return null;
+    syncUnifiedRagIndex(characters, worldviews, ltmMemories);
+    const activeTurns = historySource.filter(
+      (m, idx) => !m.disabled && !(activeSession?.firstMessageDisabled && idx === 0)
     );
-  }, [activeChar, charxEnabled, inputText, messages, activeSession?.firstMessageDisabled, ltmSettings?.enabled]);
+    return getUnifiedRagEngine().search({
+      caller: 'chat:solo',
+      mode: 'solo',
+      query: queryText,
+      recentTurns: activeTurns.map((m) => m.content),
+      keywords: [activeChar.name, ...(activeChar.tags || [])].filter(Boolean),
+      activeCharacterId: activeChar.id,
+      worldviewId: linkedWorldview?.id,
+      sessionId: activeSession?.id,
+      excludeSelfProfileCharId: activeChar.id,
+      ltmEnabled: Boolean(ltmSettings?.enabled),
+      includeCharToCharInSolo: ltmSettings?.includeCharToCharInSolo ?? true,
+      maxLtmHits: ltmSettings?.enabled ? ltmSettings.maxInjectedMemories : 0,
+      activeTurnCount: activeTurns.filter((m) => m.role !== 'system').length,
+      sentHistoryWindow: effectiveMaxHistoryTurns,
+      settings,
+      loreSettings: activeChar.loreSettings || linkedWorldview?.loreSettings,
+      includeLore: charxEnabled,
+      includeLtm: Boolean(ltmSettings?.enabled),
+      enabled: charxEnabled || Boolean(ltmSettings?.enabled),
+      silentPreview,
+    });
+  };
+
+  const unifiedRagResult = useMemo(
+    () => runSoloUnifiedRag(messages, inputText, true),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      characters,
+      worldviews,
+      ltmMemories,
+      activeChar,
+      linkedWorldview?.id,
+      activeSession?.id,
+      activeSession?.firstMessageDisabled,
+      charxEnabled,
+      inputText,
+      messages,
+      ltmSettings,
+      effectiveMaxHistoryTurns,
+      settings.activeLlmRuntime,
+      settings.contextSize,
+    ]
+  );
 
   const totalGreetingsCount = useMemo(() => {
     if (!activeChar) return 1;
@@ -660,38 +734,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const ltmBusyRef = useRef(false);
   const [ltmSummarizing, setLtmSummarizing] = useState(false);
 
-  const effectiveMaxHistoryTurns = settings.contextMaxHistoryMessages ?? 20;
-
-  const relevantLtmNodes = useMemo(() => {
-    if (!activeChar || !ltmSettings?.enabled || ltmMemories.length === 0) return [];
-    const recentText = [
-      inputText,
-      ...messages.slice(-6).map((m) => m.content),
-    ]
-      .filter(Boolean)
-      .join(' ');
-    const activeTurnCount = messages.filter((m) => !m.disabled && m.role !== 'system').length;
-    return retrieveRelevantLtmNodes({
-      memories: ltmMemories,
-      query: recentText,
-      sessionId: activeSession?.id,
-      participantCharIds: [activeChar.id],
-      maxHits: ltmSettings.maxInjectedMemories,
-      includeCharToCharInSolo: ltmSettings.includeCharToCharInSolo,
-      scope: 'solo',
-      activeTurnCount,
-      sentHistoryWindow: effectiveMaxHistoryTurns,
-    });
-  }, [
-    activeChar,
-    activeSession?.id,
-    inputText,
-    ltmMemories,
-    ltmSettings,
-    messages,
-    effectiveMaxHistoryTurns,
-  ]);
-
   const ltmCountForChar = useMemo(() => {
     if (!activeChar) return 0;
     return ltmMemories.filter((m) =>
@@ -702,8 +744,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const compileSystemPromptForHistory = (
     historySource: ChatMessage[],
     queryText: string,
-    explicitRagHits?: RagHit[],
-    explicitLtmNodes?: LtmMemoryNode[]
+    explicitUnifiedRag?: UnifiedRagResult | null
   ) => {
     if (!activeChar) return '';
     const cbsVars: Record<string, string> = {
@@ -768,51 +809,43 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       })
       .join('\n');
 
-    const resolvedRagHits =
-      explicitRagHits ??
-      (charxEnabled
+    const resolvedUnified =
+      explicitUnifiedRag !== undefined
+        ? explicitUnifiedRag
+        : runSoloUnifiedRag(historySource, queryText, true);
+
+    const fallbackOlderMemories =
+      charxEnabled && !ltmSettings?.enabled
         ? retrieveLocalContext(
             queryText,
-            activeChar.lorebook,
+            [],
             historySource,
             activeChar.loreSettings,
-            ltmSettings?.enabled ? 0 : 3,
+            3,
             { firstMessageDisabled: activeSession?.firstMessageDisabled }
           )
-        : []);
+        : [];
 
-    const loreSection = resolvedRagHits
-      .map(
-        (h) =>
-          `[${h.source === 'lorebook' ? '로어북' : '장기기억'}: ${h.title}]\n${evalPromptCbs(h.content)}`
-      )
-      .join('\n\n');
+    const loreParts = [
+      ...(resolvedUnified?.loreHits || []).map((h) => {
+        const tag =
+          h.chunk.sourceType === 'world_overview' || h.chunk.sourceType === 'world_lore'
+            ? `세계관:${h.chunk.worldviewName || '공유'}`
+            : h.tier === 3 && h.hopFromTitle
+              ? `연관:${h.hopFromTitle}→${h.chunk.title}`
+              : '로어북';
+        return `[${tag}: ${h.chunk.title}]\n${evalPromptCbs(h.chunk.content)}`;
+      }),
+      ...fallbackOlderMemories.map(
+        (h) => `[장기기억: ${h.title}]\n${evalPromptCbs(h.content)}`
+      ),
+    ];
+    const loreSection = loreParts.join('\n\n');
 
-    const resolvedLtmNodes =
-      explicitLtmNodes ??
-      (ltmSettings?.enabled && ltmMemories.length > 0
-        ? retrieveRelevantLtmNodes({
-            memories: ltmMemories,
-            query: [
-              queryText,
-              ...historySource
-                .filter((m) => !m.disabled)
-                .slice(-6)
-                .map((m) => m.content),
-            ]
-              .filter(Boolean)
-              .join(' '),
-            sessionId: activeSession?.id,
-            participantCharIds: [activeChar.id],
-            maxHits: ltmSettings.maxInjectedMemories,
-            includeCharToCharInSolo: ltmSettings.includeCharToCharInSolo,
-            scope: 'solo',
-            activeTurnCount: historySource.filter(
-              (m) => !m.disabled && m.role !== 'system'
-            ).length,
-            sentHistoryWindow: effectiveMaxHistoryTurns,
-          })
-        : []);
+    const resolvedLtmNodes = (resolvedUnified?.ltmHits || [])
+      .map((h) => (h.chunk.ltmNodeId ? ltmById.get(h.chunk.ltmNodeId) : undefined))
+      .filter((n): n is LtmMemoryNode => Boolean(n))
+      .sort((a, b) => a.turnRange[0] - b.turnRange[0] || a.turnRange[1] - b.turnRange[1]);
     const ltmPromptBlock = formatLtmPromptBlock(resolvedLtmNodes);
 
     const personaDesc = activePersona?.description?.trim()
@@ -873,7 +906,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   };
 
   const compiledSystemPrompt = useMemo(
-    () => compileSystemPromptForHistory(messages, inputText, ragHits, relevantLtmNodes),
+    () => compileSystemPromptForHistory(messages, inputText, unifiedRagResult),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       activeChar,
@@ -882,8 +915,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       activeSession,
       effectiveCharName,
       effectiveUserName,
-      ragHits,
-      relevantLtmNodes,
+      unifiedRagResult,
       mergedToggleValues,
       messages.length,
       firstMsgGreetingIdx,
@@ -1426,9 +1458,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       const lastQueryForRun =
         [...historyToSend].reverse().find((m) => m.role === 'user')?.content || '';
+      const turnRagResult = runSoloUnifiedRag(historyToSend, lastQueryForRun, false);
+      setLastTurnRagResult(turnRagResult);
       const systemPromptForRun = compileSystemPromptForHistory(
         historyToSend,
-        lastQueryForRun
+        lastQueryForRun,
+        turnRagResult
       );
 
       const hasVisionInput = apiMessages.some(
@@ -2452,11 +2487,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 px-1">
             <span className="flex items-center gap-1.5">
               <Database className="w-3.5 h-3.5 text-[#3B9EFF]" />
-              활성 로어북 · RAG
+              통합 계층형 RAG
             </span>
-            <span className="font-mono tabular-nums">
-              {ragHits.length}개 주입됨
-            </span>
+            <RagContextBadge
+              result={lastTurnRagResult || unifiedRagResult}
+              ragEnabled={charxEnabled || Boolean(ltmSettings?.enabled)}
+              label="청크"
+              compact
+            />
           </div>
 
           <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 px-1">
@@ -3126,7 +3164,25 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
 
         {/* Bottom Composer (Inline status inside composer pill, Material 3 Dark) */}
-        <div className="px-3 pt-2 sm:px-4 sm:pt-2.5 pb-[max(0.75rem,var(--safe-bottom))] space-y-2 shrink-0">
+        <div className="px-3 pt-1.5 sm:px-4 sm:pt-2 pb-[max(0.75rem,var(--safe-bottom))] space-y-1.5 shrink-0">
+          <div className="max-w-3xl mx-auto flex items-center justify-between gap-2 px-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <RagContextBadge
+                result={lastTurnRagResult || unifiedRagResult}
+                ragEnabled={charxEnabled || Boolean(ltmSettings?.enabled)}
+                compact
+              />
+              {linkedWorldview && (
+                <span className="px-2 py-0.5 rounded-full bg-teal-500/12 text-teal-600 dark:text-teal-300 text-[10px] font-medium truncate max-w-[140px]">
+                  {linkedWorldview.name}
+                </span>
+              )}
+            </div>
+            <span className="text-[10px] font-mono text-slate-500 dark:text-[#9AA0A6] tabular-nums shrink-0">
+              ~{contextUsage.estimatedInputTokens.toLocaleString()} /{' '}
+              {contextUsage.inputBudget.toLocaleString()} tok
+            </span>
+          </div>
           {pendingChatImage && (
             <div className="max-w-3xl mx-auto flex items-center gap-2.5 pb-2 px-1">
               <div className="relative shrink-0">

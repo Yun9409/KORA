@@ -2158,6 +2158,7 @@ export default function App() {
                   setLtmInitialSessionId(sessionId || null);
                   navigateToTab('ltm');
                 }}
+                worldviews={groupWorldviews}
               />
             )}
 
@@ -2337,6 +2338,7 @@ export default function App() {
                 onAddPreset={(p) => setPresets((prev) => [p, ...prev])}
                 models={models}
                 settings={settings}
+                ltmMemories={ltmMemories}
                 initialTab={workshopInitialTab}
                 onSyncFirstMessage={(charId, firstMessage) => {
                   const targetSessionId =

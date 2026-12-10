@@ -186,10 +186,20 @@ export interface LocalModel {
   };
 }
 
+export type LorebookCategory =
+  | 'character'
+  | 'location'
+  | 'faction'
+  | 'event'
+  | 'rule'
+  | 'general';
+
 export interface LorebookEntry {
   id: string;
   name: string;
   keys: string[];
+  aliases?: string[];
+  category?: LorebookCategory;
   content: string;
   enabled: boolean;
   insertionOrder: number;
@@ -309,6 +319,8 @@ export interface CharacterCard {
   removedQuotes?: boolean;
   hideAllImages?: boolean;
   maxHistoryMessages?: number;
+  /** Optional linked shared worldview ID (used in Workshop & 1:1 Chat RAG) */
+  worldviewId?: string;
   responseLang: '한국어' | 'English' | '日本語' | '简体中文' | 'Français' | '자동 (원문 유지)';
   auxStatusMode: 'aux' | 'main' | 'off';
 }
