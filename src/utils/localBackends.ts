@@ -1423,13 +1423,6 @@ export async function sendLocalLlmChat(
     );
   if (isLocal) {
     body.cache_prompt = settings.cachePrompt;
-    if (
-      settings.activeLlmRuntime === 'llama_native' &&
-      settings.cachePrompt &&
-      (settings.llamaParallelSlots ?? 1) === 1
-    ) {
-      body.id_slot = 0;
-    }
     if (settings.useJinja !== false && (!settings.enableThinking || isThinkingCapableModel)) {
       body.chat_template_kwargs = {
         enable_thinking: options?.jsonMode ? false : settings.enableThinking,

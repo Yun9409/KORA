@@ -2219,18 +2219,11 @@ public class KoraOnDevicePlugin extends Plugin {
 
     // ==================== 1. Embedded llama.cpp Engine (.gguf) ====================
 
-    /**
-     * Inspects Android big.LITTLE core max frequencies to derive balanced decode (`-t`)
-     * and prefill (`-tb`) thread counts without hitting LITTLE-core barrier stalls.
-     */
-    private int[] detectLlamaThreadProfile() {
+    private int detectPerformanceCoreCount() {
         int availCores = Math.max(2, Runtime.getRuntime().availableProcessors());
-        int perfCores = availCores < 4 ? availCores : Math.max(2, Math.min(6, availCores / 2));
         try {
             long[] freqs = new long[availCores];
             long peak = 0L;
-            long minFreq = Long.MAX_VALUE;
-            int validCount = 0;
             for (int i = 0; i < availCores; i++) {
                 File f = new File("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq");
                 if (f.isFile() && f.canRead()) {
@@ -2239,52 +2232,23 @@ public class KoraOnDevicePlugin extends Plugin {
                         long v = Long.parseLong(s);
                         freqs[i] = v;
                         if (v > peak) peak = v;
-                        if (v > 0L && v < minFreq) minFreq = v;
-                        validCount++;
                     }
                 }
             }
-            if (validCount >= 2 && peak > 0L && minFreq < peak * 0.92) {
-                int littleCores = 0;
-                for (int i = 0; i < availCores; i++) {
-                    long v = freqs[i];
-                    if (v > 0L && v <= minFreq * 1.12 && v < peak * 0.78) {
-                        littleCores++;
-                    }
-                }
-                int nonLittle = availCores - littleCores;
-                if (nonLittle > 0) {
-                    perfCores = nonLittle;
-                }
-            } else if (peak > 0L) {
+            if (peak > 0L) {
                 long threshold = (long) (peak * 0.72);
                 int perf = 0;
                 for (long v : freqs) {
                     if (v >= threshold) perf++;
                 }
                 if (perf > 0) {
-                    perfCores = perf;
+                    return availCores < 4 ? availCores : Math.max(2, Math.min(6, perf));
                 }
             }
         } catch (Throwable ignored) {
             // Fall back to processor-based heuristic
         }
-
-        int decodeThreads = availCores < 4
-            ? Math.max(1, availCores - 1)
-            : Math.max(2, Math.min(6, perfCores));
-        int batchThreads;
-        if (availCores >= 6) {
-            if (perfCores >= 4) {
-                batchThreads = Math.min(6, Math.max(decodeThreads, availCores - 2));
-            } else {
-                batchThreads = Math.min(6, Math.max(decodeThreads + 2, availCores - 2));
-            }
-        } else {
-            batchThreads = Math.max(decodeThreads, Math.min(availCores, availCores - 1));
-        }
-        batchThreads = Math.max(decodeThreads, Math.min(availCores, batchThreads));
-        return new int[] { decodeThreads, batchThreads };
+        return availCores < 4 ? availCores : Math.max(2, Math.min(6, availCores / 2));
     }
 
     @PluginMethod
@@ -2294,19 +2258,17 @@ public class KoraOnDevicePlugin extends Plugin {
         int port = safeInt(call, "port", 8080);
         int contextSize = safeInt(call, "contextSize", 4096);
         int availCores = Math.max(2, Runtime.getRuntime().availableProcessors());
-        int threads = safeInt(call, "threads", 0);
-        int threadsBatch = safeInt(call, "threadsBatch", 0);
-        int batchSize = safeInt(call, "batchSize", 512);
+        int threads = safeInt(call, "threads", 4);
+        int threadsBatch = safeInt(call, "threadsBatch", 6);
+        int batchSize = safeInt(call, "batchSize", 1024);
         int ubatchSize = safeInt(call, "ubatchSize", 512);
         int nGpuLayers = safeInt(call, "nGpuLayers", -1);
-        final int[] autoProfile = detectLlamaThreadProfile();
-        final boolean usingLegacyThreadDefaults =
-            (availCores >= 6 && threads == 4 && (threadsBatch == 4 || threadsBatch == 6));
+        final boolean usingLegacyThreadDefaults = (threads == 4 && threadsBatch == 4 && availCores >= 6);
         final int effThreads = Math.max(1, Math.min(availCores, (threads <= 0 || usingLegacyThreadDefaults)
-            ? autoProfile[0]
+            ? detectPerformanceCoreCount()
             : threads));
         final int effThreadsBatch = Math.max(effThreads, Math.min(availCores, (threadsBatch <= 0 || usingLegacyThreadDefaults)
-            ? autoProfile[1]
+            ? Math.max(effThreads, Math.min(8, availCores))
             : threadsBatch));
 
         String kvCacheTypeK = call.getString("kvCacheTypeK", "q8_0");
@@ -2413,19 +2375,11 @@ public class KoraOnDevicePlugin extends Plugin {
                     boolean noMmprojOffload = false;
                     boolean appliedAutoTightFit = false;
 
-                    // Mobile RAM & cache-friendly sizing: default 512/256 on CPU or moderate RAM pressure
+                    // Mobile RAM-aware sizing: keep 1024/512 prompt throughput under headroom and throttle only under RAM pressure
                     effBatch = Math.min(effBatch, 1024);
                     effUbatch = Math.min(effUbatch, 512);
-                    if ("cpu".equalsIgnoreCase(effAcc) || "0".equals(nglArg)) {
-                        effBatch = Math.min(effBatch, 512);
-                        effUbatch = Math.min(effUbatch, 256);
-                    }
                     if (maxMemoryMode && availRamBytes > 0L) {
                         double pressure = (double) totalWeightBytes / (double) availRamBytes;
-                        if (pressure > 0.55) {
-                            effBatch = Math.min(effBatch, 512);
-                            effUbatch = Math.min(effUbatch, 256);
-                        }
                         if (pressure > 0.65) {
                             appliedAutoTightFit = true;
                             effBatch = Math.min(effBatch, 512);
@@ -2798,7 +2752,7 @@ public class KoraOnDevicePlugin extends Plugin {
         }
         if (llamaSupportsCacheReuseFlag) {
             cmd.add("--cache-reuse");
-            cmd.add("32");
+            cmd.add("64");
         }
 
         if ("custom".equalsIgnoreCase(chatTemplateMode) && customChatTemplate != null && !customChatTemplate.trim().isEmpty()) {
@@ -3734,7 +3688,7 @@ public class KoraOnDevicePlugin extends Plugin {
         String preferredBackend = call.getString("backend", "gpu");
         int maxTokens = safeInt(call, "maxTokens", 8192);
         int availCores = Math.max(2, Runtime.getRuntime().availableProcessors());
-        int defaultThreads = Math.max(1, Math.min(availCores, detectLlamaThreadProfile()[0]));
+        int defaultThreads = Math.max(1, Math.min(availCores, detectPerformanceCoreCount()));
         int threads = Math.max(1, Math.min(availCores, safeInt(call, "threads", defaultThreads)));
         boolean enableVision = safeBool(call, "enableVision", false);
 

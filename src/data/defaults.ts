@@ -216,9 +216,9 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   // On-Device llama.cpp / LiteRT-LM Loader & Memory Architecture
   contextSize: 8192,
   maxTokens: -1,
-  nThreads: 0,
-  nThreadsBatch: 0,
-  batchSize: 512,
+  nThreads: 4,
+  nThreadsBatch: 6,
+  batchSize: 1024,
   ubatchSize: 512,
   nGpuLayers: -1,
   llamaAccelerator: 'auto',

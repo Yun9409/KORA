@@ -5041,13 +5041,13 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               <div className="space-y-1">
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                  생성 스레드 (-t, 0=자동)
+                  생성 스레드 (-t)
                 </label>
                 <NumericInput
                   value={settings.nThreads}
-                  min={0}
+                  min={1}
                   max={16}
-                  fallbackOnEmpty={0}
+                  fallbackOnEmpty={4}
                   onChange={(v) => onUpdateSettings({ nThreads: v })}
                   className={numInputClass}
                 />
@@ -5055,13 +5055,13 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
 
               <div className="space-y-1">
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                  배치 스레드 (-tb, 0=자동)
+                  배치 스레드 (-tb)
                 </label>
                 <NumericInput
                   value={settings.nThreadsBatch}
-                  min={0}
+                  min={1}
                   max={16}
-                  fallbackOnEmpty={0}
+                  fallbackOnEmpty={6}
                   onChange={(v) => onUpdateSettings({ nThreadsBatch: v })}
                   className={numInputClass}
                 />
