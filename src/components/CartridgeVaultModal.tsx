@@ -285,10 +285,10 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
             <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-200/80 dark:border-white/[0.07] shrink-0">
               <div className="min-w-0">
                 <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  모듈 관리
+                  앱 관리
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                  {mountedCount}/{cartridges.length} 표시 중
+                  {mountedCount}/{cartridges.length} 사용 중
                 </p>
               </div>
               <button
@@ -305,8 +305,8 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
             <div className="flex items-center gap-1 px-5 py-2.5 border-b border-slate-200/70 dark:border-white/[0.07] shrink-0">
               {(
                 [
-                  { id: 'shelf', label: '보유 모듈' },
-                  { id: 'create', label: 'WebUI 추가' },
+                  { id: 'shelf', label: '설치된 앱' },
+                  { id: 'create', label: '웹 추가' },
                   { id: 'import', label: '파일 가져오기' },
                 ] as const
               ).map((item) => {

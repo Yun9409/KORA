@@ -13,7 +13,7 @@ const config: CapacitorConfig = {
   },
   android: {
     allowMixedContent: true,
-    backgroundColor: '#020409',
+    backgroundColor: '#090B10',
     captureInput: false,
     webContentsDebuggingEnabled: process.env.KORA_DEBUG_WEBVIEW === 'true',
   },

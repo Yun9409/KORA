@@ -2276,7 +2276,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Block 1: API Connection (Inference Tab) */}
         {activeSection === 'inference' && (
         <CollapsibleBlock
-          title="외부 API 연결"
+          title="API 연결"
           subtitle={
             settings.llmBaseUrl
               ? `${settings.llmBaseUrl.replace(/^https?:\/\//, '').split('/')[0]} · ${
@@ -2615,7 +2615,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Block 1A: Global RisuP Preset (System Tab) */}
         {activeSection === 'system' && (
         <CollapsibleBlock
-          title="프롬프트 프리셋"
+          title="프리셋"
           subtitle={
             activePreset
               ? `활성: ${activePreset.name} (${activePreset.sourceFormat}) · 보유 ${presets.length}개`
@@ -2970,7 +2970,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Block 1B: Default Image Generation Tool & Centralized API Keys (Inference Tab) */}
         {activeSection === 'inference' && (
         <CollapsibleBlock
-          title="이미지 생성 연결"
+          title="이미지 생성"
           subtitle={
             (
               {
@@ -4270,7 +4270,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Block 2: On-Device Loader, Context Size, KV Cache Quantization & Hardware Acceleration (Advanced Tab) */}
         {activeSection === 'advanced' && (
         <CollapsibleBlock
-          title="온디바이스 엔진 · 메모리"
+          title="로컬 엔진 · 메모리"
           subtitle={`컨텍스트 ${settings.contextSize} · KV(${settings.kvCacheTypeK}/${settings.kvCacheTypeV}, ~${estimatedKvMB}MB) · FA ${settings.flashAttn.toUpperCase()}`}
           open={openBlocks.loader}
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, loader: v }))}
@@ -4885,7 +4885,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Block 3: Chat Template & Reasoning / Thinking Controls (Advanced Tab) */}
         {activeSection === 'advanced' && (
         <CollapsibleBlock
-          title="챗 템플릿 · 추론"
+          title="대화 형식 · 추론"
           subtitle={`템플릿: ${settings.chatTemplateMode} · Jinja ${settings.useJinja ? 'ON' : 'OFF'} · Thinking ${settings.enableThinking ? 'ON' : 'OFF'}`}
           open={openBlocks.template}
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, template: v }))}
@@ -5043,7 +5043,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Block 4: Core Sampling & Max Output Tokens (Advanced Tab) */}
         {activeSection === 'advanced' && (
         <CollapsibleBlock
-          title="기본 샘플링"
+          title="응답 스타일"
           subtitle={`최대 토큰: ${
             settings.maxTokens <= 0 ? '제한없음(-1)' : settings.maxTokens
           } · Temp ${settings.temperature} · Top-P ${settings.topP} · Min-P ${settings.minP}`}
@@ -5283,7 +5283,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Block 5: Advanced Samplers (Advanced Tab) */}
         {activeSection === 'advanced' && (
         <CollapsibleBlock
-          title="고급 샘플링"
+          title="세부 응답 제어"
           subtitle={`DRY ${settings.dryMultiplier} · XTC ${settings.xtcProbability} · Mirostat ${settings.mirostat}`}
           open={openBlocks.samplingAdv}
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, samplingAdv: v }))}
@@ -5515,7 +5515,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
 
         {activeSection === 'advanced' && (
         <CollapsibleBlock
-          title="스트리밍 · 연결 · 진단"
+          title="연결 · 진단"
           subtitle={`SSE ${settings.streamEnabled !== false ? 'ON' : 'OFF'} · 대기 ${settings.requestTimeoutSec ?? 180}s · Vulkan 안전모드 ${settings.llamaVulkanSafeMode !== false ? 'ON' : 'OFF'}`}
           open={openBlocks.streamDiag}
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, streamDiag: v }))}
@@ -5688,7 +5688,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         {/* Block 6: Backup, Storage & App Data vs. Cache Management (System Tab) */}
         {activeSection === 'system' && (
         <CollapsibleBlock
-          title="백업 · 데이터"
+          title="백업 · 초기화"
           subtitle={`대화 ${messageCount}건 · 등록 모델 ${modelCount}개 · 상한선 없음`}
           open={openBlocks.backup}
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, backup: v }))}

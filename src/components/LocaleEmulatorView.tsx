@@ -237,10 +237,10 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
             <div className="space-y-1 min-w-0">
               <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2.5">
                 <Languages className="w-5 h-5 text-orange-500 shrink-0" />
-                <span>로케일</span>
+                <span>언어 복구</span>
               </h1>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300/90">
-                게임 로케일 · 인코딩 변환 및 깨진 파일명 복구
+                깨진 게임 글자와 파일명을 원래 언어로 복구합니다
               </p>
             </div>
 

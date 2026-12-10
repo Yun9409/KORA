@@ -502,11 +502,10 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
               <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight">
-                장기기억
+                기억
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                누적 기억 {memories.length}개 · 캐릭터간 교류 {charToCharCount}개 ·{' '}
-                {ltmSettings.turnInterval}턴마다 자동 요약
+                기억 {memories.length}개 · {ltmSettings.turnInterval}턴마다 자동 정리
               </p>
             </div>
 
@@ -517,7 +516,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                 className="kora-btn-glass min-h-[38px] px-2.5 sm:px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
                 <Users className="w-3.5 h-3.5 text-teal-500 shrink-0" />
-                그룹 채팅
+                그룹
               </button>
               <button
                 type="button"

@@ -137,7 +137,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
     if (settings.llmBaseUrl.trim()) {
       return `${settings.llmBaseUrl.replace(/^https?:\/\//, '').split('/')[0]} · 모델 선택`;
     }
-    return '연결된 모델 없음';
+    return '모델 미연결';
   }, [settings, engineStatus, activeLocalModel]);
 
   const currentRuntimeMeta = useMemo(() => {
@@ -150,7 +150,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
     if (settings.llmBaseUrl.trim()) {
       return settings.llmBaseUrl.replace(/^https?:\/\//, '').split('/')[0];
     }
-    return '로컬 모델 또는 API를 연결하세요';
+    return '설정에서 모델이나 API를 연결하세요';
   }, [settings, engineStatus]);
 
   const currentSelectValue = useMemo(() => {
@@ -232,18 +232,9 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
       className="kora-studio-canvas flex-1 overflow-y-auto overscroll-contain"
       data-launching={isLaunching ? 'true' : undefined}
     >
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-5 pb-[max(2rem,var(--safe-bottom))] sm:py-7 space-y-6">
-        {/* Liquid Glass Active Model Console Bar */}
-        <section className="kora-surface relative overflow-hidden rounded-2xl p-4 space-y-3">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 h-[1px]"
-            style={{
-              background:
-                'linear-gradient(90deg, transparent 8%, rgba(148, 197, 255, 0.30) 45%, rgba(255, 255, 255, 0.38) 55%, transparent 92%)',
-            }}
-          />
-
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-5 pb-6 sm:py-7 space-y-6">
+        {/* Active Model Console Bar */}
+        <section className="kora-surface relative overflow-hidden rounded-2xl p-4 sm:p-5 space-y-3.5">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
@@ -256,8 +247,8 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={(e) => onOpenApp('settings', getClickOrigin(e), '#3B9EFF')}
-                className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                onClick={(e) => onOpenApp('settings', getClickOrigin(e), '#6366F1')}
+                className="kora-btn-primary min-h-[44px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
                 <Settings className="w-3.5 h-3.5" />
                 {t('nav.settings')}
@@ -346,9 +337,9 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                 <button
                   type="button"
                   onClick={() => setEditMode((v) => !v)}
-                  className={`kora-press min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                  className={`kora-press min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap ${
                     editMode
-                      ? 'border border-[#3B9EFF]/60 bg-[#3B9EFF]/18 text-[#2B8AEF] dark:text-[#78C2FF]'
+                      ? 'border border-indigo-500/50 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
                       : 'kora-btn-glass text-slate-600 dark:text-slate-200'
                   }`}
                 >
@@ -359,7 +350,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               <button
                 type="button"
                 onClick={onOpenVault}
-                className="kora-btn-primary min-h-[36px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
                 <PackagePlus className="w-3.5 h-3.5" />
                 {t('home.packVault')}
@@ -375,10 +366,10 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             >
               <PackagePlus className="w-7 h-7 mx-auto text-slate-400" />
               <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                표시할 모듈이 없습니다
+                표시할 앱이 없습니다
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                모듈 관리에서 원하는 모듈을 추가하세요
+                앱 관리에서 원하는 기능을 추가하세요
               </p>
             </button>
           ) : (
@@ -397,45 +388,30 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                     type="button"
                     disabled={editMode}
                     onClick={(e) => onLaunchCartridge(pack, getClickOrigin(e))}
-                    className="relative z-10 flex-1 text-left p-4 pb-5 flex flex-col justify-between min-h-[138px] sm:min-h-[150px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#3B9EFF] disabled:cursor-default"
+                    className="relative z-10 flex-1 text-left p-4 flex flex-col justify-between min-h-[126px] sm:min-h-[138px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 disabled:cursor-default"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="kora-module-icon-box w-11 h-11 rounded-[14px] flex items-center justify-center shrink-0 border transition-transform duration-200 ease-out group-hover:scale-105">
+                      <div className="kora-module-icon-box w-11 h-11 rounded-xl flex items-center justify-center shrink-0 border transition-transform duration-200 ease-out group-hover:scale-105">
                         <CartridgeIcon
                           icon={pack.icon}
                           className="w-[22px] h-[22px]"
                         />
                       </div>
 
-                      <div className="flex items-center gap-1.5 mt-0.5 shrink-0">
-                        <span
-                          aria-hidden="true"
-                          className="w-1.5 h-1.5 rounded-full opacity-65"
-                          style={{
-                            backgroundColor: pack.accent,
-                          }}
-                        />
-                        <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                          {String(idx + 1).padStart(2, '0')}
-                        </span>
-                        {!editMode && (
-                          <ArrowRight className="w-4 h-4 text-slate-400 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white group-hover:translate-x-0.5 transition-all duration-150" />
-                        )}
-                      </div>
+                      {!editMode && (
+                        <ArrowRight className="w-4 h-4 mt-1 text-slate-400 dark:text-slate-500 group-hover:text-slate-900 dark:group-hover:text-white group-hover:translate-x-0.5 transition-all duration-150 shrink-0" />
+                      )}
                     </div>
 
                     <div className="mt-4 space-y-1 min-w-0">
                       <h3 className="text-[15px] font-bold tracking-tight text-slate-900 dark:text-white truncate">
                         {pack.name}
                       </h3>
-                      <p className="text-xs text-slate-600 dark:text-slate-300/85 leading-snug line-clamp-2">
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-snug line-clamp-2">
                         {pack.subtitle}
                       </p>
                     </div>
                   </button>
-
-                  {/* Straight Linear Light Source along Bottom Edge Diffusing Upward into the Glass */}
-                  <div aria-hidden="true" className="kora-bottom-light-bar" />
 
                   {/* Edit Mode Slot Controls (Reorder / Eject) */}
                   <AnimatePresence initial={false}>
@@ -453,7 +429,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                             type="button"
                             disabled={idx === 0}
                             onClick={() => onMoveCartridge(pack.id, -1)}
-                            className="kora-btn-glass h-8 w-8 rounded-lg text-slate-600 dark:text-slate-200 flex items-center justify-center disabled:opacity-30"
+                            className="kora-btn-glass h-9 w-9 rounded-lg text-slate-600 dark:text-slate-200 flex items-center justify-center disabled:opacity-30"
                             aria-label="앞으로 이동"
                           >
                             <ArrowLeft className="w-3.5 h-3.5" />
@@ -462,7 +438,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                             type="button"
                             disabled={idx === mountedCartridges.length - 1}
                             onClick={() => onMoveCartridge(pack.id, 1)}
-                            className="kora-btn-glass h-8 w-8 rounded-lg text-slate-600 dark:text-slate-200 flex items-center justify-center disabled:opacity-30"
+                            className="kora-btn-glass h-9 w-9 rounded-lg text-slate-600 dark:text-slate-200 flex items-center justify-center disabled:opacity-30"
                             aria-label="뒤로 이동"
                           >
                             <ArrowRight className="w-3.5 h-3.5" />
@@ -471,7 +447,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                         <button
                           type="button"
                           onClick={() => onEjectCartridge(pack.id)}
-                          className="kora-press h-8 px-2.5 rounded-lg border border-rose-500/35 bg-rose-500/12 text-rose-600 dark:text-rose-300 text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
+                          className="kora-press h-9 px-2.5 rounded-lg border border-rose-500/35 bg-rose-500/12 text-rose-600 dark:text-rose-300 text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
                         >
                           <X className="w-3 h-3" />
                           해제

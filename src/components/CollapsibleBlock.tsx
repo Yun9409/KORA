@@ -42,7 +42,7 @@ export const CollapsibleBlock: React.FC<CollapsibleBlockProps> = ({
           type="button"
           onClick={toggle}
           aria-expanded={isOpen}
-          className="flex-1 min-w-0 flex items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B9EFF] rounded-lg"
+          className="flex-1 min-w-0 flex items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-lg"
         >
           <div className="min-w-0">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
@@ -57,7 +57,7 @@ export const CollapsibleBlock: React.FC<CollapsibleBlockProps> = ({
           <span className="kora-btn-glass w-7 h-7 rounded-lg flex items-center justify-center text-slate-500 dark:text-slate-300 shrink-0">
             <ChevronDown
               className={`w-4 h-4 transition-transform duration-200 ease-out ${
-                isOpen ? 'rotate-180 text-[#3B9EFF]' : ''
+                isOpen ? 'rotate-180 text-indigo-500 dark:text-indigo-400' : ''
               }`}
             />
           </span>

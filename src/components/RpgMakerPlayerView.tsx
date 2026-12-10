@@ -2524,10 +2524,10 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             <div className="space-y-1 min-w-0">
               <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2.5">
                 <Gamepad2 className="w-5 h-5 text-emerald-500 shrink-0" />
-                <span>게임 플레이어</span>
+                <span>게임</span>
               </h1>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300/90">
-                웹·WASM 내장 실행 + 선택형 PC(.exe) 런타임 직결 실행
+                저장된 게임을 바로 실행하고 실시간으로 번역합니다
               </p>
             </div>
 

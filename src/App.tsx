@@ -28,6 +28,12 @@ import {
 } from './data/koreanTagCsv';
 import { HomeLauncher, type LaunchOrigin } from './components/HomeLauncher';
 import { KoraLogo } from './components/KoraLogo';
+import {
+  DesktopSideRail,
+  EngineStatusBadge,
+  MobileBottomNav,
+  MoreNavSheet,
+} from './components/AppShellNav';
 import type { WorkshopTab } from './components/CharacterWorkshopView';
 import type { SettingsSectionTab } from './components/EngineSettingsView';
 import {
@@ -251,16 +257,16 @@ function buildInitialSessionsMap(
 }
 
 const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
-  home: 'Kora Studio',
+  home: 'KORA',
   risu: 'RisuAI',
-  chat: 'Lite Chat',
-  group: '그룹 채팅',
-  ltm: '장기기억',
-  image: '통합 갤러리',
-  webui: 'WebUI 브라우저',
-  workshop: '캐릭터 공방',
-  rpgmaker: '게임 플레이어',
-  locale: '로케일',
+  chat: '채팅',
+  group: '그룹',
+  ltm: '기억',
+  image: '갤러리',
+  webui: '웹 스튜디오',
+  workshop: '공방',
+  rpgmaker: '게임',
+  locale: '언어 복구',
   models: '설정',
   settings: '설정',
 };
@@ -274,6 +280,7 @@ export default function App() {
     useState<SettingsSectionTab>('inference');
   const [ltmInitialSessionId, setLtmInitialSessionId] = useState<string | null>(null);
   const [vaultOpen, setVaultOpen] = useState(false);
+  const [moreSheetOpen, setMoreSheetOpen] = useState(false);
   const [wallpaper, setWallpaper] = useState<{ dataUrl: string; dim: number }>({
     dataUrl: '',
     dim: 45,
@@ -1764,7 +1771,12 @@ export default function App() {
 
   // Dynamic desktop nav built from mounted cartridges + core system routes
   const mountedNavPacks = useMemo(
-    () => cartridges.filter((c) => c.mounted).slice(0, 9),
+    () => cartridges.filter((c) => c.mounted),
+    [cartridges]
+  );
+
+  const hasRisuMounted = useMemo(
+    () => cartridges.some((c) => c.kind === 'builtin_risu' && c.mounted),
     [cartridges]
   );
 
@@ -1800,18 +1812,20 @@ export default function App() {
       ? `pack-${activePackId || 'none'}`
       : activeTab;
 
+  const isImmersiveGame = immersiveGameActive && activeTab === 'rpgmaker';
+
   return (
-    <div className="relative flex flex-col h-[100dvh] w-full overflow-hidden text-[#111318] dark:text-[#ECEFF4]">
+    <div className="relative flex h-[100dvh] w-full overflow-hidden text-[#0F172A] dark:text-[#F3F5F8]">
       {/* Fixed Ambient Backdrop or Custom Wallpaper Layer */}
       {wallpaper.dataUrl ? (
-        <div aria-hidden="true" className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-[#EEF3FA] dark:bg-[#020409]">
+        <div aria-hidden="true" className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-[#F7F8FA] dark:bg-[#090B10]">
           <img
             src={wallpaper.dataUrl}
             alt=""
             className="w-full h-full object-cover select-none"
           />
           <div
-            className="absolute inset-0 bg-black dark:bg-[#020409]"
+            className="absolute inset-0 bg-black dark:bg-[#090B10]"
             style={{ opacity: Math.min(0.85, Math.max(0, wallpaper.dim / 100)) }}
           />
         </div>
@@ -1819,21 +1833,38 @@ export default function App() {
         <div aria-hidden="true" className="kora-ambient-backdrop" />
       )}
 
-      {/* Liquid Glass 3-Zone Top Bar with Safe-Area Support (hidden during immersive full-screen gameplay) */}
-      {!(immersiveGameActive && activeTab === 'rpgmaker') && (
+      {/* Desktop / Tablet Slim Collapsible Side Rail */}
+      <DesktopSideRail
+        activeTab={activeTab}
+        activePackId={activePackId}
+        mountedPacks={mountedNavPacks}
+        hidden={isImmersiveGame}
+        onSelectTab={navigateToTab}
+        onLaunchCartridge={(pack) => void handleLaunchCartridge(pack)}
+        onOpenVault={() => setVaultOpen(true)}
+        onOpenSettings={() => {
+          setSettingsInitialSection('inference');
+          navigateToTab('settings');
+        }}
+      />
+
+      {/* Right Column: Minimal Top Header + Viewport + Mobile Bottom Bar */}
+      <div className="relative z-10 flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
+      {/* Minimal Hairline Top Bar with Safe-Area Support */}
+      {!isImmersiveGame && (
       <header className="kora-header relative shrink-0 pt-[var(--safe-top)] z-30">
-        <div className="kora-header-inner h-[54px] flex items-center justify-between gap-3 sm:gap-4 lg:gap-8 px-3 sm:px-4 lg:px-6 pl-[max(0.75rem,var(--safe-left))] pr-[max(0.75rem,var(--safe-right))]">
-          {/* Zone 1: Brand Wordmark or Back + Active Title */}
-          <div className="flex items-center gap-2 min-w-0 shrink-0">
+        <div className="kora-header-inner h-[52px] flex items-center justify-between gap-3 px-3 sm:px-4 lg:px-6 pl-[max(0.75rem,var(--safe-left))] pr-[max(0.75rem,var(--safe-right))]">
+          {/* Zone 1: Brand Wordmark (Home) or Back + Active View Title */}
+          <div className="flex items-center gap-2 min-w-0">
             {activeTab !== 'home' ? (
               <button
                 type="button"
                 onClick={() => stepBackNavigation()}
-                className="kora-press min-h-[40px] sm:min-h-[44px] px-2.5 -ml-1.5 rounded-xl flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap shrink-0"
+                className="kora-press min-h-[44px] px-2.5 -ml-1.5 rounded-xl flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0"
                 aria-label={t('nav.back')}
               >
-                <ArrowLeft className="w-4 h-4 text-[#3B9EFF]" />
-                <span className="truncate max-w-[160px] sm:max-w-[260px]">
+                <ArrowLeft className="w-4 h-4 text-[var(--kora-accent-text)]" />
+                <span className="truncate max-w-[170px] sm:max-w-[280px]">
                   {currentHeaderTitle}
                 </span>
               </button>
@@ -1841,95 +1872,25 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateToTab('home')}
-                className="min-h-[40px] sm:min-h-[44px] text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 flex items-center gap-2.5"
+                className="min-h-[44px] text-sm font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 flex items-center gap-2.5"
               >
-                <KoraLogo size={28} variant="badge" className="shrink-0" />
-                <span>{t('brand')}</span>
+                <KoraLogo size={26} variant="badge" className="shrink-0 md:hidden" />
+                <span className="md:hidden">{t('brand')}</span>
+                <span className="hidden md:inline text-sm font-semibold text-slate-600 dark:text-slate-300">
+                  {t('nav.workspace')}
+                </span>
               </button>
             )}
           </div>
 
-          {/* Zone 2: Desktop / Landscape Single-Line Liquid Glass Navigation */}
-          <nav className="no-scrollbar hidden md:flex items-center gap-1 overflow-x-auto">
-            <button
-              type="button"
-              onClick={() => navigateToTab('home')}
-              className={`relative z-0 px-3 py-1.5 rounded-xl text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
-                activeTab === 'home'
-                  ? 'text-slate-900 dark:text-white font-semibold'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-              }`}
-            >
-              {activeTab === 'home' && (
-                <motion.span
-                  layoutId="kora-nav-pill"
-                  transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                  className="kora-glass-pill absolute inset-0 rounded-xl -z-10"
-                />
-              )}
-              {t('nav.home')}
-            </button>
-            {mountedNavPacks.map((pack) => {
-              const isActive =
-                (pack.kind === 'builtin_risu' && activeTab === 'risu') ||
-                (pack.kind === 'builtin_chat' && activeTab === 'chat') ||
-                (pack.kind === 'builtin_image' && activeTab === 'image') ||
-                (pack.kind === 'builtin_webui' && activeTab === 'webui') ||
-                (pack.kind === 'builtin_workshop' && activeTab === 'workshop') ||
-                (pack.kind === 'builtin_group' && activeTab === 'group') ||
-                (pack.kind === 'builtin_ltm' && activeTab === 'ltm') ||
-                (pack.kind === 'builtin_rpgmaker' && activeTab === 'rpgmaker') ||
-                (pack.kind === 'builtin_locale' && activeTab === 'locale') ||
-                ((pack.kind === 'custom_endpoint' || pack.kind === 'custom_webapp') &&
-                  activeTab === 'pack' &&
-                  activePackId === pack.id);
-              return (
-                <button
-                  key={pack.id}
-                  type="button"
-                  onClick={() => void handleLaunchCartridge(pack)}
-                  className={`relative z-0 px-3 py-1.5 rounded-xl text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
-                    isActive
-                      ? 'text-slate-900 dark:text-white font-semibold'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  {isActive && (
-                    <motion.span
-                      layoutId="kora-nav-pill"
-                      transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                      className="kora-glass-pill absolute inset-0 rounded-xl -z-10"
-                    />
-                  )}
-                  {pack.name}
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => {
+          {/* Zone 2: Live Engine Activity Badge + Theme Switch */}
+          <div className="flex items-center gap-2 shrink-0">
+            <EngineStatusBadge
+              onOpenSettings={() => {
                 setSettingsInitialSection('inference');
                 navigateToTab('settings');
               }}
-              className={`relative z-0 px-3 py-1.5 rounded-xl text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
-                activeTab === 'settings' || activeTab === 'models'
-                  ? 'text-slate-900 dark:text-white font-semibold'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-              }`}
-            >
-              {(activeTab === 'settings' || activeTab === 'models') && (
-                <motion.span
-                  layoutId="kora-nav-pill"
-                  transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                  className="kora-glass-pill absolute inset-0 rounded-xl -z-10"
-                />
-              )}
-              {t('nav.settings')}
-            </button>
-          </nav>
-
-          {/* Zone 3: Single Primary Action (Liquid Glass Theme Switch: System / Light / Dark) */}
-          <div className="flex items-center shrink-0">
+            />
             <button
               type="button"
               onClick={() => {
@@ -1954,7 +1915,7 @@ export default function App() {
                     transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
                     className="flex items-center gap-1.5"
                   >
-                    <Monitor className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                    <Monitor className="w-3.5 h-3.5 text-[var(--kora-accent-text)]" />
                     <span className="hidden sm:inline">{t('theme.system')}</span>
                   </motion.span>
                 ) : settings.theme === 'light' ? (
@@ -1992,7 +1953,7 @@ export default function App() {
       {/* Main Content Viewport — Persistent Home Layer + Overlapping GPU-Composited Mini-App Layer */}
       <main
         className={`relative z-10 flex-1 min-h-0 overflow-hidden ${
-          immersiveGameActive && activeTab === 'rpgmaker' ? 'pb-0' : 'pb-[var(--safe-bottom)]'
+          isImmersiveGame ? 'pb-0' : 'md:pb-[var(--safe-bottom)]'
         }`}
       >
         {/* Mount HomeLauncher only when visible or transitioning to save mobile WebView DOM/GPU RAM */}
@@ -2481,6 +2442,36 @@ export default function App() {
         )}
         </Suspense>
       </main>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <MobileBottomNav
+        activeTab={activeTab}
+        hasRisuMounted={hasRisuMounted}
+        moreOpen={moreSheetOpen}
+        hidden={isImmersiveGame}
+        onSelectTab={(tab) => {
+          setMoreSheetOpen(false);
+          navigateToTab(tab);
+        }}
+        onToggleMore={() => setMoreSheetOpen((v) => !v)}
+      />
+      </div>
+
+      {/* Mobile More Navigation Sheet */}
+      <MoreNavSheet
+        open={moreSheetOpen}
+        activeTab={activeTab}
+        activePackId={activePackId}
+        cartridges={cartridges}
+        hasRisuMounted={hasRisuMounted}
+        onClose={() => setMoreSheetOpen(false)}
+        onLaunchCartridge={(pack) => void handleLaunchCartridge(pack)}
+        onOpenVault={() => setVaultOpen(true)}
+        onOpenSettings={() => {
+          setSettingsInitialSection('inference');
+          navigateToTab('settings');
+        }}
+      />
 
       {/* Cartridge Vault Modal (Mounted strictly when open to save RAM) */}
       {vaultOpen && (

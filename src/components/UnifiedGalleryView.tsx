@@ -1330,14 +1330,14 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-white truncate">
-                  통합 갤러리
+                  갤러리
                 </h1>
                 <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-600 dark:text-slate-300">
                   {items.length}개
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                Nightmare · WebUI 이미지 · 영상 자동 수집
+                생성된 이미지와 영상을 한곳에 모아둡니다
               </p>
             </div>
           </div>
@@ -1360,7 +1360,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
               className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-sky-600 dark:text-sky-300 flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <Globe className="w-3.5 h-3.5 shrink-0" />
-              WebUI 브라우저
+              웹 스튜디오
             </button>
             <button
               type="button"

@@ -3022,11 +3022,11 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
                   <h2 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                    AI 요청사항 · 전체 생성 · 수정 · 재생성
+                    <Sparkles className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400" />
+                    AI 도우미
                   </h2>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    여기에 적은 요청사항이 아래 [전체내용] 3개 버튼과 각 입력창의 [AI 수정 / 재생성] 모두에 그대로 반영됩니다.
+                    입력한 요청이 전체 생성과 항목별 수정에 함께 반영됩니다.
                   </p>
                 </div>
                 <span
