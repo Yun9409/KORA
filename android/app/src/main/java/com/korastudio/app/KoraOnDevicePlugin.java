@@ -1520,10 +1520,19 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private void configureNativeAcceleratorEnv(ProcessBuilder pb, String accelerator) {
-        configureNativeAcceleratorEnv(pb, accelerator, 1);
+        configureNativeAcceleratorEnv(pb, accelerator, 1, false);
     }
 
     private void configureNativeAcceleratorEnv(ProcessBuilder pb, String accelerator, int hexagonDevices) {
+        configureNativeAcceleratorEnv(pb, accelerator, hexagonDevices, false);
+    }
+
+    private void configureNativeAcceleratorEnv(
+        ProcessBuilder pb,
+        String accelerator,
+        int hexagonDevices,
+        boolean vulkanDisableF16
+    ) {
         String nativeDir = getContext().getApplicationInfo().nativeLibraryDir;
         java.util.Map<String, String> env = pb.environment();
         boolean hasDynamicBackends = new File(nativeDir, "libggml-hexagon.so").exists()
@@ -1546,6 +1555,14 @@ public class KoraOnDevicePlugin extends Plugin {
             env.put("DSP_LIBRARY_PATH", dspPath);
         }
 
+        // Never override ggml-hexagon math/fusion knobs (NHVX=0/NHMX=1/OPFUSION=1 trigger HTP v73-v81 MUL_MAT inf/gibberish)
+        env.remove("GGML_HEXAGON_NDEV");
+        env.remove("GGML_HEXAGON_NHVX");
+        env.remove("GGML_HEXAGON_NHMX");
+        env.remove("GGML_HEXAGON_OPFUSION");
+        env.remove("GGML_HEXAGON_HOSTBUF");
+        env.remove("GGML_OPENCL_DEVICE");
+
         int htpCount = Math.max(1, Math.min(4, hexagonDevices));
         String acc = accelerator != null ? accelerator.trim().toLowerCase(Locale.ROOT) : "auto";
         if ("cpu".equals(acc)) {
@@ -1554,50 +1571,30 @@ public class KoraOnDevicePlugin extends Plugin {
             env.put("GGML_HEXAGON_DEVICES", "none");
             env.remove("GGML_VK_DISABLE_COOPMAT");
             env.remove("GGML_VK_DISABLE_COOPMAT2");
-            env.remove("GGML_HEXAGON_NDEV");
+            env.remove("GGML_VK_DISABLE_F16");
             env.remove("GGML_HEXAGON_POWER_MODE");
-            env.remove("GGML_HEXAGON_NHVX");
-            env.remove("GGML_HEXAGON_NHMX");
-            env.remove("GGML_HEXAGON_OPFUSION");
-            env.remove("GGML_OPENCL_DEVICE");
         } else if ("vulkan".equals(acc) || !hasHexagon) {
             env.remove("GGML_DISABLE_VULKAN");
             env.remove("GGML_VK_VISIBLE_DEVICES");
             env.put("GGML_VK_DISABLE_COOPMAT", "1");
             env.put("GGML_VK_DISABLE_COOPMAT2", "1");
+            if (vulkanDisableF16) {
+                env.put("GGML_VK_DISABLE_F16", "1");
+            } else {
+                env.remove("GGML_VK_DISABLE_F16");
+            }
             env.put("GGML_HEXAGON_DEVICES", "none");
-            env.remove("GGML_HEXAGON_NDEV");
             env.remove("GGML_HEXAGON_POWER_MODE");
-            env.remove("GGML_HEXAGON_NHVX");
-            env.remove("GGML_HEXAGON_NHMX");
-            env.remove("GGML_HEXAGON_OPFUSION");
-            env.remove("GGML_OPENCL_DEVICE");
-        } else if ("hexagon".equals(acc)) {
+        } else {
+            // Isolate Hexagon NPU from Vulkan in both "hexagon" and "auto" (when Hexagon is present);
+            // startLlamaServer falls back cleanly to isolated Vulkan if Hexagon boot or coherence fails.
             env.put("GGML_HEXAGON_DEVICES", String.valueOf(htpCount));
-            env.remove("GGML_HEXAGON_NDEV");
             env.put("GGML_HEXAGON_POWER_MODE", "burst");
-            env.put("GGML_HEXAGON_NHVX", "0");
-            env.put("GGML_HEXAGON_NHMX", "1");
-            env.put("GGML_HEXAGON_OPFUSION", "1");
-            env.put("GGML_HEXAGON_HOSTBUF", "1");
             env.put("GGML_DISABLE_VULKAN", "1");
             env.put("GGML_VK_VISIBLE_DEVICES", "");
             env.remove("GGML_VK_DISABLE_COOPMAT");
             env.remove("GGML_VK_DISABLE_COOPMAT2");
-            env.remove("GGML_OPENCL_DEVICE");
-        } else {
-            env.remove("GGML_DISABLE_VULKAN");
-            env.remove("GGML_VK_VISIBLE_DEVICES");
-            env.put("GGML_VK_DISABLE_COOPMAT", "1");
-            env.put("GGML_VK_DISABLE_COOPMAT2", "1");
-            env.put("GGML_HEXAGON_DEVICES", String.valueOf(htpCount));
-            env.remove("GGML_HEXAGON_NDEV");
-            env.put("GGML_HEXAGON_POWER_MODE", "burst");
-            env.put("GGML_HEXAGON_NHVX", "0");
-            env.put("GGML_HEXAGON_NHMX", "1");
-            env.put("GGML_HEXAGON_OPFUSION", "1");
-            env.put("GGML_HEXAGON_HOSTBUF", "1");
-            env.remove("GGML_OPENCL_DEVICE");
+            env.remove("GGML_VK_DISABLE_F16");
         }
     }
 
@@ -2423,19 +2420,27 @@ public class KoraOnDevicePlugin extends Plugin {
                         initialHtpDevices = 2;
                     }
 
-                    // COOPMAT is already disabled at build & env level, so Stage 1 tries faster quantized KV + faMode first,
-                    // then falls back to safe F16 KV + FA off on Vulkan before CPU rescue.
+                    // COOPMAT is already disabled at build & env level; always verify inference coherence on accelerated
+                    // or quantized-KV/FA paths and walk a strict safe fallback ladder if logits corrupt:
+                    // Stage 1 (requested) -> Stage 2A (isolated Vulkan) -> Stage 2B (Vulkan F16 KV + FA off)
+                    // -> Stage 2C (Vulkan FP32 GGML_VK_DISABLE_F16=1) -> Stage 3 (CPU mmap rescue)
                     String stage1K = safeK;
                     String stage1V = safeV;
                     String stage1Fa = faMode;
+                    boolean hasHexagonBackend = hasHexagonSupport(getContext().getApplicationInfo().nativeLibraryDir);
+                    boolean stage1RunsCheck =
+                        (!"cpu".equalsIgnoreCase(effAcc) && !"0".equals(nglArg))
+                            || !"f16".equals(stage1K)
+                            || !"off".equals(stage1Fa);
+                    boolean usedVulkanFp32Fallback = false;
 
-                    // Stage 1: Requested accelerator (auto / hexagon / vulkan / cpu)
+                    // Stage 1: Requested accelerator (auto -> isolated Hexagon if present, else Vulkan)
                     String firstErr = launchLlamaAttempt(
                         llamaBin, modelFile, resolvedMmproj, port, effCtx, effThreads, effThreadsBatch,
                         effBatch, effUbatch, nglArg, stage1K, stage1V, stage1Fa, effMmap, effMlock,
                         contextShift, useJinja, chatTemplateMode, customChatTemplate,
                         ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload,
-                        bootTimeoutMs, initialHtpDevices, parallelSlots, reasoningFormat, vulkanSafeMode
+                        bootTimeoutMs, initialHtpDevices, parallelSlots, reasoningFormat, stage1RunsCheck, false
                     );
 
                     // If multi-session HTP fails, retry cleanly with 1 HTP session
@@ -2446,45 +2451,55 @@ public class KoraOnDevicePlugin extends Plugin {
                             effBatch, effUbatch, nglArg, stage1K, stage1V, stage1Fa, effMmap, effMlock,
                             contextShift, useJinja, chatTemplateMode, customChatTemplate,
                             ropeFreqBase, ropeFreqScale, effAcc, maxMemoryMode, noMmprojOffload,
-                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, vulkanSafeMode
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false
                         );
                     }
 
-                    // Stage 2: If Hexagon backend exists and auto/hexagon failed,
-                    // isolate pure Vulkan GPU with Hexagon disabled before trying safe-tuple or CPU.
-                    boolean hasHexagonBackend = hasHexagonSupport(getContext().getApplicationInfo().nativeLibraryDir);
-                    if (firstErr != null && hasHexagonBackend && ("auto".equalsIgnoreCase(effAcc) || "hexagon".equalsIgnoreCase(effAcc))) {
+                    // Stage 2A: If Hexagon backend exists and auto/hexagon failed boot or coherence,
+                    // isolate pure Vulkan GPU with Hexagon disabled (using safe F16/FA-off directly if vulkanSafeMode is on).
+                    boolean triedSafeVulkanTuple =
+                        ("vulkan".equalsIgnoreCase(effAcc) || ("auto".equalsIgnoreCase(effAcc) && !hasHexagonBackend))
+                            && "f16".equals(stage1K) && "f16".equals(stage1V) && "off".equals(stage1Fa);
+                    if (firstErr != null
+                            && !"0".equals(nglArg)
+                            && hasHexagonBackend
+                            && ("auto".equalsIgnoreCase(effAcc) || "hexagon".equalsIgnoreCase(effAcc))) {
                         stopLlamaInternal();
                         System.gc();
                         String vkNgl = nGpuLayers < 0 ? "auto" : String.valueOf(nGpuLayers);
+                        String vk2K = vulkanSafeMode ? "f16" : stage1K;
+                        String vk2V = vulkanSafeMode ? "f16" : stage1V;
+                        String vk2Fa = vulkanSafeMode ? "off" : stage1Fa;
                         String vkErr = launchLlamaAttempt(
                             llamaBin, modelFile, resolvedMmproj, port, effCtx, effThreads, effThreadsBatch,
-                            effBatch, effUbatch, vkNgl, stage1K, stage1V, stage1Fa, effMmap, effMlock,
+                            effBatch, effUbatch, vkNgl, vk2K, vk2V, vk2Fa, effMmap, effMlock,
                             contextShift, useJinja, chatTemplateMode, customChatTemplate,
                             ropeFreqBase, ropeFreqScale, "vulkan", maxMemoryMode, noMmprojOffload,
-                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, vulkanSafeMode
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false
                         );
                         if (vkErr == null) {
                             firstErr = null;
                             effAcc = "vulkan";
                         } else {
                             firstErr = vkErr;
+                            triedSafeVulkanTuple = vulkanSafeMode;
                         }
                     }
 
-                    // Vulkan safe-tuple retry (f16 KV + fa off, with Hexagon disabled) before dropping to Stage 3 CPU rescue
+                    // Stage 2B: Vulkan safe-tuple retry (F16 KV + FA off) before trying FP32 Vulkan or CPU rescue
                     if (firstErr != null
                             && vulkanSafeMode
                             && !"0".equals(nglArg)
                             && !"cpu".equalsIgnoreCase(effAcc)
-                            && (!"f16".equals(stage1K) || !"off".equals(stage1Fa))) {
+                            && !triedSafeVulkanTuple) {
                         stopLlamaInternal();
+                        String vkSafeNgl = nGpuLayers < 0 ? "auto" : String.valueOf(nGpuLayers);
                         String vkRetryErr = launchLlamaAttempt(
                             llamaBin, modelFile, resolvedMmproj, port, effCtx, effThreads, effThreadsBatch,
-                            effBatch, effUbatch, nglArg, "f16", "f16", "off", effMmap, effMlock,
+                            effBatch, effUbatch, vkSafeNgl, "f16", "f16", "off", effMmap, effMlock,
                             contextShift, useJinja, chatTemplateMode, customChatTemplate,
                             ropeFreqBase, ropeFreqScale, "vulkan", maxMemoryMode, noMmprojOffload,
-                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false
                         );
                         if (vkRetryErr == null) {
                             firstErr = null;
@@ -2494,19 +2509,48 @@ public class KoraOnDevicePlugin extends Plugin {
                         }
                     }
 
+                    // Stage 2C: Vulkan FP32 Safe Mode (GGML_VK_DISABLE_F16=1 + F16 KV + FA off)
+                    // Guards against Adreno / Mali mobile Vulkan half-precision shader math corruption across GGUF models.
+                    if (firstErr != null
+                            && vulkanSafeMode
+                            && !"0".equals(nglArg)
+                            && !"cpu".equalsIgnoreCase(effAcc)
+                            && !looksLikeLlamaOomError(firstErr)) {
+                        stopLlamaInternal();
+                        String vkFp32Ngl = nGpuLayers < 0 ? "auto" : String.valueOf(nGpuLayers);
+                        String vkFp32Err = launchLlamaAttempt(
+                            llamaBin, modelFile, resolvedMmproj, port, effCtx, effThreads, effThreadsBatch,
+                            effBatch, effUbatch, vkFp32Ngl, "f16", "f16", "off", effMmap, effMlock,
+                            contextShift, useJinja, chatTemplateMode, customChatTemplate,
+                            ropeFreqBase, ropeFreqScale, "vulkan", maxMemoryMode, noMmprojOffload,
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, true
+                        );
+                        if (vkFp32Err == null) {
+                            firstErr = null;
+                            effAcc = "vulkan";
+                            usedVulkanFp32Fallback = true;
+                        } else {
+                            firstErr = vkFp32Err;
+                        }
+                    }
+
                     boolean memoryRescueUsed = appliedAutoTightFit && "0".equals(nglArg);
 
-                    // Stage 3: Safe pure-CPU mmap rescue (--device none, q8_0 KV when headroom allows + flash-attn auto).
-                    // Always attempt whenever Stage 1/2 used GPU/NPU and failed or hung the 1-token smoke test!
+                    // Stage 3: Safe pure-CPU mmap rescue (--device none -ngl 0).
+                    // Prioritizes exact F16 KV + FA off when RAM headroom allows, eliminating quantized-KV/FA bugs completely.
                     boolean stageUsedGpuOrNpu = !"0".equals(nglArg) && !"cpu".equalsIgnoreCase(effAcc);
-                    if (firstErr != null && (stageUsedGpuOrNpu || (maxMemoryMode && (effCtx > 2048 || "q4_0".equals(safeK))))) {
+                    if (firstErr != null && (stageUsedGpuOrNpu || !"f16".equals(stage1K) || !"off".equals(stage1Fa) || (maxMemoryMode && effCtx > 2048))) {
                         stopLlamaInternal();
                         System.gc();
-                        int rescueCtx = "0".equals(nglArg) ? Math.min(effCtx, 2048) : Math.min(effCtx, 4096);
+                        int rescueCtx = looksLikeLlamaOomError(firstErr)
+                            ? ("0".equals(nglArg) ? Math.min(effCtx, 2048) : Math.min(effCtx, 4096))
+                            : Math.min(effCtx, 8192);
+                        boolean enoughHeadroomForF16 = availRamBytes <= 0L
+                            || availRamBytes > totalWeightBytes + (2048L * 1024L * 1024L);
                         boolean enoughHeadroomForQ8 = availRamBytes <= 0L
-                            || availRamBytes > totalWeightBytes + (1536L * 1024L * 1024L);
-                        String rescueKv = enoughHeadroomForQ8 ? "q8_0" : "q4_0";
-                        String rescueFa = enoughHeadroomForQ8 ? "auto" : "on";
+                            || availRamBytes > totalWeightBytes + (1280L * 1024L * 1024L);
+                        String rescueKv = enoughHeadroomForF16 ? "f16" : (enoughHeadroomForQ8 ? "q8_0" : "q4_0");
+                        String rescueFa = enoughHeadroomForF16 ? "off" : "on";
                         int rescueBatch = enoughHeadroomForQ8 ? 512 : 256;
                         int rescueUbatch = enoughHeadroomForQ8 ? 256 : 128;
                         String rescueErr = launchLlamaAttempt(
@@ -2514,7 +2558,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             rescueBatch, rescueUbatch, "0", rescueKv, rescueKv, rescueFa, true, false,
                             contextShift, useJinja, chatTemplateMode, customChatTemplate,
                             ropeFreqBase, ropeFreqScale, "cpu", true, resolvedMmproj != null,
-                            Math.max(bootTimeoutMs, 150_000L), 1, parallelSlots, reasoningFormat, false
+                            Math.max(bootTimeoutMs, 150_000L), 1, parallelSlots, reasoningFormat, false, false
                         );
                         if (rescueErr == null) {
                             firstErr = null;
@@ -2530,6 +2574,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
 
                     String detected = llamaActiveBackend.isEmpty() ? "CPU" : llamaActiveBackend;
+                    if (usedVulkanFp32Fallback && !detected.contains("FP32 안전모드")) {
+                        detected = detected + " (FP32 안전모드)";
+                    }
                     if (memoryRescueUsed && !detected.contains("메모리 최적화")) {
                         detected = detected + " (대용량 메모리 최적화)";
                     }
@@ -2640,7 +2687,8 @@ public class KoraOnDevicePlugin extends Plugin {
         int hexagonDevices,
         int parallelSlots,
         String reasoningFormat,
-        boolean runInferenceSmokeTest
+        boolean runInferenceSmokeTest,
+        boolean vulkanDisableF16
     ) throws Exception {
         int effContextSize = Math.max(512, contextSize);
         int effThreadsVal = Math.max(1, threads);
@@ -2750,10 +2798,8 @@ public class KoraOnDevicePlugin extends Plugin {
         if (llamaSupportsContextShiftFlag) {
             cmd.add(contextShift ? "--context-shift" : "--no-context-shift");
         }
-        if (llamaSupportsCacheReuseFlag) {
-            cmd.add("--cache-reuse");
-            cmd.add("64");
-        }
+        // Standard exact-prefix KV reuse uses cache_prompt:true; skip --cache-reuse SWA/RoPE KV shifting
+        // which can corrupt attention/logits on Gemma 4, Qwen, and Llama models.
 
         if ("custom".equalsIgnoreCase(chatTemplateMode) && customChatTemplate != null && !customChatTemplate.trim().isEmpty()) {
             cmd.add("--jinja");
@@ -2786,7 +2832,7 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
-        configureNativeAcceleratorEnv(pb, accelerator, hexagonDevices);
+        configureNativeAcceleratorEnv(pb, accelerator, hexagonDevices, vulkanDisableF16);
         pb.redirectErrorStream(true);
         pb.directory(getContext().getCacheDir());
         Process proc = pb.start();
@@ -2847,12 +2893,12 @@ public class KoraOnDevicePlugin extends Plugin {
                 return "내장 llama.cpp 서버가 종료되었습니다 (exit " + proc.exitValue() + "): " + exitMsg;
             }
             if (checkLocalHttpOk("http://127.0.0.1:" + port + "/health")) {
-                if (runInferenceSmokeTest && !"cpu".equalsIgnoreCase(accelerator) && !"0".equals(nglArg)) {
-                    String smokeErr = probeLlamaInferenceReady(port, proc, 25_000L);
+                if (runInferenceSmokeTest) {
+                    String smokeErr = probeLlamaInferenceReady(port, proc, 30_000L);
                     if (smokeErr != null) {
                         String tail = getLlamaLogTail();
                         stopLlamaInternal();
-                        return "Vulkan GPU 추론 검증 실패 (" + smokeErr + "): " + tail;
+                        return "추론 무결성 검증 실패 (" + smokeErr + "): " + tail;
                     }
                 }
                 return null;
@@ -3054,15 +3100,66 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
+    private String validateLlamaSmokeOutput(String generated) {
+        if (generated == null || generated.trim().isEmpty()) {
+            return "빈 출력 반환";
+        }
+        String lower = generated.toLowerCase(Locale.ROOT);
+        if (generated.indexOf('\uFFFD') >= 0 || generated.indexOf('\u0000') >= 0 || lower.contains("<unused")) {
+            return "깨진 토큰/특수토큰 감지";
+        }
+        int nonAsciiCount = 0;
+        int digitCount = 0;
+        for (int i = 0; i < generated.length(); i++) {
+            char c = generated.charAt(i);
+            if (c >= '0' && c <= '9') {
+                digitCount++;
+            } else if (c > 0x7E && c != '\u2013' && c != '\u2014' && c != '\u2018' && c != '\u2019' && c != '\u201C' && c != '\u201D') {
+                nonAsciiCount++;
+            }
+        }
+        boolean hasExpected16 = generated.contains("16");
+        if (nonAsciiCount >= 3) {
+            return "다국어 깨진 토큰 감지 (non-ASCII=" + nonAsciiCount + ")";
+        }
+        if (!hasExpected16 && digitCount == 0) {
+            return "비정상 출력 감지 (예상 숫자 시퀀스 누락)";
+        }
+        if (!hasExpected16 && nonAsciiCount >= 1) {
+            return "출력 오염 감지";
+        }
+        return null;
+    }
+
     private String probeLlamaInferenceReady(int port, Process proc, long timeoutMs) {
+        // ~55 tokens (crosses 32-token FA tiles) so quantized-KV / Vulkan FP16 / Hexagon HTP logit corruption is caught immediately.
+        String smokePrompt = "The quick brown fox jumps over the lazy dog. Counting numbers in order from one to twenty is simple and clear. Here is the sequence: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, ";
         String[] endpoints = new String[] {
             "http://127.0.0.1:" + port + "/completion",
             "http://127.0.0.1:" + port + "/v1/completions"
         };
-        String[] bodies = new String[] {
-            "{\"prompt\":\"Hi\",\"n_predict\":1,\"temperature\":0,\"cache_prompt\":false}",
-            "{\"model\":\"local\",\"prompt\":\"Hi\",\"max_tokens\":1,\"temperature\":0}"
-        };
+        String[] bodies;
+        try {
+            JSONObject cBody = new JSONObject();
+            cBody.put("prompt", smokePrompt);
+            cBody.put("n_predict", 12);
+            cBody.put("temperature", 0);
+            cBody.put("top_k", 1);
+            cBody.put("seed", 42);
+            cBody.put("cache_prompt", false);
+
+            JSONObject oBody = new JSONObject();
+            oBody.put("model", "local");
+            oBody.put("prompt", smokePrompt);
+            oBody.put("max_tokens", 12);
+            oBody.put("temperature", 0);
+            oBody.put("top_k", 1);
+            oBody.put("seed", 42);
+
+            bodies = new String[] { cBody.toString(), oBody.toString() };
+        } catch (Exception jsonEx) {
+            return "프로브 요청 직렬화 실패: " + jsonEx.getMessage();
+        }
         for (int i = 0; i < endpoints.length; i++) {
             if (!proc.isAlive()) {
                 return "프로세스 종료 (exit " + proc.exitValue() + ")";
@@ -3084,18 +3181,41 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 int code = conn.getResponseCode();
                 InputStream respStream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                StringBuilder bodySb = new StringBuilder();
                 if (respStream != null) {
                     try {
-                        byte[] drain = new byte[1024];
-                        while (respStream.read(drain) != -1) {
-                            // drain body cleanly
+                        byte[] buf = new byte[2048];
+                        int n;
+                        int totalRead = 0;
+                        while ((n = respStream.read(buf)) != -1) {
+                            if (totalRead < 16384) {
+                                bodySb.append(new String(buf, 0, Math.min(n, 16384 - totalRead), StandardCharsets.UTF_8));
+                            }
+                            totalRead += n;
                         }
                     } finally {
                         try { respStream.close(); } catch (Throwable ignored) {}
                     }
                 }
                 if (code == 200) {
-                    return null;
+                    String generated = "";
+                    try {
+                        JSONObject respJson = new JSONObject(bodySb.toString());
+                        if (i == 0) {
+                            generated = respJson.optString("content", "");
+                        } else {
+                            JSONArray choices = respJson.optJSONArray("choices");
+                            if (choices != null && choices.length() > 0) {
+                                JSONObject first = choices.optJSONObject(0);
+                                if (first != null) {
+                                    generated = first.optString("text", "");
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        generated = bodySb.toString();
+                    }
+                    return validateLlamaSmokeOutput(generated);
                 }
                 if (code == 404 && i == 0) {
                     continue;
