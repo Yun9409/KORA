@@ -208,11 +208,13 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     if (!isSupportedLocalLlmFile(lower)) return false;
 
     const normPath = filePath.trim().toLowerCase();
-    const alreadyExists = models.some(
-      (m) =>
-        (normPath && (m.filePath || '').trim().toLowerCase() === normPath) ||
-        m.fileName.toLowerCase() === lower
-    );
+    const alreadyExists = models.some((m) => {
+      const mPath = (m.filePath || '').trim().toLowerCase();
+      if (normPath && mPath) {
+        return mPath === normPath;
+      }
+      return m.fileName.trim().toLowerCase() === lower;
+    });
     if (alreadyExists) return false;
 
     const category = inferCategoryFromFile(fileName, nativeCategory);
@@ -301,11 +303,13 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
         if (!isSupportedLocalLlmFile(f.name)) continue;
         const normPath = (f.path || '').trim().toLowerCase();
         const normName = f.name.trim().toLowerCase();
-        if ((normPath && seenScanPaths.has(normPath)) || seenScanNames.has(normName)) {
-          continue;
+        if (normPath) {
+          if (seenScanPaths.has(normPath)) continue;
+          seenScanPaths.add(normPath);
+        } else {
+          if (seenScanNames.has(normName)) continue;
+          seenScanNames.add(normName);
         }
-        if (normPath) seenScanPaths.add(normPath);
-        seenScanNames.add(normName);
         validFound++;
         if (registerLocalFile(f.name, f.path, f.sizeBytes, f.category)) {
           added++;

@@ -47,7 +47,9 @@ function idbGet<T>(db: IDBDatabase, store: string, key: string): Promise<T | und
     const tx = db.transaction(store, 'readonly');
     const req = tx.objectStore(store).get(key);
     req.onsuccess = () => resolve(req.result as T | undefined);
-    req.onerror = () => reject(req.error);
+    req.onerror = () => reject(req.error || new Error('IndexedDB read failed'));
+    tx.onerror = () => reject(tx.error || new Error('IndexedDB read transaction failed'));
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB read aborted'));
   });
 }
 

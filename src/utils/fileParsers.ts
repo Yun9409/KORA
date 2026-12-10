@@ -299,6 +299,7 @@ import {
   decodeRPack,
   decodeRisupContainer,
   parseRisuCustomToggles,
+  RisupDecompLimitError,
 } from './risupCodec';
 
 // RPack decoding is provided by ./risupCodec
@@ -1488,7 +1489,10 @@ export async function parseRisuPresetFile(file: File): Promise<RisuPreset> {
   // 1. Authentic RisuAI `.risup` / `.risupreset` binary container decoder
   try {
     parsed = await decodeRisupContainer(rawBytes, sourceFormat === 'risup');
-  } catch {
+  } catch (err) {
+    if (err instanceof RisupDecompLimitError || isDecompLimitError(err)) {
+      throw err;
+    }
     parsed = null;
   }
 
@@ -1500,7 +1504,10 @@ export async function parseRisuPresetFile(file: File): Promise<RisuPreset> {
       if (jsonKey) {
         parsed = JSON.parse(strFromU8(unzipped[jsonKey])) as Record<string, unknown>;
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof RisupDecompLimitError || isDecompLimitError(err)) {
+        throw err;
+      }
       parsed = null;
     }
   }

@@ -211,7 +211,7 @@ export function isLoopbackHttpUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     const h = parsed.hostname.toLowerCase();
-    return h === '127.0.0.1' || h === 'localhost';
+    return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
   } catch {
     return false;
   }
@@ -221,9 +221,10 @@ export function isKoraLocalLlmLoopbackUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     const h = parsed.hostname.toLowerCase();
-    if (h !== '127.0.0.1' && h !== 'localhost') return false;
+    if (h !== '127.0.0.1' && h !== 'localhost' && h !== '::1' && h !== '[::1]') return false;
     const expectedPort = String(getLocalLlmAuthPort() || 8080);
-    return parsed.port === expectedPort;
+    const actualPort = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+    return actualPort === expectedPort;
   } catch {
     return false;
   }

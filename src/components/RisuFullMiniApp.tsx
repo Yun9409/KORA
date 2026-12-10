@@ -31,6 +31,13 @@ interface RisuMeta {
 const DEFAULT_OTA_MANIFEST_URL =
   'https://github.com/Yun9409/KORA/releases/download/risu-latest/risu-version.json';
 
+function getCardImportKey(card: PendingRisuCardImport | null): string {
+  if (!card) return '';
+  return typeof card.nonce === 'number'
+    ? String(card.nonce)
+    : `${card.fileName}:${card.bytes.byteLength}`;
+}
+
 export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
   isActive = true,
   settings,
@@ -168,10 +175,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
   const deliverPendingCardImport = useCallback(() => {
     const current = pendingCardImportRef.current;
     if (!isActiveRef.current || !current || !iframeLoadedRef.current) return;
-    const importKey =
-      typeof current.nonce === 'number'
-        ? String(current.nonce)
-        : `${current.fileName}:${current.bytes.byteLength}`;
+    const importKey = getCardImportKey(current);
     if (lastSentCardKeyRef.current === importKey) return;
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
@@ -215,14 +219,22 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
       const data = ev.data as { type?: string; ok?: boolean; requestId?: string; importId?: string } | undefined;
       if (data?.type === 'kora:risu-ready') {
         deliverPendingCardImport();
-      } else if (data?.type === 'kora:import-card-ack' && data.ok) {
-        if (cardImportTimerRef.current !== null) {
-          window.clearTimeout(cardImportTimerRef.current);
-          cardImportTimerRef.current = null;
+      } else if (data?.type === 'kora:import-card-ack') {
+        const currentKey = getCardImportKey(pendingCardImportRef.current);
+        if (data.importId && currentKey && data.importId !== currentKey) {
+          return;
         }
-        lastSentCardKeyRef.current = null;
-        if (pendingCardImportRef.current) {
-          onConsumePendingCardImportRef.current?.();
+        if (data.ok) {
+          if (cardImportTimerRef.current !== null) {
+            window.clearTimeout(cardImportTimerRef.current);
+            cardImportTimerRef.current = null;
+          }
+          lastSentCardKeyRef.current = null;
+          if (pendingCardImportRef.current) {
+            onConsumePendingCardImportRef.current?.();
+          }
+        } else {
+          lastSentCardKeyRef.current = null;
         }
       } else if (data?.type === 'kora:flush-risu-ack') {
         const pending = pendingFlushAckRef.current;

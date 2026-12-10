@@ -846,10 +846,14 @@ export async function syncUnifiedGalleryFromNative(
               seenIds.add(item.id);
               continue;
             }
-            await saveGalleryImageToIdb(item);
-            registerSeenKeys(item);
-            allNewItems.push(item);
-            batchAdded += 1;
+            try {
+              await saveGalleryImageToIdb(item);
+              registerSeenKeys(item);
+              allNewItems.push(item);
+              batchAdded += 1;
+            } catch {
+              // Skip failed item so remaining batch items still persist
+            }
           }
 
           if (batchAdded > 0 || (Array.isArray(scanned?.pruneIds) && scanned.pruneIds.length > 0)) {
@@ -920,44 +924,48 @@ function openGalleryDb(): Promise<IDBDatabase> {
 
 export async function deleteGalleryImagesFromIdbOnly(ids: string[]): Promise<void> {
   if (typeof indexedDB === 'undefined' || !ids || ids.length === 0) return;
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openGalleryDb();
+    db = await openGalleryDb();
     await new Promise<void>((resolve) => {
-      const tx = db.transaction(STORE_IMAGES, 'readwrite');
+      const tx = db!.transaction(STORE_IMAGES, 'readwrite');
       const store = tx.objectStore(STORE_IMAGES);
       for (const id of ids) {
         if (id) store.delete(id);
       }
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     });
-    db.close();
   } catch {
     // Ignore IDB prune error
+  } finally {
+    db?.close();
   }
 }
 
 async function readAllRawGalleryImagesFromIdb(): Promise<GeneratedImageItem[]> {
   if (typeof indexedDB === 'undefined') return [];
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openGalleryDb();
+    db = await openGalleryDb();
     return await new Promise<GeneratedImageItem[]>((resolve) => {
-      const tx = db.transaction(STORE_IMAGES, 'readonly');
+      const tx = db!.transaction(STORE_IMAGES, 'readonly');
       const req = tx.objectStore(STORE_IMAGES).getAll();
       req.onsuccess = () => {
         const rawList = Array.isArray(req.result)
           ? (req.result as GeneratedImageItem[])
           : [];
-        db.close();
         resolve(rawList);
       };
-      req.onerror = () => {
-        db.close();
-        resolve([]);
-      };
+      req.onerror = () => resolve([]);
+      tx.onerror = () => resolve([]);
+      tx.onabort = () => resolve([]);
     });
   } catch {
     return [];
+  } finally {
+    db?.close();
   }
 }
 
@@ -1038,33 +1046,39 @@ export async function saveGalleryImageToIdb(
 
 export async function deleteGalleryImageFromIdb(id: string): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openGalleryDb();
+    db = await openGalleryDb();
     await new Promise<void>((resolve) => {
-      const tx = db.transaction(STORE_IMAGES, 'readwrite');
+      const tx = db!.transaction(STORE_IMAGES, 'readwrite');
       tx.objectStore(STORE_IMAGES).delete(id);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     });
-    db.close();
   } catch {
     // Ignore
+  } finally {
+    db?.close();
   }
 }
 
 export async function clearGalleryImagesInIdb(): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openGalleryDb();
+    db = await openGalleryDb();
     await new Promise<void>((resolve) => {
-      const tx = db.transaction(STORE_IMAGES, 'readwrite');
+      const tx = db!.transaction(STORE_IMAGES, 'readwrite');
       tx.objectStore(STORE_IMAGES).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     });
-    db.close();
   } catch {
     // Ignore
+  } finally {
+    db?.close();
   }
 }
 
@@ -1126,20 +1140,23 @@ export async function deleteGalleryItemsCompletely(
 
   // 2. Delete all target records from IndexedDB
   if (typeof indexedDB !== 'undefined') {
+    let db: IDBDatabase | null = null;
     try {
-      const db = await openGalleryDb();
+      db = await openGalleryDb();
       await new Promise<void>((resolve) => {
-        const tx = db.transaction(STORE_IMAGES, 'readwrite');
+        const tx = db!.transaction(STORE_IMAGES, 'readwrite');
         const store = tx.objectStore(STORE_IMAGES);
         for (const item of expandedTargets) {
           if (item.id) store.delete(item.id);
         }
         tx.oncomplete = () => resolve();
         tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
       });
-      db.close();
     } catch {
       // Ignore IDB delete error
+    } finally {
+      db?.close();
     }
   }
 

@@ -103,6 +103,7 @@ import {
   idbGetMany,
   installGlobalPersistenceLifecycle,
   PERSIST_KEYS,
+  registerGlobalFlushHook,
   schedulePersistedWrite,
 } from './utils/studioPersistenceIdb';
 import { normalizeUrl } from './utils/localBackends';
@@ -930,10 +931,42 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageHydrated]);
 
+  const pendingTokenSaveRef = useRef<{
+    llmAccessToken: string;
+    nightmareAccessToken?: string;
+    imageAccessToken?: string;
+    novelAiAccessToken?: string;
+    forgeAccessToken: string;
+    comfyAccessToken: string;
+    customImageAccessToken?: string;
+    hfToken: string;
+    civitaiToken: string;
+  } | null>(null);
+  const pendingTokenTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return registerGlobalFlushHook(() => {
+      if (pendingTokenTimerRef.current !== null) {
+        window.clearTimeout(pendingTokenTimerRef.current);
+        pendingTokenTimerRef.current = null;
+      }
+      const pending = pendingTokenSaveRef.current;
+      if (pending) {
+        pendingTokenSaveRef.current = null;
+        void saveTokensToDevice(pending);
+      }
+    });
+  }, []);
+
   // Persist or wipe tokens whenever they change
   useEffect(() => {
     if (!storageHydrated || !vaultReady) return;
     if (!settings.rememberTokens) {
+      if (pendingTokenTimerRef.current !== null) {
+        window.clearTimeout(pendingTokenTimerRef.current);
+        pendingTokenTimerRef.current = null;
+      }
+      pendingTokenSaveRef.current = null;
       void clearTokensFromDevice();
       return;
     }
@@ -948,11 +981,18 @@ export default function App() {
       hfToken: settings.hfToken,
       civitaiToken: settings.civitaiToken,
     };
+    pendingTokenSaveRef.current = payload;
     const timer = window.setTimeout(() => {
+      pendingTokenTimerRef.current = null;
+      pendingTokenSaveRef.current = null;
       void saveTokensToDevice(payload);
     }, 150);
+    pendingTokenTimerRef.current = timer;
     return () => {
-      window.clearTimeout(timer);
+      if (pendingTokenTimerRef.current === timer) {
+        window.clearTimeout(timer);
+        pendingTokenTimerRef.current = null;
+      }
     };
   }, [
     storageHydrated,

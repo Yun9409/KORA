@@ -29,6 +29,7 @@ import {
   RELATION_META,
 } from '../utils/ltmEngine';
 import { useOverlayBackHandler } from '../utils/backNavigation';
+import { downloadBlobCrossPlatform } from '../utils/nativeFileDownload';
 
 interface LtmConstellationViewProps {
   memories: LtmMemoryNode[];
@@ -297,12 +298,10 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
     const blob = new Blob([JSON.stringify(memories, null, 2)], {
       type: 'application/json',
     });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `kora-ltm-constellation-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const fileName = `kora-ltm-constellation-${new Date().toISOString().slice(0, 10)}.json`;
+    void downloadBlobCrossPlatform(blob, fileName, 'KoraStudio').catch((err) => {
+      console.error('LTM constellation export failed:', err);
+    });
   };
 
   const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {

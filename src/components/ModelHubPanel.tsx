@@ -74,11 +74,13 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   ) => {
     const normalizedPath = (filePath || '').trim().toLowerCase();
     const lower = item.fileName.toLowerCase();
-    const existing = modelsRef.current.find(
-      (m) =>
-        (normalizedPath && (m.filePath || '').trim().toLowerCase() === normalizedPath) ||
-        m.fileName.trim().toLowerCase() === lower
-    );
+    const existing = modelsRef.current.find((m) => {
+      const mPath = (m.filePath || '').trim().toLowerCase();
+      if (normalizedPath && mPath) {
+        return mPath === normalizedPath;
+      }
+      return m.fileName.trim().toLowerCase() === lower;
+    });
     if (existing) {
       if (isMmprojModelFile(item.fileName) && !options?.skipExistingMmprojOverride) {
         onUpdateSettings({ llamaMmprojModelId: existing.id });

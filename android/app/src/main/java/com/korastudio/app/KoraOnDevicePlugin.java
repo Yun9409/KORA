@@ -221,20 +221,23 @@ public class KoraOnDevicePlugin extends Plugin {
 
     private static String resolveSafeLocalCorsOrigin(String rawOrigin) {
         if (rawOrigin == null) return null;
+        if (rawOrigin.indexOf('\r') >= 0 || rawOrigin.indexOf('\n') >= 0) return null;
         String trimmed = rawOrigin.trim();
         if (trimmed.isEmpty()) return null;
+        if ("capacitor://localhost".equalsIgnoreCase(trimmed)) {
+            return "capacitor://localhost";
+        }
         try {
             URL u = new URL(trimmed);
             String scheme = u.getProtocol() != null ? u.getProtocol().toLowerCase(Locale.ROOT) : "";
             String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.ROOT) : "";
             if (("http".equals(scheme) || "https".equals(scheme))
                 && ("localhost".equals(host) || "127.0.0.1".equals(host))) {
-                return trimmed;
+                int port = u.getPort();
+                return scheme + "://" + host + (port > 0 ? ":" + port : "");
             }
         } catch (Exception ignored) {
-            if ("capacitor://localhost".equalsIgnoreCase(trimmed)) {
-                return trimmed;
-            }
+            // Invalid URL
         }
         return null;
     }
@@ -2825,6 +2828,10 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private List<String> ensureAllLocalEnginesUnloadedInternal(String reason, boolean excludeNightmare) {
+        return ensureAllLocalEnginesUnloadedInternal(reason, excludeNightmare, null);
+    }
+
+    private List<String> ensureAllLocalEnginesUnloadedInternal(String reason, boolean excludeNightmare, Context ctxOverride) {
         List<String> unloaded = new ArrayList<>();
         synchronized (engineSwitchLock) {
             String prevLlamaName = llamaLoadedModel;
@@ -2835,7 +2842,7 @@ public class KoraOnDevicePlugin extends Plugin {
             if (unloadLiteRtInternal()) {
                 unloaded.add(prevLiteRtName.isEmpty() ? "LiteRT-LM" : prevLiteRtName);
             }
-            if (!excludeNightmare && unloadNightmareInternal()) {
+            if (!excludeNightmare && unloadNightmareInternal(ctxOverride)) {
                 unloaded.add("Nightmare");
             }
 
@@ -2920,10 +2927,17 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private boolean unloadNightmareInternal() {
+        return unloadNightmareInternal(null);
+    }
+
+    private boolean unloadNightmareInternal(Context ctxOverride) {
         try {
+            Context baseCtx = ctxOverride != null ? ctxOverride : getContext();
+            if (baseCtx == null) return false;
+            Context appCtx = baseCtx.getApplicationContext() != null ? baseCtx.getApplicationContext() : baseCtx;
             Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
             Method unloadMethod = bridge.getMethod("unloadAll", Context.class);
-            Object res = unloadMethod.invoke(null, getContext().getApplicationContext());
+            Object res = unloadMethod.invoke(null, appCtx);
             return Boolean.TRUE.equals(res);
         } catch (Throwable ignored) {
             return false;
@@ -3032,24 +3046,96 @@ public class KoraOnDevicePlugin extends Plugin {
             pb.redirectErrorStream(true);
             pb.directory(getContext().getCacheDir());
             proc = pb.start();
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            try (InputStream is = proc.getInputStream()) {
-                byte[] buf = new byte[4096];
-                int n;
-                while ((n = is.read(buf)) != -1) {
-                    if (out.size() < 262144) {
-                        out.write(buf, 0, n);
+            final Process pRef = proc;
+            final ByteArrayOutputStream out = new ByteArrayOutputStream();
+            Thread readerThread = new Thread(() -> {
+                try (InputStream is = pRef.getInputStream()) {
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        synchronized (out) {
+                            if (out.size() < 262144) {
+                                out.write(buf, 0, n);
+                            }
+                        }
                     }
+                } catch (Throwable ignored) {
+                    // Ignore stream close on timeout destroy
                 }
+            }, "kora-probe-reader");
+            readerThread.setDaemon(true);
+            readerThread.start();
+            boolean finished = pRef.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS);
+            if (!finished) {
+                pRef.destroyForcibly();
             }
-            proc.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS);
-            return out.toString(StandardCharsets.UTF_8.name());
+            readerThread.join(500);
+            synchronized (out) {
+                return out.toString(StandardCharsets.UTF_8.name());
+            }
         } catch (Exception ignored) {
             return "";
         } finally {
             if (proc != null && proc.isAlive()) {
                 proc.destroyForcibly();
             }
+        }
+    }
+
+    private static boolean isPrivateOrLanHostUrl(String urlStr) {
+        if (urlStr == null || urlStr.trim().isEmpty()) return false;
+        try {
+            String host = Uri.parse(urlStr).getHost();
+            if (host == null) return false;
+            String h = host.trim().toLowerCase(Locale.ROOT);
+            while (h.endsWith(".")) h = h.substring(0, h.length() - 1);
+            if (h.startsWith("[") && h.endsWith("]") && h.length() > 2) {
+                h = h.substring(1, h.length() - 1);
+            }
+            if (h.isEmpty()) return false;
+            if (h.equals("localhost")
+                || h.equals("127.0.0.1")
+                || h.equals("::1")
+                || h.equals("0:0:0:0:0:0:0:1")
+                || h.equals("0.0.0.0")
+                || h.startsWith("fc")
+                || h.startsWith("fd")
+                || h.startsWith("fe8")
+                || h.startsWith("fe9")
+                || h.startsWith("fea")
+                || h.startsWith("feb")
+                || h.endsWith(".local")
+                || h.endsWith(".lan")
+                || h.endsWith(".home")
+                || h.endsWith(".home.arpa")
+                || h.endsWith(".internal")
+                || h.endsWith(".ts.net")) {
+                return true;
+            }
+            if (h.startsWith("::ffff:")) {
+                h = h.substring("::ffff:".length());
+            }
+            String[] parts = h.split("\\.");
+            if (parts.length == 4) {
+                for (String part : parts) {
+                    if (!part.matches("^(0|[1-9][0-9]{0,2})$")) return false;
+                }
+                int a = Integer.parseInt(parts[0]);
+                int b = Integer.parseInt(parts[1]);
+                int c = Integer.parseInt(parts[2]);
+                int d = Integer.parseInt(parts[3]);
+                if (a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) {
+                    return false;
+                }
+                if (a == 10 || a == 127) return true;
+                if (a == 192 && b == 168) return true;
+                if (a == 169 && b == 254) return true;
+                if (a == 172 && b >= 16 && b <= 31) return true;
+                if (a == 100 && b >= 64 && b <= 127) return true;
+            }
+            return false;
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -3064,6 +3150,12 @@ public class KoraOnDevicePlugin extends Plugin {
 
         if (rawUrl == null || (!rawUrl.startsWith("https://") && !rawUrl.startsWith("http://"))) {
             call.reject("유효한 http/https 다운로드 URL이 필요합니다.");
+            return;
+        }
+        String trimmedInitialUrl = rawUrl.trim();
+        boolean startedHttps = trimmedInitialUrl.toLowerCase(Locale.ROOT).startsWith("https://");
+        if (!startedHttps && !isPrivateOrLanHostUrl(trimmedInitialUrl)) {
+            call.reject("공개 인터넷 모델 다운로드는 보안상 HTTPS(https://)만 허용됩니다.");
             return;
         }
         String safeName = (rawName != null && !rawName.trim().isEmpty())
@@ -3144,7 +3236,13 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (loc == null || loc.trim().isEmpty()) {
                             throw new IOException("리다이렉트 위치가 비어 있습니다 (HTTP " + code + ")");
                         }
-                        currentUrl = new URL(new URL(currentUrl), loc.trim()).toString();
+                        String nextUrl = new URL(new URL(currentUrl), loc.trim()).toString();
+                        String nextLower = nextUrl.toLowerCase(Locale.ROOT);
+                        if (!nextLower.startsWith("https://")
+                            && !(nextLower.startsWith("http://") && !startedHttps && isPrivateOrLanHostUrl(nextUrl))) {
+                            throw new IOException("리다이렉트 대상이 안전하지 않은 HTTP 주소입니다.");
+                        }
+                        currentUrl = nextUrl;
                         continue;
                     }
                     if (code < 200 || code >= 300) {
@@ -4883,9 +4981,10 @@ public class KoraOnDevicePlugin extends Plugin {
                 String bundleUrl = wb != null
                     ? wb.optString("bundleUrl", "").trim()
                     : manifest.optString("bundleUrl", "").trim();
-                String expectedBundleSha256 = wb != null
-                    ? wb.optString("sha256", "").trim().toLowerCase(Locale.ROOT)
-                    : manifest.optString("sha256", "").trim().toLowerCase(Locale.ROOT);
+                String rawExpectedBundleSha256 = wb != null
+                    ? wb.optString("sha256", "")
+                    : manifest.optString("sha256", "");
+                String expectedBundleSha256 = normalizeAndValidateOptionalSha256(rawExpectedBundleSha256);
 
                 if (bundleUrl.isEmpty()) {
                     int slash = manifestUrl.lastIndexOf('/');
@@ -4914,7 +5013,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 updateMessage = "웹 코어 OTA 번들 다운로드 중...";
                 zipTemp = new File(getContext().getCacheDir(), "kora-web-ota-" + System.currentTimeMillis() + ".zip");
                 downloadFileWithProgress(bundleUrl, zipTemp, 120000, true);
-                if (expectedBundleSha256.length() == 64) {
+                if (!expectedBundleSha256.isEmpty()) {
                     String actualHash = sha256HexFile(zipTemp, 512L * 1024L * 1024L);
                     if (!expectedBundleSha256.equalsIgnoreCase(actualHash)) {
                         throw new IOException("웹 코어 OTA 번들의 SHA-256 무결성 검증에 실패했습니다.");
@@ -5028,14 +5127,34 @@ public class KoraOnDevicePlugin extends Plugin {
         });
     }
 
+    private static String normalizeAndValidateOptionalSha256(String raw) throws IOException {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        if (s.isEmpty()) return "";
+        if (s.startsWith("sha256:")) {
+            s = s.substring("sha256:".length()).trim();
+        }
+        if (!s.matches("^[0-9a-f]{64}$")) {
+            throw new IOException("유효하지 않은 SHA-256 해시 형식입니다.");
+        }
+        return s;
+    }
+
     @PluginMethod
     public void downloadAndInstallApkUpdate(PluginCall call) {
         final String apkUrl = call.getString("apkUrl", "").trim();
-        final String expectedSha256 = call.getString("sha256", "").trim().toLowerCase(Locale.ROOT);
+        final String rawSha256 = call.getString("sha256", "");
         final String fileName = call.getString("fileName", "KoraStudio-update.apk").trim();
         final String componentLabel = call.getString("componentName", "통합 네이티브 APK").trim();
         if (!isTrustedHttpsOtaUrl(apkUrl)) {
             call.reject("보안상 신뢰된 HTTPS APK 다운로드 주소만 지원합니다.");
+            return;
+        }
+        final String expectedSha256;
+        try {
+            expectedSha256 = normalizeAndValidateOptionalSha256(rawSha256);
+        } catch (IOException hashErr) {
+            call.reject(hashErr.getMessage());
             return;
         }
 
@@ -5064,7 +5183,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (!apkFile.isFile() || apkFile.length() < 1024 * 1024) {
                     throw new IOException("다운로드된 APK 파일이 손상되었거나 크기가 너무 작습니다.");
                 }
-                if (expectedSha256.length() == 64) {
+                if (!expectedSha256.isEmpty()) {
                     String actualHash = sha256HexFile(apkFile, 1024L * 1024L * 1024L);
                     if (!expectedSha256.equalsIgnoreCase(actualHash)) {
                         apkFile.delete();
@@ -5246,7 +5365,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 String commitMessage = manifest.optString("commitMessage", "");
                 String builtAt = manifest.optString("builtAt", "").trim();
                 String bundleUrl = manifest.optString("bundleUrl", "").trim();
-                String expectedBundleSha256 = manifest.optString("sha256", "").trim().toLowerCase(Locale.ROOT);
+                String expectedBundleSha256 = normalizeAndValidateOptionalSha256(manifest.optString("sha256", ""));
 
                 if (bundleUrl.isEmpty()) {
                     // Derive sibling risu-bundle.zip from manifestUrl
@@ -5281,7 +5400,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 // Download zip to cache
                 zipTemp = new File(getContext().getCacheDir(), "risu-ota-" + System.currentTimeMillis() + ".zip");
                 downloadFileWithRedirects(bundleUrl, zipTemp, 120000, true);
-                if (expectedBundleSha256.length() == 64) {
+                if (!expectedBundleSha256.isEmpty()) {
                     String actualHash = sha256HexFile(zipTemp, 512L * 1024L * 1024L);
                     if (!expectedBundleSha256.equalsIgnoreCase(actualHash)) {
                         throw new IOException("RisuAI OTA 번들의 SHA-256 무결성 검증에 실패했습니다.");
@@ -8245,7 +8364,8 @@ public class KoraOnDevicePlugin extends Plugin {
             raf.readFully(jsonBytes);
             JSONObject root = new JSONObject(new String(jsonBytes, StandardCharsets.UTF_8));
             byte[] buf = new byte[65536];
-            extractAsarNode(raf, root, "", baseOffset, canonicalDest, destPrefix, buf);
+            long[] counters = new long[] { 0L, 0L };
+            extractAsarNode(raf, root, "", baseOffset, canonicalDest, destPrefix, buf, counters);
         } catch (org.json.JSONException je) {
             throw new IOException("ASAR 헤더 파싱 실패: " + je.getMessage());
         }
@@ -8265,8 +8385,11 @@ public class KoraOnDevicePlugin extends Plugin {
         long baseOffset,
         File canonicalDest,
         String destPrefix,
-        byte[] buf
+        byte[] buf,
+        long[] counters
     ) throws IOException {
+        final long MAX_ASAR_ENTRIES = 100_000L;
+        final long MAX_ASAR_BYTES = 16L * 1024L * 1024L * 1024L;
         JSONObject files = node.optJSONObject("files");
         if (files == null) return;
         java.util.Iterator<String> keys = files.keys();
@@ -8277,12 +8400,15 @@ public class KoraOnDevicePlugin extends Plugin {
             }
             JSONObject child = files.optJSONObject(name);
             if (child == null) continue;
+            if (++counters[0] > MAX_ASAR_ENTRIES) {
+                throw new IOException("ASAR 항목 수가 허용 상한을 초과했습니다.");
+            }
             String childRel = relPrefix.isEmpty() ? name : (relPrefix + "/" + name);
             if (child.has("files")) {
                 File dirOut = new File(canonicalDest, childRel).getCanonicalFile();
                 if (dirOut.getPath().startsWith(destPrefix)) {
                     dirOut.mkdirs();
-                    extractAsarNode(raf, child, childRel, baseOffset, canonicalDest, destPrefix, buf);
+                    extractAsarNode(raf, child, childRel, baseOffset, canonicalDest, destPrefix, buf, counters);
                 }
             } else if (!child.optBoolean("unpacked", false) && child.has("offset") && child.has("size")) {
                 long offsetVal;
@@ -8293,6 +8419,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 long sizeVal = child.optLong("size", 0L);
                 if (offsetVal < 0 || sizeVal < 0 || baseOffset + offsetVal < baseOffset || baseOffset + offsetVal + sizeVal > raf.length()) continue;
+                if (counters[1] + sizeVal > MAX_ASAR_BYTES) {
+                    throw new IOException("ASAR 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
+                }
                 File outFile = new File(canonicalDest, childRel).getCanonicalFile();
                 if (!outFile.getPath().startsWith(destPrefix)) continue;
                 File parent = outFile.getParentFile();
@@ -8304,6 +8433,10 @@ public class KoraOnDevicePlugin extends Plugin {
                         int toRead = (int) Math.min(buf.length, remaining);
                         int n = raf.read(buf, 0, toRead);
                         if (n <= 0) break;
+                        counters[1] += n;
+                        if (counters[1] > MAX_ASAR_BYTES) {
+                            throw new IOException("ASAR 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
+                        }
                         fos.write(buf, 0, n);
                         remaining -= n;
                     }
@@ -10409,54 +10542,62 @@ public class KoraOnDevicePlugin extends Plugin {
         }
         IO_EXECUTOR.execute(() -> {
             try {
-                JSONArray reg = loadRpgMakerRegistry();
-                JSONArray next = new JSONArray();
                 boolean removed = false;
-                for (int i = 0; i < reg.length(); i++) {
-                    JSONObject item = reg.optJSONObject(i);
-                    if (item == null) continue;
-                    if (id.equals(item.optString("id", ""))) {
-                        removed = true;
-                        if (item.optBoolean("managedCopy", false)) {
-                            String managedDir = item.optString("managedDirPath", "");
-                            if (!managedDir.isEmpty()) {
-                                File f = new File(managedDir);
-                                File managedRoot = new File(getContext().getFilesDir(), ".rpgmaker_games").getCanonicalFile();
-                                File legacyManagedRoot = getLegacyRpgMakerManagedGamesDir().getCanonicalFile();
-                                File publicGamesRoot = new File(
-                                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                                    ".KoraGames"
-                                ).getCanonicalFile();
-                                File legacyPublicGamesRoot = getLegacyPcManagedGamesDir().getCanonicalFile();
-                                String fp = f.getCanonicalPath();
-                                boolean isPublicPcManaged = fp.startsWith(publicGamesRoot.getPath() + File.separator)
-                                    || fp.startsWith(legacyPublicGamesRoot.getPath() + File.separator);
-                                if (fp.startsWith(managedRoot.getPath() + File.separator)
-                                        || fp.startsWith(legacyManagedRoot.getPath() + File.separator)
-                                        || isPublicPcManaged) {
-                                    deleteDirRecursive(f);
-                                    if (isPublicPcManaged && getContext() != null) {
-                                        Context ctx = getContext();
-                                        Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
-                                        try {
-                                            MediaScannerConnection.scanFile(
-                                                appCtx,
-                                                new String[] { fp },
-                                                null,
-                                                null
-                                            );
-                                        } catch (Throwable ignored) {
-                                            // Ignore scanner error
-                                        }
+                File dirToDelete = null;
+                boolean notifyMediaScanner = false;
+                Context ctx = getContext();
+                Context appCtx = ctx != null && ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+                synchronized (this) {
+                    JSONArray reg = loadRpgMakerRegistry();
+                    JSONArray next = new JSONArray();
+                    for (int i = 0; i < reg.length(); i++) {
+                        JSONObject item = reg.optJSONObject(i);
+                        if (item == null) continue;
+                        if (id.equals(item.optString("id", ""))) {
+                            removed = true;
+                            if (item.optBoolean("managedCopy", false)) {
+                                String managedDir = item.optString("managedDirPath", "");
+                                if (!managedDir.isEmpty() && ctx != null) {
+                                    File f = new File(managedDir);
+                                    File managedRoot = new File(ctx.getFilesDir(), ".rpgmaker_games").getCanonicalFile();
+                                    File legacyManagedRoot = getLegacyRpgMakerManagedGamesDir().getCanonicalFile();
+                                    File publicGamesRoot = new File(
+                                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                                        ".KoraGames"
+                                    ).getCanonicalFile();
+                                    File legacyPublicGamesRoot = getLegacyPcManagedGamesDir().getCanonicalFile();
+                                    String fp = f.getCanonicalPath();
+                                    boolean isPublicPcManaged = fp.startsWith(publicGamesRoot.getPath() + File.separator)
+                                        || fp.startsWith(legacyPublicGamesRoot.getPath() + File.separator);
+                                    if (fp.startsWith(managedRoot.getPath() + File.separator)
+                                            || fp.startsWith(legacyManagedRoot.getPath() + File.separator)
+                                            || isPublicPcManaged) {
+                                        dirToDelete = f;
+                                        notifyMediaScanner = isPublicPcManaged;
                                     }
                                 }
                             }
+                        } else {
+                            next.put(item);
                         }
-                    } else {
-                        next.put(item);
+                    }
+                    saveRpgMakerRegistry(next);
+                }
+                if (dirToDelete != null) {
+                    deleteDirRecursive(dirToDelete);
+                    if (notifyMediaScanner && appCtx != null) {
+                        try {
+                            MediaScannerConnection.scanFile(
+                                appCtx,
+                                new String[] { dirToDelete.getCanonicalPath() },
+                                null,
+                                null
+                            );
+                        } catch (Throwable ignored) {
+                            // Ignore scanner error
+                        }
                     }
                 }
-                saveRpgMakerRegistry(next);
                 JSObject ret = new JSObject();
                 ret.put("ok", true);
                 ret.put("removed", removed);
@@ -12340,13 +12481,20 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private void abortNativeFileSaveSession(NativeFileSaveSession session) {
+        abortNativeFileSaveSession(session, null);
+    }
+
+    private void abortNativeFileSaveSession(NativeFileSaveSession session, Context ctxOverride) {
         if (session == null) return;
         try {
             session.out.close();
         } catch (Throwable ignored) {}
         if (session.mediaStoreUri != null) {
             try {
-                getContext().getContentResolver().delete(session.mediaStoreUri, null, null);
+                Context ctx = ctxOverride != null ? ctxOverride : getContext();
+                if (ctx != null) {
+                    ctx.getContentResolver().delete(session.mediaStoreUri, null, null);
+                }
             } catch (Throwable ignored) {}
         }
         if (session.legacyFile != null && session.legacyFile.exists()) {
@@ -12577,6 +12725,10 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        Context rawCtx = getContext();
+        final Context appCtx = rawCtx != null
+            ? (rawCtx.getApplicationContext() != null ? rawCtx.getApplicationContext() : rawCtx)
+            : null;
         WeakReference<KoraOnDevicePlugin> curRef = sActivePlugin;
         if (curRef != null && curRef.get() == this) {
             sActivePlugin = null;
@@ -12584,9 +12736,11 @@ public class KoraOnDevicePlugin extends Plugin {
         final List<NativeFileSaveSession> pendingSessions = new ArrayList<>(nativeFileSaveSessions.values());
         nativeFileSaveSessions.clear();
         if (!pendingSessions.isEmpty()) {
-            IO_EXECUTOR.execute(() -> {
+            FILE_SAVE_EXECUTOR.execute(() -> {
                 for (NativeFileSaveSession s : pendingSessions) {
-                    abortNativeFileSaveSession(s);
+                    synchronized (s) {
+                        abortNativeFileSaveSession(s, appCtx);
+                    }
                 }
             });
         }
@@ -12601,7 +12755,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     } catch (Throwable ignored) {
                     }
                 }
-                ensureAllLocalEnginesUnloadedInternal("handleOnDestroy", false);
+                ensureAllLocalEnginesUnloadedInternal("handleOnDestroy", false, appCtx);
             }, "kora-destroy-cleanup");
             cleanupThread.setDaemon(true);
             cleanupThread.start();

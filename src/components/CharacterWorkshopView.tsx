@@ -703,12 +703,18 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !activeWorldview) return;
+    const targetWvId = activeWorldview.id;
     try {
       const text = await file.text();
       const imported = parseLorebookJsonText(text);
-      updateWorldviewField({
-        lorebook: [...activeWorldview.lorebook, ...imported],
-      });
+      const latestWv =
+        worldviewsRef.current.find((w) => w.id === targetWvId) || activeWorldview;
+      updateWorldviewField(
+        {
+          lorebook: [...latestWv.lorebook, ...imported],
+        },
+        targetWvId
+      );
       setNotice(`공유 로어북 항목 ${imported.length}개를 추가했습니다.`);
       setErrorMsg(null);
     } catch (err) {
@@ -1679,6 +1685,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       .filter(Boolean)
       .join('\n\n');
 
+    const targetCharId = activeChar.id;
     await runAiTask(
       `field-${field}-${mode}`,
       sys,
@@ -1689,15 +1696,17 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           cleaned = cleaned.split('\n').map((s) => s.trim()).filter(Boolean)[0] || cleaned;
           cleaned = cleaned.replace(/^["'「『]+|["'」』]+$/g, '').trim();
         }
-        saveUndoSnapshot(activeChar);
+        const latestChar =
+          charactersRef.current.find((c) => c.id === targetCharId) || activeChar;
+        saveUndoSnapshot(latestChar);
         if (field === 'tags') {
           const parsedTags = cleaned
             .split(/[,\n#]+/)
             .map((t) => t.trim())
             .filter(Boolean);
-          updateCharField({ tags: parsedTags });
+          updateCharField({ tags: parsedTags }, targetCharId);
         } else {
-          updateCharField({ [field]: cleaned } as Partial<CharacterCard>);
+          updateCharField({ [field]: cleaned } as Partial<CharacterCard>, targetCharId);
         }
         setNotice(
           `[${meta.label}] 항목을 ${mode === 'edit' ? '요청사항에 맞춰 AI 수정' : '새롭게 재생성'}했습니다.`

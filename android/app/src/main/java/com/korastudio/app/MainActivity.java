@@ -1699,10 +1699,23 @@ public class MainActivity extends BridgeActivity {
                 try {
                     String rangeSpec = rangeHeader.substring("bytes=".length()).split(",")[0].trim();
                     String[] parts = rangeSpec.split("-", 2);
-                    long start = parts[0].isEmpty() ? 0L : Long.parseLong(parts[0].trim());
-                    long end = (parts.length > 1 && !parts[1].trim().isEmpty())
-                        ? Long.parseLong(parts[1].trim())
-                        : (fileLen - 1L);
+                    long start;
+                    long end;
+                    if (parts[0].isEmpty() && parts.length > 1 && !parts[1].trim().isEmpty()) {
+                        long suffix = Long.parseLong(parts[1].trim());
+                        if (suffix <= 0) {
+                            start = fileLen;
+                            end = fileLen - 1L;
+                        } else {
+                            start = Math.max(0L, fileLen - suffix);
+                            end = fileLen - 1L;
+                        }
+                    } else {
+                        start = parts[0].isEmpty() ? 0L : Long.parseLong(parts[0].trim());
+                        end = (parts.length > 1 && !parts[1].trim().isEmpty())
+                            ? Long.parseLong(parts[1].trim())
+                            : (fileLen - 1L);
+                    }
                     if (start < 0) start = 0L;
                     if (end >= fileLen) end = fileLen - 1L;
                     if (start <= end) {

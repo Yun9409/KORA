@@ -371,6 +371,8 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const webSessionRef = useRef<WebVirtualRunnerSession | null>(null);
+  const mountedRef = useRef(true);
+  const launchSeqRef = useRef(0);
   const webFolderInputRef = useRef<HTMLInputElement | null>(null);
   const webZipInputRef = useRef<HTMLInputElement | null>(null);
   const saveImportInputRef = useRef<HTMLInputElement | null>(null);
@@ -674,7 +676,10 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
   // Cleanup virtual runner Blob URLs on unmount
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      launchSeqRef.current += 1;
       trAbortRef.current?.abort();
       screenAbortRef.current?.abort();
       cheatTrAbortRef.current?.abort();
@@ -1127,6 +1132,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
   // Close running game cleanly
   const handleExitGame = useCallback(() => {
+    launchSeqRef.current += 1;
     postToGame({ type: 'kora-rpg-release-all' });
     trAbortRef.current?.abort();
     screenAbortRef.current?.abort();
@@ -1174,6 +1180,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   // Launch a game (Native Android same-origin OR Web IndexedDB virtual runner)
   const handleLaunchGame = useCallback(
     async (game: RpgMakerGameEntry) => {
+      const seq = ++launchSeqRef.current;
       cheatTrAbortRef.current?.abort();
       cheatTrAbortRef.current = null;
       setCheatTranslating(false);
@@ -1289,11 +1296,20 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           effectiveProfile,
           game.engine
         );
+        if (!mountedRef.current || seq !== launchSeqRef.current) {
+          session.revoke();
+          return;
+        }
+        const prevSession = webSessionRef.current as WebVirtualRunnerSession | null;
+        if (prevSession) {
+          prevSession.revoke();
+        }
         webSessionRef.current = session;
         setActiveGame({ ...game, lastPlayedAt: now });
         setRunnerSrc(session.srcUrl);
         setRunnerReloadKey((k) => k + 1);
       } catch (err) {
+        if (!mountedRef.current || seq !== launchSeqRef.current) return;
         setStatusNotice({
           kind: 'error',
           text:
@@ -1302,7 +1318,9 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
               : '게임 실행 준비 중 오류가 발생했습니다.',
         });
       } finally {
-        setBusyMessage('');
+        if (mountedRef.current && seq === launchSeqRef.current) {
+          setBusyMessage('');
+        }
       }
     },
     [isAndroid, localeConfig, pcRuntime, refreshPcRuntimeStatus]

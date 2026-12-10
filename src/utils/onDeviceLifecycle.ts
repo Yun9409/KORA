@@ -553,7 +553,7 @@ export async function ensureLocalLlmLoaded(
         threads: settings.nThreads,
         enableVision: wantLiteRtVision,
       });
-      setLocalLlmAuthToken(liteRes?.localApiToken, 8080);
+      setLocalLlmAuthToken(liteRes?.localApiToken, parsePortFromBaseUrl(liteRes?.baseUrl) ?? 8080);
     } else {
       const startRes = await KoraOnDevice.startLlamaServer(
         buildStartLlamaParams(target.filePath, settings, {
@@ -687,7 +687,7 @@ export async function reloadLocalLlmWithLifecycle(
           maxTokens: settings.contextSize,
           threads: settings.nThreads,
         });
-        setLocalLlmAuthToken(res?.localApiToken, 8080);
+        setLocalLlmAuthToken(res?.localApiToken, parsePortFromBaseUrl(res?.baseUrl) ?? 8080);
         lastLoadedSignature = buildLocalLlmLoadSignature(
           targetModel.filePath!,
           settings,

@@ -389,7 +389,15 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                             )}
                             <button
                               type="button"
-                              onClick={() => void exportCartridgeToFile(pack)}
+                              onClick={() =>
+                                void exportCartridgeToFile(pack).catch((err) =>
+                                  setErrorMsg(
+                                    err instanceof Error
+                                      ? err.message
+                                      : '팩 내보내기에 실패했습니다.'
+                                  )
+                                )
+                              }
                               className="kora-btn-glass kora-press min-h-[38px] min-w-[38px] rounded-xl text-slate-500 dark:text-slate-300 hover:text-[#3B9EFF] flex items-center justify-center"
                               title="팩 내보내기 (.kpack.json)"
                               aria-label={`${pack.name} 내보내기`}

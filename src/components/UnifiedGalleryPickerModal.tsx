@@ -42,6 +42,7 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
   const [visibleLimit, setVisibleLimit] = useState(40);
   const [brokenIds, setBrokenIds] = useState<Set<string>>(() => new Set());
   const mountedRef = useRef(true);
+  const fetchSeqRef = useRef(0);
 
   const isOpenRef = useRef(isOpen);
   isOpenRef.current = isOpen;
@@ -50,22 +51,24 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      fetchSeqRef.current += 1;
     };
   }, []);
 
   const fetchGallery = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     try {
       const list = await loadGalleryImagesFromIdb();
-      if (!mountedRef.current || !isOpenRef.current) return;
+      if (!mountedRef.current || !isOpenRef.current || seq !== fetchSeqRef.current) return;
       setImages(list);
       const synced = await syncUnifiedGalleryFromNative(list, { drainAll: true });
-      if (!mountedRef.current || !isOpenRef.current) return;
+      if (!mountedRef.current || !isOpenRef.current || seq !== fetchSeqRef.current) return;
       setImages(synced.items);
     } catch {
       // Ignore sync errors gracefully
     } finally {
-      if (mountedRef.current && isOpenRef.current) {
+      if (mountedRef.current && isOpenRef.current && seq === fetchSeqRef.current) {
         setLoading(false);
       }
     }
@@ -76,6 +79,8 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
       setVisibleLimit(40);
       void fetchGallery();
     } else {
+      fetchSeqRef.current += 1;
+      setLoading(false);
       setImages([]);
       setBrokenIds(new Set());
       setQuery('');

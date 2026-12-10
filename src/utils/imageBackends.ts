@@ -1,5 +1,5 @@
 import { CapacitorHttp } from '@capacitor/core';
-import { unzipSync } from 'fflate';
+import { boundedUnzipBytes } from './fileParsers';
 import type {
   ActiveLoraItem,
   CustomImageApiProtocol,
@@ -1321,7 +1321,7 @@ async function generateViaNovelAi(
   }
 
   if (res.bytes[0] === 0x50 && res.bytes[1] === 0x4b) {
-    const archive = unzipSync(res.bytes);
+    const archive = boundedUnzipBytes(res.bytes, 16, 50 * 1024 * 1024);
     const firstKey = Object.keys(archive)[0];
     if (!firstKey || !archive[firstKey]) {
       throw new Error('NovelAI ZIP 응답에서 이미지를 찾을 수 없습니다.');

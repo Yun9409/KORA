@@ -324,7 +324,7 @@ function toUint8Array(v: unknown): Uint8Array | null {
 const MAX_RISUP_DECOMP_BYTES = 16 * 1024 * 1024;
 const RISUP_STREAM_SLICE_BYTES = 1024;
 
-class RisupDecompLimitError extends Error {
+export class RisupDecompLimitError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'RisupDecompLimitError';
@@ -442,7 +442,10 @@ export async function decodeRisupContainer(
             const innerObj = tryDecodeObject(innerPayload);
             if (innerObj) return innerObj;
           }
-        } catch {
+        } catch (err) {
+          if (err instanceof RisupDecompLimitError) {
+            throw err;
+          }
           // If decryption failed, maybe it's an unencrypted MsgPack blob
           const unencrypted = tryDecodeObject(cipherBytes);
           if (unencrypted) return unencrypted;

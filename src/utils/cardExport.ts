@@ -184,13 +184,15 @@ export async function buildCharacterCardCharxBlob(
           bytes[11] === 0x50;
         const isGif =
           bytes.length >= 3 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46;
-        const hasValidImageCt = ct.startsWith('image/') && !ct.includes('svg');
-        if (hasValidImageCt || isPng || isJpeg || isWebp || isGif) {
-          const ext = isJpeg || ct.includes('jpeg') || ct.includes('jpg')
+        const hasValidMagic = isPng || isJpeg || isWebp || isGif;
+        if (hasValidMagic && !ct.includes('svg')) {
+          const ext = isJpeg
             ? 'jpg'
-            : isWebp || ct.includes('webp')
+            : isWebp
               ? 'webp'
-              : 'png';
+              : isGif
+                ? 'gif'
+                : 'png';
           avatarDecoded = { bytes, ext };
         }
       }

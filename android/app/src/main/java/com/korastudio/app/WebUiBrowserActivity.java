@@ -741,7 +741,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     // Bidirectional auto-fallback:
                     // 1) https:// -> http:// for LAN/Tailscale/IPv4/custom-port HTTP-only servers
                     if (lowerUrl.startsWith("https://") &&
-                        (isPrivateOrLanHost(reqUrl) || hasExplicitNonHttpsPort(reqUrl)) &&
+                        isPrivateOrLanHost(reqUrl) &&
                         isTlsOrConnErr &&
                         !reqUrl.equals(lastAutoFallbackUrl)) {
                         lastAutoFallbackUrl = reqUrl;
@@ -952,6 +952,24 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                             }
                             v.stopLoading();
                             v.post(v::destroy);
+                        }
+
+                        @Override
+                        public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
+                            Uri u = req != null ? req.getUrl() : null;
+                            if (u != null && isBlockedPublicCleartext(u.toString())) {
+                                Map<String, String> blockedHeaders = new HashMap<>();
+                                blockedHeaders.put("Cache-Control", "no-store");
+                                return new WebResourceResponse(
+                                    "text/plain",
+                                    "UTF-8",
+                                    403,
+                                    "Cleartext Blocked",
+                                    blockedHeaders,
+                                    new ByteArrayInputStream("Public HTTP blocked".getBytes(StandardCharsets.UTF_8))
+                                );
+                            }
+                            return null;
                         }
 
                         @Override
@@ -3216,7 +3234,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             trimmed = trimmed.substring(2);
         }
         String probeUrl = "http://" + trimmed;
-        if (isPrivateOrLanHost(probeUrl) || hasExplicitNonHttpsPort(probeUrl)) {
+        if (isPrivateOrLanHost(probeUrl)) {
             return "http://" + trimmed;
         }
         return "https://" + trimmed;
