@@ -16,6 +16,7 @@ import {
   EyeOff,
   FastForward,
   GitBranch,
+  Globe,
   Image as ImageIcon,
   ImagePlus,
   Layers,
@@ -92,11 +93,13 @@ import {
 } from '../utils/imageGalleryIdb';
 import {
   abortBackgroundLlm,
+  getEffectiveContextSizeForRuntime,
   isMmprojModelFile,
   registerBackgroundLlmController,
   runWithImageBackendLifecycle,
   runWithLocalLlmLifecycle,
   scheduleLocalLlmIdleUnload,
+  subscribeLiteRtRuntimeInfo,
   unloadAllLocalLlm,
   unregisterBackgroundLlmController,
 } from '../utils/onDeviceLifecycle';
@@ -117,6 +120,10 @@ import {
 } from './PresetToggleControlList';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { RagContextBadge } from './RagContextBadge';
+import {
+  createStreamingChannel,
+  StreamingAssistantBubble,
+} from './StreamingAssistantBubble';
 
 interface ChatWorkspaceProps {
   characters: CharacterCard[];
@@ -337,11 +344,29 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   };
 
   const [inputText, setInputText] = useState('');
+  const [debouncedInputText, setDebouncedInputText] = useState('');
+  useEffect(() => {
+    if (!inputText) {
+      setDebouncedInputText('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedInputText(inputText), 250);
+    return () => window.clearTimeout(timer);
+  }, [inputText]);
+
+  const [liteRtRuntimeVersion, setLiteRtRuntimeVersion] = useState(0);
+  useEffect(() => {
+    return subscribeLiteRtRuntimeInfo(() => {
+      setLiteRtRuntimeVersion((v) => v + 1);
+    });
+  }, []);
+
   const [isSending, setIsSending] = useState(false);
-  const [streamingContent, setStreamingContent] = useState('');
-  const [streamingThinking, setStreamingThinking] = useState('');
-  const [streamingIsThinking, setStreamingIsThinking] = useState(false);
-  const [streamingThinkingOpen, setStreamingThinkingOpen] = useState(false);
+  const [streamPhase, setStreamPhase] = useState<'preparing' | 'thinking' | 'writing'>('preparing');
+  const streamChannelRef = useRef<ReturnType<typeof createStreamingChannel> | null>(null);
+  if (!streamChannelRef.current) {
+    streamChannelRef.current = createStreamingChannel(40);
+  }
   const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});
   const [genElapsedSec, setGenElapsedSec] = useState(0);
   const [isSummarizing, setIsSummarizing] = useState(false);
@@ -537,15 +562,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     sendingLockRef.current = false;
     setIsSending(false);
     setLlmStatusMsg(null);
-    setStreamingContent('');
-    setStreamingThinking('');
-    setStreamingIsThinking(false);
-    setStreamingThinkingOpen(false);
+    streamChannelRef.current?.reset();
+    setStreamPhase('preparing');
   }, [activeCharId, activeSession?.id]);
   const charFileInputRef = useRef<HTMLInputElement>(null);
   const presetFileInputRef = useRef<HTMLInputElement>(null);
   const charxFileInputRef = useRef<HTMLInputElement>(null);
   const chatImageInputRef = useRef<HTMLInputElement>(null);
+
+  const handleStreamingContentTick = () => {
+    if (settings.autoScrollOnStream === false || !shouldAutoScrollRef.current) return;
+    const el = messageFeedRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  };
 
   useEffect(() => {
     if (settings.autoScrollOnStream === false) return;
@@ -553,7 +583,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const el = messageFeedRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [messages.length, streamingContent, streamingThinking, isSending, settings.autoScrollOnStream]);
+  }, [messages.length, isSending, settings.autoScrollOnStream]);
 
   const allRegexScripts = useMemo(() => {
     const presetRx = activePreset?.regexScripts || [];
@@ -703,7 +733,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   };
 
   const unifiedRagResult = useMemo(
-    () => runSoloUnifiedRag(messages, inputText, true),
+    () => runSoloUnifiedRag(messages, debouncedInputText, true),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       characters,
@@ -714,12 +744,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       activeSession?.id,
       activeSession?.firstMessageDisabled,
       charxEnabled,
-      inputText,
+      debouncedInputText,
       messages,
       ltmSettings,
       effectiveMaxHistoryTurns,
       settings.activeLlmRuntime,
       settings.contextSize,
+      settings.liteRtContextSize,
+      liteRtRuntimeVersion,
     ]
   );
 
@@ -759,6 +791,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       '';
 
     const greetingIdxForHistory = historySource[0]?.greetingIndex ?? firstMsgGreetingIdx;
+    const effectiveRuntimeCtx = getEffectiveContextSizeForRuntime(settings);
     const evalPromptCbs = (raw: string) =>
       evaluateRisuCbs(raw, {
         charName: effectiveCharName,
@@ -774,7 +807,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         authorNote: activeSession?.authorNote || '',
         globalNote: effectiveGlobalNote,
         modelName: settings.llmModelName,
-        maxContext: settings.contextSize,
+        maxContext: effectiveRuntimeCtx,
       }).trim();
 
     const activeRawBlockText = (activePreset?.promptBlocks || [])
@@ -872,6 +905,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const blocksIncludeDescription = /\{\{description\}\}/i.test(activeRawBlockText);
     const blocksIncludeGlobalNote = /\{\{(globalnote|jailbreak)\}\}/i.test(activeRawBlockText);
 
+    const isLocalRuntime =
+      settings.activeLlmRuntime === 'llama_native' ||
+      settings.activeLlmRuntime === 'litert_native';
+
+    // Keep static character/preset/style prefix blocks FIRST and dynamic per-turn RAG/LTM blocks LAST
+    // so both llama.cpp (--cache-reuse) and LiteRT-LM maximize KV prefix reuse across turns.
     const blocks = [
       presetMainBlock,
       evalPromptCbs(activeChar.systemPrompt),
@@ -888,25 +927,25 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       activeChar.mesExample?.trim()
         ? `[예시 대화]\n${evalPromptCbs(activeChar.mesExample)}`
         : '',
-      activeSession?.memorySummary?.trim()
-        ? `[장기기억 · 이전 대화 요약]\n${evalPromptCbs(activeSession.memorySummary)}`
-        : '',
-      ltmPromptBlock,
       activeChar.responseLang && activeChar.responseLang !== '자동 (원문 유지)'
         ? `[응답 언어] ${activeChar.responseLang}`
         : '',
       activeToggles ? `[활성화된 RisuP 설정]\n${activeToggles}` : '',
-      loreSection ? `[활성 로어북 · RAG 컨텍스트]\n${loreSection}` : '',
       blocksIncludeGlobalNote ? '' : evalPromptCbs(effectiveGlobalNote),
       evalPromptCbs(activeChar.postHistoryInstructions || ''),
-      ...buildChatStyleRuleBlocks(settings),
+      ...buildChatStyleRuleBlocks(settings, { compact: isLocalRuntime }),
+      activeSession?.memorySummary?.trim()
+        ? `[장기기억 · 이전 대화 요약]\n${evalPromptCbs(activeSession.memorySummary)}`
+        : '',
+      ltmPromptBlock,
+      loreSection ? `[활성 로어북 · RAG 컨텍스트]\n${loreSection}` : '',
     ].filter(Boolean);
 
     return blocks.join('\n\n');
   };
 
   const compiledSystemPrompt = useMemo(
-    () => compileSystemPromptForHistory(messages, inputText, unifiedRagResult),
+    () => compileSystemPromptForHistory(messages, debouncedInputText, unifiedRagResult),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       activeChar,
@@ -919,10 +958,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       mergedToggleValues,
       messages.length,
       firstMsgGreetingIdx,
+      settings.activeLlmRuntime,
       settings.llmModelName,
       settings.contextSize,
+      settings.liteRtContextSize,
       settings.chatTextColors?.enabled,
       settings.preventUserImpersonation,
+      liteRtRuntimeVersion,
     ]
   );
 
@@ -1068,6 +1110,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     mergedToggleValues,
     allRegexScripts,
     settings,
+    liteRtRuntimeVersion,
   ]);
 
   const handleImportCharacter = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1405,10 +1448,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     sendingLockRef.current = false;
     setIsSending(false);
     setLlmStatusMsg(null);
-    setStreamingContent('');
-    setStreamingThinking('');
-    setStreamingIsThinking(false);
-    setStreamingThinkingOpen(false);
+    streamChannelRef.current?.reset();
+    setStreamPhase('preparing');
     setImportNotice(
       partialContent || partialThinking
         ? '생성을 중단하고 지금까지 출력된 내용을 저장했습니다.'
@@ -1439,10 +1480,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     if (abortedBg > 0) {
       setLlmStatusMsg('백그라운드 장기기억 작업을 전환하고 응답을 준비하는 중...');
     }
-    setStreamingContent('');
-    setStreamingThinking('');
-    setStreamingIsThinking(false);
-    setStreamingThinkingOpen(Boolean(settings.autoExpandThinking));
+    streamChannelRef.current?.reset();
+    setStreamPhase('preparing');
     setIsSending(true);
 
     try {
@@ -1490,9 +1529,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               if (runId !== generationRunIdRef.current || controller.signal.aborted) return;
               streamingContentRef.current = upd.content;
               streamingThinkingRef.current = upd.thinking;
-              setStreamingContent(upd.content);
-              setStreamingThinking(upd.thinking);
-              setStreamingIsThinking(upd.isThinking);
+              streamChannelRef.current?.push(upd);
+              const nextPhase = upd.isThinking
+                ? 'thinking'
+                : upd.content
+                  ? 'writing'
+                  : 'preparing';
+              setStreamPhase((prev) => (prev === nextPhase ? prev : nextPhase));
             }
           );
         },
@@ -1740,10 +1783,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         streamingThinkingRef.current = '';
         sendingLockRef.current = false;
         setLlmStatusMsg(null);
-        setStreamingContent('');
-        setStreamingThinking('');
-        setStreamingIsThinking(false);
-        setStreamingThinkingOpen(false);
+        streamChannelRef.current?.reset();
+        setStreamPhase('preparing');
         setIsSending(false);
       }
     }
@@ -1991,13 +2032,23 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     try {
       const isLiteRt =
         model.format === 'LITERT' || /\.(litertlm|task)$/i.test(model.fileName);
+      const nextRuntime = isLiteRt ? 'litert_native' : 'llama_native';
+      // Skip unloading if the exact same local model and runtime are already selected
+      if (
+        settings.activeLlmRuntime === nextRuntime &&
+        settings.activeLocalModelId === model.id
+      ) {
+        setImportNotice(`이미 선택된 로컬 모델입니다: ${model.name || model.fileName}`);
+        setTimeout(() => setImportNotice(null), 2500);
+        return;
+      }
       // Lightweight selection: never blocks the UI with a manual Load wait;
       // the selected model auto-loads seamlessly when sending a message and auto-unloads when leaving Chat.
       if (isNative) {
         void unloadAllLocalLlm();
       }
       onUpdateSettings({
-        activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
+        activeLlmRuntime: nextRuntime,
         activeLocalModelId: model.id,
       });
       setImportNotice(
@@ -2582,9 +2633,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 type="button"
                 onClick={() => setModelSheetOpen(true)}
                 className="kora-press h-9 max-w-[148px] sm:max-w-[210px] px-3 rounded-full bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-1.5"
-                title="모델 선택 및 새로고침"
+                title="모델 선택 및 1탭 전환"
               >
-                <Cpu className="w-3.5 h-3.5 text-[var(--kora-accent-text)] shrink-0" />
+                {settings.activeLlmRuntime === 'api' && settings.llmBaseUrl.trim() ? (
+                  <Globe className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                ) : (
+                  <Cpu className="w-3.5 h-3.5 text-[var(--kora-accent-text)] shrink-0" />
+                )}
                 <span className="truncate">{activeModelChipLabel}</span>
                 {startingLocalLlm || refreshingModels ? (
                   <RefreshCw className="w-3 h-3 animate-spin text-[var(--kora-accent-text)] shrink-0" />
@@ -3065,100 +3120,29 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               );
             })}
 
-            {/* Active Character Turn Bubble during Generation / Thinking */}
-            {isSending && activeChar && (
-              <div className="flex gap-3 justify-start">
-                {activeChar.avatar ? (
-                  <img
-                    src={activeChar.avatar}
-                    alt={activeChar.name}
-                    referrerPolicy="no-referrer"
-                    className="w-9 h-9 rounded-xl object-cover shrink-0 mt-0.5 border border-white/25 dark:border-white/10"
-                  />
-                ) : (
-                  <div className="kora-glass-tile w-9 h-9 rounded-xl shrink-0 mt-0.5 flex items-center justify-center">
-                    <User className="w-4 h-4 text-slate-400" />
-                  </div>
-                )}
-
-                <div
-                  className={`${
-                    settings.chatBubbleWidth === 'compact'
-                      ? 'max-w-[74%] sm:max-w-[66%]'
-                      : settings.chatBubbleWidth === 'wide'
-                        ? 'max-w-[96%] sm:max-w-[92%]'
-                        : 'max-w-[86%] sm:max-w-[78%]'
-                  } space-y-1.5 items-start`}
-                >
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <span className="font-semibold text-slate-800 dark:text-slate-200">
-                      {effectiveCharName}
-                    </span>
-                    {settings.showModelBadge !== false && settings.llmModelName && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-[11px] truncate max-w-[180px]">
-                          {settings.llmModelName}
-                        </span>
-                      </>
-                    )}
-                  </div>
-
-                  <div
-                    style={{
-                      fontSize: `${settings.chatFontSize ?? 15}px`,
-                      lineHeight: settings.chatLineHeight ?? 1.65,
-                    }}
-                    className="kora-surface px-4 py-3 rounded-2xl text-slate-800 dark:text-slate-100 space-y-2.5"
-                  >
-                    {/* Thinking Header + Collapsible Reasoning Viewer */}
-                    <div className="flex flex-wrap items-center gap-2">
-                      {(!streamingContent || streamingIsThinking) && (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#3B9EFF]">
-                          <Sparkles className="w-3.5 h-3.5 animate-pulse shrink-0" />
-                          <span>Thinking...</span>
-                        </span>
-                      )}
-                      {streamingThinking && (
-                        <button
-                          type="button"
-                          onClick={() => setStreamingThinkingOpen((v) => !v)}
-                          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.06] hover:bg-slate-900/[0.10] dark:hover:bg-white/[0.11] border border-slate-300/40 dark:border-white/[0.1] text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors"
-                        >
-                          <span>
-                            {streamingThinkingOpen ? '추론 과정 숨기기' : '추론 과정 보기'}
-                          </span>
-                          <ChevronDown
-                            className={`w-3 h-3 transition-transform ${
-                              streamingThinkingOpen ? 'rotate-180' : ''
-                            }`}
-                          />
-                        </button>
-                      )}
-                    </div>
-
-                    {streamingThinking && streamingThinkingOpen && (
-                      <div
-                        data-no-i18n="true"
-                        className="p-2.5 rounded-xl bg-slate-900/[0.04] dark:bg-black/30 border border-slate-200/60 dark:border-white/[0.08] text-xs text-slate-600 dark:text-slate-300/90 whitespace-pre-wrap break-words leading-relaxed max-h-60 overflow-y-auto"
-                      >
-                        {streamingThinking}
-                      </div>
-                    )}
-
-                    {streamingContent && (
-                      <div data-no-i18n="true" className="whitespace-pre-wrap break-words">
-                        <ChatFormattedText
-                          text={streamingContent}
-                          colors={settings.chatTextColors}
-                          theme={settings.theme}
-                          isUser={false}
-                        />
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
+            {/* Active Character Turn Bubble during Generation / Thinking (Isolated Streaming Renderer) */}
+            {isSending && activeChar && streamChannelRef.current && (
+              <StreamingAssistantBubble
+                channel={streamChannelRef.current}
+                speakerName={effectiveCharName}
+                avatar={activeChar.avatar}
+                modelBadge={
+                  settings.showModelBadge !== false
+                    ? settings.activeLlmRuntime === 'api'
+                      ? settings.llmModelName || undefined
+                      : activeModelChipLabel !== '모델 선택'
+                        ? activeModelChipLabel
+                        : undefined
+                    : undefined
+                }
+                bubbleWidth={settings.chatBubbleWidth}
+                fontSize={settings.chatFontSize ?? 15}
+                lineHeight={settings.chatLineHeight ?? 1.65}
+                chatTextColors={settings.chatTextColors}
+                theme={settings.theme}
+                autoExpandThinking={Boolean(settings.autoExpandThinking)}
+                onContentTick={handleStreamingContentTick}
+              />
             )}
           </div>
         </div>
@@ -3502,9 +3486,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     {generatingSceneMsgId
                       ? sceneProgress?.phase || sceneGenStatus || '장면 이미지 생성 중...'
                       : llmStatusMsg ||
-                        (streamingIsThinking
+                        (streamPhase === 'thinking'
                           ? '추론 중...'
-                          : streamingContent
+                          : streamPhase === 'writing'
                             ? '응답 입력 중...'
                             : '응답 준비 중...')}
                   </span>
@@ -4383,12 +4367,91 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto px-4 pb-3 space-y-4">
+              {localLlms.length > 0 && Boolean(settings.llmBaseUrl.trim()) && (
+                <div className="space-y-1.5">
+                  <p className="px-2 text-[11px] font-semibold text-slate-500 dark:text-[#9AA0A6]">
+                    1탭 빠른 전환 (원격 API ↔ 로컬 모델)
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(() => {
+                      const isApiActive = settings.activeLlmRuntime === 'api';
+                      const apiHost = settings.llmBaseUrl
+                        .trim()
+                        .replace(/^https?:\/\//, '')
+                        .split('/')[0];
+                      const apiLabel = settings.llmModelName.trim() || apiHost || '원격 API';
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onUpdateSettings({ activeLlmRuntime: 'api' });
+                            setModelSheetOpen(false);
+                          }}
+                          className={`p-2.5 rounded-2xl text-left border transition-colors ${
+                            isApiActive
+                              ? 'border-[#3B9EFF]/60 bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)]'
+                              : 'border-white/10 bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-slate-800 dark:text-[#E3E3E3]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide">
+                              <Globe className="w-3 h-3 text-emerald-500 shrink-0" />
+                              원격 API
+                            </span>
+                            {isApiActive && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          </div>
+                          <p className="text-xs font-semibold truncate mt-1">{apiLabel}</p>
+                        </button>
+                      );
+                    })()}
+                    {(() => {
+                      const quickLocal =
+                        localLlms.find((m) => m.id === settings.activeLocalModelId) ||
+                        localLlms[0];
+                      const isLocalActive =
+                        settings.activeLlmRuntime === 'llama_native' ||
+                        settings.activeLlmRuntime === 'litert_native';
+                      const isLiteRt =
+                        quickLocal.format === 'LITERT' ||
+                        /\.(litertlm|task)$/i.test(quickLocal.fileName);
+                      return (
+                        <button
+                          type="button"
+                          disabled={startingLocalLlm}
+                          onClick={() => {
+                            setModelSheetOpen(false);
+                            void handleLoadLocalModel(quickLocal);
+                          }}
+                          className={`p-2.5 rounded-2xl text-left border transition-colors ${
+                            isLocalActive
+                              ? 'border-[#3B9EFF]/60 bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)]'
+                              : 'border-white/10 bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-slate-800 dark:text-[#E3E3E3]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide">
+                              <Cpu className="w-3 h-3 text-[#3B9EFF] shrink-0" />
+                              {isLiteRt ? 'LiteRT-LM' : 'llama.cpp'}
+                            </span>
+                            {isLocalActive && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          </div>
+                          <p className="text-xs font-semibold truncate mt-1">
+                            {quickLocal.name || quickLocal.fileName}
+                          </p>
+                        </button>
+                      );
+                    })()}
+                  </div>
+                </div>
+              )}
               {localLlms.length > 0 && (
                 <div className="space-y-1.5">
                   <p className="px-2 text-[11px] font-semibold text-slate-500 dark:text-[#9AA0A6]">
                     로컬 모델
                   </p>
                   {localLlms.map((lm) => {
+                    const isLiteRt =
+                      lm.format === 'LITERT' || /\.(litertlm|task)$/i.test(lm.fileName);
                     const selected =
                       (settings.activeLlmRuntime === 'llama_native' ||
                         settings.activeLlmRuntime === 'litert_native') &&
@@ -4408,7 +4471,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             : 'bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-slate-800 dark:text-[#E3E3E3]'
                         }`}
                       >
-                        <span className="text-xs sm:text-sm truncate">{lm.name || lm.fileName}</span>
+                        <div className="min-w-0 flex items-center gap-2">
+                          <span className="text-xs sm:text-sm truncate">{lm.name || lm.fileName}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/[0.07] text-[10px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                            {isLiteRt ? 'LiteRT' : 'GGUF'}
+                          </span>
+                        </div>
                         {selected && <Check className="w-4 h-4 shrink-0" />}
                       </button>
                     );

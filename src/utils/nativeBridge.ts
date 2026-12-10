@@ -66,6 +66,9 @@ export interface OnDeviceEngineStatus {
   liteRtLoadedPath: string;
   liteRtBackend: string;
   liteRtMaxTokens?: number;
+  liteRtRequestedMaxTokens?: number;
+  liteRtContextFallbackApplied?: boolean;
+  liteRtContextFallbackReason?: string;
   liteRtHasVision?: boolean;
   liteRtSpeculative?: boolean;
   localApiToken?: string;
@@ -177,6 +180,8 @@ export interface LoadLiteRtResult {
   baseUrl?: string;
   maxTokens?: number;
   requestedMaxTokens?: number;
+  contextFallbackApplied?: boolean;
+  contextFallbackReason?: string;
   hasVision?: boolean;
   speculativeDecoding?: boolean;
   httpBridgeActive?: boolean;

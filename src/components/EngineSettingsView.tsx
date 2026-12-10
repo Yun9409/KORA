@@ -15,15 +15,18 @@ import {
   Globe,
   HardDrive,
   Images,
+  MessageSquare,
   Monitor,
   Moon,
   Palette,
+  Play,
   Plus,
   RefreshCw,
   RotateCcw,
   Settings,
   ShieldCheck,
   Sliders,
+  Square,
   Sun,
   Trash2,
   Upload,
@@ -79,9 +82,16 @@ import {
   type ComponentUpdateSummary,
 } from '../utils/componentUpdater';
 import {
+  getActiveLiteRtRuntimeInfo,
   getInstalledMmprojModels,
+  getRequestedLiteRtContextSize,
+  isMmprojModelFile,
   reloadLocalLlmWithLifecycle,
+  subscribeLiteRtRuntimeInfo,
+  syncActiveLiteRtRuntimeFromStatus,
+  unloadAllLocalLlm,
   updateLocalLlmIdleUnloadSetting,
+  type ActiveLiteRtRuntimeInfo,
 } from '../utils/onDeviceLifecycle';
 import {
   APP_LANGUAGE_OPTIONS,
@@ -147,6 +157,7 @@ interface EngineSettingsViewProps {
 const API_PRESETS = [
   { label: 'OpenRouter', url: 'https://openrouter.ai/api/v1' },
   { label: 'OpenAI', url: 'https://api.openai.com/v1' },
+  { label: 'Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai' },
   { label: 'DeepSeek', url: 'https://api.deepseek.com/v1' },
   { label: 'Groq', url: 'https://api.groq.com/openai/v1' },
   { label: 'Together AI', url: 'https://api.together.xyz/v1' },
@@ -366,6 +377,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [resettingOta, setResettingOta] = useState(false);
   const [installingApk, setInstallingApk] = useState(false);
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
+  const [liteRtInfo, setLiteRtInfo] = useState<ActiveLiteRtRuntimeInfo | null>(() =>
+    getActiveLiteRtRuntimeInfo()
+  );
+  const [unloadingRam, setUnloadingRam] = useState(false);
   const [personaFormOpen, setPersonaFormOpen] = useState(false);
   const [editingPersonaId, setEditingPersonaId] = useState<string | null>(null);
   useOverlayBackHandler(personaFormOpen, () => {
@@ -510,9 +525,26 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       })
       .catch(() => {});
     if (!isNative) return;
-    void KoraOnDevice.getEngineStatus()
-      .then((s) => setEngineStatus(s))
-      .catch(() => {});
+    const refreshNativeStatus = () => {
+      void KoraOnDevice.getEngineStatus()
+        .then((s) => {
+          setEngineStatus(s);
+          syncActiveLiteRtRuntimeFromStatus(s);
+        })
+        .catch(() => {});
+    };
+    refreshNativeStatus();
+    const unsubLiteRt = subscribeLiteRtRuntimeInfo((info) => {
+      setLiteRtInfo(info);
+    });
+    const onEngineChanged = () => refreshNativeStatus();
+    window.addEventListener('kora:engine-unloaded', onEngineChanged);
+    window.addEventListener('kora:litert-runtime-updated', onEngineChanged);
+    return () => {
+      unsubLiteRt();
+      window.removeEventListener('kora:engine-unloaded', onEngineChanged);
+      window.removeEventListener('kora:litert-runtime-updated', onEngineChanged);
+    };
   }, [isNative]);
 
   const sectionBlockKeys: Record<SettingsSectionTab, Array<keyof typeof openBlocks>> = {
@@ -542,6 +574,88 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       ) || null,
     [models, settings.activeLocalModelId]
   );
+
+  const registeredLocalLlms = useMemo(
+    () =>
+      models.filter(
+        (m) =>
+          m.category === 'llm' &&
+          Boolean(m.filePath) &&
+          !isMmprojModelFile(m.fileName) &&
+          ((m.format || '').toUpperCase() === 'GGUF' ||
+            (m.format || '').toUpperCase() === 'LITERT' ||
+            /\.(gguf|litertlm|task)$/i.test(m.fileName))
+      ),
+    [models]
+  );
+
+  const fallbackSwitchLocalModel = activeLocalModel || registeredLocalLlms[0] || null;
+  const isLocalRuntimeActive =
+    settings.activeLlmRuntime === 'llama_native' ||
+    settings.activeLlmRuntime === 'litert_native';
+  const isRemoteApiConfigured = Boolean(settings.llmBaseUrl.trim());
+  const isRemoteApiActive = settings.activeLlmRuntime === 'api';
+  const isAnyLocalLoadedInRam = Boolean(
+    engineStatus?.llamaRunning || engineStatus?.liteRtLoaded
+  );
+
+  const handleActivateRemoteApi = () => {
+    const liveUrl = (baseUrlInputRef.current?.value ?? settings.llmBaseUrl).trim();
+    const liveToken = sanitizeBearerToken(
+      tokenInputRef.current?.value ?? settings.llmAccessToken
+    );
+    if (!liveUrl) {
+      setApiError('사용할 API 엔드포인트 URL을 먼저 입력하거나 프리셋을 선택해 주세요.');
+      return;
+    }
+    setApiError(null);
+    onUpdateSettings({
+      llmBaseUrl: liveUrl,
+      ...(liveToken !== settings.llmAccessToken ? { llmAccessToken: liveToken } : {}),
+      activeLlmRuntime: 'api',
+    });
+    const host = liveUrl.replace(/^https?:\/\//, '').split('/')[0];
+    const modelLabel = settings.llmModelName.trim() || '모델 미지정';
+    setApiNotice(
+      `원격 API 백엔드로 전환했습니다: ${host} · ${modelLabel}${
+        isNative && settings.unloadLocalOnApiSwitch !== false && isAnyLocalLoadedInRam
+          ? ' (로컬 모델 RAM 자동 해제됨)'
+          : ''
+      }`
+    );
+  };
+
+  const handleActivateLocalQuick = () => {
+    if (!fallbackSwitchLocalModel) return;
+    const isLiteRt =
+      fallbackSwitchLocalModel.format === 'LITERT' ||
+      /\.(litertlm|task)$/i.test(fallbackSwitchLocalModel.fileName);
+    onUpdateSettings({
+      activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
+      activeLocalModelId: fallbackSwitchLocalModel.id,
+    });
+    setApiNotice(
+      `로컬 모델 백엔드로 전환했습니다: ${
+        fallbackSwitchLocalModel.name || fallbackSwitchLocalModel.fileName
+      }`
+    );
+  };
+
+  const handleUnloadLocalRamOnly = async () => {
+    if (!isNative || unloadingRam) return;
+    setUnloadingRam(true);
+    try {
+      await unloadAllLocalLlm({ includeNightmare: false });
+      const s = await KoraOnDevice.getEngineStatus().catch(() => null);
+      if (s) {
+        setEngineStatus(s);
+        syncActiveLiteRtRuntimeFromStatus(s);
+      }
+      setApiNotice('백그라운드 로컬 모델 RAM을 안전하게 해제했습니다.');
+    } finally {
+      setUnloadingRam(false);
+    }
+  };
 
   const estimatedKvMB = useMemo(() => {
     const kMB = estimateKvCacheMB(settings.contextSize, settings.kvCacheTypeK) / 2;
@@ -630,11 +744,14 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       );
       if (result.engine === 'litert') {
         const res = result.res;
-        const effectiveCtx = res.maxTokens ?? settings.contextSize;
+        const requestedCtx = res.requestedMaxTokens ?? getRequestedLiteRtContextSize(settings);
+        const effectiveCtx = res.maxTokens ?? requestedCtx;
         const adjustNote =
-          res.maxTokens && res.maxTokens < settings.contextSize
-            ? ` (요청 ${settings.contextSize} → 자동 조정 ${res.maxTokens})`
-            : '';
+          res.contextFallbackApplied && res.contextFallbackReason
+            ? ` (${res.contextFallbackReason})`
+            : res.maxTokens && res.maxTokens < requestedCtx
+              ? ` (요청 ${requestedCtx} → 자동 조정 ${res.maxTokens})`
+              : '';
         setLoaderNotice(
           `LiteRT-LM 설정 적용 완료: ${res.modelName} (${res.backend} · 컨텍스트 ${effectiveCtx}${adjustNote})`
         );
@@ -648,7 +765,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         );
       }
       void KoraOnDevice.getEngineStatus()
-        .then((s) => setEngineStatus(s))
+        .then((s) => {
+          setEngineStatus(s);
+          syncActiveLiteRtRuntimeFromStatus(s);
+        })
         .catch(() => {});
     } catch (err) {
       setLoaderError(
@@ -971,6 +1091,90 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           })}
         </div>
 
+        {/* INFERENCE TAB — Unified Active Backend Status Banner */}
+        {activeSection === 'inference' && (
+          <section className="kora-surface rounded-3xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                      isLocalRuntimeActive
+                        ? 'bg-[#3B9EFF]/16 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                        : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {isLocalRuntimeActive ? (
+                      <>
+                        <Cpu className="w-3 h-3" />
+                        로컬 모델 활성
+                      </>
+                    ) : (
+                      <>
+                        <Globe className="w-3 h-3" />
+                        원격 API 활성
+                      </>
+                    )}
+                  </span>
+                  {isNative && isAnyLocalLoadedInRam && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-mono font-semibold">
+                      RAM 로드됨
+                      {engineStatus?.liteRtLoaded && engineStatus.liteRtMaxTokens
+                        ? ` · ${engineStatus.liteRtMaxTokens} ctx`
+                        : ''}
+                    </span>
+                  )}
+                </div>
+                <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                  {isLocalRuntimeActive
+                    ? activeLocalModel
+                      ? activeLocalModel.name || activeLocalModel.fileName
+                      : '로컬 모델 선택 필요'
+                    : isRemoteApiConfigured
+                      ? `${settings.llmModelName || '모델 미선택'} · ${settings.llmBaseUrl
+                          .replace(/^https?:\/\//, '')
+                          .split('/')[0]}`
+                      : '원격 API 미설정'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {isLocalRuntimeActive && isRemoteApiConfigured && (
+                  <button
+                    type="button"
+                    onClick={handleActivateRemoteApi}
+                    className="kora-btn-primary min-h-[38px] px-3.5 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    원격 API로 전환
+                  </button>
+                )}
+                {isRemoteApiActive && fallbackSwitchLocalModel && (
+                  <button
+                    type="button"
+                    onClick={handleActivateLocalQuick}
+                    className="kora-btn-primary min-h-[38px] px-3.5 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Cpu className="w-3.5 h-3.5" />
+                    로컬 모델로 전환
+                  </button>
+                )}
+                {isNative && isAnyLocalLoadedInRam && (
+                  <button
+                    type="button"
+                    disabled={unloadingRam}
+                    onClick={() => void handleUnloadLocalRamOnly()}
+                    className="kora-btn-glass min-h-[38px] px-3 rounded-full text-xs font-medium text-rose-500 hover:bg-rose-500/10 flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Square className="w-3 h-3" />
+                    {unloadingRam ? '해제 중...' : '로컬 RAM 해제'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+
         {/* INFERENCE TAB — Local Models Management */}
         {activeSection === 'inference' && (
           <CollapsibleBlock
@@ -978,6 +1182,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             subtitle={`등록됨 ${models.length}개`}
             open={openBlocks.localModels}
             onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, localModels: v }))}
+            headerRight={
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap ${
+                  isLocalRuntimeActive
+                    ? 'bg-[#3B9EFF]/18 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                    : 'bg-slate-500/12 text-slate-500 dark:text-[#9AA0A6]'
+                }`}
+              >
+                {isLocalRuntimeActive ? '사용 중' : '대기'}
+              </span>
+            }
           >
             <div className="pt-2">
               <LocalModelsView
@@ -2287,8 +2502,91 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           }
           open={openBlocks.api}
           onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, api: v }))}
+          headerRight={
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap ${
+                isRemoteApiActive
+                  ? 'bg-emerald-500/18 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-slate-500/12 text-slate-500 dark:text-[#9AA0A6]'
+              }`}
+            >
+              {isRemoteApiActive ? '사용 중' : '대기'}
+            </span>
+          }
         >
           <div className="space-y-4 pt-2">
+            {/* Symmetrical 1-Click Remote API Activation Bar */}
+            <div
+              className={`rounded-2xl p-3.5 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                isRemoteApiActive
+                  ? 'border-emerald-500/45 bg-emerald-500/10'
+                  : 'border-slate-200/70 dark:border-white/[0.08] bg-[var(--kora-surface-2)]'
+              }`}
+            >
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-1.5">
+                  <Globe
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      isRemoteApiActive ? 'text-emerald-500' : 'text-slate-400'
+                    }`}
+                  />
+                  <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                    {isRemoteApiActive ? '현재 원격 API 사용 중' : '원격 API 즉시 전환'}
+                  </span>
+                </div>
+                <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                  {settings.llmBaseUrl.trim()
+                    ? `${settings.llmBaseUrl.replace(/^https?:\/\//, '').split('/')[0]} · ${
+                        settings.llmModelName || '모델 미지정'
+                      }`
+                    : '아래에서 API 프리셋이나 주소를 입력해 주세요'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {isRemoteApiActive ? (
+                  <button
+                    type="button"
+                    onClick={onOpenChat}
+                    className="kora-btn-primary min-h-[40px] px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    사용 중 · 채팅 열기
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!settings.llmBaseUrl.trim()}
+                    onClick={handleActivateRemoteApi}
+                    className="kora-btn-primary min-h-[40px] px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-45"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    이 API 사용
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {isNative && (
+              <label className="kora-glass-tile flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl cursor-pointer">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    원격 API 전환 시 백그라운드 로컬 모델 RAM 자동 해제
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    로컬(LiteRT-LM / llama.cpp)에서 API로 전환할 때 메모리를 즉시 정리해 발열과 RAM 점유를 줄입니다
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.unloadLocalOnApiSwitch !== false}
+                  onChange={(e) =>
+                    onUpdateSettings({ unloadLocalOnApiSwitch: e.target.checked })
+                  }
+                  className="accent-[#3B9EFF] w-4 h-4 shrink-0"
+                />
+              </label>
+            )}
+
             <div className="flex flex-wrap gap-1.5">
               {API_PRESETS.map((preset) => {
                 const normalizedCurrent = settings.llmBaseUrl.trim().replace(/\/+$/, '');
@@ -2310,13 +2608,18 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                         setTimeout(() => baseUrlInputRef.current?.focus(), 0);
                       }
                     }}
-                    className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
                       isSelected
                         ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
                         : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                     }`}
                   >
-                    {preset.label}
+                    <span>{preset.label}</span>
+                    {isSelected && isRemoteApiActive && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 text-[10px] font-semibold">
+                        사용 중
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -4342,8 +4645,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </p>
             </div>
 
-            {/* LiteRT-LM Accelerator */}
-            <div className="space-y-1.5">
+            {/* LiteRT-LM Accelerator & Context Window */}
+            <div className="space-y-2.5">
               <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 LiteRT-LM (.litertlm / .task) 가속기 백엔드
               </p>
@@ -4371,6 +4674,66 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   CPU 전용 (호환성 우선)
                 </button>
               </div>
+
+              {(() => {
+                const requestedLiteRtCtx = getRequestedLiteRtContextSize(settings);
+                const activeLiteRtMax =
+                  liteRtInfo?.effectiveMaxTokens ||
+                  (engineStatus?.liteRtLoaded ? engineStatus.liteRtMaxTokens : 0) ||
+                  0;
+                const fallbackApplied = Boolean(
+                  liteRtInfo?.fallbackApplied || engineStatus?.liteRtContextFallbackApplied
+                );
+                const fallbackReason =
+                  liteRtInfo?.fallbackReason ||
+                  engineStatus?.liteRtContextFallbackReason ||
+                  '';
+                return (
+                  <div className="kora-glass-tile rounded-xl p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        LiteRT-LM 컨텍스트 길이 (maxNumTokens)
+                      </span>
+                      {activeLiteRtMax > 0 && (
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold ${
+                            fallbackApplied
+                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                              : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          실제 활성: {activeLiteRtMax.toLocaleString()} tokens
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[4096, 8192, 16384, 32768, 65536].map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => onUpdateSettings({ liteRtContextSize: v })}
+                          className={`min-h-[32px] px-2.5 rounded-lg text-xs font-mono tabular-nums whitespace-nowrap transition-colors ${
+                            requestedLiteRtCtx === v
+                              ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF] font-semibold'
+                              : 'kora-btn-glass text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          {v}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      8192 이상 선택 시 모델이 지원하면 확장 컨텍스트로 로드되며, 4096으로 고정된 .litertlm 파일은 오류 시 즉시 4096으로 안전 폴백됩니다.
+                    </p>
+                    {fallbackApplied && fallbackReason && (
+                      <div className="px-3 py-2 rounded-xl bg-amber-500/12 border border-amber-500/35 text-[11px] text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span>{fallbackReason}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Context Length */}

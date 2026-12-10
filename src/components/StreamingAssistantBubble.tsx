@@ -1,0 +1,354 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { ChevronDown, Sparkles, User } from 'lucide-react';
+import type { AppThemeMode, ChatTextColorSettings } from '../types/studio';
+import { ChatFormattedText } from './ChatFormattedText';
+
+export interface StreamingSnapshot {
+  content: string;
+  thinking: string;
+  isThinking: boolean;
+}
+
+export interface StreamingChannel {
+  push: (next: StreamingSnapshot) => void;
+  reset: () => void;
+  subscribe: (fn: (snap: StreamingSnapshot) => void) => () => void;
+  getSnapshot: () => StreamingSnapshot;
+}
+
+const EMPTY_STREAM_SNAPSHOT: StreamingSnapshot = {
+  content: '',
+  thinking: '',
+  isThinking: false,
+};
+
+/**
+ * Coalesces per-token stream updates via requestAnimationFrame (~40ms cadence)
+ * so only the isolated streaming bubble re-renders instead of the full chat tree.
+ */
+export function createStreamingChannel(minIntervalMs = 40): StreamingChannel {
+  let latest: StreamingSnapshot = EMPTY_STREAM_SNAPSHOT;
+  let lastFlushedAt = 0;
+  let rafId: number | null = null;
+  let timerId: number | null = null;
+  const listeners = new Set<(snap: StreamingSnapshot) => void>();
+
+  const cancelPending = () => {
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (timerId !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+
+  const flush = () => {
+    cancelPending();
+    lastFlushedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    for (const fn of Array.from(listeners)) {
+      try {
+        fn(latest);
+      } catch {
+        // Ignore subscriber error
+      }
+    }
+  };
+
+  const scheduleFlush = () => {
+    if (rafId !== null || timerId !== null) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const elapsed = now - lastFlushedAt;
+    const runRaf = () => {
+      timerId = null;
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          flush();
+        });
+      } else {
+        flush();
+      }
+    };
+    if (elapsed >= minIntervalMs) {
+      runRaf();
+    } else if (typeof window !== 'undefined') {
+      timerId = window.setTimeout(runRaf, Math.max(12, minIntervalMs - elapsed));
+    } else {
+      flush();
+    }
+  };
+
+  return {
+    push(next) {
+      latest = next;
+      scheduleFlush();
+    },
+    reset() {
+      cancelPending();
+      latest = EMPTY_STREAM_SNAPSHOT;
+      lastFlushedAt = 0;
+      for (const fn of Array.from(listeners)) {
+        try {
+          fn(latest);
+        } catch {
+          // Ignore subscriber error
+        }
+      }
+    },
+    subscribe(fn) {
+      listeners.add(fn);
+      try {
+        fn(latest);
+      } catch {
+        // Ignore initial emit error
+      }
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+    getSnapshot() {
+      return latest;
+    },
+  };
+}
+
+interface StreamingAssistantBubbleProps {
+  channel: StreamingChannel;
+  speakerName: string;
+  avatar?: string;
+  avatarFallbackText?: string;
+  modelBadge?: string;
+  bubbleWidth?: 'compact' | 'normal' | 'wide';
+  fontSize?: number;
+  lineHeight?: number;
+  chatTextColors?: ChatTextColorSettings;
+  theme?: AppThemeMode;
+  autoExpandThinking?: boolean;
+  compactGroupStyle?: boolean;
+  onContentTick?: () => void;
+}
+
+export const StreamingAssistantBubble: React.FC<StreamingAssistantBubbleProps> = React.memo(
+  ({
+    channel,
+    speakerName,
+    avatar,
+    avatarFallbackText,
+    modelBadge,
+    bubbleWidth = 'normal',
+    fontSize = 15,
+    lineHeight = 1.65,
+    chatTextColors,
+    theme = 'dark',
+    autoExpandThinking = false,
+    compactGroupStyle = false,
+    onContentTick,
+  }) => {
+    const [snap, setSnap] = useState<StreamingSnapshot>(() => channel.getSnapshot());
+    const [thinkingOpen, setThinkingOpen] = useState(Boolean(autoExpandThinking));
+    const onContentTickRef = useRef(onContentTick);
+    onContentTickRef.current = onContentTick;
+
+    useEffect(() => {
+      setThinkingOpen(Boolean(autoExpandThinking));
+    }, [autoExpandThinking]);
+
+    useEffect(() => {
+      return channel.subscribe((next) => {
+        setSnap(next);
+      });
+    }, [channel]);
+
+    useEffect(() => {
+      if (snap.content || snap.thinking) {
+        onContentTickRef.current?.();
+      }
+    }, [snap.content, snap.thinking]);
+
+    const widthClass = compactGroupStyle
+      ? bubbleWidth === 'compact'
+        ? 'max-w-[74%] sm:max-w-[66%]'
+        : bubbleWidth === 'wide'
+          ? 'max-w-[94%] sm:max-w-[88%]'
+          : 'max-w-[85%] sm:max-w-[74%]'
+      : bubbleWidth === 'compact'
+        ? 'max-w-[74%] sm:max-w-[66%]'
+        : bubbleWidth === 'wide'
+          ? 'max-w-[96%] sm:max-w-[92%]'
+          : 'max-w-[86%] sm:max-w-[78%]';
+
+    if (compactGroupStyle) {
+      return (
+        <div className="flex gap-2.5 justify-start">
+          <div className="shrink-0 mt-0.5">
+            {avatar ? (
+              <img
+                src={avatar}
+                alt={speakerName}
+                referrerPolicy="no-referrer"
+                className="w-9 h-9 rounded-xl object-cover border border-white/40 dark:border-white/15"
+              />
+            ) : (
+              <div className="w-9 h-9 rounded-xl bg-teal-500/18 border border-teal-400/35 text-teal-700 dark:text-teal-200 text-xs font-bold flex items-center justify-center">
+                {avatarFallbackText || speakerName.slice(0, 2)}
+              </div>
+            )}
+          </div>
+
+          <div className={`${widthClass} kora-surface rounded-2xl px-3.5 py-2.5 space-y-2`}>
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <span className="font-bold text-slate-900 dark:text-white">
+                {speakerName}
+              </span>
+              {modelBadge && (
+                <span className="text-[10px] font-mono text-slate-400 truncate max-w-[140px]">
+                  · {modelBadge}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {(!snap.content || snap.isThinking) && (
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#3B9EFF]">
+                  <Sparkles className="w-3.5 h-3.5 animate-pulse shrink-0" />
+                  <span>Thinking...</span>
+                </span>
+              )}
+              {snap.thinking && (
+                <button
+                  type="button"
+                  onClick={() => setThinkingOpen((v) => !v)}
+                  className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.06] hover:bg-slate-900/[0.10] dark:hover:bg-white/[0.11] border border-slate-300/40 dark:border-white/[0.1] text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors"
+                >
+                  <span>
+                    {thinkingOpen ? '추론 과정 숨기기' : '추론 과정 보기'}
+                  </span>
+                  <ChevronDown
+                    className={`w-3 h-3 transition-transform ${
+                      thinkingOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+              )}
+            </div>
+
+            {snap.thinking && thinkingOpen && (
+              <div
+                data-no-i18n="true"
+                className="p-2.5 rounded-xl bg-slate-900/[0.04] dark:bg-black/30 border border-slate-200/60 dark:border-white/[0.08] text-xs text-slate-600 dark:text-slate-300/90 whitespace-pre-wrap break-words leading-relaxed max-h-56 overflow-y-auto"
+              >
+                {snap.thinking}
+              </div>
+            )}
+
+            {snap.content && (
+              <div
+                data-no-i18n="true"
+                style={{
+                  fontSize: `${fontSize}px`,
+                  lineHeight,
+                }}
+                className="text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words"
+              >
+                <ChatFormattedText
+                  text={snap.content}
+                  colors={chatTextColors}
+                  theme={theme}
+                  isUser={false}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex gap-3 justify-start">
+        {avatar ? (
+          <img
+            src={avatar}
+            alt={speakerName}
+            referrerPolicy="no-referrer"
+            className="w-9 h-9 rounded-xl object-cover shrink-0 mt-0.5 border border-white/25 dark:border-white/10"
+          />
+        ) : (
+          <div className="kora-glass-tile w-9 h-9 rounded-xl shrink-0 mt-0.5 flex items-center justify-center">
+            <User className="w-4 h-4 text-slate-400" />
+          </div>
+        )}
+
+        <div className={`${widthClass} space-y-1.5 items-start`}>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <span className="font-semibold text-slate-800 dark:text-slate-200">
+              {speakerName}
+            </span>
+            {modelBadge && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-[11px] truncate max-w-[180px]">
+                  {modelBadge}
+                </span>
+              </>
+            )}
+          </div>
+
+          <div
+            style={{
+              fontSize: `${fontSize}px`,
+              lineHeight,
+            }}
+            className="kora-surface px-4 py-3 rounded-2xl text-slate-800 dark:text-slate-100 space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              {(!snap.content || snap.isThinking) && (
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#3B9EFF]">
+                  <Sparkles className="w-3.5 h-3.5 animate-pulse shrink-0" />
+                  <span>Thinking...</span>
+                </span>
+              )}
+              {snap.thinking && (
+                <button
+                  type="button"
+                  onClick={() => setThinkingOpen((v) => !v)}
+                  className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.06] hover:bg-slate-900/[0.10] dark:hover:bg-white/[0.11] border border-slate-300/40 dark:border-white/[0.1] text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors"
+                >
+                  <span>
+                    {thinkingOpen ? '추론 과정 숨기기' : '추론 과정 보기'}
+                  </span>
+                  <ChevronDown
+                    className={`w-3 h-3 transition-transform ${
+                      thinkingOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+              )}
+            </div>
+
+            {snap.thinking && thinkingOpen && (
+              <div
+                data-no-i18n="true"
+                className="p-2.5 rounded-xl bg-slate-900/[0.04] dark:bg-black/30 border border-slate-200/60 dark:border-white/[0.08] text-xs text-slate-600 dark:text-slate-300/90 whitespace-pre-wrap break-words leading-relaxed max-h-60 overflow-y-auto"
+              >
+                {snap.thinking}
+              </div>
+            )}
+
+            {snap.content && (
+              <div data-no-i18n="true" className="whitespace-pre-wrap break-words">
+                <ChatFormattedText
+                  text={snap.content}
+                  colors={chatTextColors}
+                  theme={theme}
+                  isUser={false}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+);

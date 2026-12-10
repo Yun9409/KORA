@@ -26,7 +26,10 @@ import {
   KoraOnDevice,
   type OnDeviceEngineStatus,
 } from '../utils/nativeBridge';
-import { unloadAllLocalLlm } from '../utils/onDeviceLifecycle';
+import {
+  syncActiveLiteRtRuntimeFromStatus,
+  unloadAllLocalLlm,
+} from '../utils/onDeviceLifecycle';
 import { CollapsibleBlock } from './CollapsibleBlock';
 import { ModelHubPanel } from './ModelHubPanel';
 
@@ -188,6 +191,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     try {
       const s = await KoraOnDevice.getEngineStatus();
       setEngineStatus(s);
+      syncActiveLiteRtRuntimeFromStatus(s);
     } catch {
       // Ignore outside native runtime
     }
@@ -195,6 +199,16 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
 
   useEffect(() => {
     void refreshStatus();
+    if (!isNative || typeof window === 'undefined') return;
+    const onRuntimeChanged = () => {
+      void refreshStatus();
+    };
+    window.addEventListener('kora:engine-unloaded', onRuntimeChanged);
+    window.addEventListener('kora:litert-runtime-updated', onRuntimeChanged);
+    return () => {
+      window.removeEventListener('kora:engine-unloaded', onRuntimeChanged);
+      window.removeEventListener('kora:litert-runtime-updated', onRuntimeChanged);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -427,7 +441,6 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       ) {
         onUpdateSettings({
           activeLlmRuntime: 'api',
-          activeLocalModelId: '',
         });
       }
       setNotice('실행 중인 모든 로컬 엔진을 언로드하고 메모리를 해제했습니다.');
@@ -827,7 +840,15 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
 
                       <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
                         {engineLabel} · {model.quantization}
-                        {running ? ' · 실행 중' : isSelected ? ' · 선택됨 (자동 로드)' : ''}
+                        {running
+                          ? isLiteRt && engineStatus?.liteRtMaxTokens
+                            ? ` · 실행 중 (${engineStatus.liteRtMaxTokens} ctx${
+                                engineStatus.liteRtContextFallbackApplied ? ' · 자동 폴백' : ''
+                              })`
+                            : ' · 실행 중'
+                          : isSelected
+                            ? ' · 선택됨 (자동 로드)'
+                            : ''}
                       </p>
 
                       {model.filePath && (

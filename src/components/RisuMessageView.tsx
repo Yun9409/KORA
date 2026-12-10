@@ -25,7 +25,7 @@ interface RisuMessageViewProps {
  * Uses `display: flow-root` + exact `root.getBoundingClientRect().height` measurement
  * so iframe height never inflates or leaves trailing blank space below scoreboards.
  */
-export const RisuMessageView: React.FC<RisuMessageViewProps> = ({
+export const RisuMessageView: React.FC<RisuMessageViewProps> = React.memo(({
   html,
   backgroundHTML,
   theme,
@@ -375,4 +375,4 @@ ${cardStyles}
       className="w-full border-0 bg-transparent block overflow-hidden"
     />
   );
-};
+});

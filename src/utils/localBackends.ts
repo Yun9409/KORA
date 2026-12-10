@@ -14,6 +14,7 @@ import {
   normalizeTemperature,
   normalizeTopP,
 } from './presetUtils';
+import { getEffectiveContextSizeForRuntime } from './onDeviceLifecycle';
 
 export interface BackendConnectionResult {
   ok: boolean;
@@ -917,10 +918,15 @@ export function fitMessagesToContextBudget(
     | 'contextReserveTokens'
     | 'contextOverflowStrategy'
     | 'contextKeepFirstMessage'
-  >,
+  > &
+    Partial<Pick<EngineSettings, 'activeLlmRuntime' | 'liteRtContextSize'>>,
   options?: { budgetScale?: number }
 ): ContextBudgetFitResult {
-  const effectiveContextSize = Math.max(1024, Math.round(settings.contextSize || 8192));
+  const effectiveContextSize = getEffectiveContextSizeForRuntime({
+    activeLlmRuntime: settings.activeLlmRuntime || 'api',
+    contextSize: settings.contextSize,
+    liteRtContextSize: settings.liteRtContextSize,
+  });
   const rawReserve = Math.max(256, Math.round(settings.contextReserveTokens ?? 1024));
   const reserveTokens = Math.min(rawReserve, Math.floor(effectiveContextSize * 0.55));
   const scale = options?.budgetScale ?? 1;

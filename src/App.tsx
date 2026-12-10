@@ -112,6 +112,7 @@ import { isNativeAndroidApp, KoraOnDevice } from './utils/nativeBridge';
 import { downloadBlobCrossPlatform } from './utils/nativeFileDownload';
 import { syncUnifiedGalleryFromNative } from './utils/imageGalleryIdb';
 import {
+  handleRemoteApiSwitchMemoryCleanup,
   openEmbeddedNightmareWithLifecycle,
   prepareLocalEndpointForExternalClient,
 } from './utils/onDeviceLifecycle';
@@ -713,15 +714,46 @@ export default function App() {
     }
   }, [groupWorldviews, storageHydrated]);
 
-  useEffect(() => {
-    if (!storageHydrated) return;
-    schedulePersistedWrite(PERSIST_KEYS.GROUP_SESSIONS, groupSessions);
+  const pendingGroupMirrorRef = useRef<GroupChatSession[] | null>(null);
+  const groupMirrorTimerRef = useRef<number | null>(null);
+
+  const flushGroupLocalMirror = useCallback(() => {
+    if (groupMirrorTimerRef.current !== null) {
+      window.clearTimeout(groupMirrorTimerRef.current);
+      groupMirrorTimerRef.current = null;
+    }
+    const snap = pendingGroupMirrorRef.current;
+    if (!snap) return;
+    pendingGroupMirrorRef.current = null;
     try {
-      localStorage.setItem(GROUP_SESSIONS_KEY, JSON.stringify(groupSessions));
+      localStorage.setItem(GROUP_SESSIONS_KEY, JSON.stringify(snap));
     } catch {
       // IndexedDB holds the unlimited primary copy
     }
-  }, [groupSessions, storageHydrated]);
+  }, []);
+
+  useEffect(() => {
+    return registerGlobalFlushHook(flushGroupLocalMirror);
+  }, [flushGroupLocalMirror]);
+
+  useEffect(() => {
+    if (!storageHydrated) return;
+    schedulePersistedWrite(PERSIST_KEYS.GROUP_SESSIONS, groupSessions);
+    pendingGroupMirrorRef.current = groupSessions;
+    if (groupMirrorTimerRef.current !== null) {
+      window.clearTimeout(groupMirrorTimerRef.current);
+    }
+    groupMirrorTimerRef.current = window.setTimeout(() => {
+      groupMirrorTimerRef.current = null;
+      flushGroupLocalMirror();
+    }, 400);
+    return () => {
+      if (groupMirrorTimerRef.current !== null) {
+        window.clearTimeout(groupMirrorTimerRef.current);
+        groupMirrorTimerRef.current = null;
+      }
+    };
+  }, [groupSessions, storageHydrated, flushGroupLocalMirror]);
 
   useEffect(() => {
     if (!storageHydrated) return;
@@ -1225,7 +1257,58 @@ export default function App() {
     };
   }, [activeTab, activeCharId]);
 
-  // Auto-save FULL unstripped App Data to unlimited IndexedDB + compact fast-boot localStorage mirror
+  const pendingCoreMirrorRef = useRef<{
+    characters: CharacterCard[];
+    sessionsByChar: Record<string, ChatSession[]>;
+    fullPayload: Record<string, unknown>;
+  } | null>(null);
+  const coreMirrorTimerRef = useRef<number | null>(null);
+
+  const flushCoreLocalMirror = useCallback(() => {
+    if (coreMirrorTimerRef.current !== null) {
+      window.clearTimeout(coreMirrorTimerRef.current);
+      coreMirrorTimerRef.current = null;
+    }
+    const snap = pendingCoreMirrorRef.current;
+    if (!snap) return;
+    pendingCoreMirrorRef.current = null;
+    try {
+      const compactCharacters = snap.characters.map((c) => ({
+        ...c,
+        avatar: c.avatar.length > 220_000 ? '' : c.avatar,
+        assets: c.assets
+          .filter((a) => !a.dataUrl.startsWith('blob:') && a.dataUrl.length <= 50_000)
+          .slice(0, 20),
+      }));
+      const compactSessionsByChar: Record<string, ChatSession[]> = {};
+      for (const [charId, sessions] of Object.entries(snap.sessionsByChar)) {
+        compactSessionsByChar[charId] = sessions.map((s) => ({
+          ...s,
+          messages: s.messages.map((m) =>
+            m.attachedImage && m.attachedImage.length > 50_000
+              ? { ...m, attachedImage: undefined }
+              : m
+          ),
+        }));
+      }
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          ...snap.fullPayload,
+          characters: compactCharacters,
+          sessionsByChar: compactSessionsByChar,
+        })
+      );
+    } catch {
+      // IndexedDB safely holds the full unlimited dataset regardless of localStorage size
+    }
+  }, []);
+
+  useEffect(() => {
+    return registerGlobalFlushHook(flushCoreLocalMirror);
+  }, [flushCoreLocalMirror]);
+
+  // Auto-save FULL unstripped App Data to unlimited IndexedDB + debounced fast-boot localStorage mirror
   useEffect(() => {
     if (!storageHydrated) return;
     const sanitizedSettings: EngineSettings = {
@@ -1260,38 +1343,21 @@ export default function App() {
     };
     schedulePersistedWrite(PERSIST_KEYS.STUDIO_CORE, fullPayload);
 
-    // 2. Best-effort lightweight localStorage mirror for instant first-paint sync
-    //    Strip large base64 images from characters AND chat session attachedImage fields to avoid RAM spikes & quota errors
-    try {
-      const compactCharacters = characters.map((c) => ({
-        ...c,
-        avatar: c.avatar.length > 220_000 ? '' : c.avatar,
-        assets: c.assets
-          .filter((a) => !a.dataUrl.startsWith('blob:') && a.dataUrl.length <= 50_000)
-          .slice(0, 20),
-      }));
-      const compactSessionsByChar: Record<string, ChatSession[]> = {};
-      for (const [charId, sessions] of Object.entries(sessionsByChar)) {
-        compactSessionsByChar[charId] = sessions.map((s) => ({
-          ...s,
-          messages: s.messages.map((m) =>
-            m.attachedImage && m.attachedImage.length > 50_000
-              ? { ...m, attachedImage: undefined }
-              : m
-          ),
-        }));
-      }
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          ...fullPayload,
-          characters: compactCharacters,
-          sessionsByChar: compactSessionsByChar,
-        })
-      );
-    } catch {
-      // IndexedDB safely holds the full unlimited dataset regardless of localStorage size
+    // 2. Debounced lightweight localStorage mirror for instant first-paint sync (flushed immediately on lifecycle pause/unload)
+    pendingCoreMirrorRef.current = { characters, sessionsByChar, fullPayload };
+    if (coreMirrorTimerRef.current !== null) {
+      window.clearTimeout(coreMirrorTimerRef.current);
     }
+    coreMirrorTimerRef.current = window.setTimeout(() => {
+      coreMirrorTimerRef.current = null;
+      flushCoreLocalMirror();
+    }, 400);
+    return () => {
+      if (coreMirrorTimerRef.current !== null) {
+        window.clearTimeout(coreMirrorTimerRef.current);
+        coreMirrorTimerRef.current = null;
+      }
+    };
   }, [
     storageHydrated,
     characters,
@@ -1304,6 +1370,7 @@ export default function App() {
     activeSessionByChar,
     models,
     settings,
+    flushCoreLocalMirror,
   ]);
 
   const handleChangeWallpaper = useCallback((dataUrl: string, dim?: number) => {
@@ -1328,7 +1395,16 @@ export default function App() {
   }, [settings.uiGlassOpacity]);
 
   const updateSettings = useCallback((patch: Partial<EngineSettings>) => {
-    setSettings((prev) => ({ ...prev, ...patch }));
+    const prev = latestSettingsRef.current;
+    const nextRuntime = patch.activeLlmRuntime ?? prev.activeLlmRuntime;
+    const unloadEnabled =
+      (patch.unloadLocalOnApiSwitch ?? prev.unloadLocalOnApiSwitch) !== false;
+    if (prev.activeLlmRuntime !== nextRuntime && nextRuntime === 'api') {
+      queueMicrotask(() => {
+        handleRemoteApiSwitchMemoryCleanup(prev.activeLlmRuntime, 'api', unloadEnabled);
+      });
+    }
+    setSettings((cur) => ({ ...cur, ...patch }));
   }, []);
 
   const handleLaunchCartridge = useCallback(

@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Cpu,
   Edit3,
+  Globe,
   Globe2,
   Image as ImageIcon,
   ImagePlus,
@@ -51,6 +52,7 @@ import {
 } from '../utils/localBackends';
 import {
   abortBackgroundLlm,
+  getEffectiveContextSizeForRuntime,
   isMmprojModelFile,
   registerBackgroundLlmController,
   runWithLocalLlmLifecycle,
@@ -74,6 +76,10 @@ import {
 import { ChatFormattedText } from './ChatFormattedText';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { RagContextBadge } from './RagContextBadge';
+import {
+  createStreamingChannel,
+  StreamingAssistantBubble,
+} from './StreamingAssistantBubble';
 
 interface GroupChatViewProps {
   characters: CharacterCard[];
@@ -183,10 +189,11 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   const [isSending, setIsSending] = useState(false);
   const [speakingCharName, setSpeakingCharName] = useState<string | null>(null);
   const [streamingSpeakerId, setStreamingSpeakerId] = useState<string | null>(null);
-  const [streamingContent, setStreamingContent] = useState('');
-  const [streamingThinking, setStreamingThinking] = useState('');
-  const [streamingIsThinking, setStreamingIsThinking] = useState(false);
-  const [streamingThinkingOpen, setStreamingThinkingOpen] = useState(false);
+  const [streamPhase, setStreamPhase] = useState<'preparing' | 'thinking' | 'writing'>('preparing');
+  const streamChannelRef = useRef<ReturnType<typeof createStreamingChannel> | null>(null);
+  if (!streamChannelRef.current) {
+    streamChannelRef.current = createStreamingChannel(40);
+  }
   const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});
   const [genElapsedSec, setGenElapsedSec] = useState(0);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -367,10 +374,15 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     nonSystemCount - (activeGroup?.ltmLastSummarizedCount || 0)
   );
 
+  const handleStreamingContentTick = () => {
+    if (settings.autoScrollOnStream === false) return;
+    scrollEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+  };
+
   useEffect(() => {
     if (settings.autoScrollOnStream === false) return;
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [activeGroup?.messages.length, isSending, streamingContent, streamingThinking, settings.autoScrollOnStream]);
+  }, [activeGroup?.messages.length, isSending, settings.autoScrollOnStream]);
 
   const latestSettingsRef = useRef(settings);
   latestSettingsRef.current = settings;
@@ -408,10 +420,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     setIsSending(false);
     setSpeakingCharName(null);
     setStreamingSpeakerId(null);
-    setStreamingContent('');
-    setStreamingThinking('');
-    setStreamingIsThinking(false);
-    setStreamingThinkingOpen(false);
+    streamChannelRef.current?.reset();
+    setStreamPhase('preparing');
     setStatusMsg(null);
   }, [activeGroupId]);
 
@@ -718,6 +728,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     };
     const effectiveGlobalNote =
       speaker.replaceGlobalNote?.trim() || activePreset?.postHistory || '';
+    const effectiveRuntimeCtx = getEffectiveContextSizeForRuntime(settings);
     const evalGroupCbs = (raw: string, role: 'system' | 'user' | 'char' = 'system') =>
       evaluateRisuCbs(raw, {
         charName: speakerDisplayName,
@@ -730,14 +741,14 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
         authorNote: groupSnapshot.authorNote || '',
         globalNote: effectiveGlobalNote,
         modelName: settings.llmModelName,
-        maxContext: settings.contextSize,
+        maxContext: effectiveRuntimeCtx,
       }).trim();
 
     const presetGuide = buildPresetGuidanceText(activePreset, {
       charName: speakerDisplayName,
       userName,
       modelName: settings.llmModelName,
-      maxContext: settings.contextSize,
+      maxContext: effectiveRuntimeCtx,
     });
     const loreBlock = unifiedRag.loreHits
       .map((h) => {
@@ -757,6 +768,11 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       ...(speaker.regexScripts || []),
     ];
 
+    const isLocalRuntime =
+      settings.activeLlmRuntime === 'llama_native' ||
+      settings.activeLlmRuntime === 'litert_native';
+
+    // Static prefix blocks FIRST, dynamic LTM & RAG lore blocks LAST for KV prefix cache efficiency
     const systemPrompt = [
       presetGuide ? `[적용 프리셋]\n${presetGuide}` : '',
       speaker.systemPrompt?.trim() ? evalGroupCbs(speaker.systemPrompt) : '',
@@ -777,8 +793,6 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
         speaker.additionalText?.trim() ? `\n추가 설정: ${evalGroupCbs(speaker.additionalText)}` : ''
       }${speaker.mesExample?.trim() ? `\n예시 대화:\n${evalGroupCbs(speaker.mesExample)}` : ''}`,
       otherCharsSummary ? `[함께 있는 다른 캐릭터들]\n${otherCharsSummary}` : '',
-      ltmBlock,
-      loreBlock ? `[활성 세계관 · 로어북]\n${loreBlock}` : '',
       groupSnapshot.authorNote.trim()
         ? `[작가의 노트]\n${evalGroupCbs(groupSnapshot.authorNote)}`
         : '',
@@ -786,7 +800,9 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       speaker.responseLang && speaker.responseLang !== '자동 (원문 유지)'
         ? `[응답 언어] ${speaker.responseLang}`
         : `[응답 언어] ${appLanguageToTargetName(settings.language)}`,
-      ...buildChatStyleRuleBlocks(settings),
+      ...buildChatStyleRuleBlocks(settings, { compact: isLocalRuntime }),
+      ltmBlock,
+      loreBlock ? `[활성 세계관 · 로어북]\n${loreBlock}` : '',
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -854,10 +870,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     });
 
     setStreamingSpeakerId(speaker.id);
-    setStreamingContent('');
-    setStreamingThinking('');
-    setStreamingIsThinking(false);
-    setStreamingThinkingOpen(Boolean(settings.autoExpandThinking));
+    streamChannelRef.current?.reset();
+    setStreamPhase('preparing');
 
     const effectiveSettings = applyPresetSampling(settings, activePreset || undefined);
     const res = await sendLocalLlmChat(
@@ -868,9 +882,13 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       userName,
       (upd) => {
         if (controller.signal.aborted) return;
-        setStreamingContent(upd.content);
-        setStreamingThinking(upd.thinking);
-        setStreamingIsThinking(upd.isThinking);
+        streamChannelRef.current?.push(upd);
+        const nextPhase = upd.isThinking
+          ? 'thinking'
+          : upd.content
+            ? 'writing'
+            : 'preparing';
+        setStreamPhase((prev) => (prev === nextPhase ? prev : nextPhase));
       }
     );
 
@@ -1043,10 +1061,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
         setIsSending(false);
         setSpeakingCharName(null);
         setStreamingSpeakerId(null);
-        setStreamingContent('');
-        setStreamingThinking('');
-        setStreamingIsThinking(false);
-        setStreamingThinkingOpen(false);
+        streamChannelRef.current?.reset();
+        setStreamPhase('preparing');
         setStatusMsg(null);
       }
     }
@@ -1120,10 +1136,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     setIsSending(false);
     setSpeakingCharName(null);
     setStreamingSpeakerId(null);
-    setStreamingContent('');
-    setStreamingThinking('');
-    setStreamingIsThinking(false);
-    setStreamingThinkingOpen(false);
+    streamChannelRef.current?.reset();
+    setStreamPhase('preparing');
     setStatusMsg(null);
   };
 
@@ -1196,9 +1210,13 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
               type="button"
               onClick={() => setModelSheetOpen(true)}
               className="kora-press h-9 max-w-[144px] sm:max-w-[200px] px-3 rounded-full bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-1.5"
-              title="모델 선택"
+              title="모델 선택 및 1탭 전환"
             >
-              <Cpu className="w-3.5 h-3.5 text-[var(--kora-accent-text)] shrink-0" />
+              {settings.activeLlmRuntime === 'api' && settings.llmBaseUrl.trim() ? (
+                <Globe className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              ) : (
+                <Cpu className="w-3.5 h-3.5 text-[var(--kora-accent-text)] shrink-0" />
+              )}
               <span className="truncate">{activeModelChipLabel}</span>
               <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             </button>
@@ -1796,101 +1814,35 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 );
               })}
 
-              {isSending && (() => {
+              {isSending && streamChannelRef.current && (() => {
                 const liveSpeaker = streamingSpeakerId
                   ? charById.get(streamingSpeakerId)
                   : undefined;
                 const speakerLabel = liveSpeaker?.name || speakingCharName || '캐릭터';
                 return (
-                  <div className="flex gap-2.5 justify-start">
-                    <div className="shrink-0 mt-0.5">
-                      {liveSpeaker?.avatar ? (
-                        <img
-                          src={liveSpeaker.avatar}
-                          alt={speakerLabel}
-                          referrerPolicy="no-referrer"
-                          className="w-9 h-9 rounded-xl object-cover border border-white/40 dark:border-white/15"
-                        />
-                      ) : (
-                        <div className="w-9 h-9 rounded-xl bg-teal-500/18 border border-teal-400/35 text-teal-700 dark:text-teal-200 text-xs font-bold flex items-center justify-center">
-                          {speakerLabel.slice(0, 2)}
-                        </div>
-                      )}
-                    </div>
-
-                    <div
-                      className={`${
-                        settings.chatBubbleWidth === 'compact'
-                          ? 'max-w-[74%] sm:max-w-[66%]'
-                          : settings.chatBubbleWidth === 'wide'
-                            ? 'max-w-[94%] sm:max-w-[88%]'
-                            : 'max-w-[85%] sm:max-w-[74%]'
-                      } kora-surface rounded-2xl px-3.5 py-2.5 space-y-2`}
-                    >
-                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                        <span className="font-bold text-slate-900 dark:text-white">
-                          {speakerLabel}
-                        </span>
-                        {settings.showModelBadge !== false && settings.llmModelName && (
-                          <span className="text-[10px] font-mono text-slate-400 truncate max-w-[140px]">
-                            · {settings.llmModelName}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        {(!streamingContent || streamingIsThinking) && (
-                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#3B9EFF]">
-                            <Sparkles className="w-3.5 h-3.5 animate-pulse shrink-0" />
-                            <span>Thinking...</span>
-                          </span>
-                        )}
-                        {streamingThinking && (
-                          <button
-                            type="button"
-                            onClick={() => setStreamingThinkingOpen((v) => !v)}
-                            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.06] hover:bg-slate-900/[0.10] dark:hover:bg-white/[0.11] border border-slate-300/40 dark:border-white/[0.1] text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors"
-                          >
-                            <span>
-                              {streamingThinkingOpen ? '추론 과정 숨기기' : '추론 과정 보기'}
-                            </span>
-                            <ChevronDown
-                              className={`w-3 h-3 transition-transform ${
-                                streamingThinkingOpen ? 'rotate-180' : ''
-                              }`}
-                            />
-                          </button>
-                        )}
-                      </div>
-
-                      {streamingThinking && streamingThinkingOpen && (
-                        <div
-                          data-no-i18n="true"
-                          className="p-2.5 rounded-xl bg-slate-900/[0.04] dark:bg-black/30 border border-slate-200/60 dark:border-white/[0.08] text-xs text-slate-600 dark:text-slate-300/90 whitespace-pre-wrap break-words leading-relaxed max-h-56 overflow-y-auto"
-                        >
-                          {streamingThinking}
-                        </div>
-                      )}
-
-                      {streamingContent && (
-                        <div
-                          data-no-i18n="true"
-                          style={{
-                            fontSize: `${settings.chatFontSize ?? 15}px`,
-                            lineHeight: settings.chatLineHeight ?? 1.65,
-                          }}
-                          className="text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words"
-                        >
-                          <ChatFormattedText
-                            text={streamingContent}
-                            colors={settings.chatTextColors}
-                            theme={settings.theme}
-                            isUser={false}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  </div>
+                  <StreamingAssistantBubble
+                    channel={streamChannelRef.current}
+                    speakerName={speakerLabel}
+                    avatar={liveSpeaker?.avatar}
+                    avatarFallbackText={speakerLabel.slice(0, 2)}
+                    modelBadge={
+                      settings.showModelBadge !== false
+                        ? settings.activeLlmRuntime === 'api'
+                          ? settings.llmModelName || undefined
+                          : activeModelChipLabel !== '모델 선택'
+                            ? activeModelChipLabel
+                            : undefined
+                        : undefined
+                    }
+                    bubbleWidth={settings.chatBubbleWidth}
+                    fontSize={settings.chatFontSize ?? 15}
+                    lineHeight={settings.chatLineHeight ?? 1.65}
+                    chatTextColors={settings.chatTextColors}
+                    theme={settings.theme}
+                    autoExpandThinking={Boolean(settings.autoExpandThinking)}
+                    compactGroupStyle
+                    onContentTick={handleStreamingContentTick}
+                  />
                 );
               })()}
               <div ref={scrollEndRef} />
@@ -1998,9 +1950,9 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     <RefreshCw className="w-4 h-4 text-[var(--kora-accent-text)] animate-spin shrink-0" />
                     <span className="truncate font-medium">
                       {statusMsg ||
-                        (streamingIsThinking
+                        (streamPhase === 'thinking'
                           ? '추론 중...'
-                          : streamingContent
+                          : streamPhase === 'writing'
                             ? '응답 입력 중...'
                             : speakingCharName
                               ? `${speakingCharName} 응답 준비 중...`
@@ -2092,6 +2044,85 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto px-4 pb-3 space-y-4">
+              {localLlms.length > 0 && Boolean(settings.llmBaseUrl.trim()) && (
+                <div className="space-y-1.5">
+                  <p className="px-2 text-[11px] font-semibold text-slate-500 dark:text-[#9AA0A6]">
+                    1탭 빠른 전환 (원격 API ↔ 로컬 모델)
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(() => {
+                      const isApiActive = settings.activeLlmRuntime === 'api';
+                      const apiHost = settings.llmBaseUrl
+                        .trim()
+                        .replace(/^https?:\/\//, '')
+                        .split('/')[0];
+                      const apiLabel = settings.llmModelName.trim() || apiHost || '원격 API';
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onUpdateSettings?.({ activeLlmRuntime: 'api' });
+                            setModelSheetOpen(false);
+                          }}
+                          className={`p-2.5 rounded-2xl text-left border transition-colors ${
+                            isApiActive
+                              ? 'border-[#3B9EFF]/60 bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)]'
+                              : 'border-white/10 bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-slate-800 dark:text-[#E3E3E3]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide">
+                              <Globe className="w-3 h-3 text-emerald-500 shrink-0" />
+                              원격 API
+                            </span>
+                            {isApiActive && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          </div>
+                          <p className="text-xs font-semibold truncate mt-1">{apiLabel}</p>
+                        </button>
+                      );
+                    })()}
+                    {(() => {
+                      const quickLocal =
+                        localLlms.find((m) => m.id === settings.activeLocalModelId) ||
+                        localLlms[0];
+                      const isLocalActive =
+                        settings.activeLlmRuntime === 'llama_native' ||
+                        settings.activeLlmRuntime === 'litert_native';
+                      const isLiteRt =
+                        quickLocal.format === 'LITERT' ||
+                        /\.(litertlm|task)$/i.test(quickLocal.fileName);
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onUpdateSettings?.({
+                              activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
+                              activeLocalModelId: quickLocal.id,
+                            });
+                            setModelSheetOpen(false);
+                          }}
+                          className={`p-2.5 rounded-2xl text-left border transition-colors ${
+                            isLocalActive
+                              ? 'border-[#3B9EFF]/60 bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)]'
+                              : 'border-white/10 bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-slate-800 dark:text-[#E3E3E3]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide">
+                              <Cpu className="w-3 h-3 text-[#3B9EFF] shrink-0" />
+                              {isLiteRt ? 'LiteRT-LM' : 'llama.cpp'}
+                            </span>
+                            {isLocalActive && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          </div>
+                          <p className="text-xs font-semibold truncate mt-1">
+                            {quickLocal.name || quickLocal.fileName}
+                          </p>
+                        </button>
+                      );
+                    })()}
+                  </div>
+                </div>
+              )}
               {localLlms.length > 0 && (
                 <div className="space-y-1.5">
                   <p className="px-2 text-[11px] font-semibold text-slate-500 dark:text-[#9AA0A6]">
@@ -2121,7 +2152,12 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                             : 'bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-slate-800 dark:text-[#E3E3E3]'
                         }`}
                       >
-                        <span className="text-xs sm:text-sm truncate">{lm.name || lm.fileName}</span>
+                        <div className="min-w-0 flex items-center gap-2">
+                          <span className="text-xs sm:text-sm truncate">{lm.name || lm.fileName}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/[0.07] text-[10px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                            {isLiteRt ? 'LiteRT' : 'GGUF'}
+                          </span>
+                        </div>
                         {selected && <Check className="w-4 h-4 shrink-0" />}
                       </button>
                     );

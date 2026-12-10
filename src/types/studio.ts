@@ -450,6 +450,10 @@ export interface EngineSettings {
   activeLocalModelId: string;
   /** Preferred LiteRT-LM accelerator backend */
   liteRtBackend: 'gpu' | 'cpu';
+  /** Dedicated LiteRT-LM maxNumTokens context window (4096..65536); falls back to contextSize when omitted */
+  liteRtContextSize?: number;
+  /** Automatically unload resident local LLM weights from RAM when switching to remote API (default: true) */
+  unloadLocalOnApiSwitch?: boolean;
 
   // OpenRouter / Custom OpenAI-compatible LLM API
   llmBaseUrl: string;

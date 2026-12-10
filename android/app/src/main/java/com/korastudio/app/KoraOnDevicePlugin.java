@@ -108,6 +108,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.io.BufferedOutputStream;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -263,10 +264,30 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String liteRtLoadedPath = "";
     private volatile String liteRtActiveBackend = "";
     private volatile int liteRtLoadedMaxTokens = 0;
+    private volatile int liteRtRequestedMaxTokens = 0;
+    private volatile boolean liteRtContextFallbackApplied = false;
+    private volatile String liteRtContextFallbackReason = "";
     private volatile boolean liteRtHasVision = false;
     private volatile boolean liteRtSpeculativeEnabled = false;
+    private volatile boolean liteRtCancelRequested = false;
+    private Conversation cachedLiteRtConversation = null;
+    private Engine cachedLiteRtEngineRef = null;
+    private String cachedLiteRtSystemPrompt = null;
+    private String cachedLiteRtSamplerKey = null;
+    private List<String> cachedLiteRtTranscript = null;
+    private String cachedLiteRtLastAltAssistantFp = null;
     private volatile ServerSocket liteRtHttpServer = null;
     private volatile int liteRtHttpPort = 8080;
+
+    // Short TTL cache for thermal sysfs/hwmon polling to avoid redundant file reads on every turn
+    private final Object thermalCacheLock = new Object();
+    private long lastThermalScanMs = 0L;
+    private List<ThermalSensorReading> cachedThermalSensors = Collections.emptyList();
+    private ThermalSensorReading cachedBestPrimaryThermal = null;
+    private ThermalSensorReading cachedBestChipThermal = null;
+    private double cachedBatteryTempC = -1.0;
+    private int cachedThermalStatus = 0;
+    private double cachedThermalHeadroom = -1.0;
 
     // Native on-device Model / LoRA / Companion file downloader state
     private final Object downloadLock = new Object();
@@ -1038,142 +1059,169 @@ public class KoraOnDevicePlugin extends Plugin {
         ret.put("androidSdkInt", Build.VERSION.SDK_INT);
         ret.put("cpuCores", Runtime.getRuntime().availableProcessors());
 
-        // Collect real hardware temperature sensors (Chip/SoC/CPU/GPU preferred over battery)
-        Map<String, ThermalSensorReading> sensorMap = new LinkedHashMap<>();
+        long nowMs = System.currentTimeMillis();
+        List<ThermalSensorReading> sorted;
+        ThermalSensorReading bestPrimary;
+        ThermalSensorReading bestChip;
+        double batteryTempC;
+        int thermalStatus;
+        double thermalHeadroom;
 
-        // 1) Android HardwarePropertiesManager (API 24+, works when system/OEM permits)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                HardwarePropertiesManager hpm =
-                    (HardwarePropertiesManager) getContext().getSystemService(Context.HARDWARE_PROPERTIES_SERVICE);
-                if (hpm != null) {
-                    int[] types = new int[]{
-                        HardwarePropertiesManager.DEVICE_TEMPERATURE_CPU,
-                        HardwarePropertiesManager.DEVICE_TEMPERATURE_GPU,
-                        HardwarePropertiesManager.DEVICE_TEMPERATURE_SKIN,
-                        HardwarePropertiesManager.DEVICE_TEMPERATURE_BATTERY
-                    };
-                    String[] names = new String[]{ "CPU-HW", "GPU-HW", "Skin-HW", "Battery-HW" };
-                    String[] labels = new String[]{ "칩/CPU", "칩/GPU", "보드/스킨", "배터리" };
-                    String[] cats = new String[]{ "chip", "chip", "skin", "battery" };
-                    int[] prios = new int[]{ 1, 2, 4, 6 };
-                    for (int i = 0; i < types.length; i++) {
-                        try {
-                            float[] temps = hpm.getDeviceTemperatures(types[i], HardwarePropertiesManager.TEMPERATURE_CURRENT);
-                            if (temps != null) {
-                                double maxValid = Double.NaN;
-                                for (float t : temps) {
-                                    if (t != HardwarePropertiesManager.UNDEFINED_TEMPERATURE && t >= 5f && t <= 125f) {
-                                        if (Double.isNaN(maxValid) || t > maxValid) maxValid = t;
+        synchronized (thermalCacheLock) {
+            if (lastThermalScanMs > 0L && (nowMs - lastThermalScanMs) < 2000L) {
+                sorted = cachedThermalSensors;
+                bestPrimary = cachedBestPrimaryThermal;
+                bestChip = cachedBestChipThermal;
+                batteryTempC = cachedBatteryTempC;
+                thermalStatus = cachedThermalStatus;
+                thermalHeadroom = cachedThermalHeadroom;
+            } else {
+                // Collect real hardware temperature sensors (Chip/SoC/CPU/GPU preferred over battery)
+                Map<String, ThermalSensorReading> sensorMap = new LinkedHashMap<>();
+
+                // 1) Android HardwarePropertiesManager (API 24+, works when system/OEM permits)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    try {
+                        HardwarePropertiesManager hpm =
+                            (HardwarePropertiesManager) getContext().getSystemService(Context.HARDWARE_PROPERTIES_SERVICE);
+                        if (hpm != null) {
+                            int[] types = new int[]{
+                                HardwarePropertiesManager.DEVICE_TEMPERATURE_CPU,
+                                HardwarePropertiesManager.DEVICE_TEMPERATURE_GPU,
+                                HardwarePropertiesManager.DEVICE_TEMPERATURE_SKIN,
+                                HardwarePropertiesManager.DEVICE_TEMPERATURE_BATTERY
+                            };
+                            String[] names = new String[]{ "CPU-HW", "GPU-HW", "Skin-HW", "Battery-HW" };
+                            String[] labels = new String[]{ "칩/CPU", "칩/GPU", "보드/스킨", "배터리" };
+                            String[] cats = new String[]{ "chip", "chip", "skin", "battery" };
+                            int[] prios = new int[]{ 1, 2, 4, 6 };
+                            for (int i = 0; i < types.length; i++) {
+                                try {
+                                    float[] temps = hpm.getDeviceTemperatures(types[i], HardwarePropertiesManager.TEMPERATURE_CURRENT);
+                                    if (temps != null) {
+                                        double maxValid = Double.NaN;
+                                        for (float t : temps) {
+                                            if (t != HardwarePropertiesManager.UNDEFINED_TEMPERATURE && t >= 5f && t <= 125f) {
+                                                if (Double.isNaN(maxValid) || t > maxValid) maxValid = t;
+                                            }
+                                        }
+                                        if (!Double.isNaN(maxValid)) {
+                                            double rounded = Math.round(maxValid * 10.0) / 10.0;
+                                            sensorMap.put(names[i].toLowerCase(Locale.ROOT),
+                                                new ThermalSensorReading(names[i], labels[i], cats[i], rounded, prios[i]));
+                                        }
+                                    }
+                                } catch (Throwable ignored) {
+                                    // Individual type blocked by SELinux
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        // HardwarePropertiesManager unavailable
+                    }
+                }
+
+                // 2) Linux sysfs thermal zones & hwmon
+                scanThermalZonesDir(new File("/sys/class/thermal"), sensorMap);
+                if (sensorMap.isEmpty()) {
+                    scanThermalZonesDir(new File("/sys/devices/virtual/thermal"), sensorMap);
+                }
+                scanHwmonDir(new File("/sys/class/hwmon"), sensorMap);
+
+                // 3) Android BatteryManager temperature (always available fallback)
+                batteryTempC = -1.0;
+                try {
+                    Intent battIntent = getContext().registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                    if (battIntent != null) {
+                        int rawTenths = battIntent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+                        if (rawTenths > 0) {
+                            double bt = Math.round((rawTenths / 10.0) * 10.0) / 10.0;
+                            if (bt >= 5.0 && bt <= 95.0) {
+                                batteryTempC = bt;
+                                boolean hasBatterySensor = false;
+                                for (ThermalSensorReading r : sensorMap.values()) {
+                                    if ("battery".equals(r.category)) {
+                                        hasBatterySensor = true;
+                                        break;
                                     }
                                 }
-                                if (!Double.isNaN(maxValid)) {
-                                    double rounded = Math.round(maxValid * 10.0) / 10.0;
-                                    sensorMap.put(names[i].toLowerCase(Locale.ROOT),
-                                        new ThermalSensorReading(names[i], labels[i], cats[i], rounded, prios[i]));
+                                if (!hasBatterySensor) {
+                                    sensorMap.put("battery", new ThermalSensorReading("battery", "배터리", "battery", bt, 6));
                                 }
                             }
-                        } catch (Throwable ignored) {
-                            // Individual type blocked by SELinux
                         }
                     }
+                } catch (Throwable ignored) {
+                    // Battery intent unavailable
                 }
-            } catch (Throwable ignored) {
-                // HardwarePropertiesManager unavailable
-            }
-        }
 
-        // 2) Linux sysfs thermal zones & hwmon
-        scanThermalZonesDir(new File("/sys/class/thermal"), sensorMap);
-        if (sensorMap.isEmpty()) {
-            scanThermalZonesDir(new File("/sys/devices/virtual/thermal"), sensorMap);
-        }
-        scanHwmonDir(new File("/sys/class/hwmon"), sensorMap);
-
-        // 3) Android BatteryManager temperature (always available fallback)
-        double batteryTempC = -1.0;
-        try {
-            Intent battIntent = getContext().registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-            if (battIntent != null) {
-                int rawTenths = battIntent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
-                if (rawTenths > 0) {
-                    double bt = Math.round((rawTenths / 10.0) * 10.0) / 10.0;
-                    if (bt >= 5.0 && bt <= 95.0) {
-                        batteryTempC = bt;
-                        boolean hasBatterySensor = false;
-                        for (ThermalSensorReading r : sensorMap.values()) {
-                            if ("battery".equals(r.category)) {
-                                hasBatterySensor = true;
-                                break;
+                // 4) Android PowerManager SoC thermal status & headroom (works even on strict SELinux Android 12-16)
+                thermalStatus = 0;
+                thermalHeadroom = -1.0;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    try {
+                        PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+                        if (pm != null) {
+                            thermalStatus = pm.getCurrentThermalStatus();
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                float hr = pm.getThermalHeadroom(10);
+                                if (!Float.isNaN(hr) && !Float.isInfinite(hr) && hr >= 0f) {
+                                    thermalHeadroom = Math.round(hr * 100.0) / 100.0;
+                                }
                             }
                         }
-                        if (!hasBatterySensor) {
-                            sensorMap.put("battery", new ThermalSensorReading("battery", "배터리", "battery", bt, 6));
-                        }
+                    } catch (Throwable ignored) {
+                        // Ignore thermal status errors
                     }
                 }
-            }
-        } catch (Throwable ignored) {
-            // Battery intent unavailable
-        }
 
-        // 4) Android PowerManager SoC thermal status & headroom (works even on strict SELinux Android 12-16)
-        int thermalStatus = 0;
-        double thermalHeadroom = -1.0;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
-                if (pm != null) {
-                    thermalStatus = pm.getCurrentThermalStatus();
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        float hr = pm.getThermalHeadroom(10);
-                        if (!Float.isNaN(hr) && !Float.isInfinite(hr) && hr >= 0f) {
-                            thermalHeadroom = Math.round(hr * 100.0) / 100.0;
-                        }
-                    }
+                // Cross-check sensors against OS thermalStatus & batteryTempC to drop stuck sentinel/trip zones
+                double maxPlausibleChipC = (thermalStatus <= 1) ? 80.0 : (thermalStatus == 2 ? 88.0 : 95.0);
+                if (batteryTempC > 0.0 && thermalStatus <= 1) {
+                    maxPlausibleChipC = Math.min(maxPlausibleChipC, batteryTempC + 36.0);
                 }
-            } catch (Throwable ignored) {
-                // Ignore thermal status errors
-            }
-        }
+                sorted = new ArrayList<>();
+                for (ThermalSensorReading r : sensorMap.values()) {
+                    if ("battery".equals(r.category)) {
+                        sorted.add(r);
+                        continue;
+                    }
+                    if (r.tempC > maxPlausibleChipC) continue;
+                    sorted.add(r);
+                }
+                Collections.sort(sorted, new Comparator<ThermalSensorReading>() {
+                    @Override
+                    public int compare(ThermalSensorReading a, ThermalSensorReading b) {
+                        if (a.priority != b.priority) return Integer.compare(a.priority, b.priority);
+                        return Double.compare(b.tempC, a.tempC);
+                    }
+                });
 
-        // Cross-check sensors against OS thermalStatus & batteryTempC to drop stuck sentinel/trip zones
-        double maxPlausibleChipC = (thermalStatus <= 1) ? 80.0 : (thermalStatus == 2 ? 88.0 : 95.0);
-        if (batteryTempC > 0.0 && thermalStatus <= 1) {
-            maxPlausibleChipC = Math.min(maxPlausibleChipC, batteryTempC + 36.0);
-        }
-        List<ThermalSensorReading> sorted = new ArrayList<>();
-        for (ThermalSensorReading r : sensorMap.values()) {
-            if ("battery".equals(r.category)) {
-                sorted.add(r);
-                continue;
-            }
-            if (r.tempC > maxPlausibleChipC) continue;
-            sorted.add(r);
-        }
-        Collections.sort(sorted, new Comparator<ThermalSensorReading>() {
-            @Override
-            public int compare(ThermalSensorReading a, ThermalSensorReading b) {
-                if (a.priority != b.priority) return Integer.compare(a.priority, b.priority);
-                return Double.compare(b.tempC, a.tempC);
-            }
-        });
+                // Pick a realistic representative chip sensor (avoid single hot/stuck outlier when multiple chip sensors exist)
+                List<ThermalSensorReading> chipList = new ArrayList<>();
+                for (ThermalSensorReading r : sorted) {
+                    if ("chip".equals(r.category)) chipList.add(r);
+                }
+                bestChip = null;
+                if (chipList.size() >= 3) {
+                    // Take upper-median (index 1 or 25% from top) of chip sensors to ignore single stuck sensors
+                    bestChip = chipList.get(Math.min(1, chipList.size() - 1));
+                } else if (!chipList.isEmpty()) {
+                    bestChip = chipList.get(0);
+                }
+                bestPrimary = bestChip != null ? bestChip : (sorted.isEmpty() ? null : sorted.get(0));
+                for (ThermalSensorReading r : sorted) {
+                    if (batteryTempC < 0 && "battery".equals(r.category)) batteryTempC = r.tempC;
+                }
 
-        // Pick a realistic representative chip sensor (avoid single hot/stuck outlier when multiple chip sensors exist)
-        List<ThermalSensorReading> chipList = new ArrayList<>();
-        for (ThermalSensorReading r : sorted) {
-            if ("chip".equals(r.category)) chipList.add(r);
-        }
-        ThermalSensorReading bestChip = null;
-        if (chipList.size() >= 3) {
-            // Take upper-median (index 1 or 25% from top) of chip sensors to ignore single stuck sensors
-            bestChip = chipList.get(Math.min(1, chipList.size() - 1));
-        } else if (!chipList.isEmpty()) {
-            bestChip = chipList.get(0);
-        }
-        ThermalSensorReading bestPrimary = bestChip != null ? bestChip : (sorted.isEmpty() ? null : sorted.get(0));
-        for (ThermalSensorReading r : sorted) {
-            if (batteryTempC < 0 && "battery".equals(r.category)) batteryTempC = r.tempC;
+                cachedThermalSensors = sorted;
+                cachedBestPrimaryThermal = bestPrimary;
+                cachedBestChipThermal = bestChip;
+                cachedBatteryTempC = batteryTempC;
+                cachedThermalStatus = thermalStatus;
+                cachedThermalHeadroom = thermalHeadroom;
+                lastThermalScanMs = System.currentTimeMillis();
+            }
         }
 
         JSArray sensorArr = new JSArray();
@@ -1426,6 +1474,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("liteRtLoadedPath", liteRtReady ? liteRtLoadedPath : "");
                 ret.put("liteRtBackend", liteRtReady ? liteRtActiveBackend : "");
                 ret.put("liteRtMaxTokens", liteRtReady ? liteRtLoadedMaxTokens : 0);
+                ret.put("liteRtRequestedMaxTokens", liteRtReady ? liteRtRequestedMaxTokens : 0);
+                ret.put("liteRtContextFallbackApplied", liteRtReady && liteRtContextFallbackApplied);
+                ret.put("liteRtContextFallbackReason", liteRtReady ? liteRtContextFallbackReason : "");
                 ret.put("liteRtHasVision", liteRtReady && liteRtHasVision);
                 ret.put("liteRtSpeculative", liteRtReady && liteRtSpeculativeEnabled);
                 ret.put("localApiToken", getOrCreateLocalLlmApiToken());
@@ -2179,13 +2230,13 @@ public class KoraOnDevicePlugin extends Plugin {
                     if (v >= threshold) perf++;
                 }
                 if (perf > 0) {
-                    return availCores < 4 ? availCores : Math.max(4, Math.min(6, perf));
+                    return availCores < 4 ? availCores : Math.max(2, Math.min(6, perf));
                 }
             }
         } catch (Throwable ignored) {
             // Fall back to processor-based heuristic
         }
-        return availCores < 4 ? availCores : Math.max(4, Math.min(6, availCores / 2));
+        return availCores < 4 ? availCores : Math.max(2, Math.min(6, availCores / 2));
     }
 
     @PluginMethod
@@ -2201,12 +2252,12 @@ public class KoraOnDevicePlugin extends Plugin {
         int ubatchSize = safeInt(call, "ubatchSize", 512);
         int nGpuLayers = safeInt(call, "nGpuLayers", -1);
         final boolean usingLegacyThreadDefaults = (threads == 4 && threadsBatch == 4 && availCores >= 6);
-        final int effThreads = (threads <= 0 || usingLegacyThreadDefaults)
+        final int effThreads = Math.max(1, Math.min(availCores, (threads <= 0 || usingLegacyThreadDefaults)
             ? detectPerformanceCoreCount()
-            : threads;
-        final int effThreadsBatch = (threadsBatch <= 0 || usingLegacyThreadDefaults)
+            : threads));
+        final int effThreadsBatch = Math.max(effThreads, Math.min(availCores, (threadsBatch <= 0 || usingLegacyThreadDefaults)
             ? Math.max(effThreads, Math.min(8, availCores))
-            : Math.max(effThreads, threadsBatch);
+            : threadsBatch));
 
         String kvCacheTypeK = call.getString("kvCacheTypeK", "q8_0");
         String kvCacheTypeV = call.getString("kvCacheTypeV", "q8_0");
@@ -2672,7 +2723,7 @@ public class KoraOnDevicePlugin extends Plugin {
         }
         if (llamaSupportsCacheReuseFlag) {
             cmd.add("--cache-reuse");
-            cmd.add("256");
+            cmd.add("64");
         }
 
         if ("custom".equalsIgnoreCase(chatTemplateMode) && customChatTemplate != null && !customChatTemplate.trim().isEmpty()) {
@@ -2772,7 +2823,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 return null;
             }
-            Thread.sleep(450);
+            Thread.sleep(150);
         }
 
         stopLlamaInternal();
@@ -3524,13 +3575,82 @@ public class KoraOnDevicePlugin extends Plugin {
         );
     }
 
+    private static boolean isLiteRtFixedContextError(Throwable t) {
+        Throwable cur = t;
+        int depth = 0;
+        while (cur != null && depth < 6) {
+            String msg = cur.getMessage();
+            if (msg != null) {
+                String lower = msg.toLowerCase(Locale.ROOT);
+                if (lower.contains("max_num_tokens")
+                    || lower.contains("maxnumtokens")
+                    || lower.contains("kv_cache")
+                    || lower.contains("kv cache")
+                    || lower.contains("4096")
+                    || lower.contains("context")
+                    || lower.contains("sequence")
+                    || lower.contains("exceed")
+                    || lower.contains("out_of_range")
+                    || lower.contains("invalid_argument")
+                    || lower.contains("dimension")
+                    || lower.contains("shape")) {
+                    return true;
+                }
+            }
+            cur = cur.getCause();
+            depth++;
+        }
+        return false;
+    }
+
+    private void closeCachedLiteRtConversationLocked() {
+        Conversation cached = cachedLiteRtConversation;
+        cachedLiteRtConversation = null;
+        cachedLiteRtEngineRef = null;
+        cachedLiteRtSystemPrompt = null;
+        cachedLiteRtSamplerKey = null;
+        cachedLiteRtTranscript = null;
+        cachedLiteRtLastAltAssistantFp = null;
+        if (cached != null && cached != activeLiteRtConversation) {
+            try {
+                cached.close();
+            } catch (Throwable ignored) {
+                // ignore
+            }
+        }
+    }
+
+    private static String stripLiteRtThinkingTags(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String cleaned = raw.replaceAll("(?is)<(think|thought)>[\\s\\S]*?</\\1>\\s*", "");
+        return cleaned.trim();
+    }
+
+    private static String buildLiteRtMessageFingerprint(String role, String content, List<byte[]> images) {
+        String safeRole = role != null ? role.trim().toLowerCase(Locale.ROOT) : "user";
+        String safeContent = content != null ? content : "";
+        StringBuilder sb = new StringBuilder();
+        sb.append(safeRole).append(':').append(safeContent.length()).append(':');
+        sb.append(sha256HexBytes(safeContent.getBytes(StandardCharsets.UTF_8)));
+        if (images != null && !images.isEmpty()) {
+            sb.append(":img=").append(images.size());
+            for (byte[] img : images) {
+                if (img != null && img.length > 0) {
+                    sb.append(':').append(img.length).append(':').append(sha256HexBytes(img));
+                }
+            }
+        }
+        return sb.toString();
+    }
+
     @PluginMethod
     public void loadLiteRtModel(PluginCall call) {
         String modelPath = call.getString("modelPath", "");
         String preferredBackend = call.getString("backend", "gpu");
         int maxTokens = safeInt(call, "maxTokens", 8192);
-        int defaultThreads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() / 2));
-        int threads = safeInt(call, "threads", defaultThreads);
+        int availCores = Math.max(2, Runtime.getRuntime().availableProcessors());
+        int defaultThreads = Math.max(1, Math.min(availCores, detectPerformanceCoreCount()));
+        int threads = Math.max(1, Math.min(availCores, safeInt(call, "threads", defaultThreads)));
         boolean enableVision = safeBool(call, "enableVision", false);
 
         if (modelPath == null || modelPath.trim().isEmpty()) {
@@ -3612,6 +3732,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         int loadedMaxTokens = initialTokens;
                         boolean loadedHasVision = false;
                         boolean loadedSpeculative = false;
+                        boolean fixedContextFallbackTriggered = false;
                         String actualBackend = wantGpu ? "GPU" : "CPU";
                         String gpuError = null;
                         final int VISION_NONE = 0;
@@ -3626,7 +3747,9 @@ public class KoraOnDevicePlugin extends Plugin {
 
                         if (wantGpu) {
                             int[] gpuLadder = buildLiteRtTokenLadder(initialTokens, Math.min(initialTokens, 2048));
-                            for (int tryTokens : gpuLadder) {
+                            for (int idx = 0; idx < gpuLadder.length; idx++) {
+                                int tryTokens = gpuLadder[idx];
+                                boolean jumpTo4096 = false;
                                 for (int visionMode : gpuVisionModes) {
                                     Backend visionBackend = null;
                                     if (visionMode == VISION_CPU) {
@@ -3681,12 +3804,25 @@ public class KoraOnDevicePlugin extends Plugin {
                                             setLiteRtSpeculativeDecoding(false);
                                             System.runFinalization();
                                             System.gc();
-                                            try { Thread.sleep(250L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                                            try { Thread.sleep(200L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                                            if (tryTokens > 4096 && isLiteRtFixedContextError(gpuEx)) {
+                                                fixedContextFallbackTriggered = true;
+                                                jumpTo4096 = true;
+                                                break;
+                                            }
                                         }
                                     }
-                                    if (loaded != null) break;
+                                    if (loaded != null || jumpTo4096) break;
                                 }
                                 if (loaded != null) break;
+                                if (jumpTo4096) {
+                                    for (int k = idx + 1; k < gpuLadder.length; k++) {
+                                        if (gpuLadder[k] == 4096) {
+                                            idx = k - 1;
+                                            break;
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -3697,6 +3833,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             Throwable lastCpuEx = null;
                             for (int idx = 0; idx < cpuLadder.length; idx++) {
                                 int tryTokens = cpuLadder[idx];
+                                boolean jumpTo4096 = false;
                                 int tryThreads = (tryTokens <= 2048 && idx > 0)
                                     ? Math.max(1, Math.min(4, threads))
                                     : Math.max(1, threads);
@@ -3730,12 +3867,35 @@ public class KoraOnDevicePlugin extends Plugin {
                                         System.runFinalization();
                                         System.gc();
                                         try { Thread.sleep(200L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                                        if (tryTokens > 4096 && isLiteRtFixedContextError(cpuEx)) {
+                                            fixedContextFallbackTriggered = true;
+                                            jumpTo4096 = true;
+                                            break;
+                                        }
                                     }
                                 }
                                 if (loaded != null) break;
+                                if (jumpTo4096) {
+                                    for (int k = idx + 1; k < cpuLadder.length; k++) {
+                                        if (cpuLadder[k] == 4096) {
+                                            idx = k - 1;
+                                            break;
+                                        }
+                                    }
+                                }
                             }
                             if (loaded == null && lastCpuEx != null) {
                                 throw lastCpuEx;
+                            }
+                        }
+
+                        boolean contextFallbackApplied = loadedMaxTokens < requestedTokens;
+                        String contextFallbackReason = "";
+                        if (contextFallbackApplied) {
+                            if (fixedContextFallbackTriggered && loadedMaxTokens == 4096) {
+                                contextFallbackReason = "이 .litertlm 모델 파일이 4096 컨텍스트로 고정되어 있어 4096 토큰으로 자동 폴백 로드되었습니다.";
+                            } else {
+                                contextFallbackReason = "기기 가용 RAM 또는 모델 제한으로 인해 요청 " + requestedTokens + " → " + loadedMaxTokens + " 토큰으로 자동 조정되었습니다.";
                             }
                         }
 
@@ -3744,6 +3904,9 @@ public class KoraOnDevicePlugin extends Plugin {
                         liteRtLoadedPath = modelFile.getAbsolutePath();
                         liteRtActiveBackend = actualBackend;
                         liteRtLoadedMaxTokens = loadedMaxTokens;
+                        liteRtRequestedMaxTokens = requestedTokens;
+                        liteRtContextFallbackApplied = contextFallbackApplied;
+                        liteRtContextFallbackReason = contextFallbackReason;
                         liteRtHasVision = loadedHasVision;
                         liteRtSpeculativeEnabled = loadedSpeculative;
 
@@ -3757,6 +3920,8 @@ public class KoraOnDevicePlugin extends Plugin {
                         ret.put("backend", actualBackend);
                         ret.put("maxTokens", loadedMaxTokens);
                         ret.put("requestedMaxTokens", requestedTokens);
+                        ret.put("contextFallbackApplied", contextFallbackApplied);
+                        ret.put("contextFallbackReason", contextFallbackReason);
                         ret.put("hasVision", loadedHasVision);
                         ret.put("speculativeDecoding", loadedSpeculative);
                         ret.put("httpBridgeActive", httpBridgeOk);
@@ -3809,15 +3974,21 @@ public class KoraOnDevicePlugin extends Plugin {
             activeLiteRtConversation = null;
             Engine eng = liteRtEngine;
             liteRtEngine = null;
-            boolean wasLoaded = (eng != null || conv != null || preCancelConv != null);
+            boolean wasLoaded = (eng != null || conv != null || preCancelConv != null || cachedLiteRtConversation != null);
             stopLiteRtHttpBridge();
             liteRtLoadedModel = "";
             liteRtLoadedPath = "";
             liteRtActiveBackend = "";
             liteRtLoadedMaxTokens = 0;
+            liteRtRequestedMaxTokens = 0;
+            liteRtContextFallbackApplied = false;
+            liteRtContextFallbackReason = "";
             liteRtHasVision = false;
             liteRtSpeculativeEnabled = false;
-            if (conv != null) {
+            liteRtCancelRequested = false;
+            Conversation cachedConv = cachedLiteRtConversation;
+            closeCachedLiteRtConversationLocked();
+            if (conv != null && conv != cachedConv) {
                 try {
                     conv.cancelProcess();
                 } catch (Throwable ignored) {
@@ -4547,6 +4718,167 @@ public class KoraOnDevicePlugin extends Plugin {
         return reply != null ? reply.toString().trim() : "";
     }
 
+    private String executeLiteRtChatLocked(
+        Engine eng,
+        String systemInstruction,
+        JSONArray rawList,
+        double temperature,
+        double topP,
+        int topK,
+        int seed,
+        String requestId
+    ) throws Exception {
+        List<Message> initialMessages = new ArrayList<>();
+        List<String> incomingPrefixFingerprints = new ArrayList<>();
+        String lastUserText = "";
+        List<byte[]> lastUserImages = new ArrayList<>();
+        int count = rawList != null ? rawList.length() : 0;
+
+        int lastUserIdx = -1;
+        for (int i = count - 1; i >= 0; i--) {
+            JSONObject obj = rawList.optJSONObject(i);
+            if (obj != null && "user".equalsIgnoreCase(obj.optString("role", ""))) {
+                lastUserIdx = i;
+                Object rawContent = obj.opt("content");
+                lastUserText = extractOpenAiMessageText(rawContent).trim();
+                if (lastUserText.isEmpty() && !(rawContent instanceof JSONArray)) {
+                    lastUserText = obj.optString("content", "").trim();
+                }
+                lastUserImages = extractMessageImages(obj);
+                break;
+            }
+        }
+
+        for (int i = 0; i < count; i++) {
+            if (i == lastUserIdx) continue;
+            JSONObject obj = rawList.optJSONObject(i);
+            if (obj == null) continue;
+            String role = obj.optString("role", "user").toLowerCase(Locale.ROOT);
+            Object rawContent = obj.opt("content");
+            String content = extractOpenAiMessageText(rawContent).trim();
+            if (content.isEmpty() && !(rawContent instanceof JSONArray)) {
+                content = obj.optString("content", "").trim();
+            }
+            List<byte[]> msgImages = "user".equals(role) ? extractMessageImages(obj) : Collections.emptyList();
+            if (content.isEmpty() && msgImages.isEmpty()) continue;
+
+            if ("assistant".equals(role) || "model".equals(role)) {
+                initialMessages.add(Message.Companion.model(content));
+                incomingPrefixFingerprints.add(buildLiteRtMessageFingerprint("assistant", content, Collections.emptyList()));
+            } else if ("system".equals(role)) {
+                initialMessages.add(Message.Companion.system(content));
+                incomingPrefixFingerprints.add(buildLiteRtMessageFingerprint("system", content, Collections.emptyList()));
+            } else {
+                initialMessages.add(buildLiteRtUserMessage(content, msgImages));
+                incomingPrefixFingerprints.add(buildLiteRtMessageFingerprint("user", content, msgImages));
+            }
+        }
+
+        if (lastUserText.isEmpty()) {
+            lastUserText = lastUserImages.isEmpty() ? "계속 이어서 대답해 주세요." : "첨부된 이미지를 설명해 주세요.";
+        }
+
+        String trimmedSys = systemInstruction != null ? systemInstruction.trim() : "";
+        String samplerKey = topK + "|" + topP + "|" + temperature + "|" + (seed >= 0 ? seed : -1) + "|" + liteRtSpeculativeEnabled;
+
+        boolean canReuse = false;
+        if (cachedLiteRtConversation != null
+            && cachedLiteRtEngineRef == eng
+            && Objects.equals(cachedLiteRtSystemPrompt, trimmedSys)
+            && Objects.equals(cachedLiteRtSamplerKey, samplerKey)
+            && cachedLiteRtTranscript != null
+            && incomingPrefixFingerprints.size() == cachedLiteRtTranscript.size()) {
+            boolean alive = false;
+            try {
+                alive = cachedLiteRtConversation.isAlive();
+            } catch (Throwable ignored) {
+                alive = false;
+            }
+            if (alive) {
+                boolean matches = true;
+                for (int i = 0; i < incomingPrefixFingerprints.size(); i++) {
+                    String inFp = incomingPrefixFingerprints.get(i);
+                    String cachedFp = cachedLiteRtTranscript.get(i);
+                    if (!inFp.equals(cachedFp)) {
+                        if (i == incomingPrefixFingerprints.size() - 1
+                            && cachedLiteRtLastAltAssistantFp != null
+                            && inFp.equals(cachedLiteRtLastAltAssistantFp)) {
+                            continue;
+                        }
+                        matches = false;
+                        break;
+                    }
+                }
+                if (matches && liteRtLoadedMaxTokens > 0) {
+                    try {
+                        int usedTokens = cachedLiteRtConversation.getTokenCount();
+                        int estIncoming = Math.max(16, (lastUserText.length() / 3) + (lastUserImages.isEmpty() ? 0 : 256));
+                        if (usedTokens + estIncoming >= liteRtLoadedMaxTokens - 384) {
+                            matches = false;
+                        }
+                    } catch (Throwable ignored) {
+                        // Ignore if token count query is unsupported
+                    }
+                }
+                canReuse = matches;
+            }
+        }
+
+        String lastUserFp = buildLiteRtMessageFingerprint("user", lastUserText, lastUserImages);
+        String replyText;
+        Conversation targetConv;
+        if (canReuse) {
+            targetConv = cachedLiteRtConversation;
+        } else {
+            closeCachedLiteRtConversationLocked();
+            Contents sysContents = !trimmedSys.isEmpty() ? Contents.Companion.of(trimmedSys) : null;
+            int resolvedSeed = seed >= 0 ? seed : (int) (System.currentTimeMillis() & 0x7fffffff);
+            SamplerConfig sampler = new SamplerConfig(topK, topP, temperature, resolvedSeed);
+            ConversationConfig convConfig = createLiteRtConversationConfig(
+                sysContents,
+                initialMessages,
+                sampler,
+                liteRtSpeculativeEnabled
+            );
+            targetConv = eng.createConversation(convConfig);
+        }
+
+        liteRtCancelRequested = false;
+        activeLiteRtConversation = targetConv;
+        try {
+            replyText = sendLiteRtConversation(targetConv, lastUserText, lastUserImages, requestId);
+            if (liteRtCancelRequested) {
+                activeLiteRtConversation = null;
+                cachedLiteRtConversation = targetConv;
+                closeCachedLiteRtConversationLocked();
+                throw new RuntimeException("LiteRT-LM 생성이 취소되었습니다.");
+            }
+            List<String> nextTranscript = new ArrayList<>(incomingPrefixFingerprints.size() + 2);
+            nextTranscript.addAll(incomingPrefixFingerprints);
+            nextTranscript.add(lastUserFp);
+            nextTranscript.add(buildLiteRtMessageFingerprint("assistant", replyText, Collections.emptyList()));
+            String strippedReply = stripLiteRtThinkingTags(replyText);
+            String altFp = !strippedReply.equals(replyText)
+                ? buildLiteRtMessageFingerprint("assistant", strippedReply, Collections.emptyList())
+                : null;
+            cachedLiteRtConversation = targetConv;
+            cachedLiteRtEngineRef = eng;
+            cachedLiteRtSystemPrompt = trimmedSys;
+            cachedLiteRtSamplerKey = samplerKey;
+            cachedLiteRtTranscript = nextTranscript;
+            cachedLiteRtLastAltAssistantFp = altFp;
+            return replyText;
+        } catch (Throwable t) {
+            activeLiteRtConversation = null;
+            cachedLiteRtConversation = targetConv;
+            closeCachedLiteRtConversationLocked();
+            if (t instanceof Exception) throw (Exception) t;
+            throw new RuntimeException(t);
+        } finally {
+            activeLiteRtConversation = null;
+        }
+    }
+
     private String runLiteRtInferenceBlocking(
         String systemInstruction,
         JSONArray rawList,
@@ -4560,74 +4892,7 @@ public class KoraOnDevicePlugin extends Plugin {
             if (eng == null || !eng.isInitialized()) {
                 throw new IllegalStateException("로드된 LiteRT-LM 모델이 없습니다. 먼저 .litertlm 모델을 선택해 실행하세요.");
             }
-            List<Message> initialMessages = new ArrayList<>();
-            String lastUserText = "";
-            int count = rawList != null ? rawList.length() : 0;
-
-            int lastUserIdx = -1;
-            List<byte[]> lastUserImages = new ArrayList<>();
-            for (int i = count - 1; i >= 0; i--) {
-                JSONObject obj = rawList.optJSONObject(i);
-                if (obj != null && "user".equalsIgnoreCase(obj.optString("role", ""))) {
-                    lastUserIdx = i;
-                    Object rawContent = obj.opt("content");
-                    lastUserText = extractOpenAiMessageText(rawContent).trim();
-                    if (lastUserText.isEmpty() && !(rawContent instanceof JSONArray)) {
-                        lastUserText = obj.optString("content", "").trim();
-                    }
-                    lastUserImages = extractMessageImages(obj);
-                    break;
-                }
-            }
-
-            int startIdx = 0;
-            for (int i = startIdx; i < count; i++) {
-                if (i == lastUserIdx) continue;
-                JSONObject obj = rawList.optJSONObject(i);
-                if (obj == null) continue;
-                String role = obj.optString("role", "user").toLowerCase(Locale.ROOT);
-                Object rawContent = obj.opt("content");
-                String content = extractOpenAiMessageText(rawContent).trim();
-                if (content.isEmpty() && !(rawContent instanceof JSONArray)) {
-                    content = obj.optString("content", "").trim();
-                }
-                List<byte[]> msgImages = "user".equals(role) ? extractMessageImages(obj) : Collections.emptyList();
-                if (content.isEmpty() && msgImages.isEmpty()) continue;
-
-                if ("assistant".equals(role) || "model".equals(role)) {
-                    initialMessages.add(Message.Companion.model(content));
-                } else if ("system".equals(role)) {
-                    initialMessages.add(Message.Companion.system(content));
-                } else {
-                    initialMessages.add(buildLiteRtUserMessage(content, msgImages));
-                }
-            }
-
-            if (lastUserText.isEmpty()) {
-                lastUserText = lastUserImages.isEmpty() ? "계속 이어서 대답해 주세요." : "첨부된 이미지를 설명해 주세요.";
-            }
-
-            Contents sysContents = (systemInstruction != null && !systemInstruction.trim().isEmpty())
-                ? Contents.Companion.of(systemInstruction.trim())
-                : null;
-
-            int resolvedSeed = seed >= 0 ? seed : (int) (System.currentTimeMillis() & 0x7fffffff);
-            SamplerConfig sampler = new SamplerConfig(topK, topP, temperature, resolvedSeed);
-            ConversationConfig convConfig = createLiteRtConversationConfig(
-                sysContents,
-                initialMessages,
-                sampler,
-                liteRtSpeculativeEnabled
-            );
-
-            try (Conversation conv = eng.createConversation(convConfig)) {
-                activeLiteRtConversation = conv;
-                try {
-                    return sendLiteRtConversation(conv, lastUserText, lastUserImages, "");
-                } finally {
-                    activeLiteRtConversation = null;
-                }
-            }
+            return executeLiteRtChatLocked(eng, systemInstruction, rawList, temperature, topP, topK, seed, "");
         }
     }
 
@@ -4655,77 +4920,16 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
 
                 try {
-                    List<Message> initialMessages = new ArrayList<>();
-                    String lastUserText = "";
-                    List<byte[]> lastUserImages = new ArrayList<>();
-
-                    JSONArray rawList = messagesArr;
-                    int count = rawList.length();
-
-                    int lastUserIdx = -1;
-                    for (int i = count - 1; i >= 0; i--) {
-                        JSONObject obj = rawList.optJSONObject(i);
-                        if (obj != null && "user".equalsIgnoreCase(obj.optString("role", ""))) {
-                            lastUserIdx = i;
-                            Object rawContent = obj.opt("content");
-                            lastUserText = extractOpenAiMessageText(rawContent).trim();
-                            if (lastUserText.isEmpty() && !(rawContent instanceof JSONArray)) {
-                                lastUserText = obj.optString("content", "").trim();
-                            }
-                            lastUserImages = extractMessageImages(obj);
-                            break;
-                        }
-                    }
-
-                    int startIdx = 0;
-                    for (int i = startIdx; i < count; i++) {
-                        if (i == lastUserIdx) continue;
-                        JSONObject obj = rawList.optJSONObject(i);
-                        if (obj == null) continue;
-                        String role = obj.optString("role", "user").toLowerCase(Locale.ROOT);
-                        Object rawContent = obj.opt("content");
-                        String content = extractOpenAiMessageText(rawContent).trim();
-                        if (content.isEmpty() && !(rawContent instanceof JSONArray)) {
-                            content = obj.optString("content", "").trim();
-                        }
-                        List<byte[]> msgImages = "user".equals(role) ? extractMessageImages(obj) : Collections.emptyList();
-                        if (content.isEmpty() && msgImages.isEmpty()) continue;
-
-                        if ("assistant".equals(role) || "model".equals(role)) {
-                            initialMessages.add(Message.Companion.model(content));
-                        } else if ("system".equals(role)) {
-                            initialMessages.add(Message.Companion.system(content));
-                        } else {
-                            initialMessages.add(buildLiteRtUserMessage(content, msgImages));
-                        }
-                    }
-
-                    if (lastUserText.isEmpty()) {
-                        lastUserText = lastUserImages.isEmpty() ? "계속 이어서 대답해 주세요." : "첨부된 이미지를 설명해 주세요.";
-                    }
-
-                    Contents sysContents = (systemInstruction != null && !systemInstruction.trim().isEmpty())
-                        ? Contents.Companion.of(systemInstruction.trim())
-                        : null;
-
-                    int resolvedSeed = seed >= 0 ? seed : (int) (System.currentTimeMillis() & 0x7fffffff);
-                    SamplerConfig sampler = new SamplerConfig(topK, topP, temperature, resolvedSeed);
-                    ConversationConfig convConfig = createLiteRtConversationConfig(
-                        sysContents,
-                        initialMessages,
-                        sampler,
-                        liteRtSpeculativeEnabled
+                    String replyText = executeLiteRtChatLocked(
+                        eng,
+                        systemInstruction,
+                        messagesArr,
+                        temperature,
+                        topP,
+                        topK,
+                        seed,
+                        requestId
                     );
-
-                    String replyText;
-                    try (Conversation conv = eng.createConversation(convConfig)) {
-                        activeLiteRtConversation = conv;
-                        try {
-                            replyText = sendLiteRtConversation(conv, lastUserText, lastUserImages, requestId);
-                        } finally {
-                            activeLiteRtConversation = null;
-                        }
-                    }
 
                     JSObject ret = new JSObject();
                     ret.put("ok", true);
@@ -4742,6 +4946,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @PluginMethod
     public void cancelLiteRtChat(PluginCall call) {
+        liteRtCancelRequested = true;
         Conversation conv = activeLiteRtConversation;
         if (conv != null) {
             try {

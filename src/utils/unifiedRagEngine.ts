@@ -8,6 +8,7 @@ import type {
   LtmMemoryNode,
 } from '../types/studio';
 import { estimateTextTokens } from './localBackends';
+import { getEffectiveContextSizeForRuntime } from './onDeviceLifecycle';
 
 export type UnifiedRagSourceType =
   | 'char_profile'
@@ -426,19 +427,28 @@ export function computeAdaptiveRagBudget(
     return { runtimeProfile, tokenBudget: Math.max(256, Math.round(override)) };
   }
 
-  const defaultCtx =
-    runtimeProfile === 'litert' ? 4096 : runtimeProfile === 'llama' ? 8192 : 16384;
-  const ctx = Math.max(1024, settings?.contextSize || defaultCtx);
+  const ctx = settings
+    ? getEffectiveContextSizeForRuntime(settings)
+    : runtimeProfile === 'litert'
+      ? 4096
+      : runtimeProfile === 'llama'
+        ? 8192
+        : 16384;
 
   let computed =
     runtimeProfile === 'litert'
-      ? clamp(Math.floor(ctx * 0.22), 450, 1400)
+      ? ctx <= 4096
+        ? clamp(Math.floor(ctx * 0.2), 400, 820)
+        : clamp(Math.floor(ctx * 0.24), 1000, 3200)
       : runtimeProfile === 'llama'
-        ? clamp(Math.floor(ctx * 0.25), 600, 2400)
+        ? ctx <= 4096
+          ? clamp(Math.floor(ctx * 0.22), 450, 960)
+          : clamp(Math.floor(ctx * 0.25), 700, 2800)
         : clamp(Math.floor(ctx * 0.28), 1200, 4800);
 
   if (loreSettings?.tokenBudget && loreSettings.tokenBudget > 0) {
-    computed = Math.min(computed, Math.max(420, loreSettings.tokenBudget + 600));
+    const capFloor = runtimeProfile === 'litert' && ctx > 4096 ? 1000 : 420;
+    computed = Math.min(computed, Math.max(capFloor, loreSettings.tokenBudget + 600));
   }
 
   return { runtimeProfile, tokenBudget: computed };

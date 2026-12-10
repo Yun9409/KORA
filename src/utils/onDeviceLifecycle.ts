@@ -1,10 +1,11 @@
-import type { EngineSettings, LocalModel } from '../types/studio';
+import type { ActiveLlmRuntime, EngineSettings, LocalModel } from '../types/studio';
 import {
   buildStartLlamaParams,
   isNativeAndroidApp,
   KoraOnDevice,
   setLocalLlmAuthToken,
   type LoadLiteRtResult,
+  type OnDeviceEngineStatus,
   type StartLlamaResult,
 } from './nativeBridge';
 
@@ -45,6 +46,141 @@ let nextActivityId = 1;
 const activeActivityEntries: LocalActivityEntry[] = [];
 const activityListeners = new Set<(snap: LocalEngineActivitySnapshot) => void>();
 const backgroundLlmControllers = new Set<AbortController>();
+
+// ==================== Active LiteRT-LM Context & Fallback State ====================
+
+export interface ActiveLiteRtRuntimeInfo {
+  modelPath: string;
+  modelName: string;
+  backend: string;
+  requestedMaxTokens: number;
+  effectiveMaxTokens: number;
+  fallbackApplied: boolean;
+  fallbackReason: string;
+}
+
+let activeLiteRtRuntimeInfo: ActiveLiteRtRuntimeInfo | null = null;
+const liteRtRuntimeListeners = new Set<(info: ActiveLiteRtRuntimeInfo | null) => void>();
+
+function emitLiteRtRuntimeInfo(): void {
+  for (const fn of Array.from(liteRtRuntimeListeners)) {
+    try {
+      fn(activeLiteRtRuntimeInfo);
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('kora:litert-runtime-updated', { detail: activeLiteRtRuntimeInfo })
+      );
+    }
+  } catch {
+    // Ignore event dispatch failure
+  }
+}
+
+function setActiveLiteRtRuntimeInfo(next: ActiveLiteRtRuntimeInfo | null): void {
+  const prev = activeLiteRtRuntimeInfo;
+  if (
+    prev?.modelPath === next?.modelPath &&
+    prev?.modelName === next?.modelName &&
+    prev?.backend === next?.backend &&
+    prev?.requestedMaxTokens === next?.requestedMaxTokens &&
+    prev?.effectiveMaxTokens === next?.effectiveMaxTokens &&
+    prev?.fallbackApplied === next?.fallbackApplied &&
+    prev?.fallbackReason === next?.fallbackReason
+  ) {
+    return;
+  }
+  activeLiteRtRuntimeInfo = next;
+  emitLiteRtRuntimeInfo();
+}
+
+export function getActiveLiteRtRuntimeInfo(): ActiveLiteRtRuntimeInfo | null {
+  return activeLiteRtRuntimeInfo;
+}
+
+export function subscribeLiteRtRuntimeInfo(
+  listener: (info: ActiveLiteRtRuntimeInfo | null) => void
+): () => void {
+  liteRtRuntimeListeners.add(listener);
+  try {
+    listener(activeLiteRtRuntimeInfo);
+  } catch {
+    // Ignore initial emit error
+  }
+  return () => {
+    liteRtRuntimeListeners.delete(listener);
+  };
+}
+
+export function syncActiveLiteRtRuntimeFromStatus(
+  status: OnDeviceEngineStatus | null | undefined
+): void {
+  if (!status || !status.liteRtLoaded) {
+    setActiveLiteRtRuntimeInfo(null);
+    return;
+  }
+  const effectiveMaxTokens = Math.max(0, Math.round(status.liteRtMaxTokens || 0));
+  const requestedMaxTokens = Math.max(
+    effectiveMaxTokens,
+    Math.round(status.liteRtRequestedMaxTokens || effectiveMaxTokens)
+  );
+  setActiveLiteRtRuntimeInfo({
+    modelPath: status.liteRtLoadedPath || '',
+    modelName: status.liteRtLoadedModel || '',
+    backend: status.liteRtBackend || '',
+    requestedMaxTokens,
+    effectiveMaxTokens,
+    fallbackApplied: Boolean(status.liteRtContextFallbackApplied),
+    fallbackReason: status.liteRtContextFallbackReason || '',
+  });
+}
+
+function updateLiteRtRuntimeInfoFromLoadResult(res: LoadLiteRtResult): void {
+  const effectiveMaxTokens = Math.max(0, Math.round(res.maxTokens || 0));
+  const requestedMaxTokens = Math.max(
+    effectiveMaxTokens,
+    Math.round(res.requestedMaxTokens || effectiveMaxTokens)
+  );
+  const fallbackApplied =
+    Boolean(res.contextFallbackApplied) ||
+    (requestedMaxTokens > 0 && effectiveMaxTokens > 0 && effectiveMaxTokens < requestedMaxTokens);
+  const fallbackReason =
+    res.contextFallbackReason ||
+    (fallbackApplied
+      ? `요청한 ${requestedMaxTokens} 토큰 대신 ${effectiveMaxTokens} 토큰으로 안전 로드되었습니다.`
+      : '');
+  setActiveLiteRtRuntimeInfo({
+    modelPath: res.modelPath || '',
+    modelName: res.modelName || '',
+    backend: res.backend || '',
+    requestedMaxTokens,
+    effectiveMaxTokens,
+    fallbackApplied,
+    fallbackReason,
+  });
+}
+
+export function getRequestedLiteRtContextSize(
+  settings: Pick<EngineSettings, 'liteRtContextSize' | 'contextSize'>
+): number {
+  return Math.max(1024, Math.round(settings.liteRtContextSize || settings.contextSize || 8192));
+}
+
+export function getEffectiveContextSizeForRuntime(
+  settings: Pick<EngineSettings, 'activeLlmRuntime' | 'contextSize' | 'liteRtContextSize'>
+): number {
+  if (settings.activeLlmRuntime === 'litert_native') {
+    if (activeLiteRtRuntimeInfo && activeLiteRtRuntimeInfo.effectiveMaxTokens > 0) {
+      return activeLiteRtRuntimeInfo.effectiveMaxTokens;
+    }
+    return getRequestedLiteRtContextSize(settings);
+  }
+  return Math.max(1024, Math.round(settings.contextSize || 8192));
+}
 
 export function getLocalEngineActivitySnapshot(): LocalEngineActivitySnapshot {
   const latest = activeActivityEntries[activeActivityEntries.length - 1];
@@ -271,24 +407,21 @@ export function updateLocalLlmIdleUnloadSetting(idleUnloadSec: number): void {
 function buildLocalLlmLoadSignature(
   modelPath: string,
   settings: EngineSettings,
-  isLiteRt: boolean,
-  mmprojPath?: string,
-  wantLiteRtVision?: boolean
+  isLiteRt: boolean
 ): string {
   if (isLiteRt) {
     return JSON.stringify({
       engine: 'litert',
       modelPath,
       backend: settings.liteRtBackend || 'gpu',
-      contextSize: settings.contextSize,
+      contextSize: getRequestedLiteRtContextSize(settings),
       nThreads: settings.nThreads,
-      wantLiteRtVision: Boolean(wantLiteRtVision),
     });
   }
   return JSON.stringify({
     engine: 'llama',
     modelPath,
-    mmprojPath: mmprojPath || '',
+    llamaMmprojModelId: settings.llamaMmprojModelId || '',
     contextSize: settings.contextSize,
     nThreads: settings.nThreads,
     nThreadsBatch: settings.nThreadsBatch,
@@ -373,6 +506,7 @@ export async function unloadAllLocalLlm(options?: {
 }): Promise<void> {
   cancelLocalLlmIdleUnload();
   lastLoadedSignature = '';
+  setActiveLiteRtRuntimeInfo(null);
   dispatchEngineMemoryTrim();
   if (!isNativeAndroidApp()) return;
   await withLocalEngineLock(async () => {
@@ -399,6 +533,27 @@ export async function unloadAllLocalLlm(options?: {
       // Ignore errors when already unloaded
     }
   });
+  dispatchEngineMemoryTrim();
+}
+
+/**
+ * Safely releases resident local LLM RAM when switching from a local runtime to remote API,
+ * unless disabled by user preference or a local request is currently active.
+ */
+export function handleRemoteApiSwitchMemoryCleanup(
+  prevRuntime: ActiveLlmRuntime,
+  nextRuntime: ActiveLlmRuntime,
+  unloadEnabled = true
+): void {
+  if (
+    (prevRuntime === 'llama_native' || prevRuntime === 'litert_native') &&
+    nextRuntime === 'api' &&
+    unloadEnabled !== false &&
+    activeLlmRequests === 0 &&
+    isNativeAndroidApp()
+  ) {
+    void unloadAllLocalLlm({ includeNightmare: false }).catch(() => undefined);
+  }
 }
 
 /**
@@ -487,13 +642,12 @@ export async function ensureLocalLlmLoaded(
     const desiredSignature = buildLocalLlmLoadSignature(
       target.filePath,
       settings,
-      isLiteRt,
-      desiredMmprojPath,
-      wantLiteRtVision
+      isLiteRt
     );
 
     const status = await KoraOnDevice.getEngineStatus();
     setLocalLlmAuthToken(status?.localApiToken, parsePortFromBaseUrl(status?.llamaBaseUrl));
+    syncActiveLiteRtRuntimeFromStatus(status);
     if (
       isLiteRt &&
       status.liteRtLoaded &&
@@ -524,6 +678,7 @@ export async function ensureLocalLlmLoaded(
 
     // Trim WebView buffers and unload any competing local engine (including embedded Nightmare) first
     lastLoadedSignature = '';
+    setActiveLiteRtRuntimeInfo(null);
     dispatchEngineMemoryTrim();
     onStatus?.('기존 로컬 엔진 메모리 해제 중...');
     try {
@@ -546,14 +701,19 @@ export async function ensureLocalLlmLoaded(
     );
 
     if (isLiteRt) {
+      const requestedLiteRtCtx = getRequestedLiteRtContextSize(settings);
       const liteRes = await KoraOnDevice.loadLiteRtModel({
         modelPath: target.filePath,
         backend: settings.liteRtBackend || 'gpu',
-        maxTokens: settings.contextSize,
+        maxTokens: requestedLiteRtCtx,
         threads: settings.nThreads,
         enableVision: wantLiteRtVision,
       });
       setLocalLlmAuthToken(liteRes?.localApiToken, parsePortFromBaseUrl(liteRes?.baseUrl) ?? 8080);
+      updateLiteRtRuntimeInfoFromLoadResult(liteRes);
+      if (liteRes.contextFallbackApplied && liteRes.contextFallbackReason) {
+        onStatus?.(liteRes.contextFallbackReason);
+      }
     } else {
       const startRes = await KoraOnDevice.startLlamaServer(
         buildStartLlamaParams(target.filePath, settings, {
@@ -684,16 +844,15 @@ export async function reloadLocalLlmWithLifecycle(
         const res = await KoraOnDevice.loadLiteRtModel({
           modelPath: targetModel.filePath!,
           backend: settings.liteRtBackend || 'gpu',
-          maxTokens: settings.contextSize,
+          maxTokens: getRequestedLiteRtContextSize(settings),
           threads: settings.nThreads,
         });
         setLocalLlmAuthToken(res?.localApiToken, parsePortFromBaseUrl(res?.baseUrl) ?? 8080);
+        updateLiteRtRuntimeInfoFromLoadResult(res);
         lastLoadedSignature = buildLocalLlmLoadSignature(
           targetModel.filePath!,
           settings,
-          true,
-          undefined,
-          false
+          true
         );
         return { engine: 'litert' as const, res };
       }
@@ -710,8 +869,6 @@ export async function reloadLocalLlmWithLifecycle(
       lastLoadedSignature = buildLocalLlmLoadSignature(
         targetModel.filePath!,
         settings,
-        false,
-        resolvedMmproj,
         false
       );
       return { engine: 'llama' as const, res };

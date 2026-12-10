@@ -299,7 +299,7 @@ interface ChatFormattedTextProps {
   className?: string;
 }
 
-export const ChatFormattedText: React.FC<ChatFormattedTextProps> = ({
+export const ChatFormattedText: React.FC<ChatFormattedTextProps> = React.memo(({
   text,
   colors,
   theme = 'dark',
@@ -400,4 +400,4 @@ export const ChatFormattedText: React.FC<ChatFormattedTextProps> = ({
       {renderTokens(tokens, 'r')}
     </span>
   );
-};
+});

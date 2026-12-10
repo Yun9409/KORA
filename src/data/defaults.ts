@@ -130,6 +130,8 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   activeLlmRuntime: 'api',
   activeLocalModelId: '',
   liteRtBackend: 'gpu',
+  liteRtContextSize: 8192,
+  unloadLocalOnApiSwitch: true,
 
   llmBaseUrl: '',
   llmModelName: '',
