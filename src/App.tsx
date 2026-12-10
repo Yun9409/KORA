@@ -1,5 +1,5 @@
 import { lazy, Suspense, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Monitor, Moon, Sun } from 'lucide-react';
+import { ArrowLeft, Menu, Monitor, Moon, Sun } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { KoraCartridge } from './types/cartridge';
 import type {
@@ -28,12 +28,7 @@ import {
 } from './data/koreanTagCsv';
 import { HomeLauncher, type LaunchOrigin } from './components/HomeLauncher';
 import { KoraLogo } from './components/KoraLogo';
-import {
-  DesktopSideRail,
-  EngineStatusBadge,
-  MobileBottomNav,
-  MoreNavSheet,
-} from './components/AppShellNav';
+import { NavigationDrawer } from './components/AppShellNav';
 import type { WorkshopTab } from './components/CharacterWorkshopView';
 import type { SettingsSectionTab } from './components/EngineSettingsView';
 import {
@@ -280,7 +275,7 @@ export default function App() {
     useState<SettingsSectionTab>('inference');
   const [ltmInitialSessionId, setLtmInitialSessionId] = useState<string | null>(null);
   const [vaultOpen, setVaultOpen] = useState(false);
-  const [moreSheetOpen, setMoreSheetOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [wallpaper, setWallpaper] = useState<{ dataUrl: string; dim: number }>({
     dataUrl: '',
     dim: 45,
@@ -1769,17 +1764,6 @@ export default function App() {
     0
   );
 
-  // Dynamic desktop nav built from mounted cartridges + core system routes
-  const mountedNavPacks = useMemo(
-    () => cartridges.filter((c) => c.mounted),
-    [cartridges]
-  );
-
-  const hasRisuMounted = useMemo(
-    () => cartridges.some((c) => c.kind === 'builtin_risu' && c.mounted),
-    [cartridges]
-  );
-
   const activePersona = useMemo(
     () => personas.find((p) => p.id === activePersonaId) || personas[0],
     [personas, activePersonaId]
@@ -1813,19 +1797,31 @@ export default function App() {
       : activeTab;
 
   const isImmersiveGame = immersiveGameActive && activeTab === 'rpgmaker';
+  const hideGlobalHeader =
+    isImmersiveGame || activeTab === 'chat' || activeTab === 'group';
+
+  const handleCycleTheme = useCallback(() => {
+    const nextTheme =
+      settings.theme === 'system'
+        ? 'light'
+        : settings.theme === 'light'
+          ? 'dark'
+          : 'system';
+    updateSettings({ theme: nextTheme });
+  }, [settings.theme, updateSettings]);
 
   return (
-    <div className="relative flex h-[100dvh] w-full overflow-hidden text-[#0F172A] dark:text-[#F3F5F8]">
+    <div className="relative flex flex-col h-[100dvh] w-full overflow-hidden text-[#1F1F1F] dark:text-[#E3E3E3]">
       {/* Fixed Ambient Backdrop or Custom Wallpaper Layer */}
       {wallpaper.dataUrl ? (
-        <div aria-hidden="true" className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-[#F7F8FA] dark:bg-[#090B10]">
+        <div aria-hidden="true" className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-[#F8F9FA] dark:bg-[#0E1014]">
           <img
             src={wallpaper.dataUrl}
             alt=""
             className="w-full h-full object-cover select-none"
           />
           <div
-            className="absolute inset-0 bg-black dark:bg-[#090B10]"
+            className="absolute inset-0 bg-black dark:bg-[#0E1014]"
             style={{ opacity: Math.min(0.85, Math.max(0, wallpaper.dim / 100)) }}
           />
         </div>
@@ -1833,77 +1829,56 @@ export default function App() {
         <div aria-hidden="true" className="kora-ambient-backdrop" />
       )}
 
-      {/* Desktop / Tablet Slim Collapsible Side Rail */}
-      <DesktopSideRail
-        activeTab={activeTab}
-        activePackId={activePackId}
-        mountedPacks={mountedNavPacks}
-        hidden={isImmersiveGame}
-        onSelectTab={navigateToTab}
-        onLaunchCartridge={(pack) => void handleLaunchCartridge(pack)}
-        onOpenVault={() => setVaultOpen(true)}
-        onOpenSettings={() => {
-          setSettingsInitialSection('inference');
-          navigateToTab('settings');
-        }}
-      />
-
-      {/* Right Column: Minimal Top Header + Viewport + Mobile Bottom Bar */}
-      <div className="relative z-10 flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
-      {/* Minimal Hairline Top Bar with Safe-Area Support */}
-      {!isImmersiveGame && (
+      {/* Edge Gallery Seamless Top Header (Home: ≡ + Center Brand + Theme; Sub-views: ← + Title) */}
+      {!hideGlobalHeader && (
       <header className="kora-header relative shrink-0 pt-[var(--safe-top)] z-30">
-        <div className="kora-header-inner h-[52px] flex items-center justify-between gap-3 px-3 sm:px-4 lg:px-6 pl-[max(0.75rem,var(--safe-left))] pr-[max(0.75rem,var(--safe-right))]">
-          {/* Zone 1: Brand Wordmark (Home) or Back + Active View Title */}
+        <div className="kora-header-inner h-[56px] flex items-center justify-between gap-3 px-3 sm:px-5 pl-[max(0.75rem,var(--safe-left))] pr-[max(0.75rem,var(--safe-right))]">
+          {/* Left: Hamburger Drawer Trigger (Home) or Back Button (Sub-views) */}
           <div className="flex items-center gap-2 min-w-0">
             {activeTab !== 'home' ? (
               <button
                 type="button"
                 onClick={() => stepBackNavigation()}
-                className="kora-press min-h-[44px] px-2.5 -ml-1.5 rounded-xl flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0"
+                className="kora-press min-h-[44px] px-2 -ml-1 rounded-full flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-[#E3E3E3] hover:bg-black/5 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0"
                 aria-label={t('nav.back')}
               >
-                <ArrowLeft className="w-4 h-4 text-[var(--kora-accent-text)]" />
-                <span className="truncate max-w-[170px] sm:max-w-[280px]">
+                <ArrowLeft className="w-5 h-5" />
+                <span className="truncate max-w-[200px] sm:max-w-[320px] text-[15px]">
                   {currentHeaderTitle}
                 </span>
               </button>
             ) : (
               <button
                 type="button"
-                onClick={() => navigateToTab('home')}
-                className="min-h-[44px] text-sm font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 flex items-center gap-2.5"
+                onClick={() => setDrawerOpen(true)}
+                className="kora-press touch-target -ml-1 rounded-full flex items-center justify-center text-slate-800 dark:text-[#E3E3E3] hover:bg-black/5 dark:hover:bg-white/[0.06] transition-colors"
+                aria-label="메뉴 열기"
               >
-                <KoraLogo size={26} variant="badge" className="shrink-0 md:hidden" />
-                <span className="md:hidden">{t('brand')}</span>
-                <span className="hidden md:inline text-sm font-semibold text-slate-600 dark:text-slate-300">
-                  {t('nav.workspace')}
-                </span>
+                <Menu className="w-5 h-5" />
               </button>
             )}
           </div>
 
-          {/* Zone 2: Live Engine Activity Badge + Theme Switch */}
-          <div className="flex items-center gap-2 shrink-0">
-            <EngineStatusBadge
-              onOpenSettings={() => {
-                setSettingsInitialSection('inference');
-                navigateToTab('settings');
-              }}
-            />
+          {/* Center: KORA Brand Mark on Home */}
+          {activeTab === 'home' && (
             <button
               type="button"
-              onClick={() => {
-                const nextTheme =
-                  settings.theme === 'system'
-                    ? 'light'
-                    : settings.theme === 'light'
-                      ? 'dark'
-                      : 'system';
-                updateSettings({ theme: nextTheme });
-              }}
-              className="kora-btn-glass min-h-[40px] min-w-[40px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              onClick={() => navigateToTab('home')}
+              className="min-h-[44px] flex items-center gap-2.5 text-[15px] font-semibold tracking-tight text-slate-900 dark:text-[#E3E3E3] whitespace-nowrap"
+            >
+              <KoraLogo size={24} variant="badge" className="shrink-0" />
+              <span>{t('brand')}</span>
+            </button>
+          )}
+
+          {/* Right: Clean Theme Switch Button */}
+          <div className="flex items-center shrink-0">
+            <button
+              type="button"
+              onClick={handleCycleTheme}
+              className="kora-press touch-target rounded-full text-slate-600 dark:text-[#C4C7C5] hover:bg-black/5 dark:hover:bg-white/[0.06] flex items-center justify-center shrink-0"
               aria-label={t('theme.switchAria')}
+              title={t('theme.switchAria')}
             >
               <AnimatePresence mode="wait" initial={false}>
                 {settings.theme === 'system' ? (
@@ -1913,10 +1888,9 @@ export default function App() {
                     animate={{ scale: 1, opacity: 1 }}
                     exit={{ scale: 0.75, opacity: 0 }}
                     transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                    className="flex items-center gap-1.5"
+                    className="flex items-center justify-center"
                   >
-                    <Monitor className="w-3.5 h-3.5 text-[var(--kora-accent-text)]" />
-                    <span className="hidden sm:inline">{t('theme.system')}</span>
+                    <Monitor className="w-[18px] h-[18px] text-[var(--kora-accent-text)]" />
                   </motion.span>
                 ) : settings.theme === 'light' ? (
                   <motion.span
@@ -1925,10 +1899,9 @@ export default function App() {
                     animate={{ rotate: 0, scale: 1, opacity: 1 }}
                     exit={{ rotate: 45, scale: 0.7, opacity: 0 }}
                     transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                    className="flex items-center gap-1.5"
+                    className="flex items-center justify-center"
                   >
-                    <Sun className="w-3.5 h-3.5 text-amber-400" />
-                    <span className="hidden sm:inline">{t('theme.light')}</span>
+                    <Sun className="w-[18px] h-[18px] text-amber-400" />
                   </motion.span>
                 ) : (
                   <motion.span
@@ -1937,10 +1910,9 @@ export default function App() {
                     animate={{ rotate: 0, scale: 1, opacity: 1 }}
                     exit={{ rotate: -45, scale: 0.7, opacity: 0 }}
                     transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                    className="flex items-center gap-1.5"
+                    className="flex items-center justify-center"
                   >
-                    <Moon className="w-3.5 h-3.5 text-slate-300" />
-                    <span className="hidden sm:inline">{t('theme.dark')}</span>
+                    <Moon className="w-[18px] h-[18px] text-slate-300" />
                   </motion.span>
                 )}
               </AnimatePresence>
@@ -1953,7 +1925,9 @@ export default function App() {
       {/* Main Content Viewport — Persistent Home Layer + Overlapping GPU-Composited Mini-App Layer */}
       <main
         className={`relative z-10 flex-1 min-h-0 overflow-hidden ${
-          isImmersiveGame ? 'pb-0' : 'md:pb-[var(--safe-bottom)]'
+          isImmersiveGame || activeTab === 'chat' || activeTab === 'group'
+            ? 'pb-0'
+            : 'pb-[var(--safe-bottom)]'
         }`}
       >
         {/* Mount HomeLauncher only when visible or transitioning to save mobile WebView DOM/GPU RAM */}
@@ -2020,6 +1994,7 @@ export default function App() {
 
             {activeTab === 'chat' && (
               <ChatWorkspace
+                onBack={stepBackNavigation}
                 characters={characters}
                 activeCharId={activeCharId}
                 onSelectChar={setActiveCharId}
@@ -2090,6 +2065,8 @@ export default function App() {
 
             {activeTab === 'group' && (
               <GroupChatView
+                onBack={stepBackNavigation}
+                onUpdateSettings={updateSettings}
                 characters={characters}
                 worldviews={groupWorldviews}
                 groupSessions={groupSessions}
@@ -2443,34 +2420,22 @@ export default function App() {
         </Suspense>
       </main>
 
-      {/* Mobile Bottom Navigation Bar */}
-      <MobileBottomNav
-        activeTab={activeTab}
-        hasRisuMounted={hasRisuMounted}
-        moreOpen={moreSheetOpen}
-        hidden={isImmersiveGame}
-        onSelectTab={(tab) => {
-          setMoreSheetOpen(false);
-          navigateToTab(tab);
-        }}
-        onToggleMore={() => setMoreSheetOpen((v) => !v)}
-      />
-      </div>
-
-      {/* Mobile More Navigation Sheet */}
-      <MoreNavSheet
-        open={moreSheetOpen}
+      {/* Edge Gallery Slide-Over Navigation Drawer */}
+      <NavigationDrawer
+        open={drawerOpen}
         activeTab={activeTab}
         activePackId={activePackId}
         cartridges={cartridges}
-        hasRisuMounted={hasRisuMounted}
-        onClose={() => setMoreSheetOpen(false)}
+        theme={settings.theme}
+        onClose={() => setDrawerOpen(false)}
+        onSelectHome={() => navigateToTab('home')}
         onLaunchCartridge={(pack) => void handleLaunchCartridge(pack)}
-        onOpenVault={() => setVaultOpen(true)}
-        onOpenSettings={() => {
-          setSettingsInitialSection('inference');
+        onOpenSettings={(section) => {
+          setSettingsInitialSection(section);
           navigateToTab('settings');
         }}
+        onOpenVault={() => setVaultOpen(true)}
+        onCycleTheme={handleCycleTheme}
       />
 
       {/* Cartridge Vault Modal (Mounted strictly when open to save RAM) */}

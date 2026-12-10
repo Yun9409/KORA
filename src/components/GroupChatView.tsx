@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   BookOpen,
   Check,
   ChevronDown,
+  Cpu,
   Edit3,
   Globe2,
   Image as ImageIcon,
   ImagePlus,
+  MoreVertical,
   Plus,
   RefreshCw,
   Send,
@@ -44,13 +47,12 @@ import {
 } from '../utils/localBackends';
 import {
   abortBackgroundLlm,
-  getLocalEngineActivitySnapshot,
+  isMmprojModelFile,
   registerBackgroundLlmController,
   runWithLocalLlmLifecycle,
   scheduleLocalLlmIdleUnload,
-  subscribeLocalEngineActivity,
+  unloadAllLocalLlm,
   unregisterBackgroundLlmController,
-  type LocalEngineActivitySnapshot,
 } from '../utils/onDeviceLifecycle';
 import { appLanguageToTargetName } from '../utils/i18n';
 import { useOverlayBackHandler } from '../utils/backNavigation';
@@ -97,6 +99,8 @@ interface GroupChatViewProps {
   onOpenLtmView: (sessionId?: string) => void;
   onOpenSettings: () => void;
   onOpenModels: () => void;
+  onBack?: () => void;
+  onUpdateSettings?: (patch: Partial<EngineSettings>) => void;
 }
 
 function nowTimeLabel(): string {
@@ -135,6 +139,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   onOpenLtmView,
   onOpenSettings,
   onOpenModels,
+  onBack,
+  onUpdateSettings,
 }) => {
   const activeGroup = useMemo(
     () => groupSessions.find((g) => g.id === activeGroupId) || groupSessions[0] || null,
@@ -183,13 +189,6 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [ltmBusy, setLtmBusy] = useState(false);
   const [ltmNotice, setLtmNotice] = useState<string | null>(null);
-  const [engineActivity, setEngineActivity] = useState<LocalEngineActivitySnapshot>(() =>
-    getLocalEngineActivitySnapshot()
-  );
-
-  useEffect(() => {
-    return subscribeLocalEngineActivity(setEngineActivity);
-  }, []);
 
   useEffect(() => {
     if (!isSending) {
@@ -212,11 +211,44 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   const [pendingImage, setPendingImage] = useState<string | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [galleryPickerOpen, setGalleryPickerOpen] = useState(false);
+  const [modelSheetOpen, setModelSheetOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+
+  const localLlms = useMemo(
+    () =>
+      models.filter(
+        (m) =>
+          m.category === 'llm' &&
+          Boolean(m.filePath) &&
+          !isMmprojModelFile(m.fileName) &&
+          ((m.format || '').toUpperCase() === 'GGUF' ||
+            (m.format || '').toUpperCase() === 'LITERT' ||
+            /\.(gguf|litertlm|task)$/i.test(m.fileName))
+      ),
+    [models]
+  );
+
+  const activeModelChipLabel = useMemo(() => {
+    if (
+      (settings.activeLlmRuntime === 'llama_native' ||
+        settings.activeLlmRuntime === 'litert_native') &&
+      settings.activeLocalModelId
+    ) {
+      const m = localLlms.find((item) => item.id === settings.activeLocalModelId);
+      if (m) return m.name || m.fileName;
+    }
+    if (settings.llmBaseUrl.trim() && settings.llmModelName.trim()) {
+      return settings.llmModelName;
+    }
+    return '모델 선택';
+  }, [settings.activeLlmRuntime, settings.activeLocalModelId, settings.llmBaseUrl, settings.llmModelName, localLlms]);
 
   useOverlayBackHandler(createPanelOpen, () => setCreatePanelOpen(false));
   useOverlayBackHandler(rosterOpen, () => setRosterOpen(false));
   useOverlayBackHandler(roomConfigOpen, () => setRoomConfigOpen(false));
   useOverlayBackHandler(attachMenuOpen, () => setAttachMenuOpen(false));
+  useOverlayBackHandler(modelSheetOpen, () => setModelSheetOpen(false));
+  useOverlayBackHandler(toolsMenuOpen, () => setToolsMenuOpen(false));
   useOverlayBackHandler(Boolean(editingMsgId), () => setEditingMsgId(null));
 
   // New Room Form
@@ -1071,166 +1103,120 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
   return (
     <div className="kora-studio-canvas flex-1 flex flex-col min-h-0 overflow-hidden">
-      <div className="max-w-5xl w-full mx-auto flex-1 flex flex-col min-h-0 px-3 sm:px-6 pt-3 pb-2 gap-2.5">
-        {/* Top Room Bar & Quick Actions */}
-        <section className="kora-surface rounded-2xl p-3 space-y-2.5 shrink-0">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 flex-1 min-w-0">
-              {groupSessions.length > 0 && activeGroup ? (
-                <select
-                  value={activeGroup.id}
-                  onChange={(e) => onSelectGroup(e.target.value)}
-                  aria-label="그룹 대화방 선택"
-                  className="kora-input flex-1 min-w-0 h-10 px-3 rounded-xl text-xs sm:text-sm font-bold text-slate-900 dark:text-white"
-                >
-                  {groupSessions.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name} ({g.memberCharIds.length}명)
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <div className="flex-1 min-w-0 flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-                  <Users className="w-4 h-4 text-teal-500 shrink-0" />
-                  <span className="truncate">그룹 채팅</span>
-                </div>
-              )}
-
+      {/* Slim 1-Row Immersive Top Header */}
+      <header className="kora-header pt-[var(--safe-top)] px-2 sm:px-4 shrink-0 z-20">
+        <div className="h-[54px] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1 min-w-0 flex-1">
+            {onBack && (
               <button
                 type="button"
-                onClick={() => setCreatePanelOpen((v) => !v)}
-                className="kora-btn-primary h-10 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
+                onClick={onBack}
+                className="kora-press touch-target rounded-full flex items-center justify-center text-slate-800 dark:text-[#E3E3E3] hover:bg-black/5 dark:hover:bg-white/[0.06] shrink-0"
+                aria-label="뒤로 가기"
               >
-                <Plus className="w-3.5 h-3.5 shrink-0" />
-                새 방
+                <ArrowLeft className="w-5 h-5" />
               </button>
-            </div>
-
-            {activeGroup && (
-              <div className="grid grid-cols-3 sm:flex items-center gap-1.5 w-full sm:w-auto">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRosterOpen((v) => !v);
-                    setRoomConfigOpen(false);
-                  }}
-                  className={`min-h-[34px] px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap ${
-                    rosterOpen
-                      ? 'border border-teal-500/50 bg-teal-500/15 text-teal-600 dark:text-teal-300'
-                      : 'kora-btn-glass text-slate-700 dark:text-slate-100'
-                  }`}
-                >
-                  <UserPlus className="w-3.5 h-3.5 shrink-0" />
-                  참여자 ({activeMembers.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRoomConfigOpen((v) => !v);
-                    setRosterOpen(false);
-                  }}
-                  className={`min-h-[34px] px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap ${
-                    roomConfigOpen
-                      ? 'border border-[#3B9EFF]/50 bg-[#3B9EFF]/15 text-[#3B9EFF]'
-                      : 'kora-btn-glass text-slate-700 dark:text-slate-100'
-                  }`}
-                >
-                  <Sliders className="w-3.5 h-3.5 shrink-0" />
-                  세계관 · 규칙
-                </button>
-                {onOpenWorkshop && (
-                  <button
-                    type="button"
-                    onClick={onOpenWorkshop}
-                    className="kora-btn-glass min-h-[34px] px-2.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap"
-                    title="캐릭터 공방에서 캐릭터·세계관 편집"
-                  >
-                    <BookOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                    공방
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onOpenLtmView(activeGroup.id)}
-                  className="kora-btn-glass min-h-[34px] px-2.5 rounded-xl text-xs font-semibold text-indigo-600 dark:text-indigo-300 flex items-center justify-center gap-1 whitespace-nowrap tabular-nums"
-                >
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  LTM ({roomLtmCount})
-                </button>
-              </div>
             )}
+            <button
+              type="button"
+              onClick={() => setToolsMenuOpen(true)}
+              className="kora-press min-h-[44px] px-2 rounded-2xl flex items-center gap-2 min-w-0 hover:bg-black/5 dark:hover:bg-white/[0.05] text-left"
+            >
+              <span className="w-8 h-8 rounded-full bg-emerald-600/20 text-emerald-400 flex items-center justify-center shrink-0">
+                <Users className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <h1 className="text-sm font-semibold text-slate-900 dark:text-[#E3E3E3] truncate">
+                  {activeGroup ? activeGroup.name : '그룹'}
+                </h1>
+                {activeGroup && (
+                  <p className="text-[11px] text-slate-500 dark:text-[#9AA0A6] truncate">
+                    참여자 {activeMembers.length}명{activeWorldview ? ` · ${activeWorldview.name}` : ''}
+                  </p>
+                )}
+              </div>
+            </button>
           </div>
 
-          {/* Active Roster Tap-to-Speak Strip + Linked Worldview Info */}
-          {activeGroup && (
-            <div className="pt-2 border-t border-slate-200/60 dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 overflow-x-auto max-w-full pb-0.5">
-                {activeMembers.map((char) => (
-                  <button
-                    key={char.id}
-                    type="button"
-                    disabled={isSending}
-                    onClick={() => void runCharacterTurns(activeGroup, char.id, 1)}
-                    title={`${char.name} 바로 발언시키기`}
-                    className="kora-btn-glass h-8 pl-1.5 pr-2.5 rounded-xl text-xs font-medium text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-45"
-                  >
-                    {char.avatar ? (
-                      <img
-                        src={char.avatar}
-                        alt={char.name}
-                        referrerPolicy="no-referrer"
-                        className="w-5 h-5 rounded-lg object-cover shrink-0"
-                      />
-                    ) : (
-                      <span className="w-5 h-5 rounded-lg bg-teal-500/20 text-teal-600 dark:text-teal-300 text-[10px] font-bold flex items-center justify-center shrink-0">
-                        {char.name.slice(0, 1)}
-                      </span>
-                    )}
-                    <span>{char.name}</span>
-                  </button>
-                ))}
-                {activeMembers.length >= 2 && (
-                  <button
-                    type="button"
-                    disabled={isSending}
-                    onClick={() => void runCharacterTurns(activeGroup, undefined, 1)}
-                    className="h-8 px-2.5 rounded-xl border border-teal-500/40 bg-teal-500/12 text-teal-700 dark:text-teal-300 text-[11px] font-semibold whitespace-nowrap shrink-0 disabled:opacity-45"
-                  >
-                    + 캐릭터끼리 이어 말하기
-                  </button>
-                )}
-              </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setModelSheetOpen(true)}
+              className="kora-press h-9 max-w-[144px] sm:max-w-[200px] px-3 rounded-full bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-1.5"
+              title="모델 선택"
+            >
+              <Cpu className="w-3.5 h-3.5 text-[var(--kora-accent-text)] shrink-0" />
+              <span className="truncate">{activeModelChipLabel}</span>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            </button>
 
-              <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                <span className="truncate max-w-[160px]">
-                  세계관: {activeWorldview ? activeWorldview.name : '미지정'}
-                </span>
-                <span>·</span>
+            <button
+              type="button"
+              onClick={() => setToolsMenuOpen(true)}
+              className="kora-press touch-target rounded-full bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] flex items-center justify-center text-slate-700 dark:text-[#E3E3E3]"
+              aria-label="그룹 도구 메뉴"
+              title="그룹 도구 및 설정"
+            >
+              <MoreVertical className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="max-w-5xl w-full mx-auto flex-1 flex flex-col min-h-0 px-3 sm:px-6 pt-1 pb-2 gap-2.5">
+        {/* Tap-to-Speak Strip + Expandable Drawers */}
+        {(activeGroup || createPanelOpen || ltmNotice || errorMsg) && (
+        <section className="space-y-2 shrink-0">
+          {activeGroup && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+              {activeMembers.map((char) => (
+                <button
+                  key={char.id}
+                  type="button"
+                  disabled={isSending}
+                  onClick={() => void runCharacterTurns(activeGroup, char.id, 1)}
+                  title={`${char.name} 바로 발언시키기`}
+                  className="kora-press h-8 pl-1.5 pr-2.5 rounded-full bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-45"
+                >
+                  {char.avatar ? (
+                    <img
+                      src={char.avatar}
+                      alt={char.name}
+                      referrerPolicy="no-referrer"
+                      className="w-5 h-5 rounded-full object-cover shrink-0"
+                    />
+                  ) : (
+                    <span className="w-5 h-5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px] font-bold flex items-center justify-center shrink-0">
+                      {char.name.slice(0, 1)}
+                    </span>
+                  )}
+                  <span>{char.name}</span>
+                </button>
+              ))}
+              {activeMembers.length >= 2 && (
                 <button
                   type="button"
-                  disabled={ltmBusy || nonSystemCount < 2}
-                  onClick={() => void triggerLtmSummaryForGroup(activeGroup, true)}
-                  className="font-semibold text-indigo-600 dark:text-indigo-300 hover:underline disabled:opacity-40 whitespace-nowrap tabular-nums"
+                  disabled={isSending}
+                  onClick={() => void runCharacterTurns(activeGroup, undefined, 1)}
+                  className="kora-press h-8 px-3 rounded-full bg-[var(--kora-tonal-bg)] text-[var(--kora-tonal-text)] text-[11px] font-semibold whitespace-nowrap shrink-0 disabled:opacity-45"
                 >
-                  {ltmBusy
-                    ? 'LTM 요약 중...'
-                    : `지금 기억 요약 (${unsummarizedCount}/${ltmSettings.turnInterval}턴)`}
+                  + 이어 말하기
                 </button>
-              </div>
+              )}
             </div>
           )}
 
-          {/* Mid-Chat Dynamic Roster Drawer (Add / Remove Characters Anytime!) */}
+          {/* Mid-Chat Dynamic Roster Drawer */}
           {activeGroup && rosterOpen && (
-            <div className="pt-2.5 border-t border-slate-200/60 dark:border-white/[0.08] space-y-2">
+            <div className="kora-surface rounded-3xl p-4 space-y-2.5">
               <div className="flex items-center justify-between">
-                <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                <p className="text-xs font-semibold text-slate-800 dark:text-[#E3E3E3]">
                   대화 중 참여 캐릭터 추가 · 제거
                 </p>
                 <button
                   type="button"
                   onClick={() => setRosterOpen(false)}
-                  className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                  className="text-xs text-slate-500 hover:text-slate-900 dark:text-[#9AA0A6] dark:hover:text-white"
                 >
                   닫기
                 </button>
@@ -1243,15 +1229,15 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                       key={char.id}
                       type="button"
                       onClick={() => handleToggleMemberMidChat(char.id)}
-                      className={`min-h-[42px] px-3 py-2 rounded-xl border text-left text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${
+                      className={`min-h-[42px] px-3 py-2 rounded-2xl text-left text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${
                         joined
-                          ? 'border-teal-500/55 bg-teal-500/14 text-teal-800 dark:text-teal-200'
-                          : 'border-white/45 dark:border-white/[0.10] bg-white/20 dark:bg-white/[0.03] text-slate-600 dark:text-slate-300'
+                          ? 'bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)]'
+                          : 'bg-[var(--kora-surface-2)] text-slate-600 dark:text-[#C4C7C5]'
                       }`}
                     >
                       <span className="truncate">{char.name}</span>
                       {joined ? (
-                        <UserMinus className="w-3.5 h-3.5 shrink-0 text-teal-500" />
+                        <UserMinus className="w-3.5 h-3.5 shrink-0" />
                       ) : (
                         <UserPlus className="w-3.5 h-3.5 shrink-0 text-slate-400" />
                       )}
@@ -1264,7 +1250,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
           {/* Room Worldview & Turn Settings Drawer */}
           {activeGroup && roomConfigOpen && (
-            <div className="pt-2.5 border-t border-slate-200/60 dark:border-white/[0.08] space-y-3">
+            <div className="kora-surface rounded-3xl p-4 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div className="space-y-1">
                   <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 flex items-center justify-between">
@@ -1403,7 +1389,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
           {/* Create New Group Room Panel */}
           {createPanelOpen && (
-            <div className="pt-2.5 border-t border-slate-200/60 dark:border-white/[0.08] space-y-3">
+            <div className="kora-surface rounded-3xl p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white">
                   새 그룹 채팅방 만들기
@@ -1504,39 +1490,32 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             </div>
           )}
 
-          {(ltmNotice || errorMsg || (engineActivity.busy && engineActivity.label)) && (
-            <div className="flex items-center justify-between gap-2 text-xs pt-1">
+          {(ltmNotice || errorMsg) && (
+            <div className="flex items-center justify-between gap-2 text-xs px-1">
               <div className="flex flex-wrap items-center gap-2 min-w-0">
-                {engineActivity.busy && engineActivity.label && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-sky-500/12 border border-sky-500/25 text-sky-700 dark:text-sky-300 text-[11px] font-medium">
-                    <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
-                    {engineActivity.label}
-                  </span>
-                )}
                 {ltmNotice && (
-                  <p className="text-indigo-600 dark:text-indigo-300 font-medium truncate">
+                  <p className="text-[var(--kora-accent-text)] font-medium truncate">
                     {ltmNotice}
                   </p>
                 )}
                 {errorMsg && (
-                  <p className="text-rose-600 dark:text-rose-400 font-medium">{errorMsg}</p>
+                  <p className="text-rose-500 dark:text-rose-400 font-medium">{errorMsg}</p>
                 )}
               </div>
-              {(ltmNotice || errorMsg) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLtmNotice(null);
-                    setErrorMsg(null);
-                  }}
-                  className="text-slate-400 hover:text-slate-700 dark:hover:text-white shrink-0"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setLtmNotice(null);
+                  setErrorMsg(null);
+                }}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
           )}
         </section>
+        )}
 
         {/* Scrollable Message Stream */}
         <section className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-3 px-1 py-1">
@@ -1860,30 +1839,9 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
           )}
         </section>
 
-        {/* Bottom Composer */}
+        {/* Bottom Composer (Inline status inside composer pill) */}
         {activeGroup && (
-          <section className="kora-surface rounded-2xl p-2.5 shrink-0 space-y-2">
-            {isSending && (
-              <div className="px-3 py-1.5 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.05] border border-slate-200/60 dark:border-white/[0.08] flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
-                <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <RefreshCw className="w-3.5 h-3.5 text-[#3B9EFF] animate-spin shrink-0" />
-                  <span className="truncate font-medium">
-                    {statusMsg ||
-                      (streamingIsThinking
-                        ? '추론 중...'
-                        : streamingContent
-                          ? '응답 입력 중...'
-                          : speakingCharName
-                            ? `${speakingCharName} 응답 준비 중...`
-                            : '응답 준비 중...')}
-                  </span>
-                </div>
-                <span className="text-[11px] tabular-nums text-slate-400 shrink-0">
-                  {String(Math.floor(genElapsedSec / 60)).padStart(2, '0')}:
-                  {String(genElapsedSec % 60).padStart(2, '0')}
-                </span>
-              </div>
-            )}
+          <section className="pb-[max(0.5rem,var(--safe-bottom))] shrink-0 space-y-2">
             {!hasLlmReady && (
               <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-amber-600 dark:text-amber-300">
                 <span>연결된 LLM 모델이 없습니다. API 또는 로컬 모델을 연결해 주세요.</span>
@@ -1911,7 +1869,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                   <img
                     src={pendingImage}
                     alt="첨부 이미지"
-                    className="w-11 h-11 rounded-xl object-cover border border-[#3B9EFF]/45 bg-black/20"
+                    className="w-11 h-11 rounded-xl object-cover bg-black/20"
                   />
                   <button
                     type="button"
@@ -1922,12 +1880,12 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     <X className="w-3 h-3" />
                   </button>
                 </div>
-                <span className="text-[11px] text-[#1A7FE8] dark:text-[#7CC4FF] font-semibold truncate">
+                <span className="text-[11px] text-[var(--kora-accent-text)] font-semibold truncate">
                   이미지 첨부됨 · 비전(mmproj · LiteRT · API) 전송
                 </span>
               </div>
             )}
-            <div className="flex items-end gap-2">
+            <div className="rounded-[28px] bg-[var(--kora-surface-1)] px-2 py-1.5 flex items-end gap-1.5">
               <input
                 ref={groupImageInputRef}
                 type="file"
@@ -1940,25 +1898,25 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                   type="button"
                   disabled={isSending}
                   onClick={() => setAttachMenuOpen((v) => !v)}
-                  className={`kora-btn-glass min-h-[44px] w-11 rounded-xl flex items-center justify-center shrink-0 disabled:opacity-45 ${
-                    pendingImage ? 'border border-[#3B9EFF]/60 text-[#3B9EFF]' : 'text-slate-700 dark:text-slate-200'
+                  className={`kora-btn-glass h-10 w-10 rounded-full flex items-center justify-center shrink-0 disabled:opacity-45 ${
+                    pendingImage ? 'text-[var(--kora-accent-text)]' : 'text-slate-700 dark:text-[#E3E3E3]'
                   }`}
                   aria-label="비전 이미지 첨부"
                   title="비전 모델(mmproj · LiteRT · API)용 이미지 첨부"
                 >
-                  <ImagePlus className="w-4 h-4 text-[#3B9EFF] shrink-0" />
+                  <ImagePlus className="w-4 h-4 shrink-0" />
                 </button>
                 {attachMenuOpen && (
-                  <div className="kora-glass-modal absolute bottom-full left-0 mb-2 w-48 rounded-2xl p-2 shadow-2xl z-40 space-y-1 border border-white/50 dark:border-white/[0.12]">
+                  <div className="kora-sheet absolute bottom-full left-0 mb-2 w-48 rounded-2xl p-2 z-40 space-y-1">
                     <button
                       type="button"
                       onClick={() => {
                         setAttachMenuOpen(false);
                         groupImageInputRef.current?.click();
                       }}
-                      className="kora-btn-glass w-full min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 whitespace-nowrap"
+                      className="kora-btn-glass w-full min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-[#E3E3E3] flex items-center justify-center gap-2 whitespace-nowrap"
                     >
-                      <Upload className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                      <Upload className="w-3.5 h-3.5 text-[var(--kora-accent-text)] shrink-0" />
                       기기 이미지 업로드
                     </button>
                     <button
@@ -1967,59 +1925,363 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                         setAttachMenuOpen(false);
                         setGalleryPickerOpen(true);
                       }}
-                      className="kora-btn-glass w-full min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 whitespace-nowrap"
+                      className="kora-btn-glass w-full min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-[#E3E3E3] flex items-center justify-center gap-2 whitespace-nowrap"
                     >
-                      <ImageIcon className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                      <ImageIcon className="w-3.5 h-3.5 text-[var(--kora-accent-text)] shrink-0" />
                       통합 갤러리 선택
                     </button>
                   </div>
                 )}
               </div>
-              <textarea
-                rows={1}
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                onKeyDown={(e) => {
-                  const enterSends = settings.enterToSend !== false;
-                  if (enterSends && e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    void handleSendUserMessage();
-                  } else if (!enterSends && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                    e.preventDefault();
-                    void handleSendUserMessage();
+              {isSending ? (
+                <div className="flex-1 min-w-0 min-h-[44px] px-2.5 flex items-center justify-between gap-2 text-xs sm:text-sm text-slate-700 dark:text-[#E3E3E3]">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <RefreshCw className="w-4 h-4 text-[var(--kora-accent-text)] animate-spin shrink-0" />
+                    <span className="truncate font-medium">
+                      {statusMsg ||
+                        (streamingIsThinking
+                          ? '추론 중...'
+                          : streamingContent
+                            ? '응답 입력 중...'
+                            : speakingCharName
+                              ? `${speakingCharName} 응답 준비 중...`
+                              : '응답 준비 중...')}
+                    </span>
+                  </div>
+                  <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-[#9AA0A6] shrink-0">
+                    {String(Math.floor(genElapsedSec / 60)).padStart(2, '0')}:
+                    {String(genElapsedSec % 60).padStart(2, '0')}
+                  </span>
+                </div>
+              ) : (
+                <textarea
+                  rows={1}
+                  value={inputText}
+                  onChange={(e) => setInputText(e.target.value)}
+                  onKeyDown={(e) => {
+                    const enterSends = settings.enterToSend !== false;
+                    if (enterSends && e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSendUserMessage();
+                    } else if (!enterSends && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                      e.preventDefault();
+                      void handleSendUserMessage();
+                    }
+                  }}
+                  placeholder={
+                    settings.enterToSend !== false
+                      ? `${activeGroup.name}에 메시지 입력...`
+                      : `${activeGroup.name}에 메시지 입력 (Ctrl+Enter 전송)`
                   }
-                }}
-                placeholder={
-                  settings.enterToSend !== false
-                    ? `${activeGroup.name}에 메시지 입력 (Enter 전송 · Shift+Enter 줄바꿈)...`
-                    : `${activeGroup.name}에 메시지 입력 (Ctrl+Enter 또는 버튼 전송)...`
-                }
-                className="kora-input flex-1 min-w-0 min-h-[44px] max-h-32 px-3.5 py-2.5 rounded-xl text-sm text-slate-900 dark:text-white resize-none"
-              />
+                  className="flex-1 min-w-0 min-h-[44px] max-h-32 px-2.5 py-2.5 bg-transparent border-0 focus:outline-none text-sm text-slate-900 dark:text-[#E3E3E3] placeholder:text-slate-400 dark:placeholder:text-[#8E918F] resize-none"
+                />
+              )}
               {isSending ? (
                 <button
                   type="button"
                   onClick={handleStop}
-                  className="min-h-[44px] px-4 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0"
+                  className="h-10 w-10 rounded-full bg-rose-500 hover:bg-rose-600 text-white flex items-center justify-center shrink-0"
+                  aria-label="생성 중단"
+                  title="생성 중단"
                 >
-                  <Square className="w-3.5 h-3.5 fill-current" />
-                  중단
+                  <Square className="w-4 h-4 fill-current" />
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => void handleSendUserMessage()}
                   disabled={!inputText.trim() && !pendingImage}
-                  className="kora-btn-primary min-h-[44px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-45"
+                  className="kora-btn-primary h-10 w-10 rounded-full flex items-center justify-center shrink-0 disabled:opacity-40"
+                  aria-label="전송"
+                  title="전송"
                 >
-                  <Send className="w-3.5 h-3.5" />
-                  전송
+                  <Send className="w-4 h-4" />
                 </button>
               )}
             </div>
           </section>
         )}
       </div>
+
+      {/* Group Model Picker Sheet */}
+      {modelSheetOpen && (
+        <div
+          onClick={() => setModelSheetOpen(false)}
+          className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="kora-sheet w-full sm:max-w-md max-h-[82dvh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden pb-[max(1rem,var(--safe-bottom))]"
+          >
+            <div className="px-5 py-4 flex items-center justify-between gap-2 shrink-0">
+              <div className="min-w-0">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-[#E3E3E3]">
+                  모델 선택
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-[#9AA0A6] truncate">
+                  현재: {activeModelChipLabel}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModelSheetOpen(false)}
+                className="kora-press touch-target -mr-2 rounded-full flex items-center justify-center text-slate-500 dark:text-[#C4C7C5]"
+                aria-label="닫기"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-4 pb-3 space-y-4">
+              {localLlms.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="px-2 text-[11px] font-semibold text-slate-500 dark:text-[#9AA0A6]">
+                    로컬 모델
+                  </p>
+                  {localLlms.map((lm) => {
+                    const isLiteRt =
+                      lm.format === 'LITERT' || /\.(litertlm|task)$/i.test(lm.fileName);
+                    const selected =
+                      (settings.activeLlmRuntime === 'llama_native' ||
+                        settings.activeLlmRuntime === 'litert_native') &&
+                      settings.activeLocalModelId === lm.id;
+                    return (
+                      <button
+                        key={lm.id}
+                        type="button"
+                        onClick={() => {
+                          onUpdateSettings?.({
+                            activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
+                            activeLocalModelId: lm.id,
+                          });
+                          setModelSheetOpen(false);
+                        }}
+                        className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl text-left flex items-center justify-between gap-2 transition-colors ${
+                          selected
+                            ? 'bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] font-semibold'
+                            : 'bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-slate-800 dark:text-[#E3E3E3]'
+                        }`}
+                      >
+                        <span className="text-xs sm:text-sm truncate">{lm.name || lm.fileName}</span>
+                        {selected && <Check className="w-4 h-4 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {Boolean(settings.llmBaseUrl.trim()) &&
+                (settings.llmFetchedModels.length > 0 ||
+                  Boolean(settings.llmModelName.trim() && !/\.(gguf|litertlm|task)$/i.test(settings.llmModelName))) && (
+                  <div className="space-y-1.5">
+                    <p className="px-2 text-[11px] font-semibold text-slate-500 dark:text-[#9AA0A6]">
+                      API 모델
+                    </p>
+                    {Array.from(
+                      new Set([
+                        ...(settings.llmModelName &&
+                        !/\.(gguf|litertlm|task)$/i.test(settings.llmModelName)
+                          ? [settings.llmModelName]
+                          : []),
+                        ...settings.llmFetchedModels,
+                      ])
+                    ).map((m) => {
+                      const selected =
+                        settings.activeLlmRuntime === 'api' &&
+                        settings.llmModelName === m;
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => {
+                            onUpdateSettings?.({
+                              activeLlmRuntime: 'api',
+                              llmModelName: m,
+                            });
+                            setModelSheetOpen(false);
+                          }}
+                          className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl text-left flex items-center justify-between gap-2 transition-colors ${
+                            selected
+                              ? 'bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] font-semibold'
+                              : 'bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-slate-800 dark:text-[#E3E3E3]'
+                          }`}
+                        >
+                          <span className="text-xs sm:text-sm truncate">{m}</span>
+                          {selected && <Check className="w-4 h-4 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+            </div>
+
+            <div className="px-4 pt-2 grid grid-cols-2 gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setModelSheetOpen(false);
+                  onOpenModels();
+                }}
+                className="kora-btn-glass min-h-[44px] px-3 rounded-full text-xs font-semibold text-slate-800 dark:text-[#E3E3E3]"
+              >
+                로컬 모델 관리
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModelSheetOpen(false);
+                  onOpenSettings();
+                }}
+                className="kora-btn-tonal min-h-[44px] px-3 rounded-full text-xs font-semibold"
+              >
+                API · 엔진 설정
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Group Tools Sheet */}
+      {toolsMenuOpen && (
+        <div
+          onClick={() => setToolsMenuOpen(false)}
+          className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="kora-sheet w-full sm:max-w-sm max-h-[82dvh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden pb-[max(1rem,var(--safe-bottom))]"
+          >
+            <div className="px-5 py-4 flex items-center justify-between shrink-0">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-[#E3E3E3]">
+                그룹 도구
+              </h2>
+              <button
+                type="button"
+                onClick={() => setToolsMenuOpen(false)}
+                className="kora-press touch-target -mr-2 rounded-full flex items-center justify-center text-slate-500 dark:text-[#C4C7C5]"
+                aria-label="닫기"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto px-4 pb-3 space-y-3">
+              {groupSessions.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="px-2 text-[11px] font-semibold text-slate-500 dark:text-[#9AA0A6]">
+                    대화방 전환
+                  </p>
+                  {groupSessions.map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectGroup(g.id);
+                        setToolsMenuOpen(false);
+                      }}
+                      className={`w-full min-h-[44px] px-3.5 rounded-2xl text-left flex items-center justify-between gap-2 text-xs sm:text-sm ${
+                        activeGroup?.id === g.id
+                          ? 'bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] font-semibold'
+                          : 'bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-slate-800 dark:text-[#E3E3E3]'
+                      }`}
+                    >
+                      <span className="truncate">{g.name} ({g.memberCharIds.length}명)</span>
+                      {activeGroup?.id === g.id && <Check className="w-4 h-4 shrink-0" />}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    setCreatePanelOpen((v) => !v);
+                  }}
+                  className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                >
+                  <Plus className="w-4 h-4 text-[var(--kora-accent-text)] shrink-0" />
+                  <span>새 그룹방 만들기</span>
+                </button>
+
+                {activeGroup && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        setRosterOpen((v) => !v);
+                        setRoomConfigOpen(false);
+                      }}
+                      className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                    >
+                      <UserPlus className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span>참여자 관리 ({activeMembers.length}명)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        setRoomConfigOpen((v) => !v);
+                        setRosterOpen(false);
+                      }}
+                      className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                    >
+                      <Sliders className="w-4 h-4 text-[var(--kora-accent-text)] shrink-0" />
+                      <span>세계관 · 규칙 · 프리셋</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={ltmBusy || nonSystemCount < 2}
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        void triggerLtmSummaryForGroup(activeGroup, true);
+                      }}
+                      className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left disabled:opacity-45"
+                    >
+                      <Sparkles className="w-4 h-4 text-violet-400 shrink-0" />
+                      <span>
+                        {ltmBusy
+                          ? '기억 요약 중...'
+                          : `지금 기억 요약 (${unsummarizedCount}/${ltmSettings.turnInterval}턴)`}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        onOpenLtmView(activeGroup.id);
+                      }}
+                      className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                    >
+                      <Sparkles className="w-4 h-4 text-indigo-400 shrink-0" />
+                      <span>기억 그래프 ({roomLtmCount})</span>
+                    </button>
+                  </>
+                )}
+
+                {onOpenWorkshop && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsMenuOpen(false);
+                      onOpenWorkshop();
+                    }}
+                    className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                  >
+                    <BookOpen className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>공방에서 편집</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <UnifiedGalleryPickerModal
         isOpen={galleryPickerOpen}

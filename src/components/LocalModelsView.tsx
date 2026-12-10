@@ -546,39 +546,35 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
             : 'max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-5 pb-[max(2.5rem,var(--safe-bottom))]'
         }
       >
-        {/* Action Bar */}
-        <section className="kora-surface rounded-2xl p-4 sm:p-5 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
+        {/* Flat Action Bar (no double-nested card border when embedded inside Settings) */}
+        <section
+          className={
+            embedded
+              ? 'space-y-3'
+              : 'kora-surface rounded-3xl p-5 space-y-4'
+          }
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                로컬 모델
-              </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {!embedded && (
+                <h1 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-[#E3E3E3]">
+                  로컬 모델
+                </h1>
+              )}
+              <p className="text-xs text-slate-500 dark:text-[#9AA0A6]">
                 .gguf (llama.cpp) · .litertlm / .task (LiteRT-LM)
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {(engineStatus?.llamaRunning || engineStatus?.liteRtLoaded) && (
-                <button
-                  type="button"
-                  onClick={onOpenChat}
-                  className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-                >
-                  <MessageSquare className="w-3.5 h-3.5" />
-                  채팅 열기
-                </button>
-              )}
-              {engineStatus?.hasNightmareEmbedded && (
-                <button
-                  type="button"
-                  onClick={onOpenImageStudio}
-                  className="kora-btn-glass min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 text-slate-800 dark:text-slate-100"
-                >
-                  <ImagePlus className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                  통합 갤러리
-                </button>
-              )}
-            </div>
+            {(engineStatus?.llamaRunning || engineStatus?.liteRtLoaded) && (
+              <button
+                type="button"
+                onClick={onOpenChat}
+                className="kora-btn-primary min-h-[40px] px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                채팅 열기
+              </button>
+            )}
           </div>
 
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
@@ -586,7 +582,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               type="button"
               disabled={scanning}
               onClick={() => void handleScanDevice()}
-              className="kora-btn-primary w-full sm:w-auto min-h-[44px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+              className="kora-btn-primary w-full sm:w-auto min-h-[44px] px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
             >
               <Search className={`w-4 h-4 shrink-0 ${scanning ? 'animate-spin' : ''}`} />
               {scanning ? '스캔 중...' : '기기 LLM 자동 스캔'}
@@ -596,9 +592,9 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               type="button"
               disabled={picking}
               onClick={() => void handlePickFile()}
-              className="kora-btn-glass w-full sm:w-auto min-h-[44px] px-3.5 rounded-xl text-slate-800 dark:text-slate-100 text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+              className="kora-btn-glass w-full sm:w-auto min-h-[44px] px-4 rounded-full text-slate-800 dark:text-[#E3E3E3] text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
             >
-              <FolderOpen className="w-4 h-4 text-[#3B9EFF] shrink-0" />
+              <FolderOpen className="w-4 h-4 text-[var(--kora-accent-text)] shrink-0" />
               {picking ? '선택 중...' : 'LLM 파일 직접 선택'}
             </button>
 
@@ -606,7 +602,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               <button
                 type="button"
                 onClick={() => void handleRequestPermission()}
-                className="col-span-2 sm:col-span-1 w-full sm:w-auto min-h-[44px] px-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                className="col-span-2 sm:col-span-1 w-full sm:w-auto min-h-[44px] px-4 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
                 <ShieldCheck className="w-4 h-4 shrink-0" />
                 모든 파일 접근 권한
@@ -639,6 +635,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
 
         {/* Collapsible Embedded Engines Status */}
         <CollapsibleBlock
+          className={embedded ? '!bg-[var(--kora-surface-2)] rounded-2xl' : ''}
           title="내장 엔진 상태"
           subtitle={
             engineStatus
@@ -708,6 +705,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
 
         {/* LLM-Only Model Hub (Hugging Face Search & Curated GGUF Downloads) */}
         <CollapsibleBlock
+          className={embedded ? '!bg-[var(--kora-surface-2)] rounded-2xl' : ''}
           title="모델 허브 (Hugging Face)"
           subtitle="추천 GGUF · Hugging Face 검색 및 다운로드"
           defaultOpen={false}
@@ -725,14 +723,14 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
         {/* Registered Local Models List + Segmented Filter */}
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-            <div className="kora-surface flex items-center gap-1 p-1 rounded-2xl">
+            <div className="flex items-center gap-1 p-1 rounded-full bg-[var(--kora-surface-2)]">
               <button
                 type="button"
                 onClick={() => setFilterTab('all')}
-                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                className={`min-h-[34px] px-3 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                   filterTab === 'all'
-                    ? 'kora-glass-pill text-slate-900 dark:text-white'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    ? 'kora-glass-pill text-[var(--kora-accent-text)]'
+                    : 'text-slate-600 dark:text-[#9AA0A6] hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 전체 ({validModels.length})
@@ -740,10 +738,10 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setFilterTab('llm')}
-                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                className={`min-h-[34px] px-3 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                   filterTab === 'llm'
-                    ? 'kora-glass-pill text-slate-900 dark:text-white'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    ? 'kora-glass-pill text-[var(--kora-accent-text)]'
+                    : 'text-slate-600 dark:text-[#9AA0A6] hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 LLM 채팅 ({llmCount})
@@ -751,10 +749,10 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setFilterTab('mmproj')}
-                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                className={`min-h-[34px] px-3 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                   filterTab === 'mmproj'
-                    ? 'kora-glass-pill text-slate-900 dark:text-white'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    ? 'kora-glass-pill text-[var(--kora-accent-text)]'
+                    : 'text-slate-600 dark:text-[#9AA0A6] hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 비전 mmproj ({mmprojCount})
@@ -811,8 +809,10 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                 return (
                   <div
                     key={model.id}
-                    className={`kora-surface rounded-2xl p-4 flex flex-col justify-between gap-3.5 ${
-                      running || isSelected ? '!border-[#3B9EFF]/80' : ''
+                    className={`${
+                      embedded ? 'bg-[var(--kora-surface-2)]' : 'kora-surface'
+                    } rounded-3xl p-4 sm:p-5 flex flex-col justify-between gap-3.5 ${
+                      running || isSelected ? 'ring-2 ring-[var(--kora-accent)]/60' : ''
                     }`}
                   >
                     <div className="space-y-1.5 min-w-0">
@@ -843,7 +843,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                           <button
                             type="button"
                             onClick={onOpenChat}
-                            className="kora-btn-primary flex-1 min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                            className="kora-btn-primary flex-1 min-h-[42px] px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
                           >
                             <MessageSquare className="w-3.5 h-3.5" />
                             선택됨 · 채팅 열기
@@ -853,7 +853,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                               type="button"
                               disabled={unloading}
                               onClick={() => void handleUnloadAll()}
-                              className="kora-btn-glass min-h-[42px] px-3 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-rose-500 whitespace-nowrap shrink-0"
+                              className="kora-btn-glass min-h-[42px] px-3.5 rounded-full text-xs font-medium text-slate-600 dark:text-[#C4C7C5] hover:text-rose-500 whitespace-nowrap shrink-0"
                             >
                               언로드
                             </button>
@@ -864,9 +864,9 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                           <button
                             type="button"
                             onClick={() => void handleLoadModel(model)}
-                            className={`flex-1 min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                            className={`flex-1 min-h-[42px] px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap ${
                               isSelected
-                                ? 'border border-[#3B9EFF]/60 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                                ? 'kora-btn-tonal'
                                 : 'kora-btn-primary'
                             }`}
                           >

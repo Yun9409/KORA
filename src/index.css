@@ -45,33 +45,38 @@
     --safe-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
     --safe-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
 
-    /* Cool Alabaster — Light Design Tokens */
-    --kora-bg: #F7F8FA;
-    --kora-surface-1: #FFFFFF;
-    --kora-surface-2: #F2F4F8;
-    --kora-surface-3: #E8ECF2;
-    --kora-surface-glass: rgba(255, 255, 255, 0.86);
-    --kora-header: rgba(247, 248, 250, 0.86);
-    --kora-surface: rgba(255, 255, 255, 0.92);
-    --kora-surface-modal: rgba(255, 255, 255, 0.97);
-    --kora-surface-subtle: rgba(15, 23, 42, 0.03);
+    /* Material 3 Light — Surface-First Tokens */
+    --kora-bg: #F8F9FA;
+    --kora-surface-1: #EEF1F6;
+    --kora-surface-2: #E3E8F0;
+    --kora-surface-3: #D8DFEB;
+    --kora-drawer: #F3F5F9;
+    --kora-header: rgba(248, 249, 250, 0.92);
+    --kora-surface: #EEF1F6;
+    --kora-surface-modal: #FFFFFF;
+    --kora-surface-subtle: rgba(15, 23, 42, 0.04);
 
     --kora-border: rgba(15, 23, 42, 0.08);
-    --kora-border-strong: rgba(15, 23, 42, 0.14);
-    --kora-border-hover: rgba(79, 70, 229, 0.36);
+    --kora-border-strong: rgba(15, 23, 42, 0.16);
+    --kora-border-hover: rgba(26, 115, 232, 0.35);
 
-    --kora-accent: #4F46E5;
-    --kora-accent-hover: #4338CA;
-    --kora-accent-text: #4F46E5;
-    --kora-accent-soft: rgba(79, 70, 229, 0.10);
+    --kora-accent: #1A73E8;
+    --kora-accent-hover: #1557B0;
+    --kora-accent-ink: #FFFFFF;
+    --kora-accent-text: #1A73E8;
+    --kora-accent-soft: rgba(26, 115, 232, 0.12);
+    --kora-tonal-bg: #D3E3FD;
+    --kora-tonal-text: #041E49;
+    --kora-badge-new-bg: #E8DEF8;
+    --kora-badge-new-text: #1D192B;
     --kora-cyan: #0284C7;
-    --kora-surface-glow: #4F46E5;
+    --kora-surface-glow: #1A73E8;
 
-    --kora-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px -10px rgba(15, 23, 42, 0.08);
-    --kora-shadow-hover: 0 4px 12px rgba(15, 23, 42, 0.07), 0 12px 24px -10px rgba(15, 23, 42, 0.12);
-    --kora-glass-btn: #FFFFFF;
-    --kora-glass-btn-hover: #F2F4F8;
-    --kora-glass-pill: #FFFFFF;
+    --kora-shadow: none;
+    --kora-shadow-hover: none;
+    --kora-glass-btn: var(--kora-surface-2);
+    --kora-glass-btn-hover: var(--kora-surface-3);
+    --kora-glass-pill: var(--kora-accent-soft);
   }
 
   /* Native Android MainActivity already pads contentRoot for status/nav/cutout insets.
@@ -84,64 +89,69 @@
   }
 
   .dark {
-    /* Matte Obsidian — Dark Design Tokens (Linear / Raycast / Arc inspired) */
-    --kora-bg: #090B10;
-    --kora-surface-1: #11141C;
-    --kora-surface-2: #171B26;
-    --kora-surface-3: #1E2433;
-    --kora-surface-glass: rgba(13, 16, 24, 0.82);
-    --kora-header: rgba(9, 11, 16, 0.84);
-    --kora-surface: rgba(17, 20, 28, 0.88);
-    --kora-surface-modal: rgba(17, 20, 28, 0.96);
-    --kora-surface-subtle: rgba(255, 255, 255, 0.03);
+    /* Google AI Edge Gallery Material 3 Dark — Surface-First Tokens */
+    --kora-bg: #0E1014;
+    --kora-surface-1: #1B1E24;
+    --kora-surface-2: #242832;
+    --kora-surface-3: #2E3340;
+    --kora-drawer: #16181D;
+    --kora-header: rgba(14, 16, 20, 0.90);
+    --kora-surface: #1B1E24;
+    --kora-surface-modal: #1E2026;
+    --kora-surface-subtle: rgba(255, 255, 255, 0.04);
 
-    --kora-border: rgba(255, 255, 255, 0.08);
+    --kora-border: rgba(255, 255, 255, 0.06);
     --kora-border-strong: rgba(255, 255, 255, 0.14);
-    --kora-border-hover: rgba(129, 140, 248, 0.42);
+    --kora-border-hover: rgba(168, 199, 250, 0.35);
 
-    --kora-accent: #6366F1;
-    --kora-accent-hover: #7577F8;
-    --kora-accent-text: #818CF8;
-    --kora-accent-soft: rgba(99, 102, 241, 0.15);
-    --kora-cyan: #38BDF8;
-    --kora-surface-glow: #6366F1;
+    --kora-accent: #A8C7FA;
+    --kora-accent-hover: #C2D9FF;
+    --kora-accent-ink: #062E6F;
+    --kora-accent-text: #A8C7FA;
+    --kora-accent-soft: rgba(168, 199, 250, 0.14);
+    --kora-tonal-bg: #004A77;
+    --kora-tonal-text: #C2E7FF;
+    --kora-badge-new-bg: #EADDFF;
+    --kora-badge-new-text: #21005D;
+    --kora-cyan: #7DD3FC;
+    --kora-surface-glow: #A8C7FA;
 
-    --kora-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px -12px rgba(0, 0, 0, 0.55);
-    --kora-shadow-hover: 0 4px 12px rgba(0, 0, 0, 0.44), 0 14px 32px -12px rgba(0, 0, 0, 0.72);
-    --kora-glass-btn: rgba(255, 255, 255, 0.045);
-    --kora-glass-btn-hover: rgba(255, 255, 255, 0.085);
-    --kora-glass-pill: rgba(99, 102, 241, 0.16);
+    --kora-shadow: none;
+    --kora-shadow-hover: none;
+    --kora-glass-btn: var(--kora-surface-2);
+    --kora-glass-btn-hover: var(--kora-surface-3);
+    --kora-glass-pill: var(--kora-accent-soft);
   }
 
   /* Surface Opacity Modes (for custom wallpaper or solid readability preference) */
   :root[data-glass-mode="crystal"] {
-    --kora-surface: rgba(255, 255, 255, 0.76);
-    --kora-surface-modal: rgba(255, 255, 255, 0.92);
+    --kora-surface: rgba(238, 241, 246, 0.78);
+    --kora-surface-modal: rgba(255, 255, 255, 0.94);
   }
 
   :root[data-glass-mode="balanced"] {
-    --kora-surface: rgba(255, 255, 255, 0.90);
-    --kora-surface-modal: rgba(255, 255, 255, 0.96);
+    --kora-surface: rgba(238, 241, 246, 0.92);
+    --kora-surface-modal: rgba(255, 255, 255, 0.97);
   }
 
   :root[data-glass-mode="solid"] {
-    --kora-surface: #FFFFFF;
+    --kora-surface: #EEF1F6;
     --kora-surface-modal: #FFFFFF;
   }
 
   .dark[data-glass-mode="crystal"] {
-    --kora-surface: rgba(17, 20, 28, 0.68);
-    --kora-surface-modal: rgba(17, 20, 28, 0.90);
+    --kora-surface: rgba(27, 30, 36, 0.74);
+    --kora-surface-modal: rgba(30, 32, 38, 0.94);
   }
 
   .dark[data-glass-mode="balanced"] {
-    --kora-surface: rgba(17, 20, 28, 0.86);
-    --kora-surface-modal: rgba(17, 20, 28, 0.95);
+    --kora-surface: rgba(27, 30, 36, 0.92);
+    --kora-surface-modal: rgba(30, 32, 38, 0.97);
   }
 
   .dark[data-glass-mode="solid"] {
-    --kora-surface: #11141C;
-    --kora-surface-modal: #11141C;
+    --kora-surface: #1B1E24;
+    --kora-surface-modal: #1E2026;
   }
 
   html {
@@ -177,10 +187,6 @@
     overflow: hidden;
   }
 
-  .dark body {
-    letter-spacing: 0.002em;
-  }
-
   code,
   pre,
   .font-mono {
@@ -193,126 +199,101 @@
   }
 }
 
-/* Matte Obsidian / Cool Alabaster Atmospheric Layer — single restrained radial top wash */
+/* Solid Matte Material 3 Canvas */
 .kora-ambient-backdrop {
   position: fixed;
   inset: 0;
   z-index: 0;
   pointer-events: none;
   background-color: var(--kora-bg);
-  background-image: radial-gradient(
-    ellipse 80% 42% at 50% -8%,
-    rgba(79, 70, 229, 0.045),
-    transparent 72%
-  );
-}
-
-.dark .kora-ambient-backdrop {
-  background-color: #090B10;
-  background-image: radial-gradient(
-    ellipse 80% 42% at 50% -8%,
-    rgba(99, 102, 241, 0.065),
-    transparent 72%
-  );
 }
 
 .kora-studio-canvas {
   background: transparent;
 }
 
-/* Minimal Hairline Header */
+/* Seamless Top Header (no heavy border divider) */
 .kora-header {
   position: relative;
   background-color: var(--kora-header);
-  border-bottom: 1px solid var(--kora-border);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  border-bottom: none;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
-/* Matte Layered Card & Surface */
+/* Surface-First Card (contrast via surface elevation, no 1px border clutter) */
 .kora-surface,
 .kora-glass-card {
   position: relative;
   background-color: var(--kora-surface);
-  border: 1px solid var(--kora-border);
-  box-shadow: var(--kora-shadow);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  border: none;
+  box-shadow: none;
   transition:
-    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
-    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* Elevated Matte Modal & Sheet Surface */
+/* Elevated Modal & Sheet Surface */
 .kora-glass-modal,
 .kora-sheet {
   background-color: var(--kora-surface-modal);
-  border: 1px solid var(--kora-border-strong);
-  box-shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  border: none;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
 }
 
-/* Subtle Nested Row / Code / Tile */
+/* Slide-Over Navigation Drawer */
+.kora-drawer {
+  background-color: var(--kora-drawer);
+  box-shadow: 16px 0 48px rgba(0, 0, 0, 0.55);
+}
+
+/* Nested Surface Tile */
 .kora-glass-tile {
   background-color: var(--kora-surface-2);
-  border: 1px solid var(--kora-border);
+  border: none;
 }
 
-.dark .kora-glass-tile {
-  background-color: rgba(255, 255, 255, 0.03);
-  border-color: var(--kora-border);
-}
-
-/* Sticky Sub-Toolbar / Composer Bar */
+/* Sub-Toolbar / Composer Bar */
 .kora-glass-bar {
   background-color: var(--kora-header);
   border-color: var(--kora-border);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
 /* Sidebar / Drawer Panel */
 .kora-glass-sidebar {
-  background-color: var(--kora-surface-modal);
+  background-color: var(--kora-drawer);
   border-color: var(--kora-border);
-  box-shadow: var(--kora-shadow);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
 }
 
 /* Dark HUD Overlay for Game Canvas */
 .kora-glass-dark {
-  background-color: rgba(9, 11, 16, 0.86);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background-color: rgba(14, 16, 20, 0.90);
+  border: none;
   box-shadow: 0 16px 40px -12px rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 
-/* Interactive Card / Module Tile */
+/* Interactive Surface Card */
 .kora-surface-interactive,
 .kora-cartridge {
   position: relative;
   overflow: hidden;
   background-color: var(--kora-surface);
-  border: 1px solid var(--kora-border);
-  box-shadow: var(--kora-shadow);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  border: none;
+  box-shadow: none;
   transition:
-    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
     background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1),
     transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (hover: hover) {
   .kora-surface-interactive:hover,
   .kora-cartridge:hover {
-    border-color: var(--kora-border-strong);
-    box-shadow: var(--kora-shadow-hover);
+    background-color: var(--kora-surface-2);
   }
 }
 
@@ -321,48 +302,33 @@
   transform: scale(0.985);
 }
 
-/* Legacy bottom neon light strip removed in Phase 1 matte minimal overhaul */
 .kora-bottom-light-bar {
   display: none;
 }
 
-/* Crisp Hairline Icon Medallion */
+/* Vivid Solid Workspace Icon Medallion */
 .kora-module-icon-box {
-  background-color: color-mix(in srgb, var(--pack-accent, #6366F1) 10%, var(--kora-surface-2));
-  border-color: color-mix(in srgb, var(--pack-accent, #6366F1) 24%, var(--kora-border));
-  color: color-mix(in srgb, var(--pack-accent, #6366F1) 85%, #0F172A 15%);
+  background-color: var(--pack-accent, #4285F4);
+  border: none;
+  color: #FFFFFF;
 }
 
-.dark .kora-module-icon-box {
-  background-color: color-mix(in srgb, var(--pack-accent, #6366F1) 12%, transparent);
-  border-color: color-mix(in srgb, var(--pack-accent, #6366F1) 28%, rgba(255, 255, 255, 0.06));
-  color: color-mix(in srgb, var(--pack-accent, #6366F1) 88%, #FFFFFF 12%);
-}
-
-/* Crisp Active Tab / Nav Pill */
+/* Active Tonal Pill */
 .kora-glass-pill {
-  background-color: var(--kora-glass-pill);
-  border: 1px solid var(--kora-border);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  background-color: var(--kora-accent-soft);
+  border: none;
 }
 
-.dark .kora-glass-pill {
-  border-color: rgba(129, 140, 248, 0.28);
-  box-shadow: none;
-}
-
-/* Primary Action Button (Flat Electric Indigo Accent) */
+/* Material 3 Primary Accent Pill Button */
 .kora-btn-primary {
   position: relative;
   overflow: hidden;
   background-color: var(--kora-accent);
-  color: #FFFFFF;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+  color: var(--kora-accent-ink);
+  border: none;
   transition:
     background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
-    transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+    transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (hover: hover) {
@@ -375,21 +341,39 @@
   transform: scale(0.98);
 }
 
-/* Secondary Matte Button */
+/* Material 3 Tonal Secondary Button (e.g. Benchmark / Action Pill) */
+.kora-btn-tonal {
+  background-color: var(--kora-tonal-bg);
+  color: var(--kora-tonal-text);
+  border: none;
+  transition:
+    filter 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (hover: hover) {
+  .kora-btn-tonal:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+}
+
+.kora-btn-tonal:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Material 3 Neutral Surface Button */
 .kora-btn-glass {
   background-color: var(--kora-glass-btn);
-  border: 1px solid var(--kora-border);
+  border: none;
   transition:
     transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
     background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
     color 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (hover: hover) {
   .kora-btn-glass:hover:not(:disabled) {
     background-color: var(--kora-glass-btn-hover);
-    border-color: var(--kora-border-strong);
   }
 }
 
@@ -402,7 +386,6 @@
   transition:
     transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
     background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
     color 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -415,13 +398,12 @@
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  padding: 0.1875rem 0.5625rem;
+  padding: 0.25rem 0.625rem;
   border-radius: 9999px;
   font-size: 0.6875rem;
   font-weight: 600;
   line-height: 1.25;
   background-color: var(--kora-surface-2);
-  border: 1px solid var(--kora-border);
   color: inherit;
 }
 
@@ -429,14 +411,13 @@
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  padding: 0.1875rem 0.5625rem;
+  padding: 0.25rem 0.625rem;
   border-radius: 9999px;
   font-size: 0.6875rem;
   font-weight: 600;
   line-height: 1.25;
-  background-color: var(--kora-accent-soft);
-  border: 1px solid rgba(99, 102, 241, 0.28);
-  color: var(--kora-accent-text);
+  background-color: var(--kora-badge-new-bg);
+  color: var(--kora-badge-new-text);
 }
 
 /* Toggle Switch Primitive */
@@ -457,56 +438,24 @@
   border-color: var(--kora-accent);
 }
 
-/* Desktop Slim Side Rail & Mobile Bottom Navigation */
-.kora-rail {
-  background-color: var(--kora-surface-glass);
-  border-right: 1px solid var(--kora-border);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-}
-
-.kora-bottom-nav {
-  background-color: var(--kora-header);
-  border-top: 1px solid var(--kora-border);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-}
-
-/* Hide mobile bottom nav while Android soft keyboard shrinks viewport height */
-@media (max-height: 460px) {
-  .kora-bottom-nav {
-    display: none !important;
-  }
-}
-
 /* Mobile WebView RAM & Thermal Optimization */
 @media (max-width: 768px) {
-  .kora-surface,
-  .kora-glass-card,
-  .kora-glass-bar,
-  .kora-cartridge,
-  .kora-surface-interactive {
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-  }
-  .kora-header,
-  .kora-bottom-nav {
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+  .kora-header {
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
   }
   .kora-glass-modal,
   .kora-sheet,
-  .kora-glass-sidebar,
   .kora-glass-dark {
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
   }
 }
 
 /* Recessed Clean Input & Select */
 .kora-input {
-  background-color: var(--kora-surface-1);
-  color: #0F172A;
+  background-color: var(--kora-surface-2);
+  color: #1F1F1F;
   border: 1px solid var(--kora-border-strong);
   transition:
     border-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
@@ -519,39 +468,39 @@
 }
 
 .dark .kora-input {
-  background-color: #0C0F17;
-  color: #F3F5F8;
+  background-color: #161920;
+  color: #E3E3E3;
   border-color: var(--kora-border-strong);
 }
 
 .dark .kora-input::placeholder {
-  color: #64748B;
+  color: #8E918F;
 }
 
 .kora-input:focus {
   outline: none;
   background-color: #FFFFFF;
   border-color: var(--kora-accent);
-  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.16);
+  box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.20);
 }
 
 .dark .kora-input:focus {
-  background-color: #10141F;
+  background-color: #1B1E24;
   border-color: var(--kora-accent);
-  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.22);
+  box-shadow: 0 0 0 2px rgba(168, 199, 250, 0.22);
 }
 
 /* Ensure both light and dark native <select> option popups stay legible */
 select option,
 select optgroup {
   background-color: #FFFFFF;
-  color: #0F172A;
+  color: #1F1F1F;
 }
 
 .dark select option,
 .dark select optgroup {
-  background-color: #11141C;
-  color: #F3F5F8;
+  background-color: #1B1E24;
+  color: #E3E3E3;
 }
 
 /* =====================================================================
@@ -681,7 +630,7 @@ input[type="range"].studio-slider::-webkit-slider-thumb {
   border-radius: 9999px;
   background: var(--kora-accent);
   cursor: pointer;
-  border: 2px solid #FFFFFF;
+  border: 2px solid var(--kora-accent-ink);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
   transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }

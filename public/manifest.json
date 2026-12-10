@@ -4,8 +4,8 @@
   "description": "모듈형 로컬 AI 스튜디오 & 창작 허브",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#090B10",
-  "theme_color": "#090B10",
+  "background_color": "#0E1014",
+  "theme_color": "#0E1014",
   "icons": [
     {
       "src": "/icon-192.png",

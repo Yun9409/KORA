@@ -85,11 +85,11 @@ public class MainActivity extends BridgeActivity {
         // Prevents Android's default adjustPan from double-shifting the WebView upward while
         // keeping status bar, cutout, navigation bar, and soft keyboard cleanly padded once.
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
-        getWindow().getDecorView().setBackgroundColor(Color.parseColor("#090B10"));
+        getWindow().getDecorView().setBackgroundColor(Color.parseColor("#0E1014"));
 
         final View contentRoot = findViewById(android.R.id.content);
         if (contentRoot != null) {
-            contentRoot.setBackgroundColor(Color.parseColor("#090B10"));
+            contentRoot.setBackgroundColor(Color.parseColor("#0E1014"));
             ViewCompat.setOnApplyWindowInsetsListener(contentRoot, (v, windowInsets) -> {
                 Insets sysBars = windowInsets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()

@@ -934,8 +934,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           </button>
         </div>
 
-        {/* 3-Tab Liquid Glass Switcher */}
-        <div className="kora-surface grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-2xl w-full sm:w-auto">
+        {/* Material 3 Underline Tab Switcher */}
+        <div className="grid grid-cols-3 border-b border-slate-200/70 dark:border-white/[0.08]">
           {(
             [
               { id: 'inference', label: t('settings.tab.inference'), icon: Cpu },
@@ -950,21 +950,21 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setActiveSection(item.id)}
-                className={`relative z-0 w-full min-h-[40px] px-2 sm:px-4 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                className={`relative min-h-[44px] px-2 sm:px-4 text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                   selected
-                    ? 'text-slate-900 dark:text-white'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    ? 'text-[var(--kora-accent-text)]'
+                    : 'text-slate-500 dark:text-[#9AA0A6] hover:text-slate-800 dark:hover:text-[#E3E3E3]'
                 }`}
               >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{item.label}</span>
                 {selected && (
                   <motion.span
                     layoutId="settings-section-pill"
                     transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                    className="kora-glass-pill absolute inset-0 rounded-xl -z-10"
+                    className="absolute bottom-0 left-4 right-4 h-[3px] rounded-t-full bg-[var(--kora-accent)]"
                   />
                 )}
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                {item.label}
               </button>
             );
           })}

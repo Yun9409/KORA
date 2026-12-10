@@ -13,6 +13,7 @@ import {
   Languages,
   Loader2,
   MessageSquare,
+  MoreVertical,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -26,6 +27,7 @@ import {
   UserPlus,
   Users,
   Wand2,
+  X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import type {
@@ -90,6 +92,7 @@ import {
   exportLorebookJson,
   parseLorebookJsonText,
 } from '../utils/cardExport';
+import { useOverlayBackHandler } from '../utils/backNavigation';
 
 export type WorkshopTab = 'character' | 'lorebook' | 'group_world' | 'ai_builder';
 
@@ -489,6 +492,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   );
 
   const [tab, setTab] = useState<WorkshopTab>(initialTab || 'character');
+  const [manageMenuOpen, setManageMenuOpen] = useState(false);
+  useOverlayBackHandler(manageMenuOpen, () => setManageMenuOpen(false));
   useEffect(() => {
     if (initialTab) setTab(initialTab);
   }, [initialTab]);
@@ -2596,340 +2601,59 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         className="hidden"
       />
 
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-4 pb-[max(2rem,var(--safe-bottom))] space-y-4">
-        {/* Top Bar: Character Switcher, Card Import/Translate/Export */}
-        <section className="kora-surface rounded-2xl p-3.5 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-            <div className="flex items-center gap-2 flex-1 min-w-0">
-              <select
-                value={activeChar.id}
-                onChange={(e) => onSelectChar(e.target.value)}
-                aria-label="편집할 캐릭터 선택"
-                className="kora-input flex-1 min-w-0 min-h-[44px] px-3 rounded-xl text-sm font-semibold text-slate-900 dark:text-white"
-              >
-                {characters.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} (로어북 {c.lorebook.length})
-                  </option>
-                ))}
-              </select>
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-3 pb-[max(2rem,var(--safe-bottom))] space-y-4">
+        {/* Compact 1-2 Line Top Bar */}
+        <section className="kora-surface rounded-3xl p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={activeChar.id}
+              onChange={(e) => onSelectChar(e.target.value)}
+              aria-label="편집할 캐릭터 선택"
+              className="kora-input flex-1 min-w-[150px] min-h-[42px] px-3.5 rounded-2xl text-sm font-semibold text-slate-900 dark:text-[#E3E3E3]"
+            >
+              {characters.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} (로어북 {c.lorebook.length})
+                </option>
+              ))}
+            </select>
+
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={handleCreateNewChar}
-                className="kora-btn-glass min-h-[44px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                className="kora-btn-glass min-h-[42px] px-3 rounded-full text-xs font-semibold text-slate-700 dark:text-[#E3E3E3] flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
-                <UserPlus className="w-4 h-4 text-[#3B9EFF]" />
-                새 캐릭터
+                <UserPlus className="w-3.5 h-3.5 text-[var(--kora-accent-text)]" />
+                <span>+ 새 캐릭터</span>
               </button>
-              {characters.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => onDeleteCharacter(activeChar.id)}
-                  className="kora-btn-glass min-h-[44px] min-w-[44px] rounded-xl text-slate-400 hover:text-rose-500 hover:border-rose-500/50 flex items-center justify-center shrink-0"
-                  aria-label="현재 캐릭터 삭제"
-                  title="현재 캐릭터 삭제"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              )}
-            </div>
 
-            <div className="space-y-2 w-full">
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-                <button
-                  type="button"
-                  onClick={() => cardImportRef.current?.click()}
-                  className="kora-btn-glass h-10 px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  <Upload className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
-                  카드 열기
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleExportPng()}
-                  className="kora-btn-glass h-10 px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
-                  PNG
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleExportCharx()}
-                  className="kora-btn-glass h-10 px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
-                  title="에셋·정규식·V3 확장을 포함한 .charx 패키지 내보내기"
-                >
-                  <Download className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  .charx
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void exportCharacterCardJson(activeChar).catch((err) =>
-                      setErrorMsg(
-                        `JSON 내보내기 실패: ${err instanceof Error ? err.message : String(err)}`
-                      )
-                    )
-                  }
-                  className="kora-btn-glass h-10 px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  JSON
-                </button>
-                {onSendToRisuAI && (
-                  <button
-                    type="button"
-                    onClick={() => void handleSendToRisuAI()}
-                    className="kora-btn-glass h-10 px-3 rounded-xl border-indigo-500/35 text-indigo-600 dark:text-indigo-300 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                    title="현재 캐릭터 카드를 RisuAI 미니앱으로 바로 전달"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                    RisuAI 전달
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={onOpenChat}
-                  className="kora-btn-primary h-10 px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-                  채팅 열기
-                </button>
-              </div>
-
-              {/* Full Card Translate Button + Target Language */}
-              <div className="grid grid-cols-[minmax(0,1fr)_auto] sm:inline-flex items-center gap-2 w-full sm:w-auto">
-                <select
-                  value={translateTargetLang}
-                  onChange={(e) => setTranslateTargetLang(e.target.value as CardTranslateLang)}
-                  aria-label="번역 대상 언어"
-                  className="kora-input h-10 px-3 rounded-xl text-xs font-medium text-slate-800 dark:text-slate-100 min-w-0"
-                >
-                  <option value="auto">
-                    앱 언어 자동 ({appLanguageToTargetName(settings.language)})
-                  </option>
-                  <option value="한국어">한국어</option>
-                  <option value="English">English</option>
-                  <option value="日本語">日本語</option>
-                  <option value="中文">中文</option>
-                  <option value="Français">Français</option>
-                </select>
-                <button
-                  type="button"
-                  disabled={Boolean(aiBusyKey)}
-                  onClick={() => void handleTranslateFullCard()}
-                  className="kora-btn-glass h-10 px-4 rounded-xl border-[#3B9EFF]/40 text-[#1A7FE8] dark:text-[#7CC4FF] text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-45 shrink-0"
-                  title="불러온 카드 본문과 로어북 전체를 선택한 언어로 번역"
-                >
-                  <Languages
-                    className={`w-3.5 h-3.5 shrink-0 ${aiBusyKey === 'translate-card' ? 'animate-pulse' : ''}`}
-                  />
-                  카드 번역
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Connected Global RisuP Preset & AI Engine Strip */}
-          <div className="pt-2.5 border-t border-slate-200/70 dark:border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2 min-w-0 flex-1">
-              <Sliders className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
-              <span className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0">
-                전역 프리셋
-              </span>
-              <select
-                value={activePreset?.id || ''}
-                onChange={(e) => onSelectPreset(e.target.value)}
-                aria-label="전역 RisuP 프리셋 선택"
-                className="kora-input flex-1 min-w-0 h-9 px-2.5 rounded-lg text-xs text-slate-800 dark:text-slate-100"
-              >
-                <option value="">프리셋 사용 안 함 (끄기)</option>
-                {presets.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.sourceFormat})
-                  </option>
-                ))}
-              </select>
               <button
                 type="button"
-                onClick={() => presetImportRef.current?.click()}
-                className="kora-btn-glass h-9 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-100 whitespace-nowrap shrink-0"
+                onClick={() => setManageMenuOpen(true)}
+                className="kora-btn-glass min-h-[42px] px-3 rounded-full text-xs font-semibold text-slate-700 dark:text-[#E3E3E3] flex items-center justify-center gap-1.5 whitespace-nowrap"
+                title="가져오기 · 내보내기 · 번역 · 프리셋 · RAG 관리"
               >
-                .risup
+                <MoreVertical className="w-3.5 h-3.5" />
+                <span>관리</span>
               </button>
-            </div>
 
-            <div className="flex items-center justify-between sm:justify-end gap-3 text-xs">
-              <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap">
-                <input
-                  type="checkbox"
-                  checked={usePresetForAi}
-                  onChange={(e) => setUsePresetForAi(e.target.checked)}
-                  className="accent-[#3B9EFF]"
-                />
-                AI 입력에 프리셋 반영
-              </label>
               <button
                 type="button"
-                onClick={hasLlmReady ? onOpenSettings : onOpenModels}
-                className="text-[11px] font-mono text-slate-500 dark:text-slate-400 hover:text-[#3B9EFF] truncate max-w-[170px]"
-                title={activeModelSummary}
+                onClick={onOpenChat}
+                className="kora-btn-primary min-h-[42px] px-3.5 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
-                {activeModelSummary}
+                <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                <span>채팅 열기</span>
               </button>
             </div>
-          </div>
-
-          {/* One-Click Global Workshop RAG Batch Bar & Live Trace Inspector */}
-          <div className="pt-2 border-t border-slate-200/70 dark:border-white/[0.08] space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                <button
-                  type="button"
-                  onClick={handleToggleGlobalRag}
-                  className={`h-8 px-3 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                    ragEnabled
-                      ? 'bg-[#3B9EFF] hover:bg-[#2a8ff0] text-white shadow-sm'
-                      : 'kora-btn-glass text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  <Database className="w-3.5 h-3.5 shrink-0" />
-                  {ragEnabled ? '전역 RAG ON · 캐릭터·세계관·로어북' : '전역 RAG OFF'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleBatchApplyGlobalRag}
-                  className="h-8 px-2.5 rounded-xl border border-[#3B9EFF]/40 bg-[#3B9EFF]/12 hover:bg-[#3B9EFF]/20 text-[#1A7FE8] dark:text-[#7CC4FF] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap transition-colors"
-                  title="캐릭터 · 세계관 · 로어북 · 이미지 프롬프트에 전역 RAG를 즉시 일괄 동기화"
-                >
-                  <RefreshCw className="w-3 h-3 shrink-0" />
-                  일괄 적용
-                </button>
-                <button
-                  type="button"
-                  onClick={handleResetGlobalRag}
-                  className="kora-btn-glass h-8 px-2.5 rounded-xl text-[11px] text-slate-600 dark:text-slate-300 flex items-center gap-1 whitespace-nowrap"
-                  title="RAG 검색 로그와 이미지 오버라이드 옵션을 초기화하고 전역 RAG를 기본 ON 상태로 복원"
-                >
-                  <RotateCcw className="w-3 h-3 shrink-0" />
-                  초기화
-                </button>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] px-2 py-0.5 rounded-md bg-slate-900/[0.05] dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 font-mono">
-                  청크 {ragChunkSummary.total} (캐릭터 {ragChunkSummary.characterChunkCount} · 로어 {ragChunkSummary.lorebookChunkCount} · 세계관 {ragChunkSummary.worldviewChunkCount})
-                </span>
-                {(lastGlobalRagSync || ragLogs[0]) && (
-                  <span className="text-[11px] px-2 py-0.5 rounded-md bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] font-mono">
-                    {ragLogs[0]
-                      ? ragLogs[0].called
-                        ? `hits=${ragLogs[0].hitCount} · ${ragLogs[0].durationMs}ms`
-                        : 'off'
-                      : `hits=${lastGlobalRagSync?.totalHits ?? 0} · ${lastGlobalRagSync?.durationMs ?? 0}ms`}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setRagDebugOpen((prev) => !prev)}
-                  className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
-                >
-                  RAG 로그 ({ragLogs.length})
-                  {ragDebugOpen ? (
-                    <ChevronUp className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {ragDebugOpen && (
-              <div className="rounded-xl border border-slate-200/80 dark:border-white/[0.1] bg-slate-900/[0.03] dark:bg-white/[0.03] p-3 space-y-2.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={ragTestQuery}
-                    onChange={(e) => setRagTestQuery(e.target.value)}
-                    placeholder="RAG 검색 테스트 쿼리 (예: 초사이어인 꼬리, 아카데미, 의상)"
-                    className="kora-input flex-1 min-w-[180px] h-8 px-2.5 rounded-lg text-xs text-slate-900 dark:text-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      runScopedRag({
-                        caller: `debug-test:${tab}`,
-                        query:
-                          ragTestQuery.trim() ||
-                          activeChar.name ||
-                          activeWorldview?.name ||
-                          '',
-                        targetCharacterId:
-                          tab === 'group_world' || tab === 'ai_builder'
-                            ? undefined
-                            : activeChar.id,
-                        targetWorldviewId: activeWorldview?.id,
-                        includeWorldview: true,
-                        allowEmptyQueryFallback: true,
-                      })
-                    }
-                    className="h-8 px-2.5 rounded-lg bg-[#3B9EFF]/15 hover:bg-[#3B9EFF]/25 text-[#1A7FE8] dark:text-[#7CC4FF] border border-[#3B9EFF]/35 text-[11px] font-semibold whitespace-nowrap"
-                  >
-                    검색 테스트
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearWorkshopRagLogs();
-                      setRagLogs([]);
-                    }}
-                    className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap"
-                  >
-                    로그 지우기
-                  </button>
-                </div>
-
-                {ragLogs.length === 0 ? (
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    아직 실행된 RAG 검색 기록이 없습니다. 상단 [일괄 적용], AI 수정/생성 또는 이미지 프롬프트 조합을 실행하면 이력과 콘솔 로그([KORA:WorkshopRAG])가 기록됩니다.
-                  </p>
-                ) : (
-                  <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
-                    {ragLogs.map((log) => (
-                      <div
-                        key={log.id}
-                        className="rounded-lg bg-white/70 dark:bg-black/25 border border-slate-200/70 dark:border-white/[0.08] px-2.5 py-1.5 text-[11px] space-y-0.5"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-1 font-mono">
-                          <span className="font-semibold text-slate-800 dark:text-slate-100">
-                            [{log.timestamp}] {log.caller}
-                          </span>
-                          <span className="text-[#1A7FE8] dark:text-[#7CC4FF]">
-                            called={String(log.called)} · hits={log.hitCount} (scope {log.scopedCandidates}/{log.totalIndexed}) · {log.durationMs}ms
-                          </span>
-                        </div>
-                        <p className="text-slate-600 dark:text-slate-300 truncate">
-                          쿼리: {log.querySummary}
-                        </p>
-                        <p className="text-slate-500 dark:text-slate-400 truncate">
-                          외형: {log.appearanceSummary} | 맥락: {log.contextSummary}
-                        </p>
-                        {log.hitTitles.length > 0 && (
-                          <p className="text-[10px] text-slate-400 dark:text-slate-500 truncate">
-                            청크: {log.hitTitles.join(' · ')}
-                          </p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
 
           {(notice || errorMsg || aiBusyKey || undoSnapshot) && (
-            <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
+            <div className="flex items-center justify-between gap-2 px-1 pt-0.5 flex-wrap">
               <div className="min-w-0 flex-1">
                 {aiBusyKey && (
-                  <p className="text-xs text-[#3B9EFF] flex items-center gap-1.5">
+                  <p className="text-xs text-[var(--kora-accent-text)] flex items-center gap-1.5">
                     <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
                     <span className="truncate">
                       {aiStatusText || 'AI가 내용을 작성하고 있습니다...'}
@@ -2937,10 +2661,10 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   </p>
                 )}
                 {!aiBusyKey && notice && (
-                  <p className="text-xs text-emerald-600 dark:text-emerald-400">{notice}</p>
+                  <p className="text-xs text-emerald-500 dark:text-emerald-400">{notice}</p>
                 )}
                 {!aiBusyKey && errorMsg && (
-                  <p className="text-xs text-rose-600 dark:text-rose-400">{errorMsg}</p>
+                  <p className="text-xs text-rose-500 dark:text-rose-400">{errorMsg}</p>
                 )}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -2948,7 +2672,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   <button
                     type="button"
                     onClick={handleUndoLastAiChange}
-                    className="kora-btn-glass h-8 px-2.5 rounded-lg text-slate-700 dark:text-slate-200 hover:text-[#3B9EFF] text-xs font-semibold flex items-center justify-center gap-1 shrink-0"
+                    className="kora-btn-glass h-8 px-3 rounded-full text-slate-700 dark:text-[#E3E3E3] text-xs font-semibold flex items-center justify-center gap-1 shrink-0"
                   >
                     <RotateCcw className="w-3 h-3" />
                     되돌리기
@@ -2958,7 +2682,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   <button
                     type="button"
                     onClick={handleCancelAi}
-                    className="h-8 px-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-500 text-xs font-semibold flex items-center justify-center gap-1 shrink-0"
+                    className="h-8 px-3 rounded-full bg-rose-500/15 text-rose-400 text-xs font-semibold flex items-center justify-center gap-1 shrink-0"
                   >
                     <Square className="w-3 h-3" />
                     중단
@@ -2969,8 +2693,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           )}
         </section>
 
-        {/* Responsive 2x2 (Mobile) / 1x4 (Landscape) Liquid Glass Tab Strip */}
-        <div className="kora-surface grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-2xl w-full">
+        {/* Material 3 Section Tab Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 border-b border-slate-200/70 dark:border-white/[0.08] w-full">
           {(
             [
               { id: 'character', label: '캐릭터 편집', icon: Wand2 },
@@ -2994,21 +2718,21 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`relative z-0 min-h-[38px] px-3 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                className={`relative min-h-[42px] px-3 text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                   selected
-                    ? 'text-slate-900 dark:text-white'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    ? 'text-[var(--kora-accent-text)]'
+                    : 'text-slate-500 dark:text-[#9AA0A6] hover:text-slate-800 dark:hover:text-[#E3E3E3]'
                 }`}
               >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{item.label}</span>
                 {selected && (
                   <motion.span
                     layoutId="workshop-tab-pill"
                     transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                    className="kora-glass-pill absolute inset-0 rounded-xl -z-10"
+                    className="absolute bottom-0 left-3 right-3 h-[3px] rounded-t-full bg-[var(--kora-accent)]"
                   />
                 )}
-                <Icon className="w-3.5 h-3.5" />
-                {item.label}
               </button>
             );
           })}
@@ -4653,6 +4377,346 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               : undefined
         }
       />
+
+      {/* Unified Workshop Management Sheet (Import / Export / Translate / Preset / RAG) */}
+      {manageMenuOpen && (
+        <div
+          onClick={() => setManageMenuOpen(false)}
+          className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="kora-sheet w-full sm:max-w-lg max-h-[86dvh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden pb-[max(1rem,var(--safe-bottom))]"
+          >
+            <div className="px-5 py-4 flex items-center justify-between shrink-0">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-[#E3E3E3]">
+                  카드 관리 · 내보내기
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-[#9AA0A6]">
+                  {activeChar.name} · 가져오기, 번역, 프리셋, RAG 설정
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setManageMenuOpen(false)}
+                className="kora-press touch-target -mr-2 rounded-full flex items-center justify-center text-slate-500 dark:text-[#C4C7C5]"
+                aria-label="닫기"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-4">
+              {/* Import / Export Actions */}
+              <div className="rounded-2xl bg-[var(--kora-surface-1)] p-3.5 space-y-2.5">
+                <p className="text-xs font-semibold text-slate-700 dark:text-[#C4C7C5]">
+                  파일 가져오기 · 내보내기
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManageMenuOpen(false);
+                      cardImportRef.current?.click();
+                    }}
+                    className="kora-btn-glass h-10 px-3 rounded-xl text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center justify-center gap-1.5"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[var(--kora-accent-text)] shrink-0" />
+                    카드 열기
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManageMenuOpen(false);
+                      void handleExportPng();
+                    }}
+                    className="kora-btn-glass h-10 px-3 rounded-xl text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center justify-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[var(--kora-accent-text)] shrink-0" />
+                    PNG 내보내기
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManageMenuOpen(false);
+                      void handleExportCharx();
+                    }}
+                    className="kora-btn-glass h-10 px-3 rounded-xl text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center justify-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    .charx 내보내기
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManageMenuOpen(false);
+                      void exportCharacterCardJson(activeChar).catch((err) =>
+                        setErrorMsg(
+                          `JSON 내보내기 실패: ${err instanceof Error ? err.message : String(err)}`
+                        )
+                      );
+                    }}
+                    className="kora-btn-glass h-10 px-3 rounded-xl text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center justify-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    JSON 내보내기
+                  </button>
+                </div>
+
+                {onSendToRisuAI && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManageMenuOpen(false);
+                      void handleSendToRisuAI();
+                    }}
+                    className="kora-btn-tonal w-full h-10 px-3 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    RisuAI로 보내기
+                  </button>
+                )}
+              </div>
+
+              {/* Card Full Translation */}
+              <div className="rounded-2xl bg-[var(--kora-surface-1)] p-3.5 space-y-2.5">
+                <p className="text-xs font-semibold text-slate-700 dark:text-[#C4C7C5]">
+                  카드 전체 번역
+                </p>
+                <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
+                  <select
+                    value={translateTargetLang}
+                    onChange={(e) => setTranslateTargetLang(e.target.value as CardTranslateLang)}
+                    aria-label="번역 대상 언어"
+                    className="kora-input h-10 px-3 rounded-xl text-xs font-medium min-w-0"
+                  >
+                    <option value="auto">
+                      앱 언어 자동 ({appLanguageToTargetName(settings.language)})
+                    </option>
+                    <option value="한국어">한국어</option>
+                    <option value="English">English</option>
+                    <option value="日本語">日本語</option>
+                    <option value="中文">中文</option>
+                    <option value="Français">Français</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={Boolean(aiBusyKey)}
+                    onClick={() => {
+                      setManageMenuOpen(false);
+                      void handleTranslateFullCard();
+                    }}
+                    className="kora-btn-primary h-10 px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-45"
+                  >
+                    <Languages className="w-3.5 h-3.5 shrink-0" />
+                    카드 번역
+                  </button>
+                </div>
+              </div>
+
+              {/* Global Preset & Engine */}
+              <div className="rounded-2xl bg-[var(--kora-surface-1)] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-[#C4C7C5]">
+                    전역 프리셋 · 모델
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManageMenuOpen(false);
+                      (hasLlmReady ? onOpenSettings : onOpenModels)();
+                    }}
+                    className="text-[11px] font-mono text-[var(--kora-accent-text)] hover:underline truncate max-w-[170px]"
+                  >
+                    {activeModelSummary}
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={activePreset?.id || ''}
+                    onChange={(e) => onSelectPreset(e.target.value)}
+                    aria-label="전역 RisuP 프리셋 선택"
+                    className="kora-input flex-1 min-w-0 h-9 px-2.5 rounded-xl text-xs"
+                  >
+                    <option value="">프리셋 사용 안 함 (끄기)</option>
+                    {presets.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.sourceFormat})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => presetImportRef.current?.click()}
+                    className="kora-btn-glass h-9 px-3 rounded-xl text-[11px] font-semibold whitespace-nowrap shrink-0"
+                  >
+                    .risup
+                  </button>
+                </div>
+                <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-[#C4C7C5] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={usePresetForAi}
+                    onChange={(e) => setUsePresetForAi(e.target.checked)}
+                    className="accent-[var(--kora-accent)]"
+                  />
+                  AI 입력에 프리셋 반영
+                </label>
+              </div>
+
+              {/* Global RAG Controls & Logs */}
+              <div className="rounded-2xl bg-[var(--kora-surface-1)] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-[#C4C7C5]">
+                    전역 RAG · 청크 {ragChunkSummary.total}
+                  </span>
+                  {(lastGlobalRagSync || ragLogs[0]) && (
+                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] font-mono">
+                      {ragLogs[0]
+                        ? ragLogs[0].called
+                          ? `hits=${ragLogs[0].hitCount} · ${ragLogs[0].durationMs}ms`
+                          : 'off'
+                        : `hits=${lastGlobalRagSync?.totalHits ?? 0} · ${lastGlobalRagSync?.durationMs ?? 0}ms`}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleToggleGlobalRag}
+                    className={`h-8 px-3 rounded-full text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap ${
+                      ragEnabled
+                        ? 'kora-btn-primary'
+                        : 'kora-btn-glass text-slate-600 dark:text-[#C4C7C5]'
+                    }`}
+                  >
+                    <Database className="w-3.5 h-3.5 shrink-0" />
+                    {ragEnabled ? '전역 RAG ON' : '전역 RAG OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleBatchApplyGlobalRag}
+                    className="kora-btn-tonal h-8 px-3 rounded-full text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3 h-3 shrink-0" />
+                    일괄 적용
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetGlobalRag}
+                    className="kora-btn-glass h-8 px-3 rounded-full text-[11px] text-slate-600 dark:text-[#C4C7C5] flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3 h-3 shrink-0" />
+                    초기화
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRagDebugOpen((prev) => !prev)}
+                    className="kora-btn-glass h-8 px-3 rounded-full text-[11px] font-semibold text-slate-700 dark:text-[#E3E3E3] flex items-center gap-1 whitespace-nowrap"
+                  >
+                    로그 ({ragLogs.length})
+                    {ragDebugOpen ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+
+                {ragDebugOpen && (
+                  <div className="rounded-xl bg-[var(--kora-surface-2)] p-3 space-y-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={ragTestQuery}
+                        onChange={(e) => setRagTestQuery(e.target.value)}
+                        placeholder="RAG 검색 테스트 쿼리..."
+                        className="kora-input flex-1 min-w-[160px] h-8 px-2.5 rounded-lg text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runScopedRag({
+                            caller: `debug-test:${tab}`,
+                            query:
+                              ragTestQuery.trim() ||
+                              activeChar.name ||
+                              activeWorldview?.name ||
+                              '',
+                            targetCharacterId:
+                              tab === 'group_world' || tab === 'ai_builder'
+                                ? undefined
+                                : activeChar.id,
+                            targetWorldviewId: activeWorldview?.id,
+                            includeWorldview: true,
+                            allowEmptyQueryFallback: true,
+                          })
+                        }
+                        className="kora-btn-tonal h-8 px-2.5 rounded-lg text-[11px] font-semibold whitespace-nowrap"
+                      >
+                        검색 테스트
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearWorkshopRagLogs();
+                          setRagLogs([]);
+                        }}
+                        className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] whitespace-nowrap"
+                      >
+                        로그 지우기
+                      </button>
+                    </div>
+
+                    {ragLogs.length === 0 ? (
+                      <p className="text-[11px] text-slate-500 dark:text-[#9AA0A6]">
+                        아직 실행된 RAG 검색 기록이 없습니다.
+                      </p>
+                    ) : (
+                      <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
+                        {ragLogs.map((log) => (
+                          <div
+                            key={log.id}
+                            className="rounded-lg bg-black/15 px-2.5 py-1.5 text-[11px] space-y-0.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1 font-mono">
+                              <span className="font-semibold">
+                                [{log.timestamp}] {log.caller}
+                              </span>
+                              <span className="text-[var(--kora-accent-text)]">
+                                hits={log.hitCount} · {log.durationMs}ms
+                              </span>
+                            </div>
+                            <p className="text-slate-500 dark:text-[#9AA0A6] truncate">
+                              쿼리: {log.querySummary}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {characters.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManageMenuOpen(false);
+                    onDeleteCharacter(activeChar.id);
+                  }}
+                  className="w-full min-h-[44px] px-4 rounded-full bg-rose-500/15 text-rose-500 dark:text-rose-300 text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  현재 캐릭터 삭제
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
