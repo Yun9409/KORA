@@ -13,3 +13,10 @@ android/.gradle/
 android/nightmare/
 public/assets/aistudio/
 releases/
+
+# Graphify (generated graph artifacts & local cache)
+.graphify/
+graphify-out/
+.graphify_*.json
+.graphify_python
+
