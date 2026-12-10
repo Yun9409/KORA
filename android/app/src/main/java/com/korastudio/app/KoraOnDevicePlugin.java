@@ -5485,9 +5485,21 @@ public class KoraOnDevicePlugin extends Plugin {
             intent.putExtra(WebUiBrowserActivity.EXTRA_CUSTOM_URL, customUrl.trim());
         }
         if (koreanCsv != null && !koreanCsv.trim().isEmpty()) {
-            // Keep Intent extras safely under Binder transaction limit
-            String safeCsv = koreanCsv.length() > 80_000 ? koreanCsv.substring(0, 80_000) : koreanCsv;
-            intent.putExtra(WebUiBrowserActivity.EXTRA_KOREAN_CSV, safeCsv);
+            // Pass large Korean tag CSVs via cache file to avoid truncating or exceeding Binder limits
+            if (koreanCsv.length() > 32_000) {
+                try {
+                    File csvFile = new File(ctx.getCacheDir(), "kora_webui_korean_tags.csv");
+                    try (FileOutputStream fos = new FileOutputStream(csvFile)) {
+                        fos.write(koreanCsv.getBytes(StandardCharsets.UTF_8));
+                    }
+                    intent.putExtra(WebUiBrowserActivity.EXTRA_KOREAN_CSV_FILE, csvFile.getAbsolutePath());
+                } catch (Exception ignored) {
+                    int cut = koreanCsv.lastIndexOf('\n', 32_000);
+                    intent.putExtra(WebUiBrowserActivity.EXTRA_KOREAN_CSV, cut > 0 ? koreanCsv.substring(0, cut) : koreanCsv);
+                }
+            } else {
+                intent.putExtra(WebUiBrowserActivity.EXTRA_KOREAN_CSV, koreanCsv);
+            }
         }
         if (activity != null) {
             activity.runOnUiThread(() -> {
@@ -10036,7 +10048,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private String tryRecoverMojibakeName(String name, Charset targetCharset) {
         if (name == null || name.isEmpty() || isAsciiOnly(name)) return null;
         // Try recovering Latin-1 (ISO-8859-1) or Windows-1252 or EUC-KR mis-decoded filenames into targetCharset
-        String[] wrongCharsets = new String[] { "ISO-8859-1", "windows-1252", "EUC-KR" };
+        String[] wrongCharsets = new String[] { "ISO-8859-1", "windows-1252", "IBM437", "EUC-KR", "x-windows-949" };
         for (String wrongCsName : wrongCharsets) {
             if (wrongCsName.equalsIgnoreCase(targetCharset.name())) continue;
             try {

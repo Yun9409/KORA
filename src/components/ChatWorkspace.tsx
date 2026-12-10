@@ -51,7 +51,7 @@ import {
   parseCharacterFile,
   parseRisuPresetFile,
 } from '../utils/fileParsers';
-import { retrieveLocalContext } from '../utils/localRag';
+import { retrieveLocalContext, type RagHit } from '../utils/localRag';
 import {
   compressImageFileToDataUrl,
   extractThinkingAndContent,
@@ -78,13 +78,19 @@ import {
   testImageBackendConnection,
   type ImageGenerationProgress,
 } from '../utils/imageBackends';
-import { saveGalleryImageToIdb } from '../utils/imageGalleryIdb';
 import {
+  probeImageDimensions,
+  saveGalleryImageToIdb,
+} from '../utils/imageGalleryIdb';
+import {
+  abortBackgroundLlm,
   isMmprojModelFile,
+  registerBackgroundLlmController,
   runWithImageBackendLifecycle,
   runWithLocalLlmLifecycle,
   scheduleLocalLlmIdleUnload,
   unloadAllLocalLlm,
+  unregisterBackgroundLlmController,
 } from '../utils/onDeviceLifecycle';
 import {
   detectMaxFirstMsgIndex,
@@ -146,6 +152,7 @@ interface ChatWorkspaceProps {
   ltmSettings?: LtmSettings;
   onAddLtmMemory?: (node: LtmMemoryNode) => void;
   onOpenGroupChat?: () => void;
+  onOpenWorkshop?: () => void;
   onOpenLtm?: (sessionId?: string) => void;
 }
 
@@ -202,6 +209,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   ltmSettings,
   onAddLtmMemory,
   onOpenGroupChat,
+  onOpenWorkshop,
   onOpenLtm,
 }) => {
   const activeChar =
@@ -607,9 +615,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       inputText,
       activeChar.lorebook,
       messages,
-      activeChar.loreSettings
+      activeChar.loreSettings,
+      ltmSettings?.enabled ? 0 : 3,
+      { firstMessageDisabled: activeSession?.firstMessageDisabled }
     );
-  }, [activeChar, charxEnabled, inputText, messages]);
+  }, [activeChar, charxEnabled, inputText, messages, activeSession?.firstMessageDisabled, ltmSettings?.enabled]);
 
   const totalGreetingsCount = useMemo(() => {
     if (!activeChar) return 1;
@@ -661,7 +671,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     ).length;
   }, [activeChar, ltmMemories]);
 
-  const compiledSystemPrompt = useMemo(() => {
+  const compileSystemPromptForHistory = (
+    historySource: ChatMessage[],
+    queryText: string,
+    explicitRagHits?: RagHit[],
+    explicitLtmNodes?: LtmMemoryNode[]
+  ) => {
     if (!activeChar) return '';
     const cbsVars: Record<string, string> = {
       ...(activeChar.risuVars || {}),
@@ -674,15 +689,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       activePreset?.postHistory ||
       '';
 
+    const greetingIdxForHistory = historySource[0]?.greetingIndex ?? firstMsgGreetingIdx;
     const evalPromptCbs = (raw: string) =>
       evaluateRisuCbs(raw, {
         charName: effectiveCharName,
         userName: effectiveUserName,
         assets: activeChar.assets,
         vars: { ...cbsVars },
-        messageIndex: Math.max(0, messages.length - 1),
-        lastMessageId: Math.max(0, messages.length - 1),
-        firstMsgIndex: firstMsgGreetingIdx,
+        messageIndex: Math.max(0, historySource.length - 1),
+        lastMessageId: Math.max(0, historySource.length - 1),
+        firstMsgIndex: greetingIdxForHistory,
         role: 'system',
         card: activeChar,
         personaDesc: activePersona?.description || '',
@@ -724,14 +740,52 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       })
       .join('\n');
 
-    const loreSection = ragHits
+    const resolvedRagHits =
+      explicitRagHits ??
+      (charxEnabled
+        ? retrieveLocalContext(
+            queryText,
+            activeChar.lorebook,
+            historySource,
+            activeChar.loreSettings,
+            ltmSettings?.enabled ? 0 : 3,
+            { firstMessageDisabled: activeSession?.firstMessageDisabled }
+          )
+        : []);
+
+    const loreSection = resolvedRagHits
       .map(
         (h) =>
           `[${h.source === 'lorebook' ? '로어북' : '장기기억'}: ${h.title}]\n${evalPromptCbs(h.content)}`
       )
       .join('\n\n');
 
-    const ltmPromptBlock = formatLtmPromptBlock(relevantLtmNodes);
+    const resolvedLtmNodes =
+      explicitLtmNodes ??
+      (ltmSettings?.enabled && ltmMemories.length > 0
+        ? retrieveRelevantLtmNodes({
+            memories: ltmMemories,
+            query: [
+              queryText,
+              ...historySource
+                .filter((m) => !m.disabled)
+                .slice(-6)
+                .map((m) => m.content),
+            ]
+              .filter(Boolean)
+              .join(' '),
+            sessionId: activeSession?.id,
+            participantCharIds: [activeChar.id],
+            maxHits: ltmSettings.maxInjectedMemories,
+            includeCharToCharInSolo: ltmSettings.includeCharToCharInSolo,
+            scope: 'solo',
+            activeTurnCount: historySource.filter(
+              (m) => !m.disabled && m.role !== 'system'
+            ).length,
+            sentHistoryWindow: effectiveMaxHistoryTurns,
+          })
+        : []);
+    const ltmPromptBlock = formatLtmPromptBlock(resolvedLtmNodes);
 
     const personaDesc = activePersona?.description?.trim()
       ? evalPromptCbs(activePersona.description)
@@ -788,46 +842,29 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     ].filter(Boolean);
 
     return blocks.join('\n\n');
-  }, [
-    activeChar,
-    activePreset,
-    activePersona,
-    activeSession,
-    effectiveCharName,
-    effectiveUserName,
-    ragHits,
-    relevantLtmNodes,
-    mergedToggleValues,
-    messages.length,
-    firstMsgGreetingIdx,
-    settings.llmModelName,
-    settings.contextSize,
-    settings.chatTextColors?.enabled,
-    settings.preventUserImpersonation,
-  ]);
+  };
 
-  const contextUsage = useMemo(() => {
-    const activeMsgs = messages
-      .filter((m, idx) => !m.disabled && !(idx === 0 && activeSession?.firstMessageDisabled))
-      .map((m) => ({ role: m.role, content: m.content }));
-    let windowedMsgs = activeMsgs;
-    if (effectiveMaxHistoryTurns > 0 && activeMsgs.length > effectiveMaxHistoryTurns) {
-      if (settings.contextKeepFirstMessage === true && effectiveMaxHistoryTurns >= 2) {
-        windowedMsgs = [activeMsgs[0], ...activeMsgs.slice(-(effectiveMaxHistoryTurns - 1))];
-      } else {
-        windowedMsgs = activeMsgs.slice(-effectiveMaxHistoryTurns);
-      }
-    }
-    const windowedOutCount = Math.max(0, activeMsgs.length - windowedMsgs.length);
-    const fit = fitMessagesToContextBudget(compiledSystemPrompt, windowedMsgs, settings);
-    return { ...fit, windowedOutCount };
-  }, [
-    compiledSystemPrompt,
-    messages,
-    activeSession?.firstMessageDisabled,
-    effectiveMaxHistoryTurns,
-    settings,
-  ]);
+  const compiledSystemPrompt = useMemo(
+    () => compileSystemPromptForHistory(messages, inputText, ragHits, relevantLtmNodes),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      activeChar,
+      activePreset,
+      activePersona,
+      activeSession,
+      effectiveCharName,
+      effectiveUserName,
+      ragHits,
+      relevantLtmNodes,
+      mergedToggleValues,
+      messages.length,
+      firstMsgGreetingIdx,
+      settings.llmModelName,
+      settings.contextSize,
+      settings.chatTextColors?.enabled,
+      settings.preventUserImpersonation,
+    ]
+  );
 
   /**
    * Builds final message array sent to LLM, honoring:
@@ -942,6 +979,35 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
     return windowed;
   };
+
+  const contextUsage = useMemo(() => {
+    const activeCount = messages.filter(
+      (m, idx) =>
+        !m.disabled &&
+        !(idx === 0 && activeSession?.firstMessageDisabled) &&
+        (Boolean(m.content.trim()) || Boolean(m.attachedImage))
+    ).length;
+    const preparedMsgs = buildApiMessagesForCompletion(messages);
+    const windowedOutCount =
+      effectiveMaxHistoryTurns > 0 && activeCount > effectiveMaxHistoryTurns
+        ? activeCount - effectiveMaxHistoryTurns
+        : 0;
+    const fit = fitMessagesToContextBudget(compiledSystemPrompt, preparedMsgs, settings);
+    return { ...fit, windowedOutCount };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    compiledSystemPrompt,
+    messages,
+    activeChar,
+    activeSession?.firstMessageDisabled,
+    activeSession?.authorNote,
+    activeSession?.authorNoteDepth,
+    activeSession?.scriptState,
+    effectiveMaxHistoryTurns,
+    mergedToggleValues,
+    allRegexScripts,
+    settings,
+  ]);
 
   const handleImportCharacter = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1285,6 +1351,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   ) => {
     if (!activeChar || !activeSession || sendingLockRef.current) return;
     sendingLockRef.current = true;
+    const abortedBg = abortBackgroundLlm();
     const targetCharId = activeChar.id;
     const targetSessionId = activeSession.id;
     const runId = ++generationRunIdRef.current;
@@ -1297,6 +1364,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     streamingThinkingRef.current = '';
     shouldAutoScrollRef.current = true;
     setChatError(null);
+    if (abortedBg > 0) {
+      setLlmStatusMsg('백그라운드 장기기억 작업을 전환하고 응답을 준비하는 중...');
+    }
     setStreamingContent('');
     setStreamingThinking('');
     setStreamingIsThinking(false);
@@ -1314,41 +1384,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         });
       }
 
-      const staleLtmBlock = formatLtmPromptBlock(relevantLtmNodes);
-      const freshLtmNodes =
-        ltmSettings?.enabled && ltmMemories.length > 0
-          ? retrieveRelevantLtmNodes({
-              memories: ltmMemories,
-              query: historyToSend
-                .filter((m) => !m.disabled)
-                .slice(-6)
-                .map((m) => m.content)
-                .join(' '),
-              sessionId: activeSession?.id,
-              participantCharIds: [activeChar.id],
-              maxHits: ltmSettings.maxInjectedMemories,
-              includeCharToCharInSolo: ltmSettings.includeCharToCharInSolo,
-              scope: 'solo',
-              activeTurnCount: historyToSend.filter(
-                (m) => !m.disabled && m.role !== 'system'
-              ).length,
-              sentHistoryWindow: effectiveMaxHistoryTurns,
-            })
-          : [];
-      const freshLtmBlock = formatLtmPromptBlock(freshLtmNodes);
-      let systemPromptForRun = compiledSystemPrompt;
-      if (freshLtmBlock !== staleLtmBlock) {
-        if (staleLtmBlock && systemPromptForRun.includes(staleLtmBlock)) {
-          systemPromptForRun = systemPromptForRun
-            .replace(staleLtmBlock, freshLtmBlock)
-            .replace(/\n{3,}/g, '\n\n')
-            .trim();
-        } else if (freshLtmBlock) {
-          systemPromptForRun = [systemPromptForRun, freshLtmBlock]
-            .filter(Boolean)
-            .join('\n\n');
-        }
-      }
+      const lastQueryForRun =
+        [...historyToSend].reverse().find((m) => m.role === 'user')?.content || '';
+      const systemPromptForRun = compileSystemPromptForHistory(
+        historyToSend,
+        lastQueryForRun
+      );
 
       const hasVisionInput = apiMessages.some(
         (m) => Boolean(m.images && m.images.length > 0)
@@ -1506,7 +1547,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           ltmPendingChunk = dialogMsgs.slice(prevCount);
           ltmTurnStart = prevCount + 1;
           ltmTurnEnd = dialogMsgs.length;
-          ltmSummarizedCountRef.current[activeSession.id] = ltmTurnEnd;
         }
       }
 
@@ -1517,13 +1557,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           ...(sess.scriptState || {}),
           ...cleanMutatedVars,
         },
-        ...(ltmPendingChunk ? { ltmLastSummarizedCount: ltmTurnEnd } : {}),
         updatedAt: nowTimeStamp(),
       }));
 
       if (ltmPendingChunk && activeSession) {
         const sessionIdSnap = activeSession.id;
         const sessionNameSnap = activeSession.name;
+        const turnEndSnap = ltmTurnEnd;
+        const ltmAbortCtrl = new AbortController();
+        registerBackgroundLlmController(ltmAbortCtrl);
         ltmBusyRef.current = true;
         setLtmSummarizing(true);
         const turns: LtmTurnInput[] = ltmPendingChunk.map((m) => ({
@@ -1540,7 +1582,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             sessionId: sessionIdSnap,
             sessionName: `${effectiveCharName} · ${sessionNameSnap}`,
             primaryCharId: activeChar.id,
-            turnRange: [ltmTurnStart, ltmTurnEnd],
+            turnRange: [ltmTurnStart, turnEndSnap],
             turns,
             participants: [
               { id: 'user', name: effectiveUserName, kind: 'user' },
@@ -1551,15 +1593,29 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               },
             ],
             userName: effectiveUserName,
+            signal: ltmAbortCtrl.signal,
           })
         )
           .then((node) => {
+            if (ltmAbortCtrl.signal.aborted) return;
+            ltmSummarizedCountRef.current[sessionIdSnap] = Math.max(
+              ltmSummarizedCountRef.current[sessionIdSnap] ?? 0,
+              turnEndSnap
+            );
+            patchTargetSession(targetCharId, sessionIdSnap, (sess) => ({
+              ...sess,
+              ltmLastSummarizedCount: Math.max(
+                sess.ltmLastSummarizedCount ?? 0,
+                turnEndSnap
+              ),
+            }));
             onAddLtmMemory?.(node);
           })
           .catch(() => {
-            // Ignore silent background errors
+            // Ignore silent background / abort errors
           })
           .finally(() => {
+            unregisterBackgroundLlmController(ltmAbortCtrl);
             ltmBusyRef.current = false;
             setLtmSummarizing(false);
           });
@@ -1924,22 +1980,32 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         updatedAt: nowTimeStamp(),
       }));
 
-      void saveGalleryImageToIdb({
-        id: `chat-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        dataUrl: res.dataUrl,
-        prompt: finalPrompt,
-        negativePrompt: settings.imgNegativePrompt,
-        width: settings.imgWidth,
-        height: settings.imgHeight,
-        steps: settings.imgSteps,
-        cfgScale: settings.imgCfgScale,
-        sampler: settings.imgSampler,
-        seed: res.seed,
-        model: res.model,
-        backend: res.backend,
-        source: 'chat',
-        createdAt: new Date().toISOString(),
-      });
+      const dims = await probeImageDimensions(res.dataUrl);
+      await saveGalleryImageToIdb(
+        {
+          id: `chat-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          dataUrl: res.dataUrl,
+          mediaType: 'image',
+          prompt: finalPrompt,
+          negativePrompt: settings.imgNegativePrompt,
+          width: dims.width,
+          height: dims.height,
+          steps: settings.imgSteps,
+          cfgScale: settings.imgCfgScale,
+          sampler: settings.imgSampler,
+          seed: res.seed,
+          model: res.model,
+          backend: res.backend,
+          source: 'chat',
+          createdAt: new Date().toISOString(),
+        },
+        { force: true }
+      );
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('kora:gallery-updated', { detail: { addedCount: 1 } })
+        );
+      }
 
       setImportNotice('장면 이미지를 생성하고 통합 갤러리에 저장했습니다.');
       setTimeout(() => setImportNotice(null), 4000);
@@ -2581,6 +2647,18 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               >
                 <Users className="w-3.5 h-3.5 text-teal-400 shrink-0" />
                 그룹
+              </button>
+            )}
+
+            {onOpenWorkshop && (
+              <button
+                type="button"
+                onClick={onOpenWorkshop}
+                className="kora-btn-glass h-8 px-2.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
+                title="캐릭터 공방에서 캐릭터·로어북 편집"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                공방
               </button>
             )}
 

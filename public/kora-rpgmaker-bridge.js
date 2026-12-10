@@ -3514,11 +3514,12 @@
 
   // 8. Save Backup / Restore Helpers (localStorage + MZ localforage)
   async function exportGameSaves() {
+    var vfsPrefix = 'kora_vfs_' + GAME_ID + ':';
     var lsEntries = {};
     try {
       for (var i = 0; i < window.localStorage.length; i++) {
         var k = window.localStorage.key(i);
-        if (k && k.indexOf(SAVE_PREFIX) === 0) {
+        if (k && (k.indexOf(SAVE_PREFIX) === 0 || k.indexOf(vfsPrefix) === 0)) {
           lsEntries[k] = window.localStorage.getItem(k);
         }
       }
@@ -3530,7 +3531,7 @@
         var keys = await window.localforage.keys();
         for (var j = 0; j < keys.length; j++) {
           var fk = keys[j];
-          if (typeof fk === 'string' && fk.indexOf(SAVE_PREFIX) === 0) {
+          if (typeof fk === 'string' && (fk.indexOf(SAVE_PREFIX) === 0 || fk.indexOf(vfsPrefix) === 0)) {
             lfEntries[fk] = await window.localforage.getItem(fk);
           }
         }
@@ -3547,6 +3548,7 @@
   }
 
   async function importGameSaves(bundle) {
+    var vfsPrefix = 'kora_vfs_' + GAME_ID + ':';
     var count = 0;
     if (bundle && bundle.localStorage && typeof bundle.localStorage === 'object') {
       var lsKeys = Object.keys(bundle.localStorage);
@@ -3554,9 +3556,11 @@
         var k = lsKeys[i];
         var val = bundle.localStorage[k];
         if (typeof val === 'string') {
-          var normalizedKey = k.indexOf('kora_rm_') === 0
-            ? SAVE_PREFIX + k.slice(k.indexOf(':') + 1)
-            : SAVE_PREFIX + k;
+          var normalizedKey = k.indexOf('kora_vfs_') === 0
+            ? vfsPrefix + k.slice(k.indexOf(':') + 1)
+            : k.indexOf('kora_rm_') === 0
+              ? SAVE_PREFIX + k.slice(k.indexOf(':') + 1)
+              : SAVE_PREFIX + k;
           window.localStorage.setItem(normalizedKey, val);
           count++;
         }
@@ -3567,9 +3571,11 @@
       for (var j = 0; j < lfKeys.length; j++) {
         var fk = lfKeys[j];
         var fval = bundle.localforage[fk];
-        var normFk = fk.indexOf('kora_rm_') === 0
-          ? SAVE_PREFIX + fk.slice(fk.indexOf(':') + 1)
-          : SAVE_PREFIX + fk;
+        var normFk = fk.indexOf('kora_vfs_') === 0
+          ? vfsPrefix + fk.slice(fk.indexOf(':') + 1)
+          : fk.indexOf('kora_rm_') === 0
+            ? SAVE_PREFIX + fk.slice(fk.indexOf(':') + 1)
+            : SAVE_PREFIX + fk;
         await window.localforage.setItem(normFk, fval);
         count++;
       }

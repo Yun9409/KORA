@@ -42,6 +42,7 @@ import type {
   KvCacheQuantType,
   LocalModel,
   RisuPreset,
+  SavedComfyWorkflow,
   UserPersona,
 } from '../types/studio';
 import {
@@ -61,6 +62,10 @@ import {
   LATEST_OPENROUTER_IMAGE_MODELS,
   testImageBackendConnection,
 } from '../utils/imageBackends';
+import {
+  buildComfyWorkflowTemplate,
+  parseComfyWorkflowJson,
+} from '../utils/modelHubAndComfy';
 import {
   isNativeAndroidApp,
   KoraOnDevice,
@@ -324,6 +329,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [updateStepText, setUpdateStepText] = useState<string | null>(null);
   const [updateProgressPct, setUpdateProgressPct] = useState<number | null>(null);
   const [updateSummary, setUpdateSummary] = useState<ComponentUpdateSummary | null>(null);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const [comfyWfNameDraft, setComfyWfNameDraft] = useState('');
+  const [comfyWfMsg, setComfyWfMsg] = useState<string | null>(null);
+  const comfyWfFileRef = useRef<HTMLInputElement | null>(null);
   const componentUpdatePollRef = useRef<number | null>(null);
   const apkInstallPollRef = useRef<number | null>(null);
 
@@ -3255,6 +3264,248 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </div>
             </div>
 
+            {/* ComfyUI Saved / Custom Workflow JSON Manager (P0-1) */}
+            <div className="kora-glass-tile p-3.5 rounded-xl space-y-2.5 border border-cyan-500/20 dark:border-cyan-400/20">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    ComfyUI 워크플로우 JSON 관리
+                  </span>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    API 포맷(Save API Format) JSON을 저장·전환하거나 기본 템플릿을 불러옵니다.
+                  </p>
+                </div>
+                <select
+                  value={settings.comfySelectedWorkflowId || ''}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    const matched = (settings.comfySavedWorkflows || []).find(
+                      (w) => w.id === nextId
+                    );
+                    onUpdateSettings({
+                      comfySelectedWorkflowId: nextId,
+                      ...(matched ? { comfyCustomWorkflowJson: matched.workflowJson } : {}),
+                    });
+                    setComfyWfMsg(null);
+                  }}
+                  aria-label="활성 ComfyUI 워크플로우 선택"
+                  className={`${numInputClass} sm:w-56`}
+                >
+                  <option value="">자동 (최근 실행 /history)</option>
+                  <option value="__custom__">직접 입력한 커스텀 JSON</option>
+                  {(settings.comfySavedWorkflows || []).map((wf) => (
+                    <option key={wf.id} value={wf.id}>
+                      {wf.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {(settings.comfySavedWorkflows || []).length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {(settings.comfySavedWorkflows || []).map((wf) => {
+                    const isSelected = settings.comfySelectedWorkflowId === wf.id;
+                    return (
+                      <div
+                        key={wf.id}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] ${
+                          isSelected
+                            ? 'border-[#3B9EFF]/60 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] font-semibold'
+                            : 'border-slate-300/60 dark:border-white/10 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({
+                              comfySelectedWorkflowId: wf.id,
+                              comfyCustomWorkflowJson: wf.workflowJson,
+                            })
+                          }
+                        >
+                          {wf.name}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextList = (settings.comfySavedWorkflows || []).filter(
+                              (x) => x.id !== wf.id
+                            );
+                            onUpdateSettings({
+                              comfySavedWorkflows: nextList,
+                              ...(isSelected ? { comfySelectedWorkflowId: '' } : {}),
+                            });
+                            setComfyWfMsg(`"${wf.name}" 워크플로우를 삭제했습니다.`);
+                          }}
+                          className="text-slate-400 hover:text-rose-500 ml-0.5"
+                          aria-label={`${wf.name} 삭제`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  ref={comfyWfFileRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!f) return;
+                    const text = await f.text();
+                    const parsed = parseComfyWorkflowJson(text);
+                    if (parsed.format !== 'api' || !parsed.apiGraph) {
+                      setComfyWfMsg(
+                        parsed.error ||
+                          'ComfyUI API 포맷 JSON만 지원합니다. (개발자 메뉴 -> Save (API Format))'
+                      );
+                      return;
+                    }
+                    const pretty = JSON.stringify(parsed.apiGraph, null, 2);
+                    onUpdateSettings({
+                      comfyCustomWorkflowJson: pretty,
+                      comfySelectedWorkflowId: '__custom__',
+                    });
+                    if (!comfyWfNameDraft.trim()) {
+                      setComfyWfNameDraft(f.name.replace(/\.json$/i, ''));
+                    }
+                    setComfyWfMsg(
+                      `노드 ${Object.keys(parsed.apiGraph).length}개 API 워크플로우를 불러왔습니다.`
+                    );
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => comfyWfFileRef.current?.click()}
+                  className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1"
+                >
+                  <Upload className="w-3 h-3 text-[#3B9EFF]" />
+                  JSON 파일 열기
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const tpl = buildComfyWorkflowTemplate('sdxl', {
+                      checkpoint: settings.comfyModelName,
+                      prompt: settings.imgPositivePrompt,
+                      negativePrompt: settings.imgNegativePrompt,
+                      width: settings.imgWidth,
+                      height: settings.imgHeight,
+                      steps: settings.imgSteps,
+                      cfg: settings.imgCfgScale,
+                    });
+                    onUpdateSettings({
+                      comfyCustomWorkflowJson: tpl,
+                      comfySelectedWorkflowId: '__custom__',
+                    });
+                    setComfyWfMsg('SDXL 기본 API 템플릿을 불러왔습니다.');
+                  }}
+                  className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200"
+                >
+                  SDXL 템플릿
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const tpl = buildComfyWorkflowTemplate('dit', {
+                      unet: settings.comfyModelName,
+                      clip: settings.comfyClipName,
+                      clipType: settings.comfyClipType,
+                      vae: settings.comfyVaeName,
+                      prompt: settings.imgPositivePrompt,
+                      negativePrompt: settings.imgNegativePrompt,
+                      width: settings.imgWidth,
+                      height: settings.imgHeight,
+                      steps: settings.imgSteps,
+                      cfg: settings.imgCfgScale,
+                    });
+                    onUpdateSettings({
+                      comfyCustomWorkflowJson: tpl,
+                      comfySelectedWorkflowId: '__custom__',
+                    });
+                    setComfyWfMsg('DiT/Flux 기본 API 템플릿을 불러왔습니다.');
+                  }}
+                  className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200"
+                >
+                  DiT/Flux 템플릿
+                </button>
+              </div>
+
+              <textarea
+                rows={4}
+                value={settings.comfyCustomWorkflowJson}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    comfyCustomWorkflowJson: e.target.value,
+                    ...(settings.comfySelectedWorkflowId === ''
+                      ? { comfySelectedWorkflowId: '__custom__' }
+                      : {}),
+                  })
+                }
+                placeholder='{"3":{"class_type":"KSampler","inputs":{...}}}'
+                spellCheck={false}
+                className="kora-input w-full rounded-xl p-2.5 text-[11px] font-mono text-slate-900 dark:text-slate-100"
+              />
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  type="text"
+                  value={comfyWfNameDraft}
+                  onChange={(e) => setComfyWfNameDraft(e.target.value)}
+                  placeholder="저장할 워크플로우 이름 (예: 일러스트 v3)"
+                  className={`${numInputClass} flex-1 min-w-[160px]`}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const parsed = parseComfyWorkflowJson(settings.comfyCustomWorkflowJson);
+                    if (parsed.format !== 'api' || !parsed.apiGraph) {
+                      setComfyWfMsg(
+                        parsed.error || '유효한 ComfyUI API 워크플로우 JSON이 아닙니다.'
+                      );
+                      return;
+                    }
+                    const name =
+                      comfyWfNameDraft.trim() ||
+                      `워크플로우 ${(settings.comfySavedWorkflows || []).length + 1}`;
+                    const pretty = JSON.stringify(parsed.apiGraph, null, 2);
+                    const newWf: SavedComfyWorkflow = {
+                      id: `wf-${Date.now()}`,
+                      name,
+                      workflowJson: pretty,
+                      updatedAt: new Date().toISOString().slice(0, 10),
+                    };
+                    onUpdateSettings({
+                      comfyCustomWorkflowJson: pretty,
+                      comfySavedWorkflows: [
+                        newWf,
+                        ...(settings.comfySavedWorkflows || []),
+                      ],
+                      comfySelectedWorkflowId: newWf.id,
+                    });
+                    setComfyWfNameDraft('');
+                    setComfyWfMsg(
+                      `"${name}" (노드 ${Object.keys(parsed.apiGraph).length}개) 저장 및 활성화 완료`
+                    );
+                  }}
+                  className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0"
+                >
+                  목록에 저장 · 적용
+                </button>
+              </div>
+              {comfyWfMsg && (
+                <p className="text-[11px] text-[#1A7FE8] dark:text-[#7CC4FF] font-medium">
+                  {comfyWfMsg}
+                </p>
+              )}
+            </div>
+
             {/* 프롬프트 전송 설정 (ComfyUI & 이미지 API 공통 3단 조립 · 주입 옵션) */}
             <div className="kora-glass-tile p-3.5 rounded-xl space-y-3 border border-emerald-500/20 dark:border-emerald-400/20">
               <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -5312,14 +5563,42 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2.5 border-t border-slate-200/60 dark:border-white/[0.08]">
-              <button
-                type="button"
-                onClick={onClearHistory}
-                className="w-full min-h-[44px] px-4 rounded-xl border border-rose-500/35 bg-rose-500/[0.07] text-rose-600 dark:text-rose-400 text-xs font-semibold hover:bg-rose-500/14 flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
-              >
-                <Trash2 className="w-4 h-4 shrink-0" />
-                전체 대화 기록 초기화
-              </button>
+              {confirmClearHistory ? (
+                <div className="w-full min-h-[44px] px-2.5 rounded-xl border border-rose-500/50 bg-rose-500/12 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-rose-600 dark:text-rose-300 truncate">
+                    모든 대화 삭제?
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmClearHistory(false);
+                        onClearHistory();
+                        setBackupNotice('모든 캐릭터의 대화 기록을 초기화했습니다.');
+                      }}
+                      className="h-8 px-2.5 rounded-lg bg-rose-500 text-white text-[11px] font-semibold"
+                    >
+                      확인
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearHistory(false)}
+                      className="h-8 px-2 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-600 dark:text-slate-300 text-[11px] font-medium"
+                    >
+                      취소
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearHistory(true)}
+                  className="w-full min-h-[44px] px-4 rounded-xl border border-rose-500/35 bg-rose-500/[0.07] text-rose-600 dark:text-rose-400 text-xs font-semibold hover:bg-rose-500/14 flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
+                >
+                  <Trash2 className="w-4 h-4 shrink-0" />
+                  전체 대화 기록 초기화
+                </button>
+              )}
               <button
                 type="button"
                 disabled={clearingCache}

@@ -193,9 +193,11 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
     }
     const onFocus = () => void sync();
     window.addEventListener('focus', onFocus);
+    window.addEventListener('kora:native-resume', onFocus);
     return () => {
       active = false;
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('kora:native-resume', onFocus);
       window.removeEventListener('kora:gallery-updated', onGalleryUpdated);
     };
   }, [isNative]);
@@ -282,6 +284,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
     }
     if (preset === 'comfyui') onUpdateSettings({ comfyBaseUrl: normalized });
     else if (preset === 'forge') onUpdateSettings({ forgeBaseUrl: normalized });
+    else if (preset === 'custom') onUpdateSettings({ customImageApiUrl: normalized });
 
     if (!isNative) {
       setActiveUrl(normalized);
@@ -303,9 +306,11 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
               : 'AI 엔드포인트 WebUI',
         desktopMode,
         autoCapture: autoDownloadGallery,
-        comfyUrl: settings.comfyBaseUrl || 'http://127.0.0.1:8188',
-        forgeUrl: settings.forgeBaseUrl || 'http://127.0.0.1:7860',
-        customUrl: settings.customImageApiUrl || '',
+        comfyUrl: normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188'),
+        forgeUrl: normalizeUrl(settings.forgeBaseUrl || 'http://127.0.0.1:7860'),
+        customUrl: normalizeUrl(
+          preset === 'custom' ? normalized : settings.customImageApiUrl || ''
+        ),
         koreanCsv: csvText,
       });
     } catch (err) {

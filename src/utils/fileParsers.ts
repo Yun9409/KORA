@@ -871,7 +871,7 @@ export async function parseCharacterFile(file: File): Promise<CharacterCard> {
       : { toggles: [], initialValues: {} };
     return {
       id: `char-mod-${Date.now()}`,
-      spec: 'charx',
+      spec: 'risum',
       name: mod.name || baseName,
       subtitle: mod.description.slice(0, 80) || 'RisuAI 모듈 (.risum)',
       creator: 'RisuAI Module',
@@ -999,11 +999,19 @@ export async function parseCharacterFile(file: File): Promise<CharacterCard> {
       offset = dataEnd + 4; // skip CRC
     }
 
-    // Check if a ZIP/CharX payload is appended after PNG IEND (polyglot PNG-CharX!)
-    if (!ccv3Payload && !charaPayload && iendEndOffset > 0 && iendEndOffset < bytes.length - 16) {
+    // Check if a ZIP/CharX payload is appended after PNG IEND (polyglot PNG-CharX!) even if chara/ccv3 chunk exists
+    if (iendEndOffset > 0 && iendEndOffset < bytes.length - 16) {
       const trailingPk = findZipLocalHeaderOffset(bytes, iendEndOffset);
       if (trailingPk >= 0) {
-        return parseCharxBytes(bytes, baseName);
+        try {
+          return await parseCharxBytes(bytes, baseName);
+        } catch {
+          if (!ccv3Payload && !charaPayload) {
+            throw new Error(
+              'PNG 뒤에 포함된 CharX(ZIP) 데이터를 해석하지 못했습니다.'
+            );
+          }
+        }
       }
     }
 

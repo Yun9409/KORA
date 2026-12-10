@@ -24,7 +24,7 @@ import {
   saveLocaleEmulatorConfig,
 } from '../utils/localeEmulatorStore';
 import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
-import { loadRpgMakerLibrary } from '../utils/rpgMakerStore';
+import { getEngineBadgeLabel, loadRpgMakerLibrary } from '../utils/rpgMakerStore';
 
 interface LocaleEmulatorViewProps {
   onOpenRpgMaker?: () => void;
@@ -38,20 +38,7 @@ const CHARSET_OPTIONS: Array<{ value: LocaleCharset; label: string }> = [
   { value: 'UTF-8', label: 'UTF-8 (변환 없음)' },
 ];
 
-function formatEngineLabel(engine: RpgMakerGameEntry['engine']): string {
-  switch (engine) {
-    case 'MZ':
-      return 'RPG Maker MZ';
-    case 'MV':
-      return 'RPG Maker MV';
-    case 'TYRANO':
-      return 'TyranoScript';
-    case 'HTML5':
-      return 'HTML5 (Electron/NW.js)';
-    default:
-      return 'RPG Maker MV';
-  }
-}
+const formatEngineLabel = getEngineBadgeLabel;
 
 export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
   onOpenRpgMaker,

@@ -25,6 +25,47 @@ const WEB_FS_DB_VERSION = 1;
 const WEB_FS_STORE = 'files';
 export const MAX_GAME_IMPORT_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB
 const MAX_ASAR_HEADER_BYTES = 256 * 1024 * 1024; // 256 MB JSON header cap
+
+export function getEngineBadgeLabel(engine: RpgMakerEngine): string {
+  switch (engine) {
+    case 'MZ':
+      return 'RPG Maker MZ';
+    case 'MV':
+      return 'RPG Maker MV';
+    case 'TYRANO':
+      return 'TyranoScript';
+    case 'UNITY':
+      return 'Unity WebGL';
+    case 'GODOT':
+      return 'Godot Web';
+    case 'RENPY':
+      return "Ren'Py Web";
+    case 'TWINE':
+      return 'Twine HTML';
+    case 'CONSTRUCT':
+      return 'Construct HTML5';
+    case 'GAMEMAKER':
+      return 'GameMaker HTML5';
+    case 'HTML5':
+      return 'HTML5 (Electron/NW.js)';
+    case 'WIN_UNITY':
+      return 'Unity PC (.exe)';
+    case 'WIN_UNREAL':
+      return 'Unreal PC (.exe)';
+    case 'WIN_RGSS':
+      return 'RPG Maker XP/VX/Ace';
+    case 'WIN_KIRIKIRI':
+      return 'Kirikiri / KAG';
+    case 'WIN_WOLF':
+      return 'Wolf RPG';
+    case 'WIN_RENPY':
+      return "Ren'Py PC (.exe)";
+    case 'WIN_EXE':
+      return 'Windows PC (.exe)';
+    default:
+      return 'RPG Maker MV';
+  }
+}
 const IDB_TX_MAX_FILES = 20;
 const IDB_TX_MAX_BYTES = 16 * 1024 * 1024; // 16 MB per IndexedDB transaction to prevent IPC/RAM spikes
 

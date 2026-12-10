@@ -152,6 +152,12 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
     return [...map.values()];
   }, [memories]);
 
+  useEffect(() => {
+    if (sessionFilterId !== 'all' && !sessionOptions.some((s) => s.id === sessionFilterId)) {
+      setSessionFilterId('all');
+    }
+  }, [sessionFilterId, sessionOptions]);
+
   const filteredMemories = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return memories.filter((m) => {
@@ -574,6 +580,40 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                   ))}
                 </div>
               </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  주입 기억 수
+                </span>
+                <select
+                  value={ltmSettings.maxInjectedMemories}
+                  onChange={(e) =>
+                    onUpdateLtmSettings({
+                      maxInjectedMemories: Math.max(1, Math.min(8, Number(e.target.value) || 4)),
+                    })
+                  }
+                  aria-label="주입 LTM 기억 수"
+                  className="kora-input h-7 px-1.5 rounded-lg text-[11px] font-mono text-slate-800 dark:text-slate-100"
+                >
+                  {[2, 3, 4, 5, 6, 8].map((n) => (
+                    <option key={n} value={n}>
+                      최대 {n}개
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                <input
+                  type="checkbox"
+                  checked={ltmSettings.includeCharToCharInSolo}
+                  onChange={(e) =>
+                    onUpdateLtmSettings({ includeCharToCharInSolo: e.target.checked })
+                  }
+                  className="accent-[#6366F1]"
+                />
+                1:1에 캐릭터간 기억 포함
+              </label>
             </div>
 
             <div className="grid grid-cols-2 sm:flex items-center gap-1.5 w-full sm:w-auto">

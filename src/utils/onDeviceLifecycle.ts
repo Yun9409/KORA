@@ -15,6 +15,27 @@ let idleUnloadTimer: number | null = null;
 let lastIdleUnloadSec = 60;
 let lastLoadedSignature = '';
 let visibilityHookInstalled = false;
+const backgroundLlmControllers = new Set<AbortController>();
+
+export function registerBackgroundLlmController(ctrl: AbortController): void {
+  backgroundLlmControllers.add(ctrl);
+}
+
+export function unregisterBackgroundLlmController(ctrl: AbortController): void {
+  backgroundLlmControllers.delete(ctrl);
+}
+
+export function abortBackgroundLlm(): number {
+  let aborted = 0;
+  for (const ctrl of Array.from(backgroundLlmControllers)) {
+    if (!ctrl.signal.aborted) {
+      ctrl.abort();
+      aborted += 1;
+    }
+    backgroundLlmControllers.delete(ctrl);
+  }
+  return aborted;
+}
 
 export function isMmprojModelFile(fileName: string): boolean {
   const lower = (fileName || '').toLowerCase();

@@ -22,12 +22,14 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { unzlibSync } from 'fflate';
 import type {
   CharacterCard,
   EngineSettings,
   GallerySourceType,
   GeneratedImageItem,
 } from '../types/studio';
+import { parseCharacterFile } from '../utils/fileParsers';
 import {
   generateStudioImage,
   type ImageGenerationProgress,
@@ -39,6 +41,7 @@ import {
   getGallerySourceCategory,
   isVideoGalleryItem,
   loadGalleryImagesFromIdb,
+  probeImageDimensions,
   resolveGalleryPosterUrl,
   resolveGalleryVideoUrl,
   saveGalleryImageToIdb,
@@ -57,6 +60,7 @@ interface UnifiedGalleryViewProps {
   activeCharId: string;
   onSetCharacterAvatar: (charId: string, dataUrl: string) => void;
   onAddCharacterAsset: (charId: string, assetName: string, dataUrl: string) => void;
+  onImportCharacterCard?: (card: CharacterCard) => void;
   onOpenWebUi: () => void;
   onSetWallpaper?: (dataUrl: string) => void;
 }
@@ -195,14 +199,36 @@ function extractPngGenerationMetadata(
             textChunks[lowerKey] = utf8.decode(chunk.subarray(nullIdx + 1));
           }
         }
+      } else if (type === 'zTXt' && length > 2) {
+        const chunk = bytes.subarray(dataStart, dataEnd);
+        const nullIdx = chunk.indexOf(0);
+        if (nullIdx > 0 && nullIdx + 2 <= chunk.length) {
+          const key = utf8.decode(chunk.subarray(0, nullIdx)).trim().toLowerCase();
+          const compMethod = chunk[nullIdx + 1];
+          if (
+            compMethod === 0 &&
+            (key === 'parameters' ||
+              key === 'prompt' ||
+              key === 'description' ||
+              key === 'comment')
+          ) {
+            try {
+              const rawText = unzlibSync(chunk.subarray(nullIdx + 2));
+              textChunks[key] = utf8.decode(rawText);
+            } catch {
+              // Ignore corrupt zTXt chunk
+            }
+          }
+        }
       } else if (type === 'iTXt' && length > 4) {
         const chunk = bytes.subarray(dataStart, dataEnd);
         const keyEnd = chunk.indexOf(0);
         if (keyEnd > 0 && keyEnd + 2 < chunk.length) {
           const key = utf8.decode(chunk.subarray(0, keyEnd)).trim().toLowerCase();
           const compressionFlag = chunk[keyEnd + 1];
+          const compressionMethod = chunk[keyEnd + 2];
           if (
-            compressionFlag === 0 &&
+            (compressionFlag === 0 || (compressionFlag === 1 && compressionMethod === 0)) &&
             (key === 'parameters' ||
               key === 'prompt' ||
               key === 'description' ||
@@ -212,7 +238,13 @@ function extractPngGenerationMetadata(
             if (langEnd >= 0) {
               const transEnd = chunk.indexOf(0, langEnd + 1);
               if (transEnd >= 0) {
-                textChunks[key] = utf8.decode(chunk.subarray(transEnd + 1));
+                const payload = chunk.subarray(transEnd + 1);
+                try {
+                  const decodedBytes = compressionFlag === 1 ? unzlibSync(payload) : payload;
+                  textChunks[key] = utf8.decode(decodedBytes);
+                } catch {
+                  // Ignore corrupt compressed iTXt chunk
+                }
               }
             }
           }
@@ -415,15 +447,6 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-function probeImageDimensions(dataUrl: string): Promise<{ width: number; height: number }> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => resolve({ width: img.naturalWidth || 1024, height: img.naturalHeight || 1024 });
-    img.onerror = () => resolve({ width: 1024, height: 1024 });
-    img.src = dataUrl;
-  });
-}
-
 function probeVideoFile(
   videoUrl: string
 ): Promise<{ width: number; height: number; durationSec?: number; thumbnailDataUrl?: string }> {
@@ -493,6 +516,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   activeCharId,
   onSetCharacterAvatar,
   onAddCharacterAsset,
+  onImportCharacterCard,
   onOpenWebUi,
   onSetWallpaper,
 }) => {
@@ -2042,6 +2066,32 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                       <UserCheck className="w-3.5 h-3.5" />
                       프로필 이미지로 적용
                     </button>
+                    {onImportCharacterCard &&
+                      selectedItem.dataUrl.startsWith('data:image/png') && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const blob = await fetch(selectedItem.dataUrl).then((r) => r.blob());
+                              const file = new File(
+                                [blob],
+                                selectedItem.fileName || 'card.png',
+                                { type: 'image/png' }
+                              );
+                              const card = await parseCharacterFile(file);
+                              onImportCharacterCard(card);
+                              setSelectedId(null);
+                              showToast(`"${card.name}" 캐릭터 카드를 가져왔습니다.`);
+                            } catch {
+                              showToast('이 PNG에는 캐릭터 카드(ccv3/chara) 데이터가 없습니다.');
+                            }
+                          }}
+                          className="w-full h-9 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-300 border border-amber-500/35 font-semibold flex items-center justify-center gap-1.5"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          PNG 캐릭터 카드로 가져오기
+                        </button>
+                      )}
                   </div>
                 )}
               </div>

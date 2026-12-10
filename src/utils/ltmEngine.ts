@@ -336,7 +336,7 @@ export async function summarizeTurnsToLtmNode(params: {
     const baseSettings = applyPresetSampling(settings, activePreset || undefined);
     const ltmSettings: EngineSettings = {
       ...baseSettings,
-      temperature: Math.min(0.45, baseSettings.temperature || 0.4),
+      temperature: Math.min(0.45, baseSettings.temperature ?? 0.4),
       maxTokens:
         baseSettings.maxTokens > 0 ? Math.max(700, Math.min(1400, baseSettings.maxTokens)) : 1024,
     };
@@ -344,7 +344,10 @@ export async function summarizeTurnsToLtmNode(params: {
       ltmSettings,
       systemPrompt,
       [{ role: 'user', content: userPrompt }],
-      signal
+      signal,
+      undefined,
+      undefined,
+      { jsonMode: true }
     );
     const parsed = extractJsonFromLlm<RawLtmExtraction>(res.text);
     if (!parsed || typeof parsed !== 'object') {
@@ -388,7 +391,10 @@ export async function summarizeTurnsToLtmNode(params: {
       importance: clampImportance(parsed.importance ?? fallback.importance),
       interactions: interactions.length > 0 ? interactions : fallback.interactions,
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw err;
+    }
     return fallback;
   }
 }

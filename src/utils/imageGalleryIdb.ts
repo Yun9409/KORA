@@ -959,6 +959,22 @@ export async function loadGalleryImagesFromIdb(): Promise<GeneratedImageItem[]> 
   }
 }
 
+export function probeImageDimensions(
+  dataUrl: string,
+): Promise<{ width: number; height: number }> {
+  return new Promise((resolve) => {
+    if (typeof Image === 'undefined') {
+      resolve({ width: 1024, height: 1024 });
+      return;
+    }
+    const img = new Image();
+    img.onload = () =>
+      resolve({ width: img.naturalWidth || 1024, height: img.naturalHeight || 1024 });
+    img.onerror = () => resolve({ width: 1024, height: 1024 });
+    img.src = dataUrl;
+  });
+}
+
 export async function saveGalleryImageToIdb(
   item: GeneratedImageItem,
   opts?: { force?: boolean },

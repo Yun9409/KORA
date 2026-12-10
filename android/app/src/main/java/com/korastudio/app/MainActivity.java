@@ -265,7 +265,7 @@ public class MainActivity extends BridgeActivity {
                 webView.evaluateJavascript(
                     "(function(){ try { return window.__koraHandleBack ? window.__koraHandleBack() : 'exit'; } catch(e) { return 'exit'; } })()",
                     result -> {
-                        if (result == null || !result.contains("handled")) {
+                        if (!"\"handled\"".equals(result)) {
                             if (webView.canGoBack()) {
                                 webView.goBack();
                             } else {

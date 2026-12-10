@@ -283,7 +283,10 @@ export async function fetchHuggingFaceRepoFiles(
     .map((f) => ({
       path: f.path || '',
       size: f.size || 0,
-      downloadUrl: `https://huggingface.co/${repoId}/resolve/main/${f.path}`,
+      downloadUrl: `https://huggingface.co/${repoId}/resolve/main/${(f.path || '')
+        .split('/')
+        .map((seg) => encodeURIComponent(seg))
+        .join('/')}`,
     }))
     .sort((a, b) => a.size - b.size)
     .slice(0, 40);
@@ -966,6 +969,17 @@ export async function runComfyWorkflowOnPc(
   const cloned = JSON.parse(JSON.stringify(graph)) as ComfyApiGraph;
   let usedSeed = Math.floor(Math.random() * 2147483647);
 
+  // Randomize any negative default seeds inside workflow nodes
+  for (const node of Object.values(cloned)) {
+    if (!node?.inputs) continue;
+    for (const seedKey of ['seed', 'noise_seed'] as const) {
+      const rawSeed = node.inputs[seedKey];
+      if (typeof rawSeed === 'number' && rawSeed < 0) {
+        node.inputs[seedKey] = usedSeed;
+      }
+    }
+  }
+
   for (const [compoundKey, val] of Object.entries(fieldOverrides)) {
     const dotIdx = compoundKey.indexOf('.');
     if (dotIdx <= 0) continue;
@@ -1018,13 +1032,21 @@ export async function runComfyWorkflowOnPc(
     }).catch(() => {});
   };
 
-  // Poll until finished, errored, or user cancels — zero artificial timeout
+  // Poll with generous deadline & transient-error retry, prioritizing final `output` images
+  const pollStart = Date.now();
+  const pollDeadlineMs = Math.max(180_000, (settings.requestTimeoutSec ?? 180) * 1000 * 2);
+  let consecutivePollErrors = 0;
+
   while (true) {
     if (signal?.aborted) {
       interruptPc();
       const err = new Error('ComfyUI 실행이 취소되었습니다.');
       err.name = 'AbortError';
       throw err;
+    }
+    if (Date.now() - pollStart > pollDeadlineMs) {
+      interruptPc();
+      throw new Error('PC ComfyUI 워크플로우 응답 대기 시간이 초과되었습니다.');
     }
     await new Promise((r) => setTimeout(r, 1200));
     if (signal?.aborted) {
@@ -1034,14 +1056,28 @@ export async function runComfyWorkflowOnPc(
       throw err;
     }
 
-    const histRes = await resolveRemoteOrJsonCall({
-      targetUrl: `${base}/history/${promptId}`,
-      method: 'GET',
-      token,
-      extraHeaders,
-      timeoutMs: 20000,
-      signal,
-    });
+    let histRes: Awaited<ReturnType<typeof resolveRemoteOrJsonCall>>;
+    try {
+      histRes = await resolveRemoteOrJsonCall({
+        targetUrl: `${base}/history/${promptId}`,
+        method: 'GET',
+        token,
+        extraHeaders,
+        timeoutMs: 20000,
+        signal,
+      });
+      consecutivePollErrors = 0;
+    } catch (pollErr) {
+      if (pollErr instanceof Error && pollErr.name === 'AbortError') {
+        interruptPc();
+        throw pollErr;
+      }
+      consecutivePollErrors += 1;
+      if (consecutivePollErrors >= 3) {
+        throw pollErr;
+      }
+      continue;
+    }
 
     const record = (
       histRes.data as Record<
@@ -1077,32 +1113,36 @@ export async function runComfyWorkflowOnPc(
     }
 
     if (record?.outputs) {
-      for (const nodeOut of Object.values(record.outputs)) {
-        const imgMeta = nodeOut?.images?.[0];
-        if (imgMeta?.filename) {
-          const qs = new URLSearchParams({
-            filename: imgMeta.filename,
-            subfolder: imgMeta.subfolder || '',
-            type: imgMeta.type || 'output',
-          });
-          const viewRes = await resolveRemoteOrJsonCall({
-            targetUrl: `${base}/view?${qs.toString()}`,
-            method: 'GET',
-            token,
-            extraHeaders,
-            expectBinary: true,
-            timeoutMs: 60000,
-            signal,
-          });
-          if (viewRes.bytes && viewRes.bytes.length > 0) {
-            const mime = detectImageMime(viewRes.bytes);
-            return {
-              dataUrl: `data:${mime};base64,${uint8ToBase64(viewRes.bytes)}`,
-              seed: usedSeed,
-              model: 'ComfyUI PC Workflow',
-              backend: 'comfyui',
-            };
-          }
+      const allImages = Object.values(record.outputs).flatMap((nodeOut) =>
+        Array.isArray(nodeOut?.images) ? nodeOut.images : []
+      );
+      const outputImg = allImages.find(
+        (im) => im?.filename && (im.type || 'output') === 'output'
+      );
+      const pickedImg = outputImg || allImages.find((im) => Boolean(im?.filename));
+      if (pickedImg?.filename) {
+        const qs = new URLSearchParams({
+          filename: pickedImg.filename,
+          subfolder: pickedImg.subfolder || '',
+          type: pickedImg.type || 'output',
+        });
+        const viewRes = await resolveRemoteOrJsonCall({
+          targetUrl: `${base}/view?${qs.toString()}`,
+          method: 'GET',
+          token,
+          extraHeaders,
+          expectBinary: true,
+          timeoutMs: 60000,
+          signal,
+        });
+        if (viewRes.bytes && viewRes.bytes.length > 0) {
+          const mime = detectImageMime(viewRes.bytes);
+          return {
+            dataUrl: `data:${mime};base64,${uint8ToBase64(viewRes.bytes)}`,
+            seed: usedSeed,
+            model: 'ComfyUI PC Workflow',
+            backend: 'comfyui',
+          };
         }
       }
       if (record.status?.completed) {
@@ -1126,12 +1166,17 @@ export function buildComfyWorkflowTemplate(
     height?: number;
     steps?: number;
     cfg?: number;
+    seed?: number;
   }
 ): string {
   const pos = (selection.prompt || 'masterpiece, best quality, anime illustration').trim();
   const neg = (selection.negativePrompt || 'lowres, bad anatomy, blurry, worst quality').trim();
   const width = selection.width || 832;
   const height = selection.height || 1216;
+  const resolvedSeed =
+    typeof selection.seed === 'number' && Number.isFinite(selection.seed) && selection.seed >= 0
+      ? Math.floor(selection.seed)
+      : Math.floor(Math.random() * 2147483647);
 
   if (kind === 'sdxl') {
     return JSON.stringify(
@@ -1159,7 +1204,7 @@ export function buildComfyWorkflowTemplate(
         '3': {
           class_type: 'KSampler',
           inputs: {
-            seed: -1,
+            seed: resolvedSeed,
             steps: selection.steps || 28,
             cfg: selection.cfg || 5.5,
             sampler_name: 'euler_ancestral',
@@ -1223,7 +1268,7 @@ export function buildComfyWorkflowTemplate(
       '8': {
         class_type: 'KSampler',
         inputs: {
-          seed: -1,
+          seed: resolvedSeed,
           steps: selection.steps || 24,
           cfg: selection.cfg || 4.0,
           sampler_name: 'euler',

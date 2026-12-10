@@ -63,6 +63,7 @@ import {
   clearCachedRpgMakerLabels,
   createWebVirtualRunner,
   DEFAULT_RPGMAKER_PREFS,
+  getEngineBadgeLabel,
   deleteWebRpgMakerGame,
   importWebRpgMakerFolder,
   importWebRpgMakerZip,
@@ -146,46 +147,7 @@ function isWindowsPcEngine(engine: RpgMakerGameEntry['engine']): boolean {
   return engine.startsWith('WIN_');
 }
 
-function formatEngineLabel(engine: RpgMakerGameEntry['engine']): string {
-  switch (engine) {
-    case 'MZ':
-      return 'RPG Maker MZ';
-    case 'MV':
-      return 'RPG Maker MV';
-    case 'TYRANO':
-      return 'TyranoScript';
-    case 'UNITY':
-      return 'Unity WebGL';
-    case 'GODOT':
-      return 'Godot Web';
-    case 'RENPY':
-      return "Ren'Py Web";
-    case 'TWINE':
-      return 'Twine HTML';
-    case 'CONSTRUCT':
-      return 'Construct HTML5';
-    case 'GAMEMAKER':
-      return 'GameMaker HTML5';
-    case 'HTML5':
-      return 'HTML5 (Electron/NW.js)';
-    case 'WIN_UNITY':
-      return 'Unity PC (.exe)';
-    case 'WIN_UNREAL':
-      return 'Unreal PC (.exe)';
-    case 'WIN_RGSS':
-      return 'RPG Maker XP/VX/Ace';
-    case 'WIN_KIRIKIRI':
-      return 'Kirikiri / KAG';
-    case 'WIN_WOLF':
-      return 'Wolf RPG';
-    case 'WIN_RENPY':
-      return "Ren'Py PC (.exe)";
-    case 'WIN_EXE':
-      return 'Windows PC (.exe)';
-    default:
-      return 'RPG Maker MV';
-  }
-}
+const formatEngineLabel = getEngineBadgeLabel;
 
 const VALID_ENGINES = new Set<RpgMakerGameEntry['engine']>([
   'MV',

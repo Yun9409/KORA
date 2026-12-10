@@ -39,13 +39,17 @@ import type {
   RisuPreset,
 } from '../types/studio';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
+import { CommaTokenInput } from './CommaTokenInput';
 import { parseCharacterFile, parseRisuPresetFile } from '../utils/fileParsers';
 import {
   combineImagePrompt,
   generateStudioImage,
   type ImageGenerationProgress,
 } from '../utils/imageBackends';
-import { saveGalleryImageToIdb } from '../utils/imageGalleryIdb';
+import {
+  probeImageDimensions,
+  saveGalleryImageToIdb,
+} from '../utils/imageGalleryIdb';
 import { sendLocalLlmChat } from '../utils/localBackends';
 import {
   appLanguageToTargetName,
@@ -130,6 +134,7 @@ interface CharacterWorkshopViewProps {
   models?: LocalModel[];
   settings: EngineSettings;
   initialTab?: WorkshopTab;
+  onSyncFirstMessage?: (charId: string, firstMessage: string) => void;
   onOpenChat: () => void;
   onOpenGroupChat: () => void;
   onOpenSettings: () => void;
@@ -452,6 +457,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   models = [],
   settings,
   initialTab,
+  onSyncFirstMessage,
   onOpenChat,
   onOpenGroupChat,
   onOpenSettings,
@@ -2318,6 +2324,9 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
       if (controller.signal.aborted) return;
 
+      const dims = await probeImageDimensions(res.dataUrl);
+      if (controller.signal.aborted) return;
+
       const resolvedSource =
         res.backend === 'nightmare'
           ? ('nightmare' as const)
@@ -2331,8 +2340,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         mediaType: 'image',
         prompt: finalPrompt,
         negativePrompt: settings.imgNegativePrompt,
-        width: settings.imgWidth,
-        height: settings.imgHeight,
+        width: dims.width,
+        height: dims.height,
         steps: settings.imgSteps,
         cfgScale: settings.imgCfgScale,
         sampler: settings.imgSampler,
@@ -2343,10 +2352,10 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         createdAt: new Date().toISOString(),
       };
 
-      await saveGalleryImageToIdb(item);
+      await saveGalleryImageToIdb(item, { force: true });
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
-          new CustomEvent('kora:gallery-updated', { detail: { addedCount: 0 } })
+          new CustomEvent('kora:gallery-updated', { detail: { addedCount: 1 } })
         );
       }
       setWorkshopImgPreview(res.dataUrl);
@@ -3010,17 +3019,9 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                       </label>
                       {renderFieldAiButtons('tags', true)}
                     </div>
-                    <input
-                      type="text"
-                      value={activeChar.tags.join(', ')}
-                      onChange={(e) =>
-                        updateCharField({
-                          tags: e.target.value
-                            .split(',')
-                            .map((t) => t.trim())
-                            .filter(Boolean),
-                        })
-                      }
+                    <CommaTokenInput
+                      values={activeChar.tags}
+                      onCommit={(tags) => updateCharField({ tags })}
                       placeholder="판타지, 일상, 한국어"
                       className="kora-input w-full h-11 px-3 rounded-xl text-sm text-slate-900 dark:text-white"
                     />
@@ -3072,7 +3073,23 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   <label className="text-xs font-bold text-slate-800 dark:text-slate-100">
                     {sec.label}
                   </label>
-                  {renderFieldAiButtons(sec.key)}
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {sec.key === 'firstMessage' && onSyncFirstMessage && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSyncFirstMessage(activeChar.id, activeChar.firstMessage);
+                          setNotice('수정된 첫 메시지를 현재 1:1 채팅 첫 인사에 반영했습니다.');
+                        }}
+                        className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center justify-center gap-1 whitespace-nowrap"
+                        title="현재 활성 채팅방의 첫 인사말(0번 메시지)로 즉시 동기화"
+                      >
+                        <MessageSquare className="w-3 h-3 shrink-0" />
+                        현재 채팅에 반영
+                      </button>
+                    )}
+                    {renderFieldAiButtons(sec.key)}
+                  </div>
                 </div>
                 <textarea
                   rows={sec.rows}
@@ -3873,17 +3890,9 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                         <label className="block text-[11px] text-slate-500 dark:text-slate-400">
                           발동 키워드 (쉼표 구분)
                         </label>
-                        <input
-                          type="text"
-                          value={entry.keys.join(', ')}
-                          onChange={(e) =>
-                            updateLoreEntry(entry.id, {
-                              keys: e.target.value
-                                .split(',')
-                                .map((k) => k.trim())
-                                .filter(Boolean),
-                            })
-                          }
+                        <CommaTokenInput
+                          values={entry.keys}
+                          onCommit={(keys) => updateLoreEntry(entry.id, { keys })}
                           placeholder="예: 왕립 도서관, 아카이브, 금지 구역"
                           className="kora-input w-full h-9 px-3 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100"
                         />
@@ -4402,17 +4411,9 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                           </button>
                         </div>
 
-                        <input
-                          type="text"
-                          value={entry.keys.join(', ')}
-                          onChange={(e) =>
-                            handleUpdateWorldLoreEntry(entry.id, {
-                              keys: e.target.value
-                                .split(',')
-                                .map((k) => k.trim())
-                                .filter(Boolean),
-                            })
-                          }
+                        <CommaTokenInput
+                          values={entry.keys}
+                          onCommit={(keys) => handleUpdateWorldLoreEntry(entry.id, { keys })}
                           placeholder="트리거 키워드 (쉼표로 구분: 예: 마법탑, 기사단, 아카데미)"
                           className="kora-input w-full min-h-[36px] px-2.5 rounded-lg text-xs font-mono text-slate-700 dark:text-slate-200"
                         />

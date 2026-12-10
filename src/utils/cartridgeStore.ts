@@ -366,15 +366,15 @@ function inlineZipAssetsIntoHtml(
 
   let out = html;
 
-  // Inline local stylesheets
-  out = out.replace(
-    /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*>/gi,
-    (match, href: string) => {
-      const data = lookup(href);
-      if (!data) return match;
-      return `<style>\n${strFromU8(data)}\n</style>`;
-    }
-  );
+  // Inline local stylesheets regardless of rel/href attribute order
+  out = out.replace(/<link\b([^>]*)>/gi, (match, attrs: string) => {
+    if (!/\brel=["']stylesheet["']/i.test(attrs)) return match;
+    const hrefMatch = /\bhref=["']([^"']+)["']/i.exec(attrs);
+    if (!hrefMatch?.[1]) return match;
+    const data = lookup(hrefMatch[1]);
+    if (!data) return match;
+    return `<style>\n${strFromU8(data)}\n</style>`;
+  });
 
   // Inline local scripts
   out = out.replace(
@@ -407,11 +407,25 @@ const VALID_ICONS: CartridgeIconKey[] = [
   'sparkles',
   'image',
   'message',
+  'users',
+  'constellation',
   'globe',
+  'book',
   'box',
   'terminal',
   'wand',
+  'gamepad',
+  'languages',
 ];
+
+function resolveSafeCustomPackId(rawId: unknown, prefix = 'pack-custom'): string {
+  const candidate = typeof rawId === 'string' ? rawId.trim() : '';
+  if (!candidate) return `${prefix}-${Date.now()}`;
+  if (BUILTIN_CARTRIDGES.some((b) => b.id === candidate)) {
+    throw new Error(`기본 내장 모듈 ID("${candidate}")는 덮어쓸 수 없습니다.`);
+  }
+  return candidate;
+}
 
 function sanitizeIcon(icon?: string): CartridgeIconKey {
   if (icon && VALID_ICONS.includes(icon as CartridgeIconKey)) {
@@ -446,10 +460,7 @@ export async function importCartridgeFile(file: File): Promise<ImportedPackResul
       throw new Error('올바른 팩 JSON 형식이 아닙니다.');
     }
 
-    const packId =
-      typeof manifest.id === 'string' && manifest.id.trim()
-        ? manifest.id.trim()
-        : `pack-custom-${Date.now()}`;
+    const packId = resolveSafeCustomPackId(manifest.id, 'pack-custom');
 
     if (manifest.kind === 'custom_webapp' || typeof manifest.inlineHtml === 'string') {
       const html = (manifest.inlineHtml || '').trim();
@@ -516,10 +527,7 @@ export async function importCartridgeFile(file: File): Promise<ImportedPackResul
       }
     }
 
-    const packId =
-      typeof manifest.id === 'string' && manifest.id.trim()
-        ? manifest.id.trim()
-        : `pack-zip-${Date.now()}`;
+    const packId = resolveSafeCustomPackId(manifest.id, 'pack-zip');
 
     // If the zip manifest explicitly declares a custom endpoint pack without HTML
     if (manifest.kind === 'custom_endpoint' && manifest.endpointUrl) {

@@ -1,4 +1,5 @@
 import type { ChatMessage, LorebookEntry, LorebookSettings } from '../types/studio';
+import { estimateTextTokens } from './localBackends';
 
 export interface RagHit {
   source: 'lorebook' | 'memory';
@@ -84,7 +85,8 @@ export function retrieveLocalContext(
   lorebook: LorebookEntry[],
   history: ChatMessage[],
   loreSettings?: LorebookSettings,
-  maxMemoryHits = 3
+  maxMemoryHits = 3,
+  options?: { firstMessageDisabled?: boolean }
 ): RagHit[] {
   const settings: LorebookSettings = {
     scanDepth: loreSettings?.scanDepth ?? 6,
@@ -93,7 +95,9 @@ export function retrieveLocalContext(
     fullWordMatching: loreSettings?.fullWordMatching ?? false,
   };
 
-  const activeHistory = history.filter((m) => !m.disabled);
+  const activeHistory = history.filter(
+    (m, idx) => !m.disabled && !(options?.firstMessageDisabled && idx === 0)
+  );
   const scanWindowText = [
     query,
     ...activeHistory.slice(-Math.max(1, settings.scanDepth)).map((m) => m.content),
@@ -187,17 +191,17 @@ export function retrieveLocalContext(
   // Sort by RisuAI / SillyTavern insertionOrder ascending, while respecting tokenBudget
   activatedEntries.sort((a, b) => a.entry.insertionOrder - b.entry.insertionOrder);
 
-  const maxBudgetChars =
-    settings.tokenBudget > 0 ? Math.max(512, Math.round(settings.tokenBudget * 3.6)) : Infinity;
-  let usedChars = 0;
+  const maxBudgetTokens =
+    settings.tokenBudget > 0 ? Math.max(128, settings.tokenBudget) : Infinity;
+  let usedTokens = 0;
   const hits: RagHit[] = [];
 
   for (const { entry, score } of activatedEntries) {
-    const len = entry.content.length;
-    if (!entry.alwaysActive && !entry.constant && usedChars + len > maxBudgetChars && hits.length > 0) {
+    const entryTokens = estimateTextTokens(entry.content);
+    if (!entry.alwaysActive && !entry.constant && usedTokens + entryTokens > maxBudgetTokens && hits.length > 0) {
       continue;
     }
-    usedChars += len;
+    usedTokens += entryTokens;
     hits.push({
       source: 'lorebook',
       title: entry.name,

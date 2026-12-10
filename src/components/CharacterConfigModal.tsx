@@ -23,6 +23,7 @@ import type {
 } from '../types/studio';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { CollapsibleBlock } from './CollapsibleBlock';
+import { CommaTokenInput } from './CommaTokenInput';
 import { NumericInput } from './NumericInput';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 
@@ -206,11 +207,17 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
   };
 
   const handleDeleteScriptVar = (key: string) => {
-    const next = { ...(session.scriptState || {}) };
-    delete next[key];
+    const hasSessionOverride = Boolean(
+      session.scriptState && Object.prototype.hasOwnProperty.call(session.scriptState, key)
+    );
+    if (hasSessionOverride) {
+      const next = { ...(session.scriptState || {}) };
+      delete next[key];
+      onUpdateSession({ scriptState: next });
+      return;
+    }
     const nextCardVars = { ...(card.risuVars || {}) };
     delete nextCardVars[key];
-    onUpdateSession({ scriptState: next });
     onUpdateCharacter({ ...card, risuVars: nextCardVars });
   };
 
@@ -1168,16 +1175,10 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                                 1차 트리거 키워드 (쉼표 구분)
                               </label>
-                              <input
-                                type="text"
-                                value={entry.keys.join(', ')}
-                                onChange={(e) =>
-                                  handleUpdateLorebookEntry(entry.id, {
-                                    keys: e.target.value
-                                      .split(',')
-                                      .map((k) => k.trim())
-                                      .filter(Boolean),
-                                  })
+                              <CommaTokenInput
+                                values={entry.keys}
+                                onCommit={(keys) =>
+                                  handleUpdateLorebookEntry(entry.id, { keys })
                                 }
                                 placeholder="예: 호그와트, 대연회장"
                                 className="kora-input w-full h-9 px-2.5 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100"
@@ -1189,16 +1190,10 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                                 <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                                   2차 필수 키워드 (1차 키워드와 함께 등장해야 발동 · 쉼표 구분)
                                 </label>
-                                <input
-                                  type="text"
-                                  value={(entry.secondaryKeys || []).join(', ')}
-                                  onChange={(e) =>
-                                    handleUpdateLorebookEntry(entry.id, {
-                                      secondaryKeys: e.target.value
-                                        .split(',')
-                                        .map((k) => k.trim())
-                                        .filter(Boolean),
-                                    })
+                                <CommaTokenInput
+                                  values={entry.secondaryKeys || []}
+                                  onCommit={(secondaryKeys) =>
+                                    handleUpdateLorebookEntry(entry.id, { secondaryKeys })
                                   }
                                   placeholder="예: 비밀통로, 밤"
                                   className="kora-input w-full h-9 px-2.5 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100"

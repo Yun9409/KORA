@@ -83,6 +83,7 @@ interface GroupChatViewProps {
   models: LocalModel[];
   settings: EngineSettings;
   onOpenWorldviewEditor: () => void;
+  onOpenWorkshop?: () => void;
   onOpenLtmView: (sessionId?: string) => void;
   onOpenSettings: () => void;
   onOpenModels: () => void;
@@ -119,6 +120,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   models,
   settings,
   onOpenWorldviewEditor,
+  onOpenWorkshop,
   onOpenLtmView,
   onOpenSettings,
   onOpenModels,
@@ -989,6 +991,17 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                   <Sliders className="w-3.5 h-3.5 shrink-0" />
                   세계관 · 규칙
                 </button>
+                {onOpenWorkshop && (
+                  <button
+                    type="button"
+                    onClick={onOpenWorkshop}
+                    className="kora-btn-glass min-h-[34px] px-2.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1 whitespace-nowrap"
+                    title="캐릭터 공방에서 캐릭터·세계관 편집"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    공방
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onOpenLtmView(activeGroup.id)}

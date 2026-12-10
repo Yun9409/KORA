@@ -898,8 +898,9 @@ export default function App() {
     return () => window.clearTimeout(fallbackTimer);
   }, [storageHydrated]);
 
-  // Load saved tokens from on-device vault on startup
+  // Load saved tokens from on-device vault after storage hydration settles
   useEffect(() => {
+    if (!storageHydrated) return;
     let active = true;
     (async () => {
       if (settings.rememberTokens) {
@@ -927,11 +928,11 @@ export default function App() {
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [storageHydrated]);
 
   // Persist or wipe tokens whenever they change
   useEffect(() => {
-    if (!vaultReady) return;
+    if (!storageHydrated || !vaultReady) return;
     if (settings.rememberTokens) {
       void saveTokensToDevice({
         llmAccessToken: settings.llmAccessToken,
@@ -948,6 +949,7 @@ export default function App() {
       void clearTokensFromDevice();
     }
   }, [
+    storageHydrated,
     vaultReady,
     settings.rememberTokens,
     settings.llmAccessToken,
@@ -1463,13 +1465,14 @@ export default function App() {
         setCartridges(data.cartridges);
       }
       if (data.settings) {
+        const migrated = migrateLegacyImageSettings(data.settings);
         setSettings((prev) => ({
           ...prev,
-          ...data.settings,
+          ...migrated,
           chatTextColors: {
             ...DEFAULT_ENGINE_SETTINGS.chatTextColors,
             ...(prev.chatTextColors || {}),
-            ...(data.settings?.chatTextColors || {}),
+            ...(migrated.chatTextColors || {}),
           },
           llmAccessToken: prev.llmAccessToken,
           nightmareAccessToken: prev.nightmareAccessToken,
@@ -1509,6 +1512,30 @@ export default function App() {
       });
     },
     []
+  );
+
+  const handleDeleteCharacter = useCallback(
+    (id: string) => {
+      void deleteCharAssetsFromIdb(id);
+      const remaining = characters.filter((c) => c.id !== id);
+      setCharacters(remaining);
+      if (activeCharId === id) {
+        setActiveCharId(remaining[0]?.id || '');
+      }
+      setSessionsByChar((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setActiveSessionByChar((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    },
+    [characters, activeCharId]
   );
 
   const persistCharacterUpdate = useCallback((card: CharacterCard) => {
@@ -1833,14 +1860,7 @@ export default function App() {
                 onSelectChar={setActiveCharId}
                 onAddCharacter={handleAddCharacter}
                 onUpdateCharacter={persistCharacterUpdate}
-                onDeleteCharacter={(id) => {
-                  void deleteCharAssetsFromIdb(id);
-                  setCharacters((prev) => {
-                    const next = prev.filter((c) => c.id !== id);
-                    if (activeCharId === id && next[0]) setActiveCharId(next[0].id);
-                    return next;
-                  });
-                }}
+                onDeleteCharacter={handleDeleteCharacter}
                 presets={presets}
                 activePresetId={activePresetId}
                 onSelectPreset={setActivePresetId}
@@ -1909,6 +1929,10 @@ export default function App() {
                 ltmSettings={ltmSettings}
                 onAddLtmMemory={(node) => setLtmMemories((prev) => [node, ...prev])}
                 onOpenGroupChat={() => navigateToTab('group')}
+                onOpenWorkshop={() => {
+                  setWorkshopInitialTab('character');
+                  navigateToTab('workshop');
+                }}
                 onOpenLtm={(sessionId) => {
                   setLtmInitialSessionId(sessionId || null);
                   navigateToTab('ltm');
@@ -1951,6 +1975,10 @@ export default function App() {
                 settings={settings}
                 onOpenWorldviewEditor={() => {
                   setWorkshopInitialTab('group_world');
+                  navigateToTab('workshop');
+                }}
+                onOpenWorkshop={() => {
+                  setWorkshopInitialTab('character');
                   navigateToTab('workshop');
                 }}
                 onOpenLtmView={(sessionId) => {
@@ -2031,6 +2059,10 @@ export default function App() {
                   );
                   void upsertCharAssetInIdb(charId, newAsset);
                 }}
+                onImportCharacterCard={(card) => {
+                  handleAddCharacter(card);
+                  setActiveCharId(card.id);
+                }}
                 onOpenWebUi={() => navigateToTab('webui')}
                 onSetWallpaper={(dataUrl) => handleChangeWallpaper(dataUrl)}
               />
@@ -2051,14 +2083,7 @@ export default function App() {
                 onSelectChar={setActiveCharId}
                 onAddCharacter={handleAddCharacter}
                 onUpdateCharacter={persistCharacterUpdate}
-                onDeleteCharacter={(id) => {
-                  void deleteCharAssetsFromIdb(id);
-                  setCharacters((prev) => {
-                    const next = prev.filter((c) => c.id !== id);
-                    if (activeCharId === id && next[0]) setActiveCharId(next[0].id);
-                    return next;
-                  });
-                }}
+                onDeleteCharacter={handleDeleteCharacter}
                 worldviews={groupWorldviews}
                 activeWorldviewId={activeWorldviewId}
                 onSelectWorldview={setActiveWorldviewId}
@@ -2085,6 +2110,23 @@ export default function App() {
                 models={models}
                 settings={settings}
                 initialTab={workshopInitialTab}
+                onSyncFirstMessage={(charId, firstMessage) => {
+                  const targetSessionId =
+                    activeSessionByChar[charId] || sessionsByChar[charId]?.[0]?.id;
+                  if (!targetSessionId) return;
+                  handlePatchSession(charId, targetSessionId, (sess) => {
+                    if (sess.messages.length === 0) return sess;
+                    const first = sess.messages[0];
+                    if (first.role !== 'assistant') return sess;
+                    return {
+                      ...sess,
+                      messages: [
+                        { ...first, content: firstMessage, greetingIndex: 0 },
+                        ...sess.messages.slice(1),
+                      ],
+                    };
+                  });
+                }}
                 onOpenChat={() => navigateToTab('chat')}
                 onOpenGroupChat={() => navigateToTab('group')}
                 onOpenSettings={() => navigateToTab('settings')}
@@ -2179,6 +2221,11 @@ export default function App() {
                 onClearHistory={() => {
                   const reset = buildInitialSessionsMap(characters);
                   setSessionsByChar(reset);
+                  const nextActive: Record<string, string> = {};
+                  for (const [cid, list] of Object.entries(reset)) {
+                    if (list[0]) nextActive[cid] = list[0].id;
+                  }
+                  setActiveSessionByChar(nextActive);
                 }}
                 onClearSavedTokens={() => {
                   void clearTokensFromDevice();

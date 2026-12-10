@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Download,
+  Edit3,
   ExternalLink,
   FolderPlus,
   Gamepad2,
@@ -73,6 +74,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
   onDeleteCartridge,
 }) => {
   const [tab, setTab] = useState<VaultTab>('shelf');
+  const [editingPackId, setEditingPackId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [subtitle, setSubtitle] = useState('');
   const [endpointUrl, setEndpointUrl] = useState('');
@@ -177,29 +179,52 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
     }
 
     const hostLabel = normalized.replace(/^https?:\/\//, '').split('/')[0];
+    const existingPack = editingPackId
+      ? cartridges.find((c) => c.id === editingPackId && !c.builtin)
+      : undefined;
     const pack: KoraCartridge = {
-      id: `pack-ep-${Date.now()}`,
+      id: existingPack ? existingPack.id : `pack-ep-${Date.now()}`,
       name: cleanName,
       subtitle: subtitle.trim() || hostLabel,
-      version: '1.0',
-      author: '사용자',
+      version: existingPack?.version || '1.0',
+      author: existingPack?.author || '사용자',
       kind: 'custom_endpoint',
       icon,
       accent,
-      mounted: true,
+      mounted: existingPack ? existingPack.mounted : true,
       builtin: false,
       endpointUrl: normalized,
       openInNativeBrowser,
       desktopMode,
-      createdAt: new Date().toISOString().slice(0, 10),
+      createdAt: existingPack?.createdAt || new Date().toISOString().slice(0, 10),
     };
 
     onAddCartridge(pack);
+    setEditingPackId(null);
     setName('');
     setSubtitle('');
     setEndpointUrl('');
-    setNotice(`"${pack.name}" 팩을 데크에 장착했습니다.`);
+    setNotice(
+      existingPack
+        ? `"${pack.name}" 팩 설정을 수정했습니다.`
+        : `"${pack.name}" 팩을 데크에 장착했습니다.`
+    );
     setTab('shelf');
+  };
+
+  const handleStartEditPack = (pack: KoraCartridge) => {
+    if (pack.builtin) return;
+    setEditingPackId(pack.id);
+    setName(pack.name);
+    setSubtitle(pack.subtitle || '');
+    setEndpointUrl(pack.endpointUrl || '');
+    setIcon(pack.icon);
+    setAccent(pack.accent);
+    setOpenInNativeBrowser(pack.openInNativeBrowser ?? true);
+    setDesktopMode(pack.desktopMode ?? true);
+    setErrorMsg(null);
+    setNotice(null);
+    setTab('create');
   };
 
   const handlePickPackFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -283,6 +308,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                     type="button"
                     onClick={() => {
                       setTab(item.id);
+                      if (item.id !== 'create') setEditingPackId(null);
                       setErrorMsg(null);
                     }}
                     className={`relative z-0 min-h-[36px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center whitespace-nowrap transition-colors ${
@@ -298,7 +324,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                         className="kora-glass-pill absolute inset-0 rounded-xl -z-10"
                       />
                     )}
-                    {item.label}
+                    {item.id === 'create' && editingPackId ? '팩 수정' : item.label}
                   </button>
                 );
               })}
@@ -341,6 +367,17 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                       <div className="flex items-center gap-1.5 shrink-0">
                         {!pack.builtin && (
                           <>
+                            {pack.kind === 'custom_endpoint' && (
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditPack(pack)}
+                                className="kora-btn-glass kora-press min-h-[38px] min-w-[38px] rounded-xl text-slate-500 dark:text-slate-300 hover:text-[#3B9EFF] flex items-center justify-center"
+                                title="팩 설정 수정"
+                                aria-label={`${pack.name} 수정`}
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => void exportCartridgeToFile(pack)}
@@ -644,7 +681,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                     className="kora-btn-primary w-full h-12 rounded-xl text-sm font-semibold flex items-center justify-center gap-2"
                   >
                     <Globe className="w-4 h-4" />
-                    팩 만들고 장착하기
+                    {editingPackId ? '팩 수정 저장' : '팩 만들고 장착하기'}
                   </button>
                 </form>
               )}

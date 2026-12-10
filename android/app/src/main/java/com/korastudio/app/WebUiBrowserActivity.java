@@ -6,6 +6,8 @@ import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -26,6 +28,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.provider.MediaStore;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -118,6 +121,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     public static final String EXTRA_FORGE_URL = "kora_webui_forge_url";
     public static final String EXTRA_CUSTOM_URL = "kora_webui_custom_url";
     public static final String EXTRA_KOREAN_CSV = "kora_webui_korean_csv";
+    public static final String EXTRA_KOREAN_CSV_FILE = "kora_webui_korean_csv_file";
 
     public static final String GALLERY_QUEUE_DIR = "kora_browser_gallery";
     public static final String PREFS_GALLERY_SYNC = "kora_gallery_sync_state";
@@ -220,6 +224,10 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
         Intent intent = getIntent();
         String initialUrl = normalizeUrl(intent != null ? intent.getStringExtra(EXTRA_URL) : null);
+        String extraTitle = intent != null ? intent.getStringExtra(EXTRA_TITLE) : null;
+        if (extraTitle != null && !extraTitle.trim().isEmpty()) {
+            setTitle(extraTitle.trim());
+        }
         desktopMode = intent == null || intent.getBooleanExtra(EXTRA_DESKTOP_MODE, true);
         autoDownloadEnabled = intent == null || intent.getBooleanExtra(EXTRA_AUTO_CAPTURE, true);
 
@@ -230,7 +238,30 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         String extraCustom = intent != null ? intent.getStringExtra(EXTRA_CUSTOM_URL) : null;
         if (extraCustom != null && !extraCustom.trim().isEmpty()) customUrl = normalizeUrl(extraCustom);
 
-        parseKoreanTagsCsv(intent != null ? intent.getStringExtra(EXTRA_KOREAN_CSV) : null);
+        String csvPayload = null;
+        if (intent != null) {
+            String csvFilePath = intent.getStringExtra(EXTRA_KOREAN_CSV_FILE);
+            if (csvFilePath != null && !csvFilePath.trim().isEmpty()) {
+                try {
+                    File csvFile = new File(csvFilePath.trim());
+                    if (csvFile.isFile()) {
+                        try (FileInputStream fis = new FileInputStream(csvFile);
+                             ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                            byte[] buf = new byte[16384];
+                            int n;
+                            while ((n = fis.read(buf)) != -1) baos.write(buf, 0, n);
+                            csvPayload = baos.toString(StandardCharsets.UTF_8.name());
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    // Fall back to string extra
+                }
+            }
+            if (csvPayload == null || csvPayload.isEmpty()) {
+                csvPayload = intent.getStringExtra(EXTRA_KOREAN_CSV);
+            }
+        }
+        parseKoreanTagsCsv(csvPayload);
         synchronized (downloadedHashes) {
             downloadedHashes.addAll(loadGallerySyncSet(this, KEY_DOWNLOADED_HASHES));
         }
@@ -310,7 +341,11 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         urlInput.setImeOptions(EditorInfo.IME_ACTION_GO);
         urlInput.setTextColor(Color.parseColor("#F1F5F9"));
         urlInput.setHintTextColor(Color.parseColor("#64748B"));
-        urlInput.setHint("http://192.168.0.10:8188");
+        urlInput.setHint(
+            extraTitle != null && !extraTitle.trim().isEmpty()
+                ? extraTitle.trim()
+                : "http://192.168.0.10:8188"
+        );
         urlInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         urlInput.setPadding(dp(10), 0, dp(10), 0);
         GradientDrawable inputBg = new GradientDrawable();
@@ -1271,7 +1306,11 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                         JSONObject info = new JSONObject(unquoted);
                         boolean splashStuck = info.optBoolean("splash", false) && info.optInt("canvas", 0) == 0;
                         int appKids = info.optInt("appKids", -1);
-                        if (splashStuck || (appKids == 0 && !pageErrorLog.isEmpty())) {
+                        boolean hasPageErrors;
+                        synchronized (pageErrorLog) {
+                            hasPageErrors = !pageErrorLog.isEmpty();
+                        }
+                        if (splashStuck || (appKids == 0 && hasPageErrors)) {
                             String firstErr = getFirstPageError();
                             String ver = extractChromeVersion(defaultUserAgent);
                             String summary = firstErr.isEmpty()
@@ -2252,8 +2291,31 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     new String[] { mime },
                     null
                 );
-            } catch (Throwable ignored) {
-                // Best-effort public download copy; Kora Unified Gallery copy is saved below
+            } catch (Throwable directErr) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    try {
+                        ContentResolver resolver = getApplicationContext().getContentResolver();
+                        ContentValues cv = new ContentValues();
+                        cv.put(MediaStore.Downloads.DISPLAY_NAME, cleanOrigName);
+                        cv.put(MediaStore.Downloads.MIME_TYPE, mime);
+                        cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/KoraStudio");
+                        Uri dlUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                        if (dlUri != null) {
+                            try (FileInputStream fis = new FileInputStream(tempFile);
+                                 java.io.OutputStream out = resolver.openOutputStream(dlUri)) {
+                                if (out != null) {
+                                    byte[] copyBuf = new byte[65536];
+                                    int cn;
+                                    while ((cn = fis.read(copyBuf)) != -1) out.write(copyBuf, 0, cn);
+                                    out.flush();
+                                    savedPublicName = cleanOrigName;
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        // Best-effort public download copy; Kora Unified Gallery copy is saved below
+                    }
+                }
             }
 
             synchronized (downloadedHashes) {
@@ -2457,8 +2519,28 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     new String[] { mime },
                     null
                 );
-            } catch (Throwable ignored) {
-                // Best-effort public download copy; Kora Unified Gallery copy is saved below
+            } catch (Throwable directErr) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    try {
+                        ContentResolver resolver = getApplicationContext().getContentResolver();
+                        ContentValues cv = new ContentValues();
+                        cv.put(MediaStore.Downloads.DISPLAY_NAME, cleanOrigName);
+                        cv.put(MediaStore.Downloads.MIME_TYPE, mime);
+                        cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/KoraStudio");
+                        Uri dlUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                        if (dlUri != null) {
+                            try (java.io.OutputStream out = resolver.openOutputStream(dlUri)) {
+                                if (out != null) {
+                                    out.write(bytes);
+                                    out.flush();
+                                    savedPublicName = cleanOrigName;
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        // Best-effort public download copy; Kora Unified Gallery copy is saved below
+                    }
+                }
             }
 
             synchronized (downloadedHashes) {
@@ -2979,7 +3061,17 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         cancelSplashWatchdog();
         ioExecutor.shutdownNow();
         if (webView != null) {
-            webView.destroy();
+            try {
+                ViewGroup parent = (ViewGroup) webView.getParent();
+                if (parent != null) {
+                    parent.removeView(webView);
+                }
+                webView.stopLoading();
+                webView.setWebChromeClient(null);
+                webView.destroy();
+            } catch (Throwable ignored) {
+                // ignore
+            }
             webView = null;
         }
         super.onDestroy();
