@@ -297,6 +297,7 @@ export default function App() {
 
   const tabStackRef = useRef<AppTab[]>(['home']);
   const activeTabRef = useRef<AppTab>('home');
+  const activeCharIdRef = useRef<string | null>(null);
   const hydratedAssetCharIdRef = useRef<string | null>(null);
   const dropletNavTimerRef = useRef<number | null>(null);
   const dropletClearTimerRef = useRef<number | null>(null);
@@ -530,6 +531,7 @@ export default function App() {
   const [activeCharId, setActiveCharId] = useState<string>(() =>
     loadSavedState('activeCharId', INITIAL_CHARACTERS[0].id)
   );
+  activeCharIdRef.current = activeCharId;
   const [presets, setPresets] = useState<RisuPreset[]>(() =>
     loadSavedState('presets', INITIAL_PRESETS)
   );
@@ -777,31 +779,27 @@ export default function App() {
         }
 
         if (core) {
-          if (Array.isArray(core.characters) && core.characters.length > 0) {
+          if (Array.isArray(core.characters)) {
             setCharacters(mergeAvatars(core.characters));
           } else if (Object.keys(storedAvatarMap).length > 0) {
             setCharacters((prev) => mergeAvatars(prev));
           }
-          if (typeof core.activeCharId === 'string' && core.activeCharId) {
+          if (typeof core.activeCharId === 'string') {
             setActiveCharId(core.activeCharId);
           }
-          if (Array.isArray(core.presets) && core.presets.length > 0) {
+          if (Array.isArray(core.presets)) {
             setPresets(core.presets);
           }
           if (typeof core.activePresetId === 'string') {
             setActivePresetId(core.activePresetId);
           }
-          if (Array.isArray(core.personas) && core.personas.length > 0) {
+          if (Array.isArray(core.personas)) {
             setPersonas(core.personas);
           }
-          if (typeof core.activePersonaId === 'string' && core.activePersonaId) {
+          if (typeof core.activePersonaId === 'string') {
             setActivePersonaId(core.activePersonaId);
           }
-          if (
-            core.sessionsByChar &&
-            typeof core.sessionsByChar === 'object' &&
-            Object.keys(core.sessionsByChar).length > 0
-          ) {
+          if (core.sessionsByChar && typeof core.sessionsByChar === 'object') {
             setSessionsByChar(core.sessionsByChar);
           }
           if (
@@ -838,15 +836,15 @@ export default function App() {
         }
 
         const savedWorldviews = idbValues[PERSIST_KEYS.GROUP_WORLDVIEWS];
-        if (Array.isArray(savedWorldviews) && savedWorldviews.length > 0) {
+        if (Array.isArray(savedWorldviews)) {
           setGroupWorldviews(savedWorldviews as GroupWorldview[]);
         }
         const savedGroupSessions = idbValues[PERSIST_KEYS.GROUP_SESSIONS];
-        if (Array.isArray(savedGroupSessions) && savedGroupSessions.length > 0) {
+        if (Array.isArray(savedGroupSessions)) {
           setGroupSessions(savedGroupSessions as GroupChatSession[]);
         }
         const savedLtm = idbValues[PERSIST_KEYS.LTM_MEMORIES];
-        if (Array.isArray(savedLtm) && savedLtm.length > 0) {
+        if (Array.isArray(savedLtm)) {
           setLtmMemories(savedLtm as LtmMemoryNode[]);
         }
         const savedLtmSettings = idbValues[PERSIST_KEYS.LTM_SETTINGS];
@@ -860,14 +858,14 @@ export default function App() {
           | { activeWorldviewId?: string; activeGroupId?: string }
           | undefined;
         if (savedUiSel) {
-          if (typeof savedUiSel.activeWorldviewId === 'string' && savedUiSel.activeWorldviewId) {
+          if (typeof savedUiSel.activeWorldviewId === 'string') {
             setActiveWorldviewId(savedUiSel.activeWorldviewId);
           }
-          if (typeof savedUiSel.activeGroupId === 'string' && savedUiSel.activeGroupId) {
+          if (typeof savedUiSel.activeGroupId === 'string') {
             setActiveGroupId(savedUiSel.activeGroupId);
           }
         }
-        if (Array.isArray(idbCartridges) && idbCartridges.length > 0) {
+        if (Array.isArray(idbCartridges)) {
           setCartridges(idbCartridges);
         }
       } finally {
@@ -1330,7 +1328,11 @@ export default function App() {
   const handleAddCharacter = (card: CharacterCard) => {
     setCharacters((prev) => [card, ...prev]);
     if (card.assets.length > 0 || card.avatar.length > 50_000) {
-      void saveCharAssetsToIdb(card.id, card.assets, card.avatar);
+      void saveCharAssetsToIdb(card.id, card.assets, card.avatar).then(() => {
+        if (activeCharIdRef.current === card.id) {
+          hydratedAssetCharIdRef.current = card.id;
+        }
+      });
     }
     const initSession = createInitialSessionForChar(card);
     setSessionsByChar((prev) => ({
@@ -1401,9 +1403,13 @@ export default function App() {
     );
   };
 
-  const handleImportBackup = (jsonText: string) => {
+  const handleImportBackup = (jsonText: string): { ok: boolean; error?: string } => {
     try {
-      const data = JSON.parse(jsonText) as Partial<{
+      const parsedRaw = JSON.parse(jsonText) as unknown;
+      if (!parsedRaw || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
+        return { ok: false, error: '올바른 Kora Studio 백업 JSON 객체가 아닙니다.' };
+      }
+      const data = parsedRaw as Partial<{
         characters: CharacterCard[];
         presets: RisuPreset[];
         activePresetId: string;
@@ -1422,53 +1428,119 @@ export default function App() {
         cartridges: KoraCartridge[];
         settings: EngineSettings;
       }>;
-      if (Array.isArray(data.characters) && data.characters.length > 0) {
-        setCharacters(data.characters);
-        setActiveCharId(data.characters[0].id);
-        for (const card of data.characters) {
-          if (card.assets.length > 0 || card.avatar.length > 50_000) {
+
+      const normalizedCharacters = Array.isArray(data.characters)
+        ? data.characters
+            .filter((c): c is CharacterCard => Boolean(c && typeof c === 'object' && typeof c.id === 'string' && c.id))
+            .map((c) => ({
+              ...c,
+              name: typeof c.name === 'string' ? c.name : '캐릭터',
+              avatar: typeof c.avatar === 'string' ? c.avatar : '',
+              assets: Array.isArray(c.assets) ? c.assets : [],
+              lorebook: Array.isArray(c.lorebook) ? c.lorebook : [],
+              alternateGreetings: Array.isArray(c.alternateGreetings) ? c.alternateGreetings : [],
+              tags: Array.isArray(c.tags) ? c.tags : [],
+            }))
+        : null;
+
+      const normalizedPresets = Array.isArray(data.presets)
+        ? data.presets.filter((p): p is RisuPreset => Boolean(p && typeof p === 'object' && typeof p.id === 'string'))
+        : null;
+
+      const normalizedPersonas = Array.isArray(data.personas)
+        ? data.personas.filter((p): p is UserPersona => Boolean(p && typeof p === 'object' && typeof p.id === 'string'))
+        : null;
+
+      const normalizedWorldviews = Array.isArray(data.groupWorldviews)
+        ? data.groupWorldviews.filter((w): w is GroupWorldview => Boolean(w && typeof w === 'object' && typeof w.id === 'string'))
+        : null;
+
+      const normalizedGroupSessions = Array.isArray(data.groupSessions)
+        ? data.groupSessions.filter((g): g is GroupChatSession => Boolean(g && typeof g === 'object' && typeof g.id === 'string'))
+        : null;
+
+      const hasKnownSection = Boolean(
+        normalizedCharacters ||
+          normalizedPresets ||
+          normalizedPersonas ||
+          data.sessionsByChar ||
+          data.messagesByChar ||
+          normalizedWorldviews ||
+          normalizedGroupSessions ||
+          Array.isArray(data.ltmMemories) ||
+          data.ltmSettings ||
+          Array.isArray(data.models) ||
+          Array.isArray(data.cartridges) ||
+          data.settings
+      );
+      if (!hasKnownSection) {
+        return { ok: false, error: '복원할 수 있는 백업 항목이 없습니다.' };
+      }
+
+      if (normalizedCharacters && normalizedCharacters.length > 0) {
+        const nextIds = new Set(normalizedCharacters.map((c) => c.id));
+        const prevIds = characters.map((c) => c.id);
+        for (const oldId of prevIds) {
+          if (!nextIds.has(oldId)) {
+            void deleteCharAssetsFromIdb(oldId);
+          }
+        }
+        hydratedAssetCharIdRef.current = null;
+        setCharacters(normalizedCharacters);
+        setActiveCharId(normalizedCharacters[0].id);
+        for (const card of normalizedCharacters) {
+          if (card.assets.length > 0 || card.avatar) {
             void saveCharAssetsToIdb(card.id, card.assets, card.avatar);
+          } else {
+            void deleteCharAssetsFromIdb(card.id);
           }
         }
       }
-      if (Array.isArray(data.presets) && data.presets.length > 0) {
-        setPresets(data.presets);
+      if (normalizedPresets && normalizedPresets.length > 0) {
+        setPresets(normalizedPresets);
         setActivePresetId(
           typeof data.activePresetId === 'string'
             ? data.activePresetId
-            : data.presets[0].id
+            : normalizedPresets[0].id
         );
       }
-      if (Array.isArray(data.personas) && data.personas.length > 0) {
-        setPersonas(data.personas);
-        setActivePersonaId(data.activePersonaId || data.personas[0].id);
+      if (normalizedPersonas && normalizedPersonas.length > 0) {
+        setPersonas(normalizedPersonas);
+        setActivePersonaId(data.activePersonaId || normalizedPersonas[0].id);
       }
-      if (data.sessionsByChar) {
+      if (data.sessionsByChar && typeof data.sessionsByChar === 'object') {
         setSessionsByChar(data.sessionsByChar);
-        if (data.activeSessionByChar) setActiveSessionByChar(data.activeSessionByChar);
-      } else if (data.messagesByChar && Array.isArray(data.characters)) {
-        setSessionsByChar(buildInitialSessionsMap(data.characters, data.messagesByChar));
+        if (data.activeSessionByChar && typeof data.activeSessionByChar === 'object') {
+          setActiveSessionByChar(data.activeSessionByChar);
+        }
+      } else if (data.messagesByChar && normalizedCharacters) {
+        setSessionsByChar(buildInitialSessionsMap(normalizedCharacters, data.messagesByChar));
       }
-      if (Array.isArray(data.groupWorldviews) && data.groupWorldviews.length > 0) {
-        setGroupWorldviews(data.groupWorldviews);
-        setActiveWorldviewId(data.activeWorldviewId || data.groupWorldviews[0].id);
+      if (normalizedWorldviews && normalizedWorldviews.length > 0) {
+        setGroupWorldviews(normalizedWorldviews);
+        setActiveWorldviewId(data.activeWorldviewId || normalizedWorldviews[0].id);
       }
-      if (Array.isArray(data.groupSessions)) {
-        setGroupSessions(data.groupSessions);
-        if (data.activeGroupId) setActiveGroupId(data.activeGroupId);
-        else if (data.groupSessions[0]) setActiveGroupId(data.groupSessions[0].id);
+      if (normalizedGroupSessions) {
+        setGroupSessions(normalizedGroupSessions);
+        if (normalizedGroupSessions.length === 0) {
+          setActiveGroupId('');
+        } else if (data.activeGroupId && normalizedGroupSessions.some((g) => g.id === data.activeGroupId)) {
+          setActiveGroupId(data.activeGroupId);
+        } else {
+          setActiveGroupId(normalizedGroupSessions[0].id);
+        }
       }
       if (Array.isArray(data.ltmMemories)) {
         setLtmMemories(data.ltmMemories);
       }
-      if (data.ltmSettings) {
+      if (data.ltmSettings && typeof data.ltmSettings === 'object') {
         setLtmSettings((prev) => ({ ...prev, ...data.ltmSettings }));
       }
       if (Array.isArray(data.models)) setModels(sanitizeLoadedModels(data.models));
       if (Array.isArray(data.cartridges) && data.cartridges.length > 0) {
         setCartridges(data.cartridges);
       }
-      if (data.settings) {
+      if (data.settings && typeof data.settings === 'object') {
         const migrated = migrateLegacyImageSettings(data.settings);
         setSettings((prev) => ({
           ...prev,
@@ -1494,8 +1566,12 @@ export default function App() {
       window.setTimeout(() => {
         flushAllPendingPersistedWrites();
       }, 160);
-    } catch {
-      // Ignore malformed JSON silently
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : '백업 JSON 구문이 올바르지 않습니다.',
+      };
     }
   };
 
@@ -1545,17 +1621,47 @@ export default function App() {
   );
 
   const persistCharacterUpdate = useCallback((card: CharacterCard) => {
-    setCharacters((prev) =>
-      prev.map((c) => (c.id === card.id ? card : c))
-    );
     const isHydrated = hydratedAssetCharIdRef.current === card.id;
-    if (isHydrated || card.assets.length > 0) {
+    if (isHydrated) {
+      setCharacters((prev) =>
+        prev.map((c) => (c.id === card.id ? card : c))
+      );
       if (card.assets.length === 0 && !card.avatar) {
         void deleteCharAssetsFromIdb(card.id);
       } else {
         void saveCharAssetsToIdb(card.id, card.assets, card.avatar);
       }
+      return;
+    }
+
+    if (card.assets.length > 0) {
+      setCharacters((prev) =>
+        prev.map((c) => (c.id === card.id ? card : c))
+      );
+      void loadSingleCharAssetsFromIdb(card.id).then((existing) => {
+        const existingAssets = existing?.assets || [];
+        const seen = new Set(
+          existingAssets.map((a) => `${(a.name || '').toLowerCase()}::${(a.alias || '').toLowerCase()}`)
+        );
+        const mergedAssets = [
+          ...existingAssets,
+          ...card.assets.filter(
+            (a) => !seen.has(`${(a.name || '').toLowerCase()}::${(a.alias || '').toLowerCase()}`)
+          ),
+        ];
+        if (activeCharIdRef.current === card.id) {
+          hydratedAssetCharIdRef.current = card.id;
+          setCharacters((prev) =>
+            prev.map((c) => (c.id === card.id ? { ...c, assets: mergedAssets } : c))
+          );
+        }
+        void saveCharAssetsToIdb(card.id, mergedAssets, card.avatar || existing?.avatar || '');
+      });
     } else {
+      // Never wipe existing IDB assets when metadata updates arrive before asset hydration finishes
+      setCharacters((prev) =>
+        prev.map((c) => (c.id === card.id ? { ...card, assets: c.assets } : c))
+      );
       void updateCharAvatarInIdb(card.id, card.avatar);
     }
   }, []);
@@ -2142,7 +2248,18 @@ export default function App() {
                 }}
                 onSendToRisuAI={async (card) => {
                   try {
-                    const blob = await buildCharacterCardCharxBlob(card);
+                    let targetCard = card;
+                    if (targetCard.assets.length === 0) {
+                      const storedMedia = await loadSingleCharAssetsFromIdb(targetCard.id);
+                      if (storedMedia && storedMedia.assets.length > 0) {
+                        targetCard = {
+                          ...targetCard,
+                          avatar: storedMedia.avatar || targetCard.avatar,
+                          assets: storedMedia.assets,
+                        };
+                      }
+                    }
+                    const blob = await buildCharacterCardCharxBlob(targetCard);
                     const bytes = new Uint8Array(await blob.arrayBuffer());
                     const safeName =
                       (card.name || 'character')

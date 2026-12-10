@@ -1,4 +1,4 @@
-import { decompressSync, gunzipSync, inflateSync, unzlibSync } from 'fflate';
+import { Decompress, Gunzip, Inflate, Unzlib, decompressSync, gunzipSync, inflateSync, unzlibSync } from 'fflate';
 import type { PresetToggle } from '../types/studio';
 
 /**
@@ -312,13 +312,41 @@ function toUint8Array(v: unknown): Uint8Array | null {
   return null;
 }
 
+const MAX_RISUP_DECOMP_BYTES = 16 * 1024 * 1024;
+
+function runBoundedStream(
+  createStream: (onData: (chunk: Uint8Array) => void) => { push: (data: Uint8Array, final?: boolean) => void },
+  bytes: Uint8Array
+): Uint8Array {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let overflowErr: Error | null = null;
+  const stream = createStream((chunk) => {
+    total += chunk.length;
+    if (total > MAX_RISUP_DECOMP_BYTES) {
+      overflowErr = new Error('프리셋 압축 해제 크기가 허용 한도를 초과했습니다.');
+      return;
+    }
+    chunks.push(chunk);
+  });
+  stream.push(bytes, true);
+  if (overflowErr) throw overflowErr;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  return out;
+}
+
 function tryDecompress(bytes: Uint8Array): Uint8Array[] {
   const candidates: Uint8Array[] = [];
   const attempts: Array<() => Uint8Array> = [
-    () => decompressSync(bytes),
-    () => unzlibSync(bytes),
-    () => gunzipSync(bytes),
-    () => inflateSync(bytes),
+    () => runBoundedStream((cb) => new Decompress((c) => cb(c)), bytes),
+    () => runBoundedStream((cb) => new Unzlib((c) => cb(c)), bytes),
+    () => runBoundedStream((cb) => new Gunzip((c) => cb(c)), bytes),
+    () => runBoundedStream((cb) => new Inflate((c) => cb(c)), bytes),
   ];
   for (const fn of attempts) {
     try {
@@ -331,7 +359,9 @@ function tryDecompress(bytes: Uint8Array): Uint8Array[] {
       // Try next decompression format
     }
   }
-  candidates.push(bytes);
+  if (bytes.length <= MAX_RISUP_DECOMP_BYTES) {
+    candidates.push(bytes);
+  }
   return candidates;
 }
 

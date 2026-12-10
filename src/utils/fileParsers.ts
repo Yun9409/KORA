@@ -1,4 +1,82 @@
-import { unzipSync, inflateSync, unzlibSync, strFromU8 } from 'fflate';
+import { unzipSync, inflateSync, unzlibSync, Unzlib, Inflate, strFromU8 } from 'fflate';
+
+const MAX_ZIP_ENTRIES = 2500;
+const MAX_ZIP_TOTAL_BYTES = 200 * 1024 * 1024;
+const MAX_PNG_TEXT_DECOMP_BYTES = 16 * 1024 * 1024;
+
+function boundedUnzlib(data: Uint8Array, maxBytes = MAX_PNG_TEXT_DECOMP_BYTES): Uint8Array {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let err: Error | null = null;
+  const dec = new Unzlib((chunk, final) => {
+    void final;
+    total += chunk.length;
+    if (total > maxBytes) {
+      err = new Error('압축 해제 크기가 허용 한도를 초과했습니다.');
+      return;
+    }
+    chunks.push(chunk);
+  });
+  dec.push(data, true);
+  if (err) throw err;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  return out;
+}
+
+function boundedInflate(data: Uint8Array, maxBytes: number): Uint8Array {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let err: Error | null = null;
+  const dec = new Inflate((chunk, final) => {
+    void final;
+    total += chunk.length;
+    if (total > maxBytes) {
+      err = new Error('ZIP 항목 압축 해제 크기가 허용 한도를 초과했습니다.');
+      return;
+    }
+    chunks.push(chunk);
+  });
+  dec.push(data, true);
+  if (err) throw err;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  return out;
+}
+
+function boundedUnzipSync(bytes: Uint8Array): Record<string, Uint8Array> {
+  let entryCount = 0;
+  let totalSize = 0;
+  const files = unzipSync(bytes, {
+    filter: (info) => {
+      entryCount += 1;
+      if (entryCount > MAX_ZIP_ENTRIES) {
+        throw new Error('ZIP 아카이브 항목 수가 허용 한도를 초과했습니다.');
+      }
+      totalSize += Math.max(0, info.originalSize || 0);
+      if (totalSize > MAX_ZIP_TOTAL_BYTES) {
+        throw new Error('ZIP 아카이브 전체 압축 해제 크기가 허용 한도를 초과했습니다.');
+      }
+      return true;
+    },
+  });
+  let actualTotal = 0;
+  for (const buf of Object.values(files)) {
+    actualTotal += buf.byteLength;
+    if (actualTotal > MAX_ZIP_TOTAL_BYTES) {
+      throw new Error('ZIP 아카이브 전체 압축 해제 크기가 허용 한도를 초과했습니다.');
+    }
+  }
+  return files;
+}
 import type {
   CharacterCard,
   CharxAsset,
@@ -163,29 +241,33 @@ function scanZipLocalHeaders(bytes: Uint8Array): Record<string, Uint8Array> {
     if (dataStart > bytes.length) break;
 
     const entryName = decoder.decode(bytes.subarray(nameStart, nameStart + nameLen));
+    const hasDataDescriptor = (flags & 0x08) !== 0;
 
-    // Locate next signature boundary in case of data descriptor (bit 3) or invalid compSize
+    // Only scan forward when Data Descriptor (bit 3) is used or compSize overflows buffer
     let nextHeaderPos = -1;
-    for (let j = dataStart; j <= bytes.length - 4; j++) {
-      if (
-        bytes[j] === 0x50 &&
-        bytes[j + 1] === 0x4b &&
-        ((bytes[j + 2] === 0x03 && bytes[j + 3] === 0x04) ||
-          (bytes[j + 2] === 0x01 && bytes[j + 3] === 0x02) ||
-          (bytes[j + 2] === 0x05 && bytes[j + 3] === 0x06))
-      ) {
-        nextHeaderPos = j;
-        break;
+    if (hasDataDescriptor || compSize === 0xffffffff || dataStart + compSize > bytes.length) {
+      for (let j = dataStart; j <= bytes.length - 4; j++) {
+        if (
+          bytes[j] === 0x50 &&
+          bytes[j + 1] === 0x4b &&
+          ((bytes[j + 2] === 0x03 && bytes[j + 3] === 0x04) ||
+            (bytes[j + 2] === 0x01 && bytes[j + 3] === 0x02) ||
+            (bytes[j + 2] === 0x05 && bytes[j + 3] === 0x06))
+        ) {
+          nextHeaderPos = j;
+          break;
+        }
       }
     }
 
-    const hasDataDescriptor = (flags & 0x08) !== 0;
-    let sliceEnd =
-      compSize > 0 && !hasDataDescriptor && dataStart + compSize <= bytes.length
-        ? dataStart + compSize
-        : nextHeaderPos > dataStart
-          ? nextHeaderPos
-          : bytes.length;
+    let sliceEnd: number;
+    if (!hasDataDescriptor && compSize === 0) {
+      sliceEnd = dataStart;
+    } else if (!hasDataDescriptor && compSize > 0 && dataStart + compSize <= bytes.length) {
+      sliceEnd = dataStart + compSize;
+    } else {
+      sliceEnd = nextHeaderPos > dataStart ? nextHeaderPos : bytes.length;
+    }
 
     // Strip optional PK\x07\x08 16-byte data descriptor right before next header
     if (hasDataDescriptor && sliceEnd - 16 >= dataStart) {
@@ -201,18 +283,24 @@ function scanZipLocalHeaders(bytes: Uint8Array): Record<string, Uint8Array> {
     }
 
     if (entryName && !entryName.endsWith('/')) {
+      if (Object.keys(result).length >= MAX_ZIP_ENTRIES) {
+        throw new Error('ZIP 아카이브 항목 수가 허용 한도를 초과했습니다.');
+      }
       const payload = bytes.subarray(dataStart, sliceEnd);
       try {
         if (method === 0) {
+          if (payload.byteLength > MAX_ZIP_TOTAL_BYTES) {
+            throw new Error('ZIP 항목 크기가 허용 한도를 초과했습니다.');
+          }
           result[entryName] = new Uint8Array(payload);
         } else if (method === 8) {
-          result[entryName] = inflateSync(payload);
+          result[entryName] = boundedInflate(payload, MAX_ZIP_TOTAL_BYTES);
         }
       } catch {
         // If boundary included trailing descriptor bytes, try trimming 12 bytes (descriptor without sig)
         if (method === 8 && payload.length > 12) {
           try {
-            result[entryName] = inflateSync(payload.subarray(0, payload.length - 12));
+            result[entryName] = boundedInflate(payload.subarray(0, payload.length - 12), MAX_ZIP_TOTAL_BYTES);
           } catch {
             // Skip unreadable entry rather than aborting entire card load
           }
@@ -222,10 +310,11 @@ function scanZipLocalHeaders(bytes: Uint8Array): Record<string, Uint8Array> {
 
     // Advance to next PK\x03\x04
     const searchFrom =
-      compSize > 0 && !hasDataDescriptor
+      !hasDataDescriptor && dataStart + compSize <= bytes.length
         ? Math.min(dataStart + compSize, bytes.length)
         : Math.max(dataStart + 1, nextHeaderPos);
     if (
+      (hasDataDescriptor || dataStart + compSize > bytes.length) &&
       nextHeaderPos >= 0 &&
       bytes[nextHeaderPos + 2] === 0x01 &&
       bytes[nextHeaderPos + 3] === 0x02
@@ -242,12 +331,12 @@ function scanZipLocalHeaders(bytes: Uint8Array): Record<string, Uint8Array> {
  * Multi-stage resilient ZIP extractor supporting standard .charx/.zip,
  * JPEG+ZIP / PNG+ZIP polyglot .charx, and malformed Central Directory offsets.
  */
-async function extractZipResilient(bytes: Uint8Array): Promise<{
+async function extractZipResilient(bytes: Uint8Array, minStartOffset = 0): Promise<{
   files: Record<string, Uint8Array>;
   polyglotCoverDataUrl: string;
 }> {
   let polyglotCoverDataUrl = '';
-  const pkOffset = findZipLocalHeaderOffset(bytes, 0);
+  const pkOffset = findZipLocalHeaderOffset(bytes, minStartOffset);
 
   // Preserve prepended JPEG/PNG/WebP cover image if this is a polyglot CharX
   if (pkOffset > 16) {
@@ -261,7 +350,7 @@ async function extractZipResilient(bytes: Uint8Array): Promise<{
   // Stage 1: Direct unzipSync (when ZIP starts at byte 0)
   if (pkOffset === 0) {
     try {
-      return { files: unzipSync(bytes), polyglotCoverDataUrl };
+      return { files: boundedUnzipSync(bytes), polyglotCoverDataUrl };
     } catch {
       // Fall through to local header scanner
     }
@@ -271,7 +360,7 @@ async function extractZipResilient(bytes: Uint8Array): Promise<{
   if (pkOffset > 0) {
     try {
       return {
-        files: unzipSync(bytes.subarray(pkOffset)),
+        files: boundedUnzipSync(bytes.subarray(pkOffset)),
         polyglotCoverDataUrl,
       };
     } catch {
@@ -705,6 +794,9 @@ function bindCharxAssetAliases(
 
   let preferredAvatar = '';
   const extraAliases: CharxAsset[] = [];
+  const seenPairs = new Set<string>();
+  const iconOnlyAssets = new Set<CharxAsset>();
+  const usedInNonIcon = new Set<CharxAsset>();
 
   const rawDataAssets = Array.isArray(data.assets)
     ? (data.assets as Array<Record<string, unknown>>)
@@ -723,14 +815,25 @@ function bindCharxAssetAliases(
 
     const matched = byPath.get(relPath) || byPath.get(relPath.split('/').pop() || '');
     if (matched) {
-      if (aliasName && !matched.alias) {
-        matched.alias = aliasName;
-        matched.uri = uri;
-      } else if (aliasName && matched.alias !== aliasName) {
-        extraAliases.push({ ...matched, alias: aliasName, uri });
+      if (assetType === 'icon') {
+        if (aliasName === 'main' || !preferredAvatar) {
+          preferredAvatar = matched.dataUrl;
+        }
+        iconOnlyAssets.add(matched);
+      } else {
+        usedInNonIcon.add(matched);
       }
-      if (assetType === 'icon' && (aliasName === 'main' || !preferredAvatar)) {
-        preferredAvatar = matched.dataUrl;
+      if (aliasName) {
+        const pairKey = `${matched.name.toLowerCase()}::${aliasName.toLowerCase()}`;
+        if (!seenPairs.has(pairKey)) {
+          seenPairs.add(pairKey);
+          if (!matched.alias && assetType !== 'icon') {
+            matched.alias = aliasName;
+            matched.uri = uri;
+          } else if (assetType !== 'icon' && matched.alias !== aliasName) {
+            extraAliases.push({ ...matched, alias: aliasName, uri });
+          }
+        }
       }
     }
   }
@@ -748,15 +851,29 @@ function bindCharxAssetAliases(
       .toLowerCase();
     const matched = byPath.get(pathHint) || byPath.get(pathHint.split('/').pop() || '');
     if (matched && aliasName) {
-      if (!matched.alias) matched.alias = aliasName;
-      else if (matched.alias !== aliasName) {
-        extraAliases.push({ ...matched, alias: aliasName });
+      usedInNonIcon.add(matched);
+      const pairKey = `${matched.name.toLowerCase()}::${aliasName.toLowerCase()}`;
+      if (!seenPairs.has(pairKey)) {
+        seenPairs.add(pairKey);
+        if (!matched.alias) {
+          matched.alias = aliasName;
+        } else if (matched.alias !== aliasName) {
+          extraAliases.push({ ...matched, alias: aliasName });
+        }
       }
     }
   }
 
+  const finalBase = fileAssets
+    .filter((a) => !(iconOnlyAssets.has(a) && !usedInNonIcon.has(a)))
+    .map((a) => {
+      if (a.alias) return a;
+      const stem = (a.name.split('/').pop() || a.name).replace(/\.[^.]+$/, '');
+      return { ...a, alias: stem };
+    });
+
   return {
-    boundAssets: [...fileAssets, ...extraAliases],
+    boundAssets: [...finalBase, ...extraAliases],
     preferredAvatar,
   };
 }
@@ -766,9 +883,10 @@ function bindCharxAssetAliases(
  */
 async function parseCharxBytes(
   bytes: Uint8Array,
-  baseName: string
+  baseName: string,
+  minStartOffset = 0
 ): Promise<CharacterCard> {
-  const { files, polyglotCoverDataUrl } = await extractZipResilient(bytes);
+  const { files, polyglotCoverDataUrl } = await extractZipResilient(bytes, minStartOffset);
 
   let cardJson: Record<string, unknown> | null = null;
   let avatarUrl = polyglotCoverDataUrl;
@@ -804,10 +922,10 @@ async function parseCharxBytes(
         mime.startsWith('video/')
       ) {
         const dataUrl = await bytesToDataUrl(content, mime);
-        const fileStem = (entryPath.split('/').pop() || entryPath).replace(/\.[^.]+$/, '');
+        const extMatch = /\.([a-zA-Z0-9]+)$/.exec(entryPath);
         assets.push({
           name: entryPath,
-          alias: fileStem,
+          ext: extMatch ? extMatch[1].toLowerCase() : undefined,
           type: mime,
           dataUrl,
         });
@@ -956,7 +1074,7 @@ export async function parseCharacterFile(file: File): Promise<CharacterCard> {
         // nullIdx + 1 is compression method (0 = zlib)
         if (nullIdx + 2 < dataEnd) {
           try {
-            const decompressed = unzlibSync(bytes.subarray(nullIdx + 2, dataEnd));
+            const decompressed = boundedUnzlib(bytes.subarray(nullIdx + 2, dataEnd));
             const value = new TextDecoder('utf-8').decode(decompressed);
             if (keyword === 'ccv3') ccv3Payload = value;
             else if (keyword === 'chara') charaPayload = value;
@@ -981,7 +1099,7 @@ export async function parseCharacterFile(file: File): Promise<CharacterCard> {
           try {
             const textBytes =
               compFlag === 1
-                ? unzlibSync(bytes.subarray(cursor, dataEnd))
+                ? boundedUnzlib(bytes.subarray(cursor, dataEnd))
                 : bytes.subarray(cursor, dataEnd);
             const value = new TextDecoder('utf-8').decode(textBytes);
             if (keyword === 'ccv3') ccv3Payload = value;
@@ -1004,7 +1122,7 @@ export async function parseCharacterFile(file: File): Promise<CharacterCard> {
       const trailingPk = findZipLocalHeaderOffset(bytes, iendEndOffset);
       if (trailingPk >= 0) {
         try {
-          return await parseCharxBytes(bytes, baseName);
+          return await parseCharxBytes(bytes, baseName, trailingPk);
         } catch {
           if (!ccv3Payload && !charaPayload) {
             throw new Error(

@@ -123,10 +123,11 @@ export function loadTokensSyncFallback(): Partial<StoredTokens> | null {
 }
 
 export async function saveTokensToDevice(tokens: StoredTokens): Promise<void> {
-  // Always persist synchronous fallback immediately so rapid tab switches / Android WebView kills never lose keys
-  writeFallbackStorage(tokens);
-
-  if (typeof indexedDB === 'undefined') return;
+  if (typeof indexedDB === 'undefined') {
+    writeFallbackStorage(tokens);
+    return;
+  }
+  let storedInIdb = false;
   try {
     const db = await openKeystoreDb();
     const json = JSON.stringify(tokens);
@@ -148,6 +149,7 @@ export async function saveTokensToDevice(tokens: StoredTokens): Promise<void> {
           ct: Array.from(new Uint8Array(cipherBuf)),
         });
         storedEncrypted = true;
+        storedInIdb = true;
       }
     } catch {
       storedEncrypted = false;
@@ -158,16 +160,21 @@ export async function saveTokensToDevice(tokens: StoredTokens): Promise<void> {
         enc: false,
         raw: json,
       });
+      storedInIdb = true;
     }
     db.close();
   } catch {
-    // Fallback storage already saved
+    storedInIdb = false;
+  }
+  if (storedInIdb) {
+    clearFallbackStorage();
+  } else {
+    writeFallbackStorage(tokens);
   }
 }
 
-function mergeNonEmptyTokens(
-  fallback: Partial<StoredTokens> | null,
-  primary: Partial<StoredTokens> | null
+function sanitizeLoadedTokenRecord(
+  record: Partial<StoredTokens> | null
 ): Partial<StoredTokens> {
   const keys: Array<keyof StoredTokens> = [
     'llmAccessToken',
@@ -180,15 +187,12 @@ function mergeNonEmptyTokens(
     'hfToken',
     'civitaiToken',
   ];
-  const merged: Partial<StoredTokens> = {};
+  const out: Partial<StoredTokens> = {};
   for (const k of keys) {
-    const p = typeof primary?.[k] === 'string' ? primary[k]!.trim() : '';
-    const f = typeof fallback?.[k] === 'string' ? fallback[k]!.trim() : '';
-    if (p || f) {
-      merged[k] = p || f;
-    }
+    const v = typeof record?.[k] === 'string' ? record[k]!.trim() : '';
+    if (v) out[k] = v;
   }
-  return merged;
+  return out;
 }
 
 export async function loadTokensFromDevice(): Promise<Partial<StoredTokens> | null> {
@@ -220,7 +224,8 @@ export async function loadTokensFromDevice(): Promise<Partial<StoredTokens> | nu
           db.close();
           const text = new TextDecoder().decode(plainBuf);
           const parsed = JSON.parse(text) as Partial<StoredTokens>;
-          return mergeNonEmptyTokens(fallback, parsed);
+          clearFallbackStorage();
+          return sanitizeLoadedTokenRecord(parsed);
         }
       } catch {
         // Fall through to fallback
@@ -230,7 +235,8 @@ export async function loadTokensFromDevice(): Promise<Partial<StoredTokens> | nu
     if (!record.enc && typeof record.raw === 'string') {
       db.close();
       const parsed = JSON.parse(record.raw) as Partial<StoredTokens>;
-      return mergeNonEmptyTokens(fallback, parsed);
+      clearFallbackStorage();
+      return sanitizeLoadedTokenRecord(parsed);
     }
 
     db.close();

@@ -373,7 +373,7 @@ export async function fetchComfyPcCatalog(
 ): Promise<ComfyPcCatalog> {
   const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
   const token = getEffectiveImageToken(settings, 'comfyui');
-  const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
+  const extraHeaders: Record<string, string> = {};
 
   const [ckptRes, unetRes, clipRes, vaeRes, loraRes, ksRes] = await Promise.all([
     resolveRemoteOrJsonCall({
@@ -633,7 +633,7 @@ export async function inspectComfyWorkflowOnPc(
 
   const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
   const token = getEffectiveImageToken(settings, 'comfyui');
-  const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
+  const extraHeaders: Record<string, string> = {};
 
   // 1. Fetch PC ComfyUI /object_info
   const objRes = await resolveRemoteOrJsonCall({
@@ -880,7 +880,7 @@ export async function installComfyMissingNodeOnPc(
   }
   const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
   const token = getEffectiveImageToken(settings, 'comfyui');
-  const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
+  const extraHeaders: Record<string, string> = {};
 
   await resolveRemoteOrJsonCall({
     targetUrl: `${base}/customnode/install`,
@@ -914,7 +914,7 @@ export async function installComfyMissingModelOnPc(
   }
   const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
   const token = getEffectiveImageToken(settings, 'comfyui');
-  const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
+  const extraHeaders: Record<string, string> = {};
 
   await resolveRemoteOrJsonCall({
     targetUrl: `${base}/model/install`,
@@ -941,7 +941,7 @@ export async function installComfyMissingModelOnPc(
 export async function rebootComfyPcServer(settings: EngineSettings): Promise<void> {
   const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
   const token = getEffectiveImageToken(settings, 'comfyui');
-  const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
+  const extraHeaders: Record<string, string> = {};
 
   await resolveRemoteOrJsonCall({
     targetUrl: `${base}/manager/reboot`,
@@ -963,7 +963,7 @@ export async function runComfyWorkflowOnPc(
 ): Promise<GenerateImageResult> {
   const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
   const token = getEffectiveImageToken(settings, 'comfyui');
-  const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
+  const extraHeaders: Record<string, string> = {};
 
   // Deep clone and apply user edits (`"${nodeId}.${inputKey}": value`)
   const cloned = JSON.parse(JSON.stringify(graph)) as ComfyApiGraph;

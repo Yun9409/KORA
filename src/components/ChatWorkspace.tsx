@@ -912,13 +912,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         });
       }
       content = applyRegexScripts(content, allRegexScripts, 'editprocess');
-      if (content.trim() || m.attachedImage) {
+      const userAttachedImage = m.role === 'user' ? m.attachedImage : undefined;
+      if (content.trim() || userAttachedImage) {
         filtered.push({
           role: m.role,
           content: content.trim()
             ? content
             : '첨부된 이미지를 보고 자연스럽게 반응해 주세요.',
-          ...(m.attachedImage ? { images: [m.attachedImage] } : {}),
+          ...(userAttachedImage ? { images: [userAttachedImage] } : {}),
         });
       }
     });
@@ -995,7 +996,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       (m, idx) =>
         !m.disabled &&
         !(idx === 0 && activeSession?.firstMessageDisabled) &&
-        (Boolean(m.content.trim()) || Boolean(m.attachedImage))
+        (Boolean(m.content.trim()) || (m.role === 'user' && Boolean(m.attachedImage)))
     ).length;
     const preparedMsgs = buildApiMessagesForCompletion(messages);
     const windowedOutCount =
@@ -1188,14 +1189,19 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const handleBranchSessionAt = (uptoIndex: number, customName?: string) => {
     if (!activeChar || !activeSession) return;
     const sliced = messages.slice(0, uptoIndex + 1).map((m) => ({ ...m }));
+    const slicedDialogCount = sliced.filter((m) => !m.disabled && m.role !== 'system').length;
+    const clampedLtmCount = Math.min(activeSession.ltmLastSummarizedCount ?? 0, slicedDialogCount);
+    const createdId = `session-${activeChar.id}-${Date.now()}`;
     const created: ChatSession = {
       ...activeSession,
-      id: `session-${activeChar.id}-${Date.now()}`,
+      id: createdId,
       name: customName || `${activeSession.name} (분기 #${uptoIndex + 1})`,
       updatedAt: nowTimeStamp(),
       messages: sliced,
+      ltmLastSummarizedCount: clampedLtmCount,
       scriptState: activeSession.scriptState ? { ...activeSession.scriptState } : {},
     };
+    ltmSummarizedCountRef.current[createdId] = clampedLtmCount;
     onUpdateSessions(activeChar.id, [created, ...charSessions], created.id);
     setSessionsModalOpen(false);
     setImportNotice(`대화를 분기하여 "${created.name}"으로 전환했습니다.`);
@@ -1293,24 +1299,28 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       const displayContent =
         partialContent || '(생성이 중단되었습니다. 위의 [추론 과정 보기]를 확인해 주세요.)';
       if (appendMode && historySnap.length > 0 && historySnap[historySnap.length - 1].role === 'assistant') {
-        const lastIdx = historySnap.length - 1;
-        const lastMsg = historySnap[lastIdx];
-        const glue =
-          lastMsg.content.endsWith('\n') || displayContent.startsWith('\n') ? '' : '\n';
-        const updated = [...historySnap];
-        updated[lastIdx] = {
-          ...lastMsg,
-          content: `${lastMsg.content}${glue}${displayContent}`,
-          thinking: partialThinking
-            ? [lastMsg.thinking, partialThinking].filter(Boolean).join('\n\n---\n\n')
-            : lastMsg.thinking,
-          modelUsed: settings.llmModelName || lastMsg.modelUsed || '중단됨',
-        };
-        patchTargetSession(targetSnap.charId, targetSnap.sessionId, (sess) => ({
-          ...sess,
-          messages: updated,
-          updatedAt: nowTimeStamp(),
-        }));
+        const lastMsg = historySnap[historySnap.length - 1];
+        const targetAppendId = lastMsg.id;
+        patchTargetSession(targetSnap.charId, targetSnap.sessionId, (sess) => {
+          const nextMessages = sess.messages.map((m) => {
+            if (m.id !== targetAppendId) return m;
+            const glue =
+              m.content.endsWith('\n') || displayContent.startsWith('\n') ? '' : '\n';
+            return {
+              ...m,
+              content: `${m.content}${glue}${displayContent}`,
+              thinking: partialThinking
+                ? [m.thinking, partialThinking].filter(Boolean).join('\n\n---\n\n')
+                : m.thinking,
+              modelUsed: settings.llmModelName || m.modelUsed || '중단됨',
+            };
+          });
+          return {
+            ...sess,
+            messages: nextMessages,
+            updatedAt: nowTimeStamp(),
+          };
+        });
       } else {
         const partialId = `msg-${Date.now()}-a`;
         const partialMsg: ChatMessage = {
@@ -1326,7 +1336,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         };
         patchTargetSession(targetSnap.charId, targetSnap.sessionId, (sess) => ({
           ...sess,
-          messages: [...historySnap, partialMsg],
+          messages: sess.messages.some((m) => m.id === partialId)
+            ? sess.messages
+            : [...sess.messages, partialMsg],
           updatedAt: nowTimeStamp(),
         }));
         if (partialThinking && (!partialContent || settings.autoExpandThinking)) {
@@ -1458,11 +1470,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       const prevUserBeforeSend = [...historyToSend]
         .reverse()
         .find((m) => m.role === 'user')?.content;
-      const varProbe: Record<string, string> = {
+      const baseVarValues: Record<string, string> = {
         ...(activeChar.risuVars || {}),
         ...(activeSession?.scriptState || {}),
         ...mergedToggleValues,
       };
+      const varProbe: Record<string, string> = { ...baseVarValues };
       evaluateRisuCbs(postProcessed, {
         charName: effectiveCharName,
         userName: effectiveUserName,
@@ -1479,35 +1492,46 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       });
       const cleanMutatedVars: Record<string, string> = {};
       for (const [k, v] of Object.entries(varProbe)) {
-        if (!k.startsWith('toggle_')) cleanMutatedVars[k] = v;
+        if (!k.startsWith('toggle_') && baseVarValues[k] !== v) {
+          cleanMutatedVars[k] = v;
+        }
       }
 
       if (options?.appendToLastAssistant && historyToSend.length > 0) {
         const lastIdx = historyToSend.length - 1;
         const lastMsg = historyToSend[lastIdx];
         if (lastMsg.role === 'assistant') {
-          const glue =
-            lastMsg.content.endsWith('\n') || postProcessed.startsWith('\n')
-              ? ''
-              : '\n';
-          const updated = [...historyToSend];
-          updated[lastIdx] = {
-            ...lastMsg,
-            content: `${lastMsg.content}${glue}${postProcessed}`,
-            thinking: localRes.thinking
-              ? [lastMsg.thinking, localRes.thinking].filter(Boolean).join('\n\n---\n\n')
-              : lastMsg.thinking,
-            modelUsed: localRes.model,
-          };
-          patchTargetSession(targetCharId, targetSessionId, (sess) => ({
-            ...sess,
-            messages: updated,
-            scriptState: {
-              ...(sess.scriptState || {}),
-              ...cleanMutatedVars,
-            },
-            updatedAt: nowTimeStamp(),
-          }));
+          const targetAppendId = lastMsg.id;
+          patchTargetSession(targetCharId, targetSessionId, (sess) => {
+            const nextMsgs = sess.messages.map((m) => {
+              if (m.id !== targetAppendId) return m;
+              const glue =
+                m.content.endsWith('\n') || postProcessed.startsWith('\n')
+                  ? ''
+                  : '\n';
+              return {
+                ...m,
+                content: `${m.content}${glue}${postProcessed}`,
+                thinking: localRes.thinking
+                  ? [m.thinking, localRes.thinking].filter(Boolean).join('\n\n---\n\n')
+                  : m.thinking,
+                modelUsed: localRes.model,
+              };
+            });
+            return {
+              ...sess,
+              messages: nextMsgs,
+              ...(Object.keys(cleanMutatedVars).length > 0
+                ? {
+                    scriptState: {
+                      ...(sess.scriptState || {}),
+                      ...cleanMutatedVars,
+                    },
+                  }
+                : {}),
+              updatedAt: nowTimeStamp(),
+            };
+          });
           return;
         }
       }
@@ -1542,15 +1566,18 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         !ltmBusyRef.current
       ) {
         const dialogMsgs = nextMessages.filter((m) => !m.disabled && m.role !== 'system');
-        const prevCount = Math.max(
-          activeSession.ltmLastSummarizedCount ?? 0,
-          ltmSummarizedCountRef.current[activeSession.id] ?? 0,
-          Math.max(
-            0,
-            ...ltmMemories
-              .filter((n) => n.sessionId === activeSession.id)
-              .map((n) => n.turnRange[1])
-          )
+        const baselineCount =
+          activeSession.ltmLastSummarizedCount !== undefined
+            ? activeSession.ltmLastSummarizedCount
+            : Math.max(
+                0,
+                ...ltmMemories
+                  .filter((n) => n.sessionId === activeSession.id)
+                  .map((n) => n.turnRange[1])
+              );
+        const prevCount = Math.min(
+          dialogMsgs.length,
+          Math.max(baselineCount, ltmSummarizedCountRef.current[activeSession.id] ?? 0)
         );
         const interval = ltmSettings.turnInterval || 4;
         if (dialogMsgs.length - prevCount >= interval) {
@@ -1562,11 +1589,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       patchTargetSession(targetCharId, targetSessionId, (sess) => ({
         ...sess,
-        messages: nextMessages,
-        scriptState: {
-          ...(sess.scriptState || {}),
-          ...cleanMutatedVars,
-        },
+        messages: sess.messages.some((m) => m.id === assistantId)
+          ? sess.messages
+          : [...sess.messages, assistantMsg],
+        ...(Object.keys(cleanMutatedVars).length > 0
+          ? {
+              scriptState: {
+                ...(sess.scriptState || {}),
+                ...cleanMutatedVars,
+              },
+            }
+          : {}),
         updatedAt: nowTimeStamp(),
       }));
 
@@ -1674,15 +1707,18 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const targetCharId = activeChar.id;
     const targetSessionId = activeSession.id;
     const targetSessionName = activeSession.name;
-    const prevCount = Math.max(
-      activeSession.ltmLastSummarizedCount ?? 0,
-      ltmSummarizedCountRef.current[targetSessionId] ?? 0,
-      Math.max(
-        0,
-        ...ltmMemories
-          .filter((n) => n.sessionId === targetSessionId)
-          .map((n) => n.turnRange[1])
-      )
+    const baselineCount =
+      activeSession.ltmLastSummarizedCount !== undefined
+        ? activeSession.ltmLastSummarizedCount
+        : Math.max(
+            0,
+            ...ltmMemories
+              .filter((n) => n.sessionId === targetSessionId)
+              .map((n) => n.turnRange[1])
+          );
+    const prevCount = Math.min(
+      dialogMsgs.length,
+      Math.max(baselineCount, ltmSummarizedCountRef.current[targetSessionId] ?? 0)
     );
     const interval = ltmSettings?.turnInterval || 4;
     const sliceStart =
@@ -1813,20 +1849,33 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     await runCompletionForHistory(nextHistory);
   };
 
+  const clampLtmPatchForMessages = (nextMsgs: ChatMessage[]) => {
+    const remDialogCount = nextMsgs.filter((m) => !m.disabled && m.role !== 'system').length;
+    const prevSummarized = activeSession?.ltmLastSummarizedCount ?? 0;
+    const clamped = Math.min(prevSummarized, remDialogCount);
+    if (activeSession?.id) {
+      ltmSummarizedCountRef.current[activeSession.id] = Math.min(
+        ltmSummarizedCountRef.current[activeSession.id] ?? prevSummarized,
+        remDialogCount
+      );
+    }
+    return clamped < prevSummarized ? { ltmLastSummarizedCount: clamped } : undefined;
+  };
+
   const handleDeleteMessage = (msgId: string) => {
     if (!activeChar) return;
     if (settings.confirmBeforeDelete && !window.confirm('이 메시지를 삭제할까요?')) {
       return;
     }
-    updateMessagesInActiveSession(messages.filter((m) => m.id !== msgId));
+    const remaining = messages.filter((m) => m.id !== msgId);
+    updateMessagesInActiveSession(remaining, undefined, clampLtmPatchForMessages(remaining));
   };
 
   const handleToggleDisableMessage = (msgId: string) => {
-    updateMessagesInActiveSession(
-      messages.map((m) =>
-        m.id === msgId ? { ...m, disabled: !m.disabled } : m
-      )
+    const toggled = messages.map((m) =>
+      m.id === msgId ? { ...m, disabled: !m.disabled } : m
     );
+    updateMessagesInActiveSession(toggled, undefined, clampLtmPatchForMessages(toggled));
   };
 
   const handleSaveEditedMessage = async (
@@ -1846,7 +1895,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         updated[idx].role === 'user'
           ? updated.slice(0, idx + 1)
           : updated.slice(0, idx);
-      updateMessagesInActiveSession(sliced);
+      updateMessagesInActiveSession(sliced, undefined, clampLtmPatchForMessages(sliced));
       await runCompletionForHistory(sliced);
     } else {
       updateMessagesInActiveSession(updated);
@@ -1868,7 +1917,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const last = messages[messages.length - 1];
     if (last.role !== 'assistant') return;
     const trimmed = messages.slice(0, -1);
-    updateMessagesInActiveSession(trimmed);
+    updateMessagesInActiveSession(trimmed, undefined, clampLtmPatchForMessages(trimmed));
     await runCompletionForHistory(trimmed);
   };
 

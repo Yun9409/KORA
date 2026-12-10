@@ -230,6 +230,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   const [newRoomScenario, setNewRoomScenario] = useState('');
 
   const abortRef = useRef<AbortController | null>(null);
+  const ltmAbortRef = useRef<AbortController | null>(null);
+  const generationRunIdRef = useRef(0);
   const sendingLockRef = useRef(false);
   const ltmBusyRef = useRef(false);
   const scrollEndRef = useRef<HTMLDivElement>(null);
@@ -292,8 +294,11 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
   useEffect(() => {
     return () => {
+      generationRunIdRef.current += 1;
       abortRef.current?.abort();
       abortRef.current = null;
+      ltmAbortRef.current?.abort();
+      ltmAbortRef.current = null;
       sendingLockRef.current = false;
       if (
         (settings.activeLlmRuntime === 'llama_native' ||
@@ -306,9 +311,14 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   }, []);
 
   useEffect(() => {
+    generationRunIdRef.current += 1;
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
+    }
+    if (ltmAbortRef.current) {
+      ltmAbortRef.current.abort();
+      ltmAbortRef.current = null;
     }
     sendingLockRef.current = false;
     setIsSending(false);
@@ -427,9 +437,12 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     }
 
     if (turnMode === 'round_robin') {
-      const chosen = pool[roundRobinCursorRef.current % pool.length];
-      roundRobinCursorRef.current += 1;
-      return chosen;
+      let idx = roundRobinCursorRef.current % members.length;
+      if (members.length > 1 && excludeCharId && members[idx].id === excludeCharId) {
+        idx = (idx + 1) % members.length;
+      }
+      roundRobinCursorRef.current = idx + 1;
+      return members[idx];
     }
 
     // Auto: prefer member who hasn't spoken recently
@@ -453,20 +466,25 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     const activeMsgs = groupSnapshot.messages.filter(
       (m) => m.role !== 'system' && !m.disabled
     );
-    const alreadyDone = groupSnapshot.ltmLastSummarizedCount || 0;
+    const alreadyDone = Math.min(activeMsgs.length, groupSnapshot.ltmLastSummarizedCount || 0);
     const interval = ltmSettings.turnInterval;
 
     const sliceStart = forceAllRecent
-      ? Math.max(0, activeMsgs.length - Math.max(interval, 5))
+      ? activeMsgs.length - alreadyDone >= 2
+        ? alreadyDone
+        : Math.max(0, activeMsgs.length - Math.max(interval, 5))
       : alreadyDone;
     const slice = activeMsgs.slice(sliceStart);
 
-    if (slice.length < (forceAllRecent ? 2 : interval)) return;
+    if (slice.length < (forceAllRecent ? 2 : interval)) {
+      if (forceAllRecent) {
+        setLtmNotice('요약할 새 대화가 아직 2턴 미만입니다.');
+      }
+      return;
+    }
 
-    const targetSlice = forceAllRecent ? slice.slice(-5) : slice.slice(0, interval);
-    const turnStart = forceAllRecent
-      ? Math.max(1, activeMsgs.length - targetSlice.length + 1)
-      : sliceStart + 1;
+    const targetSlice = forceAllRecent ? slice : slice.slice(0, interval);
+    const turnStart = sliceStart + 1;
     const turnEnd = turnStart + targetSlice.length - 1;
 
     const turns: LtmTurnInput[] = targetSlice.map((m) => ({
@@ -495,10 +513,10 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     ltmBusyRef.current = true;
     setLtmBusy(true);
     setLtmNotice(null);
+    ltmAbortRef.current?.abort();
     const ltmController = new AbortController();
-    if (!forceAllRecent) {
-      registerBackgroundLlmController(ltmController);
-    }
+    ltmAbortRef.current = ltmController;
+    registerBackgroundLlmController(ltmController);
     try {
       const node = await runWithLocalLlmLifecycle(
         settings,
@@ -534,18 +552,16 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       );
       setLtmNotice(`별자리 기억 저장됨: "${node.title}" (상호작용 ${node.interactions.length}건)`);
     } catch (err) {
-      if (
-        !forceAllRecent &&
-        ((err instanceof Error && err.name === 'AbortError') || ltmController.signal.aborted)
-      ) {
+      if ((err instanceof Error && err.name === 'AbortError') || ltmController.signal.aborted) {
         return;
       }
       setErrorMsg(
         err instanceof Error ? err.message : '그룹 장기기억 요약 중 오류가 발생했습니다.'
       );
     } finally {
-      if (!forceAllRecent) {
-        unregisterBackgroundLlmController(ltmController);
+      unregisterBackgroundLlmController(ltmController);
+      if (ltmAbortRef.current === ltmController) {
+        ltmAbortRef.current = null;
       }
       ltmBusyRef.current = false;
       setLtmBusy(false);
@@ -699,7 +715,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       }
     }
     const apiMessages: LlmChatMessage[] = slicedGroupMsgs.map((m) => {
-      const imgList = m.attachedImage ? [m.attachedImage] : undefined;
+      const imgList = m.role === 'user' && m.attachedImage ? [m.attachedImage] : undefined;
       const processedMsg = applyRegexScripts(
         evalGroupCbs(m.content, m.role === 'user' ? 'user' : 'char'),
         speakerRegexScripts,
@@ -811,7 +827,9 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     }
 
     abortBackgroundLlm();
+    const runId = ++generationRunIdRef.current;
     sendingLockRef.current = true;
+    setEditingMsgId(null);
     setErrorMsg(null);
     setIsSending(true);
     const controller = new AbortController();
@@ -823,13 +841,15 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     const groupMaxHistory = settings.contextMaxHistoryMessages ?? 20;
     const recentActive = workingGroup.messages.filter((m) => !m.disabled);
     const recentWindow = groupMaxHistory > 0 ? recentActive.slice(-groupMaxHistory) : recentActive;
-    const hasVisionInput = recentWindow.some((m) => Boolean(m.attachedImage));
+    const hasVisionInput = recentWindow.some(
+      (m) => m.role === 'user' && Boolean(m.attachedImage)
+    );
     try {
       await runWithLocalLlmLifecycle(
         settings,
         models,
         async () => {
-          if (controller.signal.aborted) return;
+          if (runId !== generationRunIdRef.current || controller.signal.aborted) return;
           setStatusMsg(null);
 
           let lastSpeakerId: string | undefined =
@@ -838,7 +858,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
           const totalSteps = forcedSpeakerId ? 1 : Math.min(replyCount, members.length);
 
           for (let step = 0; step < totalSteps; step++) {
-            if (controller.signal.aborted) break;
+            if (runId !== generationRunIdRef.current || controller.signal.aborted) break;
             const refGroup = groupSessionsRef.current.find((g) => g.id === targetGroupId);
             const liveGroup: GroupChatSession = refGroup
               ? {
@@ -861,7 +881,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
             setSpeakingCharName(speaker.name);
             const replyMsg = await generateCharacterReply(liveGroup, speaker, controller);
-            if (controller.signal.aborted) break;
+            if (runId !== generationRunIdRef.current || controller.signal.aborted) break;
 
             const updatedStamp = nowStamp();
             turnAddedMessages.push(replyMsg);
@@ -894,7 +914,12 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       );
 
       // Check automatic 3~5 turn LTM crystallization (non-blocking after reply finishes)
-      if (ltmSettings.enabled && ltmSettings.autoSummarize && !controller.signal.aborted) {
+      if (
+        runId === generationRunIdRef.current &&
+        ltmSettings.enabled &&
+        ltmSettings.autoSummarize &&
+        !controller.signal.aborted
+      ) {
         const refForLtm = groupSessionsRef.current.find((g) => g.id === targetGroupId);
         const latestForLtm: GroupChatSession = {
           ...workingGroup,
@@ -911,23 +936,30 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
         }
       }
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') return;
+      if (
+        runId !== generationRunIdRef.current ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        return;
+      }
       setErrorMsg(
         err instanceof Error ? err.message : '그룹 응답 생성 중 오류가 발생했습니다.'
       );
     } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
+      if (runId === generationRunIdRef.current) {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+        sendingLockRef.current = false;
+        setIsSending(false);
+        setSpeakingCharName(null);
+        setStreamingSpeakerId(null);
+        setStreamingContent('');
+        setStreamingThinking('');
+        setStreamingIsThinking(false);
+        setStreamingThinkingOpen(false);
+        setStatusMsg(null);
       }
-      sendingLockRef.current = false;
-      setIsSending(false);
-      setSpeakingCharName(null);
-      setStreamingSpeakerId(null);
-      setStreamingContent('');
-      setStreamingThinking('');
-      setStreamingIsThinking(false);
-      setStreamingThinkingOpen(false);
-      setStatusMsg(null);
     }
   };
 
@@ -992,27 +1024,37 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   };
 
   const handleStop = () => {
+    generationRunIdRef.current += 1;
     abortRef.current?.abort();
+    abortRef.current = null;
+    sendingLockRef.current = false;
+    setIsSending(false);
+    setSpeakingCharName(null);
+    setStreamingSpeakerId(null);
     setStreamingContent('');
     setStreamingThinking('');
     setStreamingIsThinking(false);
     setStreamingThinkingOpen(false);
+    setStatusMsg(null);
   };
 
   const handleDeleteMsg = (msgId: string) => {
-    if (!activeGroup) return;
+    if (!activeGroup || isSending || sendingLockRef.current) return;
     if (settings.confirmBeforeDelete && !window.confirm('이 메시지를 삭제할까요?')) {
       return;
     }
+    const remaining = activeGroup.messages.filter((m) => m.id !== msgId);
+    const remDialogCount = remaining.filter((m) => m.role !== 'system' && !m.disabled).length;
     onUpdateGroup({
       ...activeGroup,
-      messages: activeGroup.messages.filter((m) => m.id !== msgId),
+      messages: remaining,
+      ltmLastSummarizedCount: Math.min(activeGroup.ltmLastSummarizedCount || 0, remDialogCount),
       updatedAt: nowStamp(),
     });
   };
 
   const handleSaveEditMsg = (msgId: string) => {
-    if (!activeGroup) return;
+    if (!activeGroup || isSending || sendingLockRef.current) return;
     onUpdateGroup({
       ...activeGroup,
       messages: activeGroup.messages.map((m) =>
@@ -1592,19 +1634,21 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                           )}
                           <button
                             type="button"
+                            disabled={isSending}
                             onClick={() => {
                               setEditingMsgId(msg.id);
                               setEditingContent(msg.content);
                             }}
-                            className="hover:text-[#3B9EFF]"
+                            className="hover:text-[#3B9EFF] disabled:opacity-35 disabled:pointer-events-none"
                             aria-label="메시지 편집"
                           >
                             <Edit3 className="w-3 h-3" />
                           </button>
                           <button
                             type="button"
+                            disabled={isSending}
                             onClick={() => handleDeleteMsg(msg.id)}
-                            className="hover:text-rose-500"
+                            className="hover:text-rose-500 disabled:opacity-35 disabled:pointer-events-none"
                             aria-label="메시지 삭제"
                           >
                             <Trash2 className="w-3 h-3" />

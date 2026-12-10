@@ -40,6 +40,7 @@ import type {
 } from '../types/studio';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { CommaTokenInput } from './CommaTokenInput';
+import { loadSingleCharAssetsFromIdb } from '../utils/assetStore';
 import { parseCharacterFile, parseRisuPresetFile } from '../utils/fileParsers';
 import {
   combineImagePrompt,
@@ -478,6 +479,10 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     () => worldviews.find((w) => w.id === activeWorldviewId) || worldviews[0] || null,
     [worldviews, activeWorldviewId]
   );
+  const worldviewsRef = useRef(worldviews);
+  worldviewsRef.current = worldviews;
+  const activeWorldviewIdRef = useRef(activeWorldview?.id || '');
+  activeWorldviewIdRef.current = activeWorldview?.id || '';
   const activePreset = useMemo(
     () => resolveActivePreset(presets, activePresetId),
     [presets, activePresetId]
@@ -595,10 +600,13 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     );
   }, [activeWorldview, worldLoreSearch]);
 
-  const updateWorldviewField = (patch: Partial<GroupWorldview>) => {
-    if (!activeWorldview) return;
+  const updateWorldviewField = (patch: Partial<GroupWorldview>, targetId?: string) => {
+    const idToUpdate = targetId || activeWorldviewIdRef.current;
+    const cur =
+      worldviewsRef.current.find((w) => w.id === idToUpdate) || activeWorldview;
+    if (!cur) return;
     onUpdateWorldview({
-      ...activeWorldview,
+      ...cur,
       ...patch,
       updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
     });
@@ -675,14 +683,16 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   };
 
   const handleGenerateWorldviewWithAi = async (mode: 'full' | 'lore_only') => {
-    if (!activeWorldview) return;
-    const topic = worldAiTopic.trim() || activeWorldview.name || '판타지 학원 도시';
+    const targetWv = activeWorldview;
+    if (!targetWv) return;
+    const targetWvId = targetWv.id;
+    const topic = worldAiTopic.trim() || targetWv.name || '판타지 학원 도시';
     const ragRes = runScopedRag({
       caller: `worldview:${mode}`,
-      query: [topic, activeWorldview.name, activeWorldview.description.slice(0, 200)]
+      query: [topic, targetWv.name, targetWv.description.slice(0, 200)]
         .filter(Boolean)
         .join(' '),
-      targetWorldviewId: activeWorldview.id,
+      targetWorldviewId: targetWvId,
       includeWorldview: true,
       topK: 5,
       allowEmptyQueryFallback: true,
@@ -730,16 +740,21 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               constant: Boolean(l.alwaysActive),
               insertionOrder: (idx + 1) * 10,
             }));
+          const curWv =
+            worldviewsRef.current.find((w) => w.id === targetWvId) || targetWv;
           const nextName = coerceOptionalText(parsed.name);
           const nextDesc = coerceOptionalText(parsed.description);
           const nextScenario = coerceOptionalText(parsed.scenario);
-          updateWorldviewField({
-            name: nextName || activeWorldview.name,
-            description: nextDesc || activeWorldview.description,
-            scenario: nextScenario || activeWorldview.scenario,
-            lorebook:
-              generatedLore.length > 0 ? generatedLore : activeWorldview.lorebook,
-          });
+          updateWorldviewField(
+            {
+              name: nextName || curWv.name,
+              description: nextDesc || curWv.description,
+              scenario: nextScenario || curWv.scenario,
+              lorebook:
+                generatedLore.length > 0 ? generatedLore : curWv.lorebook,
+            },
+            targetWvId
+          );
           setNotice(
             `AI가 그룹 세계관과 공유 로어북 ${generatedLore.length}개를 생성해 반영했습니다.`
           );
@@ -771,8 +786,10 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             expectArray: true,
             debugLabel: 'world-lore',
           });
+          const curWv =
+            worldviewsRef.current.find((w) => w.id === targetWvId) || targetWv;
           const list = normalizeGeneratedLoreList(parsed);
-          const baseOrder = activeWorldview.lorebook.length * 10;
+          const baseOrder = curWv.lorebook.length * 10;
           const added: LorebookEntry[] = list
             .filter((l) => Boolean(l.name || l.content))
             .map((l, idx) => ({
@@ -786,9 +803,12 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               constant: Boolean(l.alwaysActive),
               insertionOrder: baseOrder + (idx + 1) * 10,
             }));
-          updateWorldviewField({
-            lorebook: [...activeWorldview.lorebook, ...added],
-          });
+          updateWorldviewField(
+            {
+              lorebook: [...curWv.lorebook, ...added],
+            },
+            targetWvId
+          );
           setNotice(`공유 로어북 ${added.length}개를 추가했습니다.`);
         },
         { minOutputTokens: 4096 }
@@ -828,11 +848,18 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       models.some((m) => m.category === 'llm' && Boolean(m.filePath))) ||
     Boolean(settings.llmBaseUrl.trim());
 
-  const updateCharField = (patch: Partial<CharacterCard>) => {
-    const cur =
-      charactersRef.current.find((c) => c.id === activeCharIdRef.current) || activeChar;
+  const updateCharById = (
+    charId: string,
+    updater: (cur: CharacterCard) => CharacterCard
+  ) => {
+    const cur = charactersRef.current.find((c) => c.id === charId);
     if (!cur) return;
-    onUpdateCharacter({ ...cur, ...patch });
+    onUpdateCharacter(updater(cur));
+  };
+
+  const updateCharField = (patch: Partial<CharacterCard>, charId?: string) => {
+    const id = charId || activeCharIdRef.current;
+    updateCharById(id, (cur) => ({ ...cur, ...patch }));
   };
 
   const handleCreateNewChar = () => {
@@ -881,10 +908,11 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !activeChar) return;
+    const targetCharId = activeChar.id;
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        updateCharField({ avatar: reader.result });
+        updateCharField({ avatar: reader.result }, targetCharId);
         setNotice('캐릭터 아바타를 변경했습니다.');
       }
     };
@@ -904,6 +932,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     const files = Array.from(e.target.files || []);
     e.target.value = '';
     if (files.length === 0 || !activeChar) return;
+    const targetCharId = activeChar.id;
 
     Promise.all(
       files.map(
@@ -928,35 +957,53 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             reader.readAsDataURL(file);
           })
       )
-    ).then((loaded) => {
+    ).then(async (loaded) => {
       const valid = loaded.filter((item): item is CharxAsset => Boolean(item));
       if (valid.length === 0) return;
-      updateCharField({ assets: [...activeChar.assets, ...valid] });
+      const latest = charactersRef.current.find((c) => c.id === targetCharId);
+      let baseAssets = latest?.assets || [];
+      if (baseAssets.length === 0) {
+        const stored = await loadSingleCharAssetsFromIdb(targetCharId);
+        if (stored && stored.assets.length > 0) baseAssets = stored.assets;
+      }
+      updateCharById(targetCharId, (cur) => ({
+        ...cur,
+        assets: [...(cur.assets.length > 0 ? cur.assets : baseAssets), ...valid],
+      }));
       setNotice(`캐릭터 에셋 이미지 ${valid.length}장을 추가했습니다.`);
     });
   };
 
-  const handleSelectFromUnifiedGallery = (item: GeneratedImageItem) => {
+  const handleSelectFromUnifiedGallery = async (item: GeneratedImageItem) => {
     if (galleryPickerMode === 'ai_draft') {
       setAiDraftAvatar(item.dataUrl);
       setNotice('통합 갤러리 이미지를 생성 초안 아바타로 선택했습니다.');
       return;
     }
     if (!activeChar) return;
+    const targetCharId = activeChar.id;
     if (galleryPickerMode === 'asset') {
+      let baseAssets = activeChar.assets;
+      if (baseAssets.length === 0) {
+        const stored = await loadSingleCharAssetsFromIdb(targetCharId);
+        if (stored && stored.assets.length > 0) baseAssets = stored.assets;
+      }
       const meta = inferImageMetaFromDataUrl(item.dataUrl);
-      const nextIndex = activeChar.assets.length + 1;
+      const nextIndex = baseAssets.length + 1;
       const newAsset: CharxAsset = {
         name: `gallery_${nextIndex}`,
         type: meta.type,
         ext: meta.ext,
         dataUrl: item.dataUrl,
       };
-      updateCharField({ assets: [...activeChar.assets, newAsset] });
+      updateCharById(targetCharId, (cur) => ({
+        ...cur,
+        assets: [...(cur.assets.length > 0 ? cur.assets : baseAssets), newAsset],
+      }));
       setNotice('통합 갤러리 이미지를 캐릭터 에셋에 추가했습니다.');
       return;
     }
-    updateCharField({ avatar: item.dataUrl });
+    updateCharField({ avatar: item.dataUrl }, targetCharId);
     setNotice('통합 갤러리 이미지를 캐릭터 아바타로 적용했습니다.');
   };
 
@@ -975,8 +1022,19 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     if (!activeChar) return;
     setErrorMsg(null);
     try {
-      await exportCharacterCardCharx(activeChar);
-      setNotice(`"${activeChar.name}.charx" (에셋·정규식 포함) 카드를 저장했습니다.`);
+      let cardToExport = activeChar;
+      if (cardToExport.assets.length === 0) {
+        const stored = await loadSingleCharAssetsFromIdb(cardToExport.id);
+        if (stored && stored.assets.length > 0) {
+          cardToExport = {
+            ...cardToExport,
+            avatar: stored.avatar || cardToExport.avatar,
+            assets: stored.assets,
+          };
+        }
+      }
+      await exportCharacterCardCharx(cardToExport);
+      setNotice(`"${cardToExport.name}.charx" (에셋·정규식 포함) 카드를 저장했습니다.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '.charx 내보내기에 실패했습니다.');
     }
@@ -1002,6 +1060,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !activeChar) return;
+    const targetCharId = activeChar.id;
     setErrorMsg(null);
     setNotice(null);
     try {
@@ -1011,7 +1070,10 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         setErrorMsg('가져올 수 있는 로어북 항목이 없습니다.');
         return;
       }
-      updateCharField({ lorebook: [...activeChar.lorebook, ...imported] });
+      updateCharById(targetCharId, (cur) => ({
+        ...cur,
+        lorebook: [...cur.lorebook, ...imported],
+      }));
       setNotice(`로어북 항목 ${imported.length}개를 추가했습니다.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '로어북 JSON을 해석하지 못했습니다.');
@@ -1139,7 +1201,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       if (controller.signal.aborted) return;
       if (
         startCharId &&
-        busyKey !== 'ai-new-card' &&
+        busyKey !== 'full-char' &&
+        busyKey !== 'world-full' &&
         busyKey !== 'world-lore' &&
         activeCharIdRef.current !== startCharId
       ) {
@@ -1366,15 +1429,17 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       sys,
       userMsg,
       (raw) => {
+        const latestChar =
+          charactersRef.current.find((c) => c.id === activeChar.id) || activeChar;
         const parsed = normalizeGeneratedCharacterDraft(
           parseLlmJsonSafe<unknown>(raw, { debugLabel: `whole-${mode}` }),
           mode === 'generate'
         );
-        saveUndoSnapshot(activeChar);
+        saveUndoSnapshot(latestChar);
 
-        const prevById = new Map(activeChar.lorebook.map((e) => [e.id, e]));
+        const prevById = new Map(latestChar.lorebook.map((e) => [e.id, e]));
         const prevByName = new Map(
-          activeChar.lorebook.map((e) => [e.name.trim().toLowerCase(), e])
+          latestChar.lorebook.map((e) => [e.name.trim().toLowerCase(), e])
         );
         const matchedPrevIds = new Set<string>();
         const nextLore: LorebookEntry[] =
@@ -1392,17 +1457,22 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                       (incomingName
                         ? prevByName.get(incomingName.toLowerCase())
                         : undefined) ||
-                      (mode === 'edit' ? undefined : activeChar.lorebook[idx]);
+                      (mode === 'edit' ? undefined : latestChar.lorebook[idx]);
                     if (prevEntry) matchedPrevIds.add(prevEntry.id);
+                    const incomingKeys = Array.isArray(l.keys)
+                      ? l.keys.map((k) => String(k).trim()).filter(Boolean)
+                      : [];
                     return {
                       ...(prevEntry || {}),
                       id: prevEntry?.id || `lore-ai-${Date.now()}-${idx}`,
                       name: incomingName || prevEntry?.name || `로어북 ${idx + 1}`,
-                      keys: Array.isArray(l.keys)
-                        ? l.keys.map((k) => String(k).trim()).filter(Boolean)
-                        : prevEntry?.keys || [],
+                      keys:
+                        incomingKeys.length > 0
+                          ? incomingKeys
+                          : prevEntry?.keys || [],
                       secondaryKeys: prevEntry?.secondaryKeys || [],
-                      content: String(l.content || '').trim(),
+                      content:
+                        String(l.content || '').trim() || prevEntry?.content || '',
                       enabled: prevEntry ? prevEntry.enabled : true,
                       alwaysActive: Boolean(l.alwaysActive),
                       constant: Boolean(l.alwaysActive),
@@ -1410,7 +1480,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     };
                   });
                 if (mode === 'edit') {
-                  for (const orig of activeChar.lorebook) {
+                  for (const orig of latestChar.lorebook) {
                     if (!matchedPrevIds.has(orig.id)) {
                       mapped.push(orig);
                     }
@@ -1418,7 +1488,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 }
                 return mapped;
               })()
-            : activeChar.lorebook;
+            : latestChar.lorebook;
 
         const pickStr = (incoming: unknown, fallback: string) =>
           typeof incoming === 'string'
@@ -1428,7 +1498,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             : fallback;
 
         const cleanedBase = sanitizeBaseVisualTags(parsed.visualAppearance);
-        const existingOutfits = activeChar.visualOutfits || [];
+        const existingOutfits = latestChar.visualOutfits || [];
         const hasNewOutfits =
           Array.isArray(parsed.visualOutfits) &&
           parsed.visualOutfits.some((o) => o && (o.name?.trim() || o.prompt?.trim()));
@@ -1447,38 +1517,38 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             : existingOutfits;
 
         const updated: CharacterCard = {
-          ...activeChar,
-          name: pickStr(parsed.name, activeChar.name),
-          subtitle: pickStr(parsed.subtitle, activeChar.subtitle),
-          tags: Array.isArray(parsed.tags)
+          ...latestChar,
+          name: pickStr(parsed.name, latestChar.name),
+          subtitle: pickStr(parsed.subtitle, latestChar.subtitle),
+          tags: Array.isArray(parsed.tags) && parsed.tags.length > 0
             ? parsed.tags.map((t) => String(t).trim()).filter(Boolean)
-            : activeChar.tags,
-          personality: pickStr(parsed.personality, activeChar.personality),
-          description: pickStr(parsed.description, activeChar.description),
-          scenario: pickStr(parsed.scenario, activeChar.scenario),
-          firstMessage: pickStr(parsed.firstMessage, activeChar.firstMessage),
+            : latestChar.tags,
+          personality: pickStr(parsed.personality, latestChar.personality),
+          description: pickStr(parsed.description, latestChar.description),
+          scenario: pickStr(parsed.scenario, latestChar.scenario),
+          firstMessage: pickStr(parsed.firstMessage, latestChar.firstMessage),
           alternateGreetings: Array.isArray(parsed.alternateGreetings)
             ? parsed.alternateGreetings.map((g) => String(g).trim()).filter(Boolean)
-            : activeChar.alternateGreetings,
-          mesExample: pickStr(parsed.mesExample, activeChar.mesExample),
+            : latestChar.alternateGreetings,
+          mesExample: pickStr(parsed.mesExample, latestChar.mesExample),
           systemPrompt:
             typeof parsed.systemPrompt === 'string'
               ? parsed.systemPrompt.trim()
-              : activeChar.systemPrompt,
+              : latestChar.systemPrompt,
           postHistoryInstructions:
             typeof parsed.postHistoryInstructions === 'string'
               ? parsed.postHistoryInstructions.trim()
-              : activeChar.postHistoryInstructions,
+              : latestChar.postHistoryInstructions,
           creatorNotes:
             typeof parsed.creatorNotes === 'string'
               ? parsed.creatorNotes.trim()
-              : activeChar.creatorNotes,
+              : latestChar.creatorNotes,
           visualAppearance:
-            cleanedBase || activeChar.visualAppearance,
+            cleanedBase || latestChar.visualAppearance,
           visualOutfits: parsedOutfits,
           activeOutfitId:
-            activeChar.activeOutfitId ||
-            (existingOutfits.length === 0 && parsedOutfits[0]?.id ? parsedOutfits[0].id : activeChar.activeOutfitId),
+            latestChar.activeOutfitId ||
+            (existingOutfits.length === 0 && parsedOutfits[0]?.id ? parsedOutfits[0].id : latestChar.activeOutfitId),
           lorebook: nextLore,
         };
 
@@ -1665,11 +1735,13 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       sys,
       userMsg,
       (raw) => {
+        const latestChar =
+          charactersRef.current.find((c) => c.id === activeChar.id) || activeChar;
         const cleaned = stripThinkAndFences(raw);
-        saveUndoSnapshot(activeChar);
-        const next = [...activeChar.alternateGreetings];
+        saveUndoSnapshot(latestChar);
+        const next = [...latestChar.alternateGreetings];
         next[idx] = cleaned;
-        updateCharField({ alternateGreetings: next });
+        updateCharField({ alternateGreetings: next }, latestChar.id);
         setNotice(
           `대체 인사말 #${idx + 1}을 ${mode === 'edit' ? 'AI 수정' : '재생성'}했습니다.`
         );
@@ -1690,6 +1762,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       return;
     }
 
+    const startChar = activeChar;
+    const startCharId = startChar.id;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -1704,28 +1778,28 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       );
 
       const payload: Record<string, unknown> = {};
-      if (activeChar.subtitle.trim()) payload.subtitle = activeChar.subtitle;
-      if (activeChar.personality.trim()) payload.personality = activeChar.personality;
-      if (activeChar.description.trim()) payload.description = activeChar.description;
-      if (activeChar.scenario.trim()) payload.scenario = activeChar.scenario;
-      if (activeChar.firstMessage.trim()) payload.firstMessage = activeChar.firstMessage;
-      if (activeChar.alternateGreetings.some((g) => g.trim())) {
-        payload.alternateGreetings = activeChar.alternateGreetings;
+      if (startChar.subtitle.trim()) payload.subtitle = startChar.subtitle;
+      if (startChar.personality.trim()) payload.personality = startChar.personality;
+      if (startChar.description.trim()) payload.description = startChar.description;
+      if (startChar.scenario.trim()) payload.scenario = startChar.scenario;
+      if (startChar.firstMessage.trim()) payload.firstMessage = startChar.firstMessage;
+      if (startChar.alternateGreetings.some((g) => g.trim())) {
+        payload.alternateGreetings = startChar.alternateGreetings;
       }
-      if (activeChar.mesExample.trim()) payload.mesExample = activeChar.mesExample;
-      if (activeChar.systemPrompt.trim()) payload.systemPrompt = activeChar.systemPrompt;
-      if (activeChar.postHistoryInstructions.trim()) {
-        payload.postHistoryInstructions = activeChar.postHistoryInstructions;
+      if (startChar.mesExample.trim()) payload.mesExample = startChar.mesExample;
+      if (startChar.systemPrompt.trim()) payload.systemPrompt = startChar.systemPrompt;
+      if (startChar.postHistoryInstructions.trim()) {
+        payload.postHistoryInstructions = startChar.postHistoryInstructions;
       }
-      if ((activeChar.creatorNotes || '').trim()) {
-        payload.creatorNotes = activeChar.creatorNotes;
+      if ((startChar.creatorNotes || '').trim()) {
+        payload.creatorNotes = startChar.creatorNotes;
       }
-      if (activeChar.tags.length > 0) payload.tags = activeChar.tags;
+      if (startChar.tags.length > 0) payload.tags = startChar.tags;
 
       const loreChunks: LorebookEntry[][] = [];
       const CHUNK_SIZE = 6;
-      for (let i = 0; i < activeChar.lorebook.length; i += CHUNK_SIZE) {
-        loreChunks.push(activeChar.lorebook.slice(i, i + CHUNK_SIZE));
+      for (let i = 0; i < startChar.lorebook.length; i += CHUNK_SIZE) {
+        loreChunks.push(startChar.lorebook.slice(i, i + CHUNK_SIZE));
       }
       const totalSteps = (Object.keys(payload).length > 0 ? 1 : 0) + loreChunks.length;
       let stepIdx = 0;
@@ -1829,18 +1903,28 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             keys: Array.isArray(tr?.keys) && tr.keys.length > 0
               ? tr.keys.map((k) => String(k).trim()).filter(Boolean)
               : orig.keys,
-            content: typeof tr?.content === 'string' ? tr.content.trim() : orig.content,
+            content:
+              typeof tr?.content === 'string' && tr.content.trim().length > 0
+                ? tr.content.trim()
+                : orig.content,
           });
         }
       }
 
+      if (controller.signal.aborted || activeCharIdRef.current !== startCharId) {
+        setNotice('캐릭터가 전환되어 카드 번역 결과 반영을 취소했습니다.');
+        return;
+      }
+      const latestChar =
+        charactersRef.current.find((c) => c.id === startCharId);
+      if (!latestChar) return;
       const nextCard: CharacterCard = {
-        ...activeChar,
+        ...latestChar,
         ...translatedCore,
         responseLang: normalizeCardResponseLang(targetLang),
-        lorebook: loreChunks.length > 0 ? translatedLore : activeChar.lorebook,
+        lorebook: loreChunks.length > 0 ? translatedLore : latestChar.lorebook,
       };
-      saveUndoSnapshot(activeChar);
+      saveUndoSnapshot(latestChar);
       onUpdateCharacter(nextCard);
       setNotice(
         `"${nextCard.name}" 카드${loreChunks.length > 0 ? `와 로어북 ${translatedLore.length}개` : ''}를 ${targetLang}(으)로 번역했습니다. (원본 복원은 되돌리기)`
@@ -2054,15 +2138,17 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       sys,
       userMsg,
       (raw) => {
+        const latestChar =
+          charactersRef.current.find((c) => c.id === activeChar.id) || activeChar;
         const list = normalizeGeneratedLoreList(
           parseLlmJsonSafe<unknown>(raw, { expectArray: true, debugLabel: 'lore-gen' })
         );
-        const baseOrder = (activeChar.lorebook.length + 1) * 10;
+        const baseOrder = (latestChar.lorebook.length + 1) * 10;
         const newEntries: LorebookEntry[] = list
           .filter((item) => Boolean(item.content || item.name))
           .map((item, idx) => ({
             id: `lore-ai-${Date.now()}-${idx}`,
-            name: (item.name || `로어북 ${activeChar.lorebook.length + idx + 1}`).trim(),
+            name: (item.name || `로어북 ${latestChar.lorebook.length + idx + 1}`).trim(),
             keys: Array.isArray(item.keys) ? item.keys : [],
             secondaryKeys: [],
             content: (item.content || '').trim(),
@@ -2075,8 +2161,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           setErrorMsg('생성된 로어북 항목이 비어 있습니다.');
           return;
         }
-        saveUndoSnapshot(activeChar);
-        updateCharField({ lorebook: [...activeChar.lorebook, ...newEntries] });
+        saveUndoSnapshot(latestChar);
+        updateCharField({ lorebook: [...latestChar.lorebook, ...newEntries] }, latestChar.id);
         setAiLoreTopic('');
         setNotice(`AI가 로어북 항목 ${newEntries.length}개를 추가했습니다.`);
       },
@@ -2131,7 +2217,9 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       sys,
       userMsg,
       (raw) => {
-        saveUndoSnapshot(activeChar);
+        const latestChar =
+          charactersRef.current.find((c) => c.id === activeChar.id) || activeChar;
+        saveUndoSnapshot(latestChar);
         updateLoreEntry(entry.id, { content: stripThinkAndFences(raw) });
         setNotice(
           `"${entry.name}" 로어북 내용을 ${mode === 'edit' ? 'AI 수정' : '재생성'}했습니다.`

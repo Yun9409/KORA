@@ -111,6 +111,91 @@ function normalizeRelationType(raw?: string): LtmRelationType {
   return 'neutral';
 }
 
+export function normalizeImportedLtmNode(raw: unknown): LtmMemoryNode | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+  const summary = typeof obj.summary === 'string' ? obj.summary.trim() : '';
+  if (!id || !summary) return null;
+
+  const rawRange = Array.isArray(obj.turnRange) ? obj.turnRange : [];
+  const startRaw = Number(rawRange[0]);
+  const endRaw = Number(rawRange[1]);
+  const turnStart = Number.isFinite(startRaw) && startRaw >= 0 ? Math.floor(startRaw) : 1;
+  const turnEnd = Number.isFinite(endRaw) && endRaw >= turnStart ? Math.floor(endRaw) : turnStart;
+
+  const participants: LtmEntityRef[] = Array.isArray(obj.participants)
+    ? obj.participants
+        .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+        .map((p) => {
+          const kind: LtmEntityRef['kind'] = p.kind === 'user' ? 'user' : 'char';
+          const pId = typeof p.id === 'string' && p.id.trim() ? p.id.trim() : kind === 'user' ? 'user' : 'char';
+          const pName = typeof p.name === 'string' && p.name.trim() ? p.name.trim() : pId;
+          return { id: pId, name: pName, kind };
+        })
+    : [];
+
+  const interactions: LtmInteractionLink[] = Array.isArray(obj.interactions)
+    ? obj.interactions
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => {
+          const fromId = typeof item.fromId === 'string' ? item.fromId.trim() : '';
+          const toId = typeof item.toId === 'string' ? item.toId.trim() : '';
+          if (!fromId || !toId || fromId === toId) return null;
+          const sentNum = Number(item.sentiment);
+          return {
+            fromId,
+            fromName: typeof item.fromName === 'string' && item.fromName.trim() ? item.fromName.trim() : fromId,
+            toId,
+            toName: typeof item.toName === 'string' && item.toName.trim() ? item.toName.trim() : toId,
+            relationType: normalizeRelationType(typeof item.relationType === 'string' ? item.relationType : undefined),
+            label:
+              typeof item.label === 'string' && item.label.trim()
+                ? item.label.trim().slice(0, 80)
+                : `${fromId} ↔ ${toId}`,
+            sentiment: Number.isFinite(sentNum) ? Math.max(-1, Math.min(1, sentNum)) : 0,
+            isCharToChar: Boolean(item.isCharToChar),
+          };
+        })
+        .filter((item): item is LtmInteractionLink => Boolean(item))
+    : [];
+
+  const keywords = Array.isArray(obj.keywords)
+    ? obj.keywords
+        .map((k) => (typeof k === 'string' ? k.trim() : ''))
+        .filter(Boolean)
+        .slice(0, 12)
+    : [];
+
+  return {
+    id,
+    scope: obj.scope === 'group' ? 'group' : 'solo',
+    sessionId: typeof obj.sessionId === 'string' && obj.sessionId.trim() ? obj.sessionId.trim() : 'imported',
+    sessionName: typeof obj.sessionName === 'string' && obj.sessionName.trim() ? obj.sessionName.trim() : '가져온 기억',
+    ...(typeof obj.primaryCharId === 'string' && obj.primaryCharId.trim()
+      ? { primaryCharId: obj.primaryCharId.trim() }
+      : {}),
+    turnRange: [turnStart, turnEnd],
+    title:
+      typeof obj.title === 'string' && obj.title.trim()
+        ? obj.title.trim().slice(0, 64)
+        : summary.slice(0, 32),
+    summary,
+    detail: typeof obj.detail === 'string' && obj.detail.trim() ? obj.detail.trim() : summary,
+    keywords,
+    emotion: typeof obj.emotion === 'string' && obj.emotion.trim() ? obj.emotion.trim().slice(0, 24) : '담담함',
+    importance: clampImportance(typeof obj.importance === 'number' ? obj.importance : Number(obj.importance)),
+    participants,
+    interactions,
+    sourceExcerpt:
+      typeof obj.sourceExcerpt === 'string' && obj.sourceExcerpt.trim()
+        ? obj.sourceExcerpt.trim()
+        : summary,
+    createdAt: typeof obj.createdAt === 'string' && obj.createdAt.trim() ? obj.createdAt.trim() : '가져옴',
+    pinned: Boolean(obj.pinned),
+  };
+}
+
 function tokenizeKoLatin(text: string): string[] {
   return text
     .toLowerCase()

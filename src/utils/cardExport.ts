@@ -152,7 +152,24 @@ export async function buildCharacterCardCharxBlob(
   }> = [];
   const risuAdditionalAssets: Array<[string, string, string]> = [];
 
-  const avatarDecoded = decodeDataUrlToBytes(card.avatar);
+  let avatarDecoded = decodeDataUrlToBytes(card.avatar);
+  if (!avatarDecoded && card.avatar && !card.avatar.startsWith('data:')) {
+    try {
+      const resp = await fetch(card.avatar);
+      if (resp.ok) {
+        const ab = await resp.arrayBuffer();
+        const ct = (resp.headers.get('content-type') || '').toLowerCase();
+        const ext = ct.includes('jpeg') || ct.includes('jpg')
+          ? 'jpg'
+          : ct.includes('webp')
+            ? 'webp'
+            : 'png';
+        avatarDecoded = { bytes: new Uint8Array(ab), ext };
+      }
+    } catch {
+      // Ignore unreachable avatar URL
+    }
+  }
   if (avatarDecoded) {
     const relPath = `assets/icon/main.${avatarDecoded.ext}`;
     zipEntries[relPath] = avatarDecoded.bytes;
@@ -170,7 +187,9 @@ export async function buildCharacterCardCharxBlob(
     const decoded = decodeDataUrlToBytes(asset?.dataUrl);
     if (!decoded) continue;
     const ext = (asset.ext || decoded.ext || 'png').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'png';
-    const baseName = safeFileSlug(asset.name || `asset_${i + 1}`, `asset_${i + 1}`);
+    const rawStem = (asset.name || '').split('/').pop()?.replace(/\.[^.]+$/, '') || '';
+    const logicalName = (asset.alias || rawStem || `asset_${i + 1}`).trim();
+    const baseName = safeFileSlug(logicalName, `asset_${i + 1}`);
     let uniqueSlug = baseName;
     let suffix = 1;
     while (usedAssetNames.has(`${uniqueSlug}.${ext}`)) {
@@ -183,10 +202,10 @@ export async function buildCharacterCardCharxBlob(
     charxAssets.push({
       type: asset.type?.startsWith('image/') ? 'x-risu-asset' : 'other',
       uri,
-      name: asset.name || uniqueSlug,
+      name: logicalName || uniqueSlug,
       ext,
     });
-    risuAdditionalAssets.push([asset.name || uniqueSlug, uri, ext]);
+    risuAdditionalAssets.push([logicalName || uniqueSlug, uri, ext]);
   }
 
   const cardJson = {

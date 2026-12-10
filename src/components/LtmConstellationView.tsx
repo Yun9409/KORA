@@ -23,7 +23,11 @@ import type {
   LtmRelationType,
   LtmSettings,
 } from '../types/studio';
-import { computeConstellationLayout, RELATION_META } from '../utils/ltmEngine';
+import {
+  computeConstellationLayout,
+  normalizeImportedLtmNode,
+  RELATION_META,
+} from '../utils/ltmEngine';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 
 interface LtmConstellationViewProps {
@@ -309,9 +313,9 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
       const text = await file.text();
       const parsed = JSON.parse(text);
       if (Array.isArray(parsed)) {
-        const valid = parsed.filter(
-          (item) => item && typeof item.id === 'string' && typeof item.summary === 'string'
-        ) as LtmMemoryNode[];
+        const valid = parsed
+          .map((item) => normalizeImportedLtmNode(item))
+          .filter((item): item is LtmMemoryNode => Boolean(item));
         if (valid.length > 0) {
           onImportMemories(valid);
         }

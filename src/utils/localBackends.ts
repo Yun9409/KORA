@@ -1,5 +1,10 @@
 import type { EngineSettings } from '../types/studio';
-import { isNativeAndroidApp, KoraOnDevice } from './nativeBridge';
+import {
+  getLocalLlmAuthToken,
+  isNativeAndroidApp,
+  KoraOnDevice,
+  setLocalLlmAuthToken,
+} from './nativeBridge';
 
 export interface BackendConnectionResult {
   ok: boolean;
@@ -99,11 +104,7 @@ export function canDowngradeToHttp(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
-    if (STRICT_HTTPS_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) {
-      return false;
-    }
-    return true;
+    return isLocalOrLanUrl(rawUrl);
   } catch {
     return false;
   }
@@ -466,6 +467,25 @@ export function parseExtraHeadersJson(rawJson?: string): Record<string, string> 
   }
 }
 
+async function resolveLoopbackToken(endpointUrl: string, token?: string): Promise<string | undefined> {
+  const clean = sanitizeBearerToken(token);
+  if (clean) return clean;
+  if (isNativeAndroidApp() && isLoopbackHttpUrl(endpointUrl)) {
+    const cached = getLocalLlmAuthToken();
+    if (cached) return cached;
+    try {
+      const st = await KoraOnDevice.getEngineStatus();
+      if (st?.localApiToken) {
+        setLocalLlmAuthToken(st.localApiToken);
+        return st.localApiToken;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return undefined;
+}
+
 function buildDirectRemoteHeaders(
   endpointUrl: string,
   token?: string,
@@ -475,7 +495,9 @@ function buildDirectRemoteHeaders(
     Accept: 'application/json',
     'Content-Type': 'application/json',
   };
-  const cleanToken = sanitizeBearerToken(token);
+  const fallbackLocalToken =
+    isNativeAndroidApp() && isLoopbackHttpUrl(endpointUrl) ? getLocalLlmAuthToken() : '';
+  const cleanToken = sanitizeBearerToken(token) || fallbackLocalToken;
   if (cleanToken) {
     headers.Authorization = `Bearer ${cleanToken}`;
   }
@@ -509,7 +531,8 @@ export async function testLocalLlmConnection(
     let models: string[] = [];
 
     if (directMode) {
-      const headers = buildDirectRemoteHeaders(modelsUrl, accessToken, extraHeadersJson);
+      const effectiveToken = await resolveLoopbackToken(modelsUrl, accessToken);
+      const headers = buildDirectRemoteHeaders(modelsUrl, effectiveToken, extraHeadersJson);
       const res = await safeFetch(modelsUrl, { method: 'GET', headers }, 15000);
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
@@ -1105,7 +1128,7 @@ export async function sendLocalLlmChat(
   // Format system instruction & multimodal image attachments according to selected systemRoleMode
   const toOpenAiContent = (m: LlmChatMessage, textOverride?: string): unknown => {
     const textVal = textOverride !== undefined ? textOverride : m.content;
-    if (!m.images || m.images.length === 0) return textVal;
+    if (m.role !== 'user' || !m.images || m.images.length === 0) return textVal;
     const parts: Array<Record<string, unknown>> = [
       { type: 'text', text: textVal?.trim() || '이미지를 보고 자연스럽게 반응해 주세요.' },
     ];
@@ -1296,9 +1319,10 @@ export async function sendLocalLlmChat(
       );
     }
 
+    const effectiveToken = await resolveLoopbackToken(completionsUrl, cleanToken || undefined);
     const headers = buildDirectRemoteHeaders(
       completionsUrl,
-      cleanToken || undefined,
+      effectiveToken,
       settings.llmExtraHeadersJson
     );
 
@@ -1759,9 +1783,10 @@ export async function sendVisionLlmPrompt(
         'API 키가 설정되어 있지 않습니다. [설정 → 모델 · API]에서 비전 모델 API 키를 입력해 주세요.'
       );
     }
+    const effectiveToken = await resolveLoopbackToken(completionsUrl, cleanToken || undefined);
     const headers = buildDirectRemoteHeaders(
       completionsUrl,
-      cleanToken || undefined,
+      effectiveToken,
       settings.llmExtraHeadersJson
     );
     const res = await safeFetch(

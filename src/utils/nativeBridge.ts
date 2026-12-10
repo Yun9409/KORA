@@ -68,6 +68,7 @@ export interface OnDeviceEngineStatus {
   liteRtMaxTokens?: number;
   liteRtHasVision?: boolean;
   liteRtSpeculative?: boolean;
+  localApiToken?: string;
   freeStorageGB: number;
   totalStorageGB: number;
   freeRamGB: number;
@@ -141,6 +142,7 @@ export interface StartLlamaResult {
   modelName: string;
   modelPath: string;
   port: number;
+  localApiToken?: string;
   backend?: string;
   mmprojPath?: string;
   hasVision?: boolean;
@@ -180,6 +182,7 @@ export interface LoadLiteRtResult {
   httpBridgeActive?: boolean;
   httpBridgeError?: string;
   fallbackNote?: string;
+  localApiToken?: string;
 }
 
 export interface ChatLiteRtParams {
@@ -197,6 +200,15 @@ export interface ChatLiteRtResult {
   text: string;
   model: string;
   backend: string;
+}
+
+let cachedLocalLlmAuthToken = '';
+export function setLocalLlmAuthToken(token?: string): void {
+  const clean = (token || '').trim();
+  if (clean) cachedLocalLlmAuthToken = clean;
+}
+export function getLocalLlmAuthToken(): string {
+  return cachedLocalLlmAuthToken;
 }
 
 export interface RisuOtaStatus {

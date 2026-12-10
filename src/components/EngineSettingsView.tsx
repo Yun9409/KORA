@@ -127,7 +127,7 @@ interface EngineSettingsViewProps {
   onDeletePersona: (id: string) => void;
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onExportBackup: () => void | Promise<void>;
-  onImportBackup: (jsonText: string) => void;
+  onImportBackup: (jsonText: string) => { ok: boolean; error?: string } | void;
   onClearHistory: (targets?: { solo?: boolean; group?: boolean; ltm?: boolean }) => void;
   onClearSavedTokens: () => void;
   onOpenChat: () => void;
@@ -691,8 +691,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     if (!file) return;
     try {
       const text = await file.text();
-      onImportBackup(text);
-      setBackupNotice(`백업 파일(${file.name})을 복원했습니다.`);
+      const result = onImportBackup(text);
+      if (result && !result.ok) {
+        setBackupNotice(result.error || '백업 파일을 복원하지 못했습니다.');
+      } else {
+        setBackupNotice(`백업 파일(${file.name})을 복원했습니다.`);
+      }
       setTimeout(() => setBackupNotice(null), 4000);
     } catch {
       setBackupNotice('백업 파일을 읽지 못했습니다.');

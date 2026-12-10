@@ -208,6 +208,46 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean llamaSupportsCorsOriginsFlag = false;
     private volatile boolean llamaSupportsReasoningFormatFlag = false;
     private volatile boolean llamaSupportsCacheReuseFlag = false;
+    private volatile boolean llamaSupportsApiKeyFlag = false;
+    private volatile String localLlmApiToken = "";
+
+    private synchronized String getOrCreateLocalLlmApiToken() {
+        if (localLlmApiToken == null || localLlmApiToken.isEmpty()) {
+            localLlmApiToken = UUID.randomUUID().toString().replace("-", "")
+                + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        }
+        return localLlmApiToken;
+    }
+
+    private static String resolveSafeLocalCorsOrigin(String rawOrigin) {
+        if (rawOrigin == null) return null;
+        String trimmed = rawOrigin.trim();
+        if (trimmed.isEmpty()) return null;
+        try {
+            URL u = new URL(trimmed);
+            String scheme = u.getProtocol() != null ? u.getProtocol().toLowerCase(Locale.ROOT) : "";
+            String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.ROOT) : "";
+            if (("http".equals(scheme) || "https".equals(scheme))
+                && ("localhost".equals(host) || "127.0.0.1".equals(host))) {
+                return trimmed;
+            }
+        } catch (Exception ignored) {
+            if ("capacitor://localhost".equalsIgnoreCase(trimmed)) {
+                return trimmed;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isAllowedLocalHttpHostHeader(String hostHeader) {
+        if (hostHeader == null || hostHeader.trim().isEmpty()) return true;
+        String h = hostHeader.trim().toLowerCase(Locale.ROOT);
+        int colon = h.lastIndexOf(':');
+        if (colon > 0 && !h.startsWith("[")) {
+            h = h.substring(0, colon);
+        }
+        return "127.0.0.1".equals(h) || "localhost".equals(h);
+    }
 
     // Global mutual-exclusion lock so ONLY ONE on-device AI engine (llama.cpp, LiteRT-LM, or Nightmare) is ever resident in RAM
     private final Object engineSwitchLock = new Object();
@@ -1384,6 +1424,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("liteRtMaxTokens", liteRtReady ? liteRtLoadedMaxTokens : 0);
                 ret.put("liteRtHasVision", liteRtReady && liteRtHasVision);
                 ret.put("liteRtSpeculative", liteRtReady && liteRtSpeculativeEnabled);
+                ret.put("localApiToken", getOrCreateLocalLlmApiToken());
                 ret.put("freeStorageGB", freeGB);
                 ret.put("totalStorageGB", totalGB);
                 populateHardwareMetrics(ret, mem);
@@ -2416,6 +2457,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     ret.put("mmprojPath", resolvedMmproj != null ? resolvedMmproj.getAbsolutePath() : "");
                     ret.put("hasVision", resolvedMmproj != null);
                     ret.put("port", port);
+                    ret.put("localApiToken", getOrCreateLocalLlmApiToken());
                     ret.put("backend", detected);
                     ret.put("memoryRescueMode", memoryRescueUsed);
                     call.resolve(ret);
@@ -2443,6 +2485,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 llamaSupportsCorsOriginsFlag = helpOut.contains("--cors-origins");
                 llamaSupportsReasoningFormatFlag = helpOut.contains("--reasoning-format");
                 llamaSupportsCacheReuseFlag = helpOut.contains("--cache-reuse");
+                llamaSupportsApiKeyFlag = helpOut.contains("--api-key");
                 llamaCapsProbed = true;
             }
         } catch (Exception ignored) {
@@ -2554,7 +2597,11 @@ public class KoraOnDevicePlugin extends Plugin {
         }
         if (llamaSupportsCorsOriginsFlag) {
             cmd.add("--cors-origins");
-            cmd.add("*");
+            cmd.add("https://localhost,http://localhost,http://127.0.0.1,https://127.0.0.1,capacitor://localhost");
+        }
+        if (llamaSupportsApiKeyFlag) {
+            cmd.add("--api-key");
+            cmd.add(getOrCreateLocalLlmApiToken());
         }
         if (llamaSupportsReasoningFormatFlag && ("deepseek".equalsIgnoreCase(reasoningFormat) || "none".equalsIgnoreCase(reasoningFormat))) {
             cmd.add("--reasoning-format");
@@ -2906,6 +2953,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 conn.setConnectTimeout(5000);
                 conn.setReadTimeout((int) Math.max(5000L, timeoutMs));
                 conn.setRequestProperty("Content-Type", "application/json");
+                conn.setRequestProperty("Authorization", "Bearer " + getOrCreateLocalLlmApiToken());
                 conn.setRequestProperty("Connection", "close");
                 byte[] payload = bodies[i].getBytes(StandardCharsets.UTF_8);
                 try (OutputStream os = conn.getOutputStream()) {
@@ -2946,6 +2994,7 @@ public class KoraOnDevicePlugin extends Plugin {
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
             conn.setConnectTimeout(1000);
             conn.setReadTimeout(1000);
+            conn.setRequestProperty("Authorization", "Bearer " + getOrCreateLocalLlmApiToken());
             conn.setRequestProperty("Connection", "close");
             return conn.getResponseCode() == 200;
         } catch (Exception e) {
@@ -3057,8 +3106,16 @@ public class KoraOnDevicePlugin extends Plugin {
                     conn.setRequestProperty("User-Agent", "KoraStudio/1.0 (Android)");
                     if (authToken != null && !authToken.trim().isEmpty()) {
                         String tok = authToken.trim();
-                        if (currentUrl.contains("huggingface.co")) {
-                            conn.setRequestProperty("Authorization", "Bearer " + tok);
+                        try {
+                            URL parsedHopUrl = new URL(currentUrl);
+                            String hopScheme = parsedHopUrl.getProtocol() != null ? parsedHopUrl.getProtocol().toLowerCase(Locale.ROOT) : "";
+                            String hopHost = parsedHopUrl.getHost() != null ? parsedHopUrl.getHost().toLowerCase(Locale.ROOT) : "";
+                            if ("https".equals(hopScheme)
+                                && ("huggingface.co".equals(hopHost) || hopHost.endsWith(".huggingface.co"))) {
+                                conn.setRequestProperty("Authorization", "Bearer " + tok);
+                            }
+                        } catch (Exception ignored) {
+                            // Omit auth token on malformed URL
                         }
                     }
                     int code = conn.getResponseCode();
@@ -3588,6 +3645,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         ret.put("speculativeDecoding", loadedSpeculative);
                         ret.put("httpBridgeActive", httpBridgeOk);
                         ret.put("baseUrl", httpBridgeOk ? ("http://127.0.0.1:" + liteRtHttpPort + "/v1") : "");
+                        ret.put("localApiToken", getOrCreateLocalLlmApiToken());
                         if (!httpBridgeOk) {
                             ret.put("httpBridgeError", "LiteRT 로컬 HTTP 브릿지(포트 8080) 바인딩에 실패했습니다.");
                         }
@@ -3619,12 +3677,23 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private boolean unloadLiteRtInternal() {
+        // Cancel any active streaming/blocking conversation and close HTTP server BEFORE acquiring liteRtLock
+        // so runLiteRtInferenceBlocking releases liteRtLock immediately instead of stalling up to 5 minutes.
+        Conversation preCancelConv = activeLiteRtConversation;
+        stopLiteRtHttpBridge();
+        if (preCancelConv != null) {
+            try {
+                preCancelConv.cancelProcess();
+            } catch (Throwable ignored) {
+                // ignore
+            }
+        }
         synchronized (liteRtLock) {
             Conversation conv = activeLiteRtConversation;
             activeLiteRtConversation = null;
             Engine eng = liteRtEngine;
             liteRtEngine = null;
-            boolean wasLoaded = (eng != null || conv != null || liteRtHttpServer != null);
+            boolean wasLoaded = (eng != null || conv != null || preCancelConv != null);
             stopLiteRtHttpBridge();
             liteRtLoadedModel = "";
             liteRtLoadedPath = "";
@@ -3785,202 +3854,274 @@ public class KoraOnDevicePlugin extends Plugin {
             s.setSoTimeout(120_000);
             BufferedInputStream in = new BufferedInputStream(s.getInputStream());
             OutputStream out = s.getOutputStream();
-
-            ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
-            int prev3 = -1, prev2 = -1, prev1 = -1, cur;
-            while ((cur = in.read()) != -1) {
-                headerBuf.write(cur);
-                if (prev3 == '\r' && prev2 == '\n' && prev1 == '\r' && cur == '\n') break;
-                if (headerBuf.size() > 65536) break;
-                prev3 = prev2;
-                prev2 = prev1;
-                prev1 = cur;
-            }
-            String headerText = headerBuf.toString(StandardCharsets.UTF_8.name());
-            if (headerText.trim().isEmpty()) return;
-
-            String[] lines = headerText.split("\r\n");
-            String[] reqLine = lines[0].split(" ");
-            if (reqLine.length < 2) return;
-            String method = reqLine[0].toUpperCase(Locale.ROOT);
-            String path = reqLine[1].split("\\?")[0];
-
-            int contentLength = 0;
-            boolean isChunked = false;
-            for (int i = 1; i < lines.length; i++) {
-                int colon = lines[i].indexOf(':');
-                if (colon > 0) {
-                    String k = lines[i].substring(0, colon).trim().toLowerCase(Locale.ROOT);
-                    String v = lines[i].substring(colon + 1).trim();
-                    if ("content-length".equals(k)) {
-                        try {
-                            contentLength = Integer.parseInt(v);
-                        } catch (Exception ignored) {
-                            contentLength = 0;
-                        }
-                    } else if ("transfer-encoding".equals(k) && v.toLowerCase(Locale.ROOT).contains("chunked")) {
-                        isChunked = true;
-                    }
-                }
-            }
-
-            final int maxBodyBytes = 128 * 1024 * 1024;
-            if (contentLength > maxBodyBytes) {
-                JSONObject errObj = new JSONObject();
-                errObj.put("error", "Payload too large");
-                writeHttpResponse(out, 413, "Payload Too Large", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8));
-                return;
-            }
-
-            String bodyStr = "";
-            if (isChunked) {
-                try {
-                    bodyStr = new String(readChunkedBody(in, maxBodyBytes), StandardCharsets.UTF_8);
-                } catch (IOException ioEx) {
-                    if ("PAYLOAD_TOO_LARGE".equals(ioEx.getMessage())) {
+            String corsOrigin = null;
+            boolean responseSent = false;
+            try {
+                ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
+                int prev3 = -1, prev2 = -1, prev1 = -1, cur;
+                while ((cur = in.read()) != -1) {
+                    headerBuf.write(cur);
+                    if (prev3 == '\r' && prev2 == '\n' && prev1 == '\r' && cur == '\n') break;
+                    if (headerBuf.size() > 65536) {
                         JSONObject errObj = new JSONObject();
-                        errObj.put("error", "Payload too large");
-                        writeHttpResponse(out, 413, "Payload Too Large", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8));
+                        errObj.put("error", "Headers too large");
+                        writeHttpResponse(out, 431, "Request Header Fields Too Large", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8), null);
                         return;
                     }
-                    throw ioEx;
+                    prev3 = prev2;
+                    prev2 = prev1;
+                    prev1 = cur;
                 }
-            } else if (contentLength > 0) {
-                byte[] bodyBytes = new byte[contentLength];
-                int readTotal = 0;
-                while (readTotal < contentLength) {
-                    int n = in.read(bodyBytes, readTotal, contentLength - readTotal);
-                    if (n == -1) break;
-                    readTotal += n;
-                }
-                bodyStr = new String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8);
-            }
+                String headerText = headerBuf.toString(StandardCharsets.UTF_8.name());
+                if (headerText.trim().isEmpty()) return;
 
-            if ("OPTIONS".equals(method)) {
-                writeHttpResponse(out, 204, "No Content", "text/plain", new byte[0]);
-                return;
-            }
+                String[] lines = headerText.split("\r\n");
+                String[] reqLine = lines[0].split(" ");
+                if (reqLine.length < 2) return;
+                String method = reqLine[0].toUpperCase(Locale.ROOT);
+                String path = reqLine[1].split("\\?")[0];
 
-            if ("/health".equals(path)) {
-                JSONObject okObj = new JSONObject();
-                okObj.put("status", liteRtEngine != null ? "ok" : "unavailable");
-                okObj.put("engine", "litertlm");
-                okObj.put("model", liteRtLoadedModel);
-                writeHttpResponse(out, 200, "OK", "application/json", okObj.toString().getBytes(StandardCharsets.UTF_8));
-                return;
-            }
-
-            if ("/v1/models".equals(path) || "/models".equals(path)) {
-                JSONObject item = new JSONObject();
-                item.put("id", liteRtLoadedModel.isEmpty() ? "litert-local" : liteRtLoadedModel);
-                item.put("object", "model");
-                JSONArray arr = new JSONArray();
-                arr.put(item);
-                JSONObject resp = new JSONObject();
-                resp.put("object", "list");
-                resp.put("data", arr);
-                writeHttpResponse(out, 200, "OK", "application/json", resp.toString().getBytes(StandardCharsets.UTF_8));
-                return;
-            }
-
-            if ("POST".equals(method) && (path.endsWith("/chat/completions") || "/chat/completions".equals(path))) {
-                JSONObject reqJson = new JSONObject(bodyStr.isEmpty() ? "{}" : bodyStr);
-                JSONArray msgs = reqJson.optJSONArray("messages");
-                double temp = Math.max(0.0, Math.min(2.0, reqJson.optDouble("temperature", 0.8)));
-                double topP = Math.max(0.05, Math.min(1.0, reqJson.optDouble("top_p", 0.95)));
-                int topK = Math.max(1, reqJson.optInt("top_k", 40));
-                int seed = reqJson.optInt("seed", -1);
-                boolean wantStream = reqJson.optBoolean("stream", false);
-
-                StringBuilder sysBuilder = new StringBuilder();
-                JSONArray chatMsgs = new JSONArray();
-                if (msgs != null) {
-                    for (int i = 0; i < msgs.length(); i++) {
-                        JSONObject m = msgs.optJSONObject(i);
-                        if (m == null) continue;
-                        String role = m.optString("role", "user").toLowerCase(Locale.ROOT);
-                        Object rawMsgContent = m.opt("content");
-                        String content = extractOpenAiMessageText(rawMsgContent);
-                        if ("system".equals(role) || "developer".equals(role)) {
-                            if (sysBuilder.length() > 0) sysBuilder.append("\n\n");
-                            sysBuilder.append(content);
-                        } else {
-                            JSONObject cleanM = new JSONObject();
-                            cleanM.put("role", role);
-                            cleanM.put("content", rawMsgContent instanceof JSONArray ? rawMsgContent : content);
-                            chatMsgs.put(cleanM);
+                int contentLength = 0;
+                boolean hasContentLength = false;
+                boolean isChunked = false;
+                String hostHeader = "";
+                String originHeader = "";
+                String authHeader = "";
+                for (int i = 1; i < lines.length; i++) {
+                    int colon = lines[i].indexOf(':');
+                    if (colon > 0) {
+                        String k = lines[i].substring(0, colon).trim().toLowerCase(Locale.ROOT);
+                        String v = lines[i].substring(colon + 1).trim();
+                        if ("content-length".equals(k)) {
+                            hasContentLength = true;
+                            try {
+                                contentLength = Integer.parseInt(v);
+                            } catch (Exception ignored) {
+                                contentLength = -1;
+                            }
+                        } else if ("transfer-encoding".equals(k) && v.toLowerCase(Locale.ROOT).contains("chunked")) {
+                            isChunked = true;
+                        } else if ("host".equals(k)) {
+                            hostHeader = v;
+                        } else if ("origin".equals(k)) {
+                            originHeader = v;
+                        } else if ("authorization".equals(k)) {
+                            authHeader = v;
                         }
                     }
                 }
 
-                String replyText = runLiteRtInferenceBlocking(sysBuilder.toString(), chatMsgs, temp, topP, topK, seed);
-                String modelId = liteRtLoadedModel.isEmpty() ? "litert-local" : liteRtLoadedModel;
-                long created = System.currentTimeMillis() / 1000L;
-                String id = "chatcmpl-litert-" + created;
-
-                if (wantStream) {
-                    JSONObject delta1 = new JSONObject();
-                    delta1.put("role", "assistant");
-                    delta1.put("content", replyText);
-                    JSONObject choice1 = new JSONObject();
-                    choice1.put("index", 0);
-                    choice1.put("delta", delta1);
-                    choice1.put("finish_reason", JSONObject.NULL);
-                    JSONObject chunk1 = new JSONObject();
-                    chunk1.put("id", id);
-                    chunk1.put("object", "chat.completion.chunk");
-                    chunk1.put("created", created);
-                    chunk1.put("model", modelId);
-                    chunk1.put("choices", new JSONArray().put(choice1));
-
-                    JSONObject choice2 = new JSONObject();
-                    choice2.put("index", 0);
-                    choice2.put("delta", new JSONObject());
-                    choice2.put("finish_reason", "stop");
-                    JSONObject chunk2 = new JSONObject();
-                    chunk2.put("id", id);
-                    chunk2.put("object", "chat.completion.chunk");
-                    chunk2.put("created", created);
-                    chunk2.put("model", modelId);
-                    chunk2.put("choices", new JSONArray().put(choice2));
-
-                    String sse = "data: " + chunk1.toString() + "\n\n"
-                        + "data: " + chunk2.toString() + "\n\n"
-                        + "data: [DONE]\n\n";
-                    writeHttpResponse(out, 200, "OK", "text/event-stream; charset=utf-8", sse.getBytes(StandardCharsets.UTF_8));
-                } else {
-                    JSONObject msgObj = new JSONObject();
-                    msgObj.put("role", "assistant");
-                    msgObj.put("content", replyText);
-                    JSONObject choice = new JSONObject();
-                    choice.put("index", 0);
-                    choice.put("message", msgObj);
-                    choice.put("finish_reason", "stop");
-                    JSONObject resp = new JSONObject();
-                    resp.put("id", id);
-                    resp.put("object", "chat.completion");
-                    resp.put("created", created);
-                    resp.put("model", modelId);
-                    resp.put("choices", new JSONArray().put(choice));
-                    writeHttpResponse(out, 200, "OK", "application/json", resp.toString().getBytes(StandardCharsets.UTF_8));
+                if (!isAllowedLocalHttpHostHeader(hostHeader)) {
+                    JSONObject errObj = new JSONObject();
+                    errObj.put("error", "Forbidden Host");
+                    writeHttpResponse(out, 403, "Forbidden", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8), null);
+                    return;
                 }
-                return;
-            }
+                if (!originHeader.isEmpty()) {
+                    corsOrigin = resolveSafeLocalCorsOrigin(originHeader);
+                    if (corsOrigin == null) {
+                        JSONObject errObj = new JSONObject();
+                        errObj.put("error", "Forbidden Origin");
+                        writeHttpResponse(out, 403, "Forbidden", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8), null);
+                        return;
+                    }
+                }
 
-            JSONObject notFound = new JSONObject();
-            notFound.put("error", "Not found: " + path);
-            writeHttpResponse(out, 404, "Not Found", "application/json", notFound.toString().getBytes(StandardCharsets.UTF_8));
-        } catch (Throwable e) {
-            try {
-                OutputStream out = socket.getOutputStream();
-                JSONObject errObj = new JSONObject();
-                JSONObject inner = new JSONObject();
-                inner.put("message", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
-                errObj.put("error", inner);
-                writeHttpResponse(out, 500, "Internal Server Error", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8));
-            } catch (Exception ignored) {
-                // ignore
+                if ("OPTIONS".equals(method)) {
+                    writeHttpResponse(out, 204, "No Content", "text/plain", new byte[0], corsOrigin);
+                    return;
+                }
+
+                final int maxBodyBytes = 16 * 1024 * 1024;
+                if (hasContentLength && contentLength < 0) {
+                    JSONObject errObj = new JSONObject();
+                    errObj.put("error", "Invalid Content-Length");
+                    writeHttpResponse(out, 400, "Bad Request", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
+                    return;
+                }
+                if (contentLength > maxBodyBytes) {
+                    JSONObject errObj = new JSONObject();
+                    errObj.put("error", "Payload too large");
+                    writeHttpResponse(out, 413, "Payload Too Large", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
+                    return;
+                }
+
+                String bodyStr = "";
+                if (isChunked) {
+                    try {
+                        bodyStr = new String(readChunkedBody(in, maxBodyBytes), StandardCharsets.UTF_8);
+                    } catch (IOException ioEx) {
+                        if ("PAYLOAD_TOO_LARGE".equals(ioEx.getMessage())) {
+                            JSONObject errObj = new JSONObject();
+                            errObj.put("error", "Payload too large");
+                            writeHttpResponse(out, 413, "Payload Too Large", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
+                            return;
+                        }
+                        throw ioEx;
+                    }
+                } else if (contentLength > 0) {
+                    ByteArrayOutputStream bodyBaos = new ByteArrayOutputStream(Math.min(contentLength, 65536));
+                    byte[] bodyChunk = new byte[16384];
+                    int remaining = contentLength;
+                    while (remaining > 0) {
+                        int n = in.read(bodyChunk, 0, Math.min(bodyChunk.length, remaining));
+                        if (n == -1) {
+                            JSONObject errObj = new JSONObject();
+                            errObj.put("error", "Incomplete request body");
+                            writeHttpResponse(out, 400, "Bad Request", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
+                            return;
+                        }
+                        bodyBaos.write(bodyChunk, 0, n);
+                        remaining -= n;
+                    }
+                    bodyStr = new String(bodyBaos.toByteArray(), StandardCharsets.UTF_8);
+                }
+
+                if ("/health".equals(path)) {
+                    JSONObject okObj = new JSONObject();
+                    okObj.put("status", liteRtEngine != null ? "ok" : "unavailable");
+                    okObj.put("engine", "litertlm");
+                    okObj.put("model", liteRtLoadedModel);
+                    writeHttpResponse(out, 200, "OK", "application/json", okObj.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
+                    responseSent = true;
+                    return;
+                }
+
+                String expectedToken = getOrCreateLocalLlmApiToken();
+                String providedToken = "";
+                if (authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
+                    providedToken = authHeader.substring(7).trim();
+                }
+                if (providedToken.isEmpty()
+                    || !MessageDigest.isEqual(
+                        providedToken.getBytes(StandardCharsets.UTF_8),
+                        expectedToken.getBytes(StandardCharsets.UTF_8)
+                    )) {
+                    JSONObject unauth = new JSONObject();
+                    unauth.put("error", "Unauthorized");
+                    writeHttpResponse(out, 401, "Unauthorized", "application/json", unauth.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
+                    responseSent = true;
+                    return;
+                }
+
+                if ("/v1/models".equals(path) || "/models".equals(path)) {
+                    JSONObject item = new JSONObject();
+                    item.put("id", liteRtLoadedModel.isEmpty() ? "litert-local" : liteRtLoadedModel);
+                    item.put("object", "model");
+                    JSONArray arr = new JSONArray();
+                    arr.put(item);
+                    JSONObject resp = new JSONObject();
+                    resp.put("object", "list");
+                    resp.put("data", arr);
+                    writeHttpResponse(out, 200, "OK", "application/json", resp.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
+                    responseSent = true;
+                    return;
+                }
+
+                if ("POST".equals(method) && (path.endsWith("/chat/completions") || "/chat/completions".equals(path))) {
+                    JSONObject reqJson = new JSONObject(bodyStr.isEmpty() ? "{}" : bodyStr);
+                    JSONArray msgs = reqJson.optJSONArray("messages");
+                    double temp = Math.max(0.0, Math.min(2.0, reqJson.optDouble("temperature", 0.8)));
+                    double topP = Math.max(0.05, Math.min(1.0, reqJson.optDouble("top_p", 0.95)));
+                    int topK = Math.max(1, reqJson.optInt("top_k", 40));
+                    int seed = reqJson.optInt("seed", -1);
+                    boolean wantStream = reqJson.optBoolean("stream", false);
+
+                    StringBuilder sysBuilder = new StringBuilder();
+                    JSONArray chatMsgs = new JSONArray();
+                    if (msgs != null) {
+                        for (int i = 0; i < msgs.length(); i++) {
+                            JSONObject m = msgs.optJSONObject(i);
+                            if (m == null) continue;
+                            String role = m.optString("role", "user").toLowerCase(Locale.ROOT);
+                            Object rawMsgContent = m.opt("content");
+                            String content = extractOpenAiMessageText(rawMsgContent);
+                            if ("system".equals(role) || "developer".equals(role)) {
+                                if (sysBuilder.length() > 0) sysBuilder.append("\n\n");
+                                sysBuilder.append(content);
+                            } else {
+                                JSONObject cleanM = new JSONObject();
+                                cleanM.put("role", role);
+                                cleanM.put("content", rawMsgContent instanceof JSONArray ? rawMsgContent : content);
+                                chatMsgs.put(cleanM);
+                            }
+                        }
+                    }
+
+                    String replyText = runLiteRtInferenceBlocking(sysBuilder.toString(), chatMsgs, temp, topP, topK, seed);
+                    String modelId = liteRtLoadedModel.isEmpty() ? "litert-local" : liteRtLoadedModel;
+                    long created = System.currentTimeMillis() / 1000L;
+                    String id = "chatcmpl-litert-" + created;
+
+                    if (wantStream) {
+                        JSONObject delta1 = new JSONObject();
+                        delta1.put("role", "assistant");
+                        delta1.put("content", replyText);
+                        JSONObject choice1 = new JSONObject();
+                        choice1.put("index", 0);
+                        choice1.put("delta", delta1);
+                        choice1.put("finish_reason", JSONObject.NULL);
+                        JSONObject chunk1 = new JSONObject();
+                        chunk1.put("id", id);
+                        chunk1.put("object", "chat.completion.chunk");
+                        chunk1.put("created", created);
+                        chunk1.put("model", modelId);
+                        chunk1.put("choices", new JSONArray().put(choice1));
+
+                        JSONObject choice2 = new JSONObject();
+                        choice2.put("index", 0);
+                        choice2.put("delta", new JSONObject());
+                        choice2.put("finish_reason", "stop");
+                        JSONObject chunk2 = new JSONObject();
+                        chunk2.put("id", id);
+                        chunk2.put("object", "chat.completion.chunk");
+                        chunk2.put("created", created);
+                        chunk2.put("model", modelId);
+                        chunk2.put("choices", new JSONArray().put(choice2));
+
+                        String sse = "data: " + chunk1.toString() + "\n\n"
+                            + "data: " + chunk2.toString() + "\n\n"
+                            + "data: [DONE]\n\n";
+                        writeHttpResponse(out, 200, "OK", "text/event-stream; charset=utf-8", sse.getBytes(StandardCharsets.UTF_8), corsOrigin);
+                    } else {
+                        JSONObject msgObj = new JSONObject();
+                        msgObj.put("role", "assistant");
+                        msgObj.put("content", replyText);
+                        JSONObject choice = new JSONObject();
+                        choice.put("index", 0);
+                        choice.put("message", msgObj);
+                        choice.put("finish_reason", "stop");
+                        JSONObject resp = new JSONObject();
+                        resp.put("id", id);
+                        resp.put("object", "chat.completion");
+                        resp.put("created", created);
+                        resp.put("model", modelId);
+                        resp.put("choices", new JSONArray().put(choice));
+                        writeHttpResponse(out, 200, "OK", "application/json", resp.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
+                    }
+                    responseSent = true;
+                    return;
+                }
+
+                JSONObject notFound = new JSONObject();
+                notFound.put("error", "Not found: " + path);
+                writeHttpResponse(out, 404, "Not Found", "application/json", notFound.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
+                responseSent = true;
+            } catch (Throwable e) {
+                if (!responseSent && !s.isClosed()) {
+                    try {
+                        JSONObject errObj = new JSONObject();
+                        JSONObject inner = new JSONObject();
+                        inner.put("message", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+                        errObj.put("error", inner);
+                        writeHttpResponse(out, 500, "Internal Server Error", "application/json", errObj.toString().getBytes(StandardCharsets.UTF_8), corsOrigin);
+                    } catch (Exception ignored) {
+                        // ignore
+                    }
+                }
             }
+        } catch (Throwable ignoredOuter) {
+            // socket closed or failed to configure
         }
     }
 
@@ -4002,15 +4143,19 @@ public class KoraOnDevicePlugin extends Plugin {
         return String.valueOf(rawContent);
     }
 
-    private void writeHttpResponse(OutputStream out, int code, String reason, String contentType, byte[] body) throws Exception {
-        String headers = "HTTP/1.1 " + code + " " + reason + "\r\n"
-            + "Content-Type: " + contentType + "\r\n"
-            + "Content-Length: " + body.length + "\r\n"
-            + "Access-Control-Allow-Origin: *\r\n"
-            + "Access-Control-Allow-Headers: *\r\n"
-            + "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-            + "Connection: close\r\n\r\n";
-        out.write(headers.getBytes(StandardCharsets.UTF_8));
+    private void writeHttpResponse(OutputStream out, int code, String reason, String contentType, byte[] body, String corsOrigin) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        sb.append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n");
+        sb.append("Content-Type: ").append(contentType).append("\r\n");
+        sb.append("Content-Length: ").append(body.length).append("\r\n");
+        if (corsOrigin != null && !corsOrigin.isEmpty()) {
+            sb.append("Access-Control-Allow-Origin: ").append(corsOrigin).append("\r\n");
+            sb.append("Vary: Origin\r\n");
+            sb.append("Access-Control-Allow-Headers: Authorization, Content-Type\r\n");
+            sb.append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n");
+        }
+        sb.append("Connection: close\r\n\r\n");
+        out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
         if (body.length > 0) out.write(body);
         out.flush();
     }
@@ -5302,10 +5447,17 @@ public class KoraOnDevicePlugin extends Plugin {
     private void unzipSafely(File zipFile, File destDir) throws IOException {
         File canonicalDest = destDir.getCanonicalFile();
         String destPrefix = canonicalDest.getPath() + File.separator;
+        final int MAX_OTA_ZIP_ENTRIES = 20_000;
+        final long MAX_OTA_ZIP_BYTES = 512L * 1024L * 1024L;
+        int entryCount = 0;
+        long totalWritten = 0L;
         byte[] buf = new byte[16384];
         try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(zipFile)))) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
+                if (++entryCount > MAX_OTA_ZIP_ENTRIES) {
+                    throw new IOException("ZIP 엔트리 수가 허용 상한을 초과했습니다.");
+                }
                 String name = entry.getName();
                 if (name == null || name.isEmpty()) continue;
                 File outFile = new File(canonicalDest, name).getCanonicalFile();
@@ -5322,6 +5474,10 @@ public class KoraOnDevicePlugin extends Plugin {
                     try (FileOutputStream fos = new FileOutputStream(outFile)) {
                         int len;
                         while ((len = zis.read(buf)) > 0) {
+                            totalWritten += len;
+                            if (totalWritten > MAX_OTA_ZIP_BYTES) {
+                                throw new IOException("ZIP 압축 해제 용량이 허용 상한(512MB)을 초과했습니다.");
+                            }
                             fos.write(buf, 0, len);
                         }
                     }
@@ -7191,6 +7347,60 @@ public class KoraOnDevicePlugin extends Plugin {
         });
     }
 
+    private File resolveAllowedGalleryReadFile(Context ctx, String rawPath) {
+        if (ctx == null || rawPath == null || rawPath.trim().isEmpty()) return null;
+        try {
+            File target = new File(rawPath.trim()).getCanonicalFile();
+            if (!target.exists() || !target.isFile()) return null;
+            List<File> allowedRoots = new ArrayList<>();
+            File filesDir = ctx.getFilesDir();
+            if (filesDir != null) {
+                allowedRoots.add(new File(filesDir, "kora_gallery_videos"));
+                allowedRoots.add(new File(filesDir, WebUiBrowserActivity.GALLERY_QUEUE_DIR));
+            }
+            File extFiles = ctx.getExternalFilesDir(null);
+            if (extFiles != null) {
+                allowedRoots.add(extFiles);
+            }
+            for (String pubDir : new String[] {
+                Environment.DIRECTORY_PICTURES,
+                Environment.DIRECTORY_MOVIES,
+                Environment.DIRECTORY_DCIM,
+                Environment.DIRECTORY_DOWNLOADS
+            }) {
+                File pubRoot = Environment.getExternalStoragePublicDirectory(pubDir);
+                if (pubRoot != null) {
+                    allowedRoots.add(new File(pubRoot, "Nightmare"));
+                    allowedRoots.add(new File(pubRoot, "KoraStudio"));
+                    allowedRoots.add(new File(pubRoot, "KoraSaved"));
+                }
+            }
+            String targetPath = target.getPath();
+            for (File root : allowedRoots) {
+                if (root == null) continue;
+                String rootPath = root.getCanonicalPath();
+                if (targetPath.startsWith(rootPath + File.separator)) {
+                    return target;
+                }
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
+        return null;
+    }
+
+    private static long copyStreamToOutput(InputStream in, OutputStream out) throws IOException {
+        byte[] buf = new byte[32768];
+        long total = 0L;
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            out.write(buf, 0, n);
+            total += n;
+        }
+        out.flush();
+        return total;
+    }
+
     @PluginMethod
     public void saveGalleryImagesToDevice(PluginCall call) {
         final JSArray itemsArr = call.getArray("items");
@@ -7218,45 +7428,41 @@ public class KoraOnDevicePlugin extends Plugin {
                     String mediaUri = obj.optString("mediaUri", "").trim();
                     String explicitMime = obj.optString("mimeType", "").trim().toLowerCase(Locale.ROOT);
 
-                    byte[] bytes = null;
                     String header = "";
                     boolean isVideoItem = explicitMime.startsWith("video/")
                         || dataUrl.toLowerCase(Locale.ROOT).startsWith("data:video/")
                         || isSupportedGalleryVideoName(fileName)
                         || isSupportedGalleryVideoName(nativePath);
 
-                    if (!nativePath.isEmpty() && isVideoItem) {
-                        File srcFile = new File(nativePath);
-                        if (srcFile.exists() && srcFile.isFile()) {
-                            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                            try (InputStream is = new FileInputStream(srcFile)) {
-                                byte[] buf = new byte[16384];
-                                int n;
-                                while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
+                    File allowedSrcFile = (isVideoItem || dataUrl.isEmpty())
+                        ? resolveAllowedGalleryReadFile(ctx, nativePath)
+                        : null;
+                    Uri safeMediaUri = null;
+                    if (allowedSrcFile == null && (isVideoItem || dataUrl.isEmpty()) && !mediaUri.isEmpty()) {
+                        try {
+                            Uri parsedUri = Uri.parse(mediaUri);
+                            String scheme = parsedUri != null && parsedUri.getScheme() != null
+                                ? parsedUri.getScheme().toLowerCase(Locale.ROOT)
+                                : "";
+                            if ("content".equals(scheme)) {
+                                safeMediaUri = parsedUri;
                             }
-                            bytes = baos.toByteArray();
+                        } catch (Throwable ignored) {
+                            safeMediaUri = null;
                         }
                     }
-                    if ((bytes == null || bytes.length == 0) && !mediaUri.isEmpty() && isVideoItem) {
-                        try (InputStream is = ctx.getContentResolver().openInputStream(Uri.parse(mediaUri))) {
-                            if (is != null) {
-                                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                                byte[] buf = new byte[16384];
-                                int n;
-                                while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
-                                bytes = baos.toByteArray();
-                            }
-                        } catch (Throwable ignored) {}
-                    }
-                    if ((bytes == null || bytes.length == 0) && !dataUrl.isEmpty()) {
+
+                    byte[] decodedDataUrlBytes = null;
+                    if (allowedSrcFile == null && safeMediaUri == null) {
+                        if (dataUrl.isEmpty()) continue;
                         int commaIdx = dataUrl.indexOf(',');
                         if (commaIdx > 0 && commaIdx < dataUrl.length() - 1) {
                             header = dataUrl.substring(0, commaIdx).toLowerCase(Locale.ROOT);
                             String b64 = dataUrl.substring(commaIdx + 1);
-                            bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+                            decodedDataUrlBytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
                         }
+                        if (decodedDataUrlBytes == null || decodedDataUrlBytes.length == 0) continue;
                     }
-                    if (bytes == null || bytes.length == 0) continue;
 
                     String mime = !explicitMime.isEmpty() ? explicitMime : "image/png";
                     String ext = "png";
@@ -7308,16 +7514,36 @@ public class KoraOnDevicePlugin extends Plugin {
                             : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
                         Uri uri = ctx.getContentResolver().insert(tableUri, cv);
                         if (uri != null) {
+                            boolean wroteAny = false;
                             try (OutputStream os = ctx.getContentResolver().openOutputStream(uri)) {
                                 if (os != null) {
-                                    os.write(bytes);
-                                    os.flush();
+                                    if (allowedSrcFile != null) {
+                                        try (InputStream is = new BufferedInputStream(new FileInputStream(allowedSrcFile), 32768)) {
+                                            wroteAny = copyStreamToOutput(is, os) > 0L;
+                                        }
+                                    } else if (safeMediaUri != null) {
+                                        try (InputStream is = ctx.getContentResolver().openInputStream(safeMediaUri)) {
+                                            if (is != null) {
+                                                wroteAny = copyStreamToOutput(is, os) > 0L;
+                                            }
+                                        }
+                                    } else if (decodedDataUrlBytes != null) {
+                                        os.write(decodedDataUrlBytes);
+                                        os.flush();
+                                        wroteAny = decodedDataUrlBytes.length > 0;
+                                    }
                                 }
                             }
-                            ContentValues doneCv = new ContentValues();
-                            doneCv.put(saveAsVideo ? MediaStore.Video.Media.IS_PENDING : MediaStore.Images.Media.IS_PENDING, 0);
-                            ctx.getContentResolver().update(uri, doneCv, null, null);
-                            savedCount++;
+                            if (wroteAny) {
+                                ContentValues doneCv = new ContentValues();
+                                doneCv.put(saveAsVideo ? MediaStore.Video.Media.IS_PENDING : MediaStore.Images.Media.IS_PENDING, 0);
+                                ctx.getContentResolver().update(uri, doneCv, null, null);
+                                savedCount++;
+                            } else {
+                                try {
+                                    ctx.getContentResolver().delete(uri, null, null);
+                                } catch (Throwable ignored) {}
+                            }
                         }
                     } else {
                         File dir = new File(
@@ -7331,13 +7557,31 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (out.exists()) {
                             out = new File(dir, System.currentTimeMillis() + "_" + safeName);
                         }
+                        boolean wroteAny = false;
                         try (FileOutputStream fos = new FileOutputStream(out)) {
-                            fos.write(bytes);
-                            fos.flush();
+                            if (allowedSrcFile != null) {
+                                try (InputStream is = new BufferedInputStream(new FileInputStream(allowedSrcFile), 32768)) {
+                                    wroteAny = copyStreamToOutput(is, fos) > 0L;
+                                }
+                            } else if (safeMediaUri != null) {
+                                try (InputStream is = ctx.getContentResolver().openInputStream(safeMediaUri)) {
+                                    if (is != null) {
+                                        wroteAny = copyStreamToOutput(is, fos) > 0L;
+                                    }
+                                }
+                            } else if (decodedDataUrlBytes != null) {
+                                fos.write(decodedDataUrlBytes);
+                                fos.flush();
+                                wroteAny = decodedDataUrlBytes.length > 0;
+                            }
                         }
-                        legacyScanPaths.add(out.getAbsolutePath());
-                        legacyScanMimes.add(mime);
-                        savedCount++;
+                        if (wroteAny) {
+                            legacyScanPaths.add(out.getAbsolutePath());
+                            legacyScanMimes.add(mime);
+                            savedCount++;
+                        } else {
+                            out.delete();
+                        }
                     }
                 }
 
@@ -9031,7 +9275,15 @@ public class KoraOnDevicePlugin extends Plugin {
         for (Charset cs : charsets) {
             if (cs == null) continue;
             boolean ok = true;
-            for (Zip64CdEntry e : parsedEntries) {
+            final int MAX_GAME_ZIP_ENTRIES = 100_000;
+        final long MAX_GAME_ZIP_BYTES = 16L * 1024L * 1024L * 1024L;
+        int extractedEntries = 0;
+        long totalExtractedBytes = 0L;
+
+        for (Zip64CdEntry e : parsedEntries) {
+            if (++extractedEntries > MAX_GAME_ZIP_ENTRIES) {
+                throw new IOException("ZIP 엔트리 수가 허용 상한을 초과했습니다.");
+            }
                 if (e.utf8Flag || e.unicodePath != null) continue;
                 if (!canDecodeStrictly(e.rawName, cs)) {
                     ok = false;
@@ -9057,7 +9309,15 @@ public class KoraOnDevicePlugin extends Plugin {
         byte[] outBuf = new byte[131072];
         final byte[] dummyZero = new byte[] { 0 };
 
+        final int MAX_GAME_ZIP_ENTRIES = 100_000;
+        final long MAX_GAME_ZIP_BYTES = 16L * 1024L * 1024L * 1024L;
+        int extractedEntries = 0;
+        long totalExtractedBytes = 0L;
+
         for (Zip64CdEntry e : parsedEntries) {
+            if (++extractedEntries > MAX_GAME_ZIP_ENTRIES) {
+                throw new IOException("ZIP 엔트리 수가 허용 상한을 초과했습니다.");
+            }
             String decodedName = decodeZipEntryName(e.rawName, e.utf8Flag, e.unicodePath, chosenCharset, charsets);
             String normName = sanitizeZipEntryPath(decodedName);
             if (normName.isEmpty()) continue;
@@ -9101,6 +9361,10 @@ public class KoraOnDevicePlugin extends Plugin {
                         int chunk = (int) Math.min(inBuf.length, remaining);
                         int got = readChannelAt(ch, readPos, inBuf, 0, chunk);
                         if (got <= 0) break;
+                        totalExtractedBytes += got;
+                        if (totalExtractedBytes > MAX_GAME_ZIP_BYTES) {
+                            throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
+                        }
                         fos.write(inBuf, 0, got);
                         readPos += got;
                         remaining -= got;
@@ -9142,6 +9406,10 @@ public class KoraOnDevicePlugin extends Plugin {
                         int produced = inflater.inflate(outBuf);
                         if (produced > 0) {
                             zeroSpin = 0;
+                            totalExtractedBytes += produced;
+                            if (totalExtractedBytes > MAX_GAME_ZIP_BYTES) {
+                                throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
+                            }
                             fos.write(outBuf, 0, produced);
                         } else if (inflater.needsDictionary()) {
                             throw new IOException("암호화된 ZIP 항목은 지원하지 않습니다: " + normName);
@@ -9222,7 +9490,11 @@ public class KoraOnDevicePlugin extends Plugin {
 
         byte[] sigBuf = new byte[4];
         byte[] lfhRest = new byte[26];
+        final int MAX_GAME_ZIP_ENTRIES = 100_000;
+        final long MAX_GAME_ZIP_BYTES = 16L * 1024L * 1024L * 1024L;
+        int scannedEntries = 0;
         int extractedCount = 0;
+        long totalExtractedBytes = 0L;
 
         while (true) {
             int sigRead = readFullyOrEof(pbin, sigBuf, 4);
@@ -9285,6 +9557,9 @@ public class KoraOnDevicePlugin extends Plugin {
             String unicodePath = parseUnicodePathExtra(extra, 0, extraLen, rawName);
             String decodedName = decodeZipEntryName(rawName, (flags & 0x0800) != 0, unicodePath, null, charsets);
             String normName = sanitizeZipEntryPath(decodedName);
+            if (++scannedEntries > MAX_GAME_ZIP_ENTRIES) {
+                throw new IOException("ZIP 엔트리 수가 허용 상한을 초과했습니다.");
+            }
             boolean hasDataDescriptor = (flags & 0x0008) != 0;
 
             File outFile = null;
@@ -9310,6 +9585,10 @@ public class KoraOnDevicePlugin extends Plugin {
                             int chunk = (int) Math.min(inBuf.length, remaining);
                             int got = pbin.read(inBuf, 0, chunk);
                             if (got <= 0) break;
+                            totalExtractedBytes += got;
+                            if (totalExtractedBytes > MAX_GAME_ZIP_BYTES) {
+                                throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
+                            }
                             fos.write(inBuf, 0, got);
                             remaining -= got;
                         }
@@ -9351,6 +9630,10 @@ public class KoraOnDevicePlugin extends Plugin {
                         int produced = inflater.inflate(outBuf);
                         if (produced > 0) {
                             zeroSpin = 0;
+                            totalExtractedBytes += produced;
+                            if (totalExtractedBytes > MAX_GAME_ZIP_BYTES) {
+                                throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
+                            }
                             if (fos != null) fos.write(outBuf, 0, produced);
                         } else if (inflater.needsDictionary()) {
                             throw new IOException("암호화된 ZIP 항목은 지원하지 않습니다: " + normName);
@@ -9420,8 +9703,15 @@ public class KoraOnDevicePlugin extends Plugin {
                 File canonicalDest = destDir.getCanonicalFile();
                 String destPrefix = canonicalDest.getPath() + File.separator;
                 byte[] buf = new byte[131072];
+                final int MAX_GAME_ZIP_ENTRIES = 100_000;
+                final long MAX_GAME_ZIP_BYTES = 16L * 1024L * 1024L * 1024L;
+                int extractedEntries = 0;
+                long totalExtractedBytes = 0L;
                 Enumeration<? extends ZipEntry> entries = zf.entries();
                 while (entries.hasMoreElements()) {
+                    if (++extractedEntries > MAX_GAME_ZIP_ENTRIES) {
+                        throw new IOException("ZIP 엔트리 수가 허용 상한을 초과했습니다.");
+                    }
                     ZipEntry entry = entries.nextElement();
                     String normName = sanitizeZipEntryPath(entry.getName());
                     if (normName.isEmpty()) continue;
@@ -9439,6 +9729,10 @@ public class KoraOnDevicePlugin extends Plugin {
                              FileOutputStream fos = new FileOutputStream(outFile)) {
                             int len;
                             while ((len = eis.read(buf)) > 0) {
+                                totalExtractedBytes += len;
+                                if (totalExtractedBytes > MAX_GAME_ZIP_BYTES) {
+                                    throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
+                                }
                                 fos.write(buf, 0, len);
                             }
                         }

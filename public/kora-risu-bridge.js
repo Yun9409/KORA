@@ -464,6 +464,22 @@
       } catch (e) {
         releaseLocalEndpoint = null;
       }
+      if (nativeAndroid) {
+        try {
+          var hasAuth = Object.keys(headers).some(function (k) {
+            return String(k).toLowerCase() === 'authorization' && String(headers[k] || '').trim().length > 0;
+          });
+          if (!hasAuth) {
+            var plug = getKoraNativePlugin();
+            if (plug && typeof plug.getEngineStatus === 'function') {
+              var st = await plug.getEngineStatus();
+              if (st && st.localApiToken) {
+                headers['Authorization'] = 'Bearer ' + String(st.localApiToken);
+              }
+            }
+          }
+        } catch (e) {}
+      }
     }
 
     var releaseOnce = function () {

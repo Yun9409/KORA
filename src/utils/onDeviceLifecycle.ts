@@ -3,6 +3,7 @@ import {
   buildStartLlamaParams,
   isNativeAndroidApp,
   KoraOnDevice,
+  setLocalLlmAuthToken,
   type LoadLiteRtResult,
   type StartLlamaResult,
 } from './nativeBridge';
@@ -482,6 +483,7 @@ export async function ensureLocalLlmLoaded(
     );
 
     const status = await KoraOnDevice.getEngineStatus();
+    setLocalLlmAuthToken(status?.localApiToken);
     if (
       isLiteRt &&
       status.liteRtLoaded &&
@@ -531,19 +533,21 @@ export async function ensureLocalLlmLoaded(
     );
 
     if (isLiteRt) {
-      await KoraOnDevice.loadLiteRtModel({
+      const liteRes = await KoraOnDevice.loadLiteRtModel({
         modelPath: target.filePath,
         backend: settings.liteRtBackend || 'gpu',
         maxTokens: settings.contextSize,
         threads: settings.nThreads,
         enableVision: wantLiteRtVision,
       });
+      setLocalLlmAuthToken(liteRes?.localApiToken);
     } else {
       const startRes = await KoraOnDevice.startLlamaServer(
         buildStartLlamaParams(target.filePath, settings, {
           mmprojPath: desiredMmprojPath,
         })
       );
+      setLocalLlmAuthToken(startRes?.localApiToken);
       if (startRes.memoryRescueMode) {
         onStatus?.('대용량 모델 RAM 최적화(CPU mmap) 모드로 로드되었습니다.');
       }

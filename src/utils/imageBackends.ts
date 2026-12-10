@@ -1244,7 +1244,7 @@ async function generateViaNovelAi(
       targetUrl,
       method: 'POST',
       token,
-      extraHeaders: parseExtraHeadersJson(settings.customImageExtraHeadersJson),
+      extraHeaders: {},
       payload: {
         input: promptText,
         model,
@@ -1578,7 +1578,7 @@ export async function fetchLastUsedComfyWorkflow(
   signal?: AbortSignal
 ): Promise<LastComfyWorkflowResult | null> {
   const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
-  const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
+  const extraHeaders: Record<string, string> = {};
   const token = getEffectiveImageToken(settings, 'comfyui');
 
   const res = await resolveRemoteOrJsonCall({
@@ -1968,7 +1968,7 @@ async function generateViaComfyUi(
   params: GenerateImageParams
 ): Promise<GenerateImageResult> {
   const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
-  const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
+  const extraHeaders: Record<string, string> = {};
   const token = getEffectiveImageToken(settings, 'comfyui');
   const usedSeed = resolveSeed(settings.imgSeed);
   const negText = (params.negativePrompt ?? settings.imgNegativePrompt).trim();
@@ -2440,7 +2440,7 @@ async function generateViaNightmare(
 
   const base = conn.base;
   const token = conn.token;
-  const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
+  const extraHeaders: Record<string, string> = {};
   const usedSeed = resolveSeed(settings.imgSeed);
   const isImg2Img = Boolean(params.initImageDataUrl);
   const negText = (params.negativePrompt ?? settings.imgNegativePrompt).trim();
@@ -2799,7 +2799,10 @@ export async function generateStudioImage(
     throw new Error('생성할 이미지 프롬프트를 입력해 주세요.');
   }
 
-  const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
+  const extraHeaders =
+    settings.imageBackend === 'custom_api'
+      ? parseExtraHeadersJson(settings.customImageExtraHeadersJson)
+      : {};
 
   switch (settings.imageBackend) {
     case 'nightmare':
@@ -2890,7 +2893,10 @@ export async function testImageBackendConnection(
 ): Promise<ImageBackendProbeResult> {
   const start = performance.now();
   const backend = overrideBackend || settings.imageBackend;
-  const extraHeaders = parseExtraHeadersJson(settings.customImageExtraHeadersJson);
+  const extraHeaders =
+    backend === 'custom_api'
+      ? parseExtraHeadersJson(settings.customImageExtraHeadersJson)
+      : {};
 
   try {
     if (backend === 'nightmare') {
