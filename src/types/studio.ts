@@ -449,9 +449,11 @@ export interface EngineSettings {
   /** Currently active local model id (when using llama_native or litert_native) */
   activeLocalModelId: string;
   /** Preferred LiteRT-LM accelerator backend */
-  liteRtBackend: 'gpu' | 'cpu';
+  liteRtBackend: 'npu' | 'gpu' | 'cpu';
   /** Dedicated LiteRT-LM maxNumTokens context window (4096..65536); falls back to contextSize when omitted */
   liteRtContextSize?: number;
+  /** Enable Speculative Decoding / MTP on LiteRT-LM when supported (default: true) */
+  liteRtSpeculativeDecoding?: boolean;
   /** Automatically unload resident local LLM weights from RAM when switching to remote API (default: true) */
   unloadLocalOnApiSwitch?: boolean;
 
@@ -541,7 +543,7 @@ export interface EngineSettings {
   ubatchSize: number;
   /** -1 = auto/all layers, 0 = CPU only, N = offload N layers */
   nGpuLayers: number;
-  llamaAccelerator: 'auto' | 'vulkan' | 'hexagon' | 'cpu';
+  llamaAccelerator: 'auto' | 'vulkan' | 'opencl' | 'hexagon' | 'cpu';
   kvCacheTypeK: KvCacheQuantType;
   kvCacheTypeV: KvCacheQuantType;
   flashAttn: 'auto' | 'on' | 'off';

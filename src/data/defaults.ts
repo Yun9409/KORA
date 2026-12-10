@@ -131,6 +131,7 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   activeLocalModelId: '',
   liteRtBackend: 'gpu',
   liteRtContextSize: 8192,
+  liteRtSpeculativeDecoding: true,
   unloadLocalOnApiSwitch: true,
 
   llmBaseUrl: '',

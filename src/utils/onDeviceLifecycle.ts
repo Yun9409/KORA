@@ -559,6 +559,7 @@ function buildLocalLlmLoadSignature(
       backend: settings.liteRtBackend || 'gpu',
       contextSize: getRequestedLiteRtContextSize(settings),
       nThreads: settings.nThreads,
+      speculative: settings.liteRtSpeculativeDecoding !== false,
     });
   }
   return JSON.stringify({
@@ -854,6 +855,7 @@ export async function ensureLocalLlmLoaded(
         maxTokens: requestedLiteRtCtx,
         threads: settings.nThreads,
         enableVision: wantLiteRtVision,
+        enableSpeculative: settings.liteRtSpeculativeDecoding !== false,
       });
       setLocalLlmAuthToken(liteRes?.localApiToken, parsePortFromBaseUrl(liteRes?.baseUrl) ?? 8080);
       updateLiteRtRuntimeInfoFromLoadResult(liteRes);
@@ -999,6 +1001,7 @@ export async function reloadLocalLlmWithLifecycle(
           backend: settings.liteRtBackend || 'gpu',
           maxTokens: getRequestedLiteRtContextSize(settings),
           threads: settings.nThreads,
+          enableSpeculative: settings.liteRtSpeculativeDecoding !== false,
         });
         setLocalLlmAuthToken(res?.localApiToken, parsePortFromBaseUrl(res?.baseUrl) ?? 8080);
         updateLiteRtRuntimeInfoFromLoadResult(res);

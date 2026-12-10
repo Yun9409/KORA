@@ -137,7 +137,7 @@ export interface StartLlamaParams {
   customChatTemplate?: string;
   ropeFreqBase?: number;
   ropeFreqScale?: number;
-  accelerator?: 'auto' | 'vulkan' | 'hexagon' | 'cpu';
+  accelerator?: 'auto' | 'vulkan' | 'opencl' | 'hexagon' | 'cpu';
   mmprojPath?: string;
   maxMemoryMode?: boolean;
   parallelSlots?: number;
@@ -178,10 +178,11 @@ export interface NativeDownloadStatus {
 
 export interface LoadLiteRtParams {
   modelPath: string;
-  backend?: 'gpu' | 'cpu';
+  backend?: 'npu' | 'gpu' | 'cpu';
   maxTokens?: number;
   threads?: number;
   enableVision?: boolean;
+  enableSpeculative?: boolean;
 }
 
 export interface LoadLiteRtResult {

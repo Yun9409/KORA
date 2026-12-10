@@ -4637,11 +4637,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   </div>
                 )}
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 {(
                   [
                     { id: 'auto', label: '자동 (NPU·GPU)' },
                     { id: 'vulkan', label: 'Vulkan GPU' },
+                    { id: 'opencl', label: 'OpenCL (Adreno)' },
                     { id: 'hexagon', label: 'Hexagon NPU' },
                     { id: 'cpu', label: 'CPU 전용' },
                   ] as const
@@ -4671,7 +4672,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 })}
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Hexagon NPU · Vulkan GPU 자동 가속 (GPU 레이어 -1 = 자동)
+                Hexagon NPU · Vulkan GPU · Adreno OpenCL · KleidiAI CPU 자동/수동 가속 (GPU 레이어 -1 = 자동)
               </p>
             </div>
 
@@ -4680,30 +4681,60 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 LiteRT-LM (.litertlm / .task) 가속기 백엔드
               </p>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ liteRtBackend: 'npu' })}
+                  className={`min-h-[42px] px-2 py-1.5 rounded-xl text-xs font-semibold flex items-center justify-center text-center leading-tight transition-colors ${
+                    settings.liteRtBackend === 'npu'
+                      ? 'kora-btn-primary'
+                      : 'kora-btn-glass text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  NPU 우선 (자동 폴백)
+                </button>
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ liteRtBackend: 'gpu' })}
-                  className={`min-h-[42px] px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center justify-center text-center leading-tight transition-colors ${
+                  className={`min-h-[42px] px-2 py-1.5 rounded-xl text-xs font-semibold flex items-center justify-center text-center leading-tight transition-colors ${
                     settings.liteRtBackend === 'gpu'
                       ? 'kora-btn-primary'
                       : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                   }`}
                 >
-                  GPU 우선 (자동 CPU 폴백)
+                  GPU 우선 (권장)
                 </button>
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ liteRtBackend: 'cpu' })}
-                  className={`min-h-[42px] px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center justify-center text-center leading-tight transition-colors ${
+                  className={`min-h-[42px] px-2 py-1.5 rounded-xl text-xs font-semibold flex items-center justify-center text-center leading-tight transition-colors ${
                     settings.liteRtBackend === 'cpu'
                       ? 'kora-btn-primary'
                       : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                   }`}
                 >
-                  CPU 전용 (호환성 우선)
+                  CPU 전용
                 </button>
               </div>
+
+              <label className="kora-glass-tile rounded-xl px-3 py-2.5 flex items-center justify-between gap-3 cursor-pointer">
+                <div className="min-w-0">
+                  <span className="block text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    LiteRT-LM MTP 추측 디코딩 (Speculative Decoding)
+                  </span>
+                  <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                    지원 모델에서 토큰 생성 가속 · 일부 기기에서 속도가 떨어지면 끄기(OFF) 권장
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.liteRtSpeculativeDecoding !== false}
+                  onChange={(e) =>
+                    onUpdateSettings({ liteRtSpeculativeDecoding: e.target.checked })
+                  }
+                  className="w-4 h-4 accent-[#3B9EFF] shrink-0"
+                />
+              </label>
 
               {(() => {
                 const requestedLiteRtCtx = getRequestedLiteRtContextSize(settings);

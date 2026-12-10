@@ -216,6 +216,12 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean llamaSupportsReasoningFormatFlag = false;
     private volatile boolean llamaSupportsCacheReuseFlag = false;
     private volatile boolean llamaSupportsApiKeyFlag = false;
+    private volatile boolean llamaSupportsCacheRamFlag = false;
+    private volatile boolean llamaSupportsCtxCheckpointsFlag = false;
+    private volatile boolean llamaSupportsSlotsFlag = false;
+    private volatile boolean llamaSupportsSlotSavePathFlag = false;
+    private volatile boolean llamaReadyAndVerified = false;
+    private volatile String llamaActiveSlotFile = "";
     private volatile String localLlmApiToken = "";
 
     private synchronized String getOrCreateLocalLlmApiToken() {
@@ -1547,6 +1553,48 @@ public class KoraOnDevicePlugin extends Plugin {
         return false;
     }
 
+    private String findVendorOpenClPath() {
+        String[] candidates = new String[] {
+            "/vendor/lib64/libOpenCL.so",
+            "/system/vendor/lib64/libOpenCL.so",
+            "/vendor/lib64/libOpenCL-pixel.so",
+            "/vendor/lib64/egl/libGLES_mali.so",
+            "/vendor/lib64/libPVROCL.so"
+        };
+        for (String p : candidates) {
+            File f = new File(p);
+            if (f.isFile() && f.canRead()) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    private boolean hasVendorOpenClLibrary() {
+        return findVendorOpenClPath() != null;
+    }
+
+    private File ensureOpenClIcdDir(boolean enableVendor) {
+        File dir = new File(getContext().getCacheDir(), enableVendor ? "opencl_icd" : "opencl_empty");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        File icdFile = new File(dir, "vendor.icd");
+        if (enableVendor) {
+            String vendorPath = findVendorOpenClPath();
+            if (vendorPath != null) {
+                try (FileOutputStream fos = new FileOutputStream(icdFile, false)) {
+                    fos.write((vendorPath + "\n").getBytes(StandardCharsets.UTF_8));
+                } catch (Throwable ignored) {}
+            } else if (icdFile.exists()) {
+                icdFile.delete();
+            }
+        } else if (icdFile.exists()) {
+            icdFile.delete();
+        }
+        return dir;
+    }
+
     private void configureNativeAcceleratorEnv(ProcessBuilder pb, String accelerator) {
         configureNativeAcceleratorEnv(pb, accelerator, 1, false);
     }
@@ -1597,6 +1645,16 @@ public class KoraOnDevicePlugin extends Plugin {
             env.put("GGML_DISABLE_VULKAN", "1");
             env.put("GGML_VK_VISIBLE_DEVICES", "");
             env.put("GGML_HEXAGON_DEVICES", "none");
+            env.put("OCL_ICD_VENDORS", ensureOpenClIcdDir(false).getAbsolutePath());
+            env.remove("GGML_VK_DISABLE_COOPMAT");
+            env.remove("GGML_VK_DISABLE_COOPMAT2");
+            env.remove("GGML_VK_DISABLE_F16");
+            env.remove("GGML_HEXAGON_POWER_MODE");
+        } else if ("opencl".equals(acc)) {
+            env.put("GGML_DISABLE_VULKAN", "1");
+            env.put("GGML_VK_VISIBLE_DEVICES", "");
+            env.put("GGML_HEXAGON_DEVICES", "none");
+            env.put("OCL_ICD_VENDORS", ensureOpenClIcdDir(true).getAbsolutePath());
             env.remove("GGML_VK_DISABLE_COOPMAT");
             env.remove("GGML_VK_DISABLE_COOPMAT2");
             env.remove("GGML_VK_DISABLE_F16");
@@ -1612,14 +1670,16 @@ public class KoraOnDevicePlugin extends Plugin {
                 env.remove("GGML_VK_DISABLE_F16");
             }
             env.put("GGML_HEXAGON_DEVICES", "none");
+            env.put("OCL_ICD_VENDORS", ensureOpenClIcdDir(false).getAbsolutePath());
             env.remove("GGML_HEXAGON_POWER_MODE");
         } else {
-            // Isolate Hexagon NPU from Vulkan in both "hexagon" and "auto" (when Hexagon is present);
-            // startLlamaServer falls back cleanly to isolated Vulkan if Hexagon boot or coherence fails.
+            // Isolate Hexagon NPU from Vulkan & OpenCL in both "hexagon" and "auto" (when Hexagon is present);
+            // startLlamaServer falls back cleanly to isolated Vulkan / OpenCL if Hexagon boot or coherence fails.
             env.put("GGML_HEXAGON_DEVICES", String.valueOf(htpCount));
             env.put("GGML_HEXAGON_POWER_MODE", "burst");
             env.put("GGML_DISABLE_VULKAN", "1");
             env.put("GGML_VK_VISIBLE_DEVICES", "");
+            env.put("OCL_ICD_VENDORS", ensureOpenClIcdDir(false).getAbsolutePath());
             env.remove("GGML_VK_DISABLE_COOPMAT");
             env.remove("GGML_VK_DISABLE_COOPMAT2");
             env.remove("GGML_VK_DISABLE_F16");
@@ -1665,7 +1725,16 @@ public class KoraOnDevicePlugin extends Plugin {
                 return "Vulkan GPU";
             }
         }
-        if (lower.contains("ggml_opencl") && !lower.contains("error") && !lower.contains("failed")) {
+        if ((lower.contains("ggml_opencl:") || lower.contains("ggml_opencl"))
+                && !lower.contains("error") && !lower.contains("failed")) {
+            if (lower.contains("selecting device:")) {
+                int selIdx = lower.indexOf("selecting device:");
+                String dev = line.substring(selIdx + 17).trim().replace("'", "");
+                if (!dev.isEmpty()) {
+                    if (dev.length() > 36) dev = dev.substring(0, 36).trim();
+                    return "OpenCL GPU (" + dev + ")";
+                }
+            }
             if (current.isEmpty() || "CPU".equals(current)) {
                 return "OpenCL GPU";
             }
@@ -2389,7 +2458,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     String nglArg;
                     if ("cpu".equalsIgnoreCase(effAcc)) {
                         nglArg = "0";
-                    } else if ("hexagon".equalsIgnoreCase(effAcc) && nGpuLayers < 0) {
+                    } else if (("hexagon".equalsIgnoreCase(effAcc) || "opencl".equalsIgnoreCase(effAcc)) && nGpuLayers < 0) {
                         nglArg = "99";
                     } else if (nGpuLayers < 0) {
                         nglArg = "auto";
@@ -2519,6 +2588,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             && vulkanSafeMode
                             && !"0".equals(nglArg)
                             && !"cpu".equalsIgnoreCase(effAcc)
+                            && !"opencl".equalsIgnoreCase(effAcc)
                             && !triedSafeVulkanTuple) {
                         stopLlamaInternal();
                         String vkSafeNgl = nGpuLayers < 0 ? "auto" : String.valueOf(nGpuLayers);
@@ -2543,6 +2613,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             && vulkanSafeMode
                             && !"0".equals(nglArg)
                             && !"cpu".equalsIgnoreCase(effAcc)
+                            && !"opencl".equalsIgnoreCase(effAcc)
                             && !looksLikeLlamaOomError(firstErr)) {
                         stopLlamaInternal();
                         String vkFp32Ngl = nGpuLayers < 0 ? "auto" : String.valueOf(nGpuLayers);
@@ -2559,6 +2630,51 @@ public class KoraOnDevicePlugin extends Plugin {
                             usedVulkanFp32Fallback = true;
                         } else {
                             firstErr = vkFp32Err;
+                        }
+                    }
+
+                    // Stage 2D: Adreno OpenCL isolated fallback (when compiled with GGML_OPENCL and vendor libOpenCL exists)
+                    if (firstErr != null
+                            && !"0".equals(nglArg)
+                            && !"cpu".equalsIgnoreCase(effAcc)
+                            && !"opencl".equalsIgnoreCase(effAcc)
+                            && !looksLikeLlamaOomError(firstErr)
+                            && hasVendorOpenClLibrary()) {
+                        stopLlamaInternal();
+                        String oclNgl = nGpuLayers < 0 ? "99" : String.valueOf(nGpuLayers);
+                        String oclErr = launchLlamaAttempt(
+                            llamaBin, modelFile, resolvedMmproj, port, effCtx, effThreads, effThreadsBatch,
+                            effBatch, effUbatch, oclNgl, "f16", "f16", "off", effMmap, effMlock,
+                            contextShift, useJinja, chatTemplateMode, customChatTemplate,
+                            ropeFreqBase, ropeFreqScale, "opencl", maxMemoryMode, noMmprojOffload,
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false
+                        );
+                        if (oclErr == null) {
+                            firstErr = null;
+                            effAcc = "opencl";
+                        } else {
+                            firstErr = oclErr;
+                        }
+                    }
+
+                    // If user explicitly chose OpenCL and it failed, fall back cleanly to Vulkan safe tuple before CPU rescue
+                    if (firstErr != null
+                            && !"0".equals(nglArg)
+                            && "opencl".equalsIgnoreCase(effAcc)) {
+                        stopLlamaInternal();
+                        String vkOclNgl = nGpuLayers < 0 ? "auto" : String.valueOf(nGpuLayers);
+                        String vkOclErr = launchLlamaAttempt(
+                            llamaBin, modelFile, resolvedMmproj, port, effCtx, effThreads, effThreadsBatch,
+                            effBatch, effUbatch, vkOclNgl, "f16", "f16", "off", effMmap, effMlock,
+                            contextShift, useJinja, chatTemplateMode, customChatTemplate,
+                            ropeFreqBase, ropeFreqScale, "vulkan", maxMemoryMode, noMmprojOffload,
+                            bootTimeoutMs, 1, parallelSlots, reasoningFormat, true, false
+                        );
+                        if (vkOclErr == null) {
+                            firstErr = null;
+                            effAcc = "vulkan";
+                        } else {
+                            firstErr = vkOclErr;
                         }
                     }
 
@@ -2609,6 +2725,15 @@ public class KoraOnDevicePlugin extends Plugin {
                         detected = detected + " (대용량 메모리 최적화)";
                     }
                     llamaActiveBackend = detected;
+
+                    String slotKey = modelFile.getAbsolutePath() + "|" + modelFile.length() + "|"
+                        + llamaLoadedContextSize + "|" + stage1K + "|" + stage1V + "|" + detected;
+                    String slotFileName = "slot_" + sha256HexBytes(slotKey.getBytes(StandardCharsets.UTF_8)).substring(0, 16) + ".bin";
+                    llamaActiveSlotFile = slotFileName;
+                    if (llamaSupportsSlotsFlag && llamaSupportsSlotSavePathFlag && parallelSlots == 1) {
+                        restoreLlamaActiveSlotBestEffort(port, slotFileName);
+                    }
+                    llamaReadyAndVerified = true;
                     JSObject ret = new JSObject();
                     ret.put("ok", true);
                     ret.put("baseUrl", "http://127.0.0.1:" + port + "/v1");
@@ -2652,6 +2777,10 @@ public class KoraOnDevicePlugin extends Plugin {
                 llamaSupportsReasoningFormatFlag = helpOut.contains("--reasoning-format");
                 llamaSupportsCacheReuseFlag = helpOut.contains("--cache-reuse");
                 llamaSupportsApiKeyFlag = helpOut.contains("--api-key");
+                llamaSupportsCacheRamFlag = helpOut.contains("--cache-ram");
+                llamaSupportsCtxCheckpointsFlag = helpOut.contains("--ctx-checkpoints");
+                llamaSupportsSlotsFlag = helpOut.contains("--slots");
+                llamaSupportsSlotSavePathFlag = helpOut.contains("--slot-save-path");
                 llamaCapsProbed = true;
             }
         } catch (Exception ignored) {
@@ -2733,6 +2862,8 @@ public class KoraOnDevicePlugin extends Plugin {
         llamaEffectiveThreadsBatch = effThreadsBatchVal;
         llamaEffectiveBatchSize = effBatchVal;
         llamaEffectiveUbatchSize = effUbatchVal;
+        llamaReadyAndVerified = false;
+        llamaActiveSlotFile = "";
         synchronized (llamaLogRing) {
             llamaLogRing.clear();
         }
@@ -2825,6 +2956,22 @@ public class KoraOnDevicePlugin extends Plugin {
 
         if (llamaSupportsContextShiftFlag) {
             cmd.add(contextShift ? "--context-shift" : "--no-context-shift");
+        }
+        // Bound mobile prompt cache RAM & context checkpoints (defaults are 8192 MiB / 32 checkpoints on desktop)
+        if (llamaSupportsCacheRamFlag) {
+            long totalRamBytes = readRealMemoryStats().totalBytes;
+            cmd.add("--cache-ram");
+            cmd.add(totalRamBytes > 10L * 1024L * 1024L * 1024L ? "512" : "256");
+        }
+        if (llamaSupportsCtxCheckpointsFlag) {
+            cmd.add("--ctx-checkpoints");
+            cmd.add("4");
+        }
+        if (llamaSupportsSlotsFlag && llamaSupportsSlotSavePathFlag && parallelSlots == 1) {
+            File slotDir = getLlamaSlotsDir();
+            cmd.add("--slots");
+            cmd.add("--slot-save-path");
+            cmd.add(slotDir.getAbsolutePath());
         }
         // Standard exact-prefix KV reuse uses cache_prompt:true; skip --cache-reuse SWA/RoPE KV shifting
         // which can corrupt attention/logits on Gemma 4, Qwen, and Llama models.
@@ -3050,9 +3197,112 @@ public class KoraOnDevicePlugin extends Plugin {
         return unloaded;
     }
 
+    private File getLlamaSlotsDir() {
+        File dir = new File(getContext().getCacheDir(), "llama_slots");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private void pruneOldLlamaSlotFiles(File slotDir, String keepName) {
+        try {
+            File[] files = slotDir.listFiles((d, name) -> name != null && name.endsWith(".bin"));
+            if (files == null || files.length <= 2) return;
+            java.util.Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            for (int i = 2; i < files.length; i++) {
+                if (keepName == null || !keepName.equals(files[i].getName())) {
+                    files[i].delete();
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void saveLlamaActiveSlotBestEffort(int port, String slotFileName) {
+        if (slotFileName == null || slotFileName.isEmpty()) return;
+        HttpURLConnection conn = null;
+        try {
+            File slotDir = getLlamaSlotsDir();
+            conn = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/slots/0?action=save").openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(800);
+            conn.setReadTimeout(2000);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Authorization", "Bearer " + getOrCreateLocalLlmApiToken());
+            conn.setRequestProperty("Connection", "close");
+            String body = new JSONObject().put("filename", slotFileName).toString();
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.getBytes(StandardCharsets.UTF_8));
+                os.flush();
+            }
+            int code = conn.getResponseCode();
+            InputStream rs = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            if (rs != null) {
+                try {
+                    byte[] drain = new byte[512];
+                    while (rs.read(drain) != -1) {}
+                } finally {
+                    try { rs.close(); } catch (Throwable ignored) {}
+                }
+            }
+            pruneOldLlamaSlotFiles(slotDir, slotFileName);
+        } catch (Throwable ignored) {
+            // Best-effort KV snapshot save
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void restoreLlamaActiveSlotBestEffort(int port, String slotFileName) {
+        if (slotFileName == null || slotFileName.isEmpty()) return;
+        File slotFile = new File(getLlamaSlotsDir(), slotFileName);
+        if (!slotFile.isFile() || slotFile.length() <= 0L) return;
+        // Ignore stale snapshots older than 12 hours
+        if ((System.currentTimeMillis() - slotFile.lastModified()) > 12L * 3600L * 1000L) {
+            slotFile.delete();
+            return;
+        }
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/slots/0?action=restore").openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(800);
+            conn.setReadTimeout(2500);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Authorization", "Bearer " + getOrCreateLocalLlmApiToken());
+            conn.setRequestProperty("Connection", "close");
+            String body = new JSONObject().put("filename", slotFileName).toString();
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.getBytes(StandardCharsets.UTF_8));
+                os.flush();
+            }
+            int code = conn.getResponseCode();
+            InputStream rs = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            if (rs != null) {
+                try {
+                    byte[] drain = new byte[512];
+                    while (rs.read(drain) != -1) {}
+                } finally {
+                    try { rs.close(); } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {
+            // Best-effort KV snapshot restore; server proceeds with normal prefill
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     private boolean stopLlamaInternal() {
         Process p = llamaProcess;
         boolean wasRunning = p != null && p.isAlive();
+        if (wasRunning && llamaReadyAndVerified && llamaSupportsSlotsFlag && llamaSupportsSlotSavePathFlag && !llamaActiveSlotFile.isEmpty()) {
+            saveLlamaActiveSlotBestEffort(llamaPort, llamaActiveSlotFile);
+        }
+        llamaReadyAndVerified = false;
+        llamaActiveSlotFile = "";
         llamaProcess = null;
         llamaLoadedModel = "";
         llamaLoadedPath = "";
@@ -3876,6 +4126,89 @@ public class KoraOnDevicePlugin extends Plugin {
         return LITERT_TURN_CONTEXT_RE.matcher(raw).replaceFirst("").trim();
     }
 
+    /**
+     * Searches APK nativeLibraryDir and app-private litert_npu dir for a vendor dispatch library
+     * (`libLiteRtDispatch_*.so`) so Backend.NPU is NEVER called without a dispatch runtime (prevents SIGABRT).
+     */
+    private String findLiteRtNpuDispatchDir() {
+        File[] candidateDirs = new File[] {
+            new File(getContext().getApplicationInfo().nativeLibraryDir),
+            new File(getContext().getFilesDir(), "litert_npu")
+        };
+        for (File dir : candidateDirs) {
+            if (!dir.isDirectory()) continue;
+            File[] files = dir.listFiles();
+            if (files == null) continue;
+            for (File f : files) {
+                String name = f.getName();
+                if (name.startsWith("libLiteRtDispatch_") && name.endsWith(".so")) {
+                    return dir.getAbsolutePath();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Backend createLiteRtNpuBackend(String dispatchDir) {
+        try {
+            Class<?> npuCls = Class.forName("com.google.ai.edge.litertlm.Backend$NPU");
+            if (dispatchDir != null && !dispatchDir.isEmpty()) {
+                try {
+                    Constructor<?> ctor = npuCls.getConstructor(String.class);
+                    Object inst = ctor.newInstance(dispatchDir);
+                    if (inst instanceof Backend) return (Backend) inst;
+                } catch (Throwable ignored) {}
+            }
+            try {
+                Constructor<?> ctor = npuCls.getConstructor();
+                Object inst = ctor.newInstance();
+                if (inst instanceof Backend) return (Backend) inst;
+            } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /**
+     * Best-effort reflection probe using LiteRT-LM ModelInfo (0.18+) to detect model context ceilings
+     * before Engine.initialize(), skipping wasted oversized init retries on 4096-fixed checkpoints.
+     */
+    private static int probeLiteRtModelMaxContext(String modelPath) {
+        try {
+            Object info = null;
+            try {
+                Method m = Engine.class.getMethod("getModelInfo", String.class);
+                info = m.invoke(null, modelPath);
+            } catch (Throwable ignored) {}
+            if (info == null) {
+                try {
+                    Class<?> infoCls = Class.forName("com.google.ai.edge.litertlm.ModelInfo");
+                    try {
+                        Method m = infoCls.getMethod("fromFile", String.class);
+                        info = m.invoke(null, modelPath);
+                    } catch (Throwable ignored) {
+                        Field comp = infoCls.getField("Companion");
+                        Object companion = comp.get(null);
+                        Method m = companion.getClass().getMethod("fromFile", String.class);
+                        info = m.invoke(companion, modelPath);
+                    }
+                } catch (Throwable ignored) {}
+            }
+            if (info == null) return 0;
+            String[] getters = new String[] { "getMaxNumTokens", "getMaxTokens", "getContextLength" };
+            for (String g : getters) {
+                try {
+                    Method gm = info.getClass().getMethod(g);
+                    Object val = gm.invoke(info);
+                    if (val instanceof Number) {
+                        int n = ((Number) val).intValue();
+                        if (n >= 512 && n <= 262144) return n;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+        return 0;
+    }
+
     @PluginMethod
     public void loadLiteRtModel(PluginCall call) {
         String modelPath = call.getString("modelPath", "");
@@ -3885,6 +4218,7 @@ public class KoraOnDevicePlugin extends Plugin {
         int defaultThreads = Math.max(1, Math.min(availCores, detectPerformanceCoreCount()));
         int threads = Math.max(1, Math.min(availCores, safeInt(call, "threads", defaultThreads)));
         boolean enableVision = safeBool(call, "enableVision", false);
+        boolean enableSpeculative = safeBool(call, "enableSpeculative", true);
 
         if (modelPath == null || modelPath.trim().isEmpty()) {
             call.reject("로드할 .litertlm 모델 파일 경로를 먼저 선택해 주세요.");
@@ -3960,14 +4294,24 @@ public class KoraOnDevicePlugin extends Plugin {
                             }
                         }
 
+                        boolean wantNpu = "npu".equalsIgnoreCase(preferredBackend);
                         boolean wantGpu = !"cpu".equalsIgnoreCase(preferredBackend);
                         Engine loaded = null;
                         int loadedMaxTokens = initialTokens;
                         boolean loadedHasVision = false;
                         boolean loadedSpeculative = false;
                         boolean fixedContextFallbackTriggered = false;
-                        String actualBackend = wantGpu ? "GPU" : "CPU";
+                        int probedMaxCtx = probeLiteRtModelMaxContext(modelFile.getAbsolutePath());
+                        if (probedMaxCtx > 0 && probedMaxCtx < initialTokens) {
+                            if (probedMaxCtx == 4096 && requestedTokens > 4096) {
+                                fixedContextFallbackTriggered = true;
+                            }
+                            initialTokens = probedMaxCtx;
+                            loadedMaxTokens = initialTokens;
+                        }
+                        String actualBackend = wantNpu ? "NPU" : (wantGpu ? "GPU" : "CPU");
                         String gpuError = null;
+                        String npuNote = null;
                         final int VISION_NONE = 0;
                         final int VISION_CPU = 1;
                         final int VISION_GPU = 2;
@@ -3977,8 +4321,99 @@ public class KoraOnDevicePlugin extends Plugin {
                             : new int[] { VISION_NONE };
                         boolean[] cpuVisionAttempts = enableVision ? new boolean[] { true, false } : new boolean[] { false };
                         int visionThreads = Math.max(1, threads);
+                        boolean[] specPrefAttempts = enableSpeculative ? new boolean[] { true, false } : new boolean[] { false };
 
-                        if (wantGpu) {
+                        if (wantNpu) {
+                            String npuDispatchDir = findLiteRtNpuDispatchDir();
+                            if (npuDispatchDir == null) {
+                                npuNote = "NPU 디스패치 라이브러리(libLiteRtDispatch_*.so) 미설치로 GPU로 자동 전환됨";
+                            } else if (createLiteRtNpuBackend(npuDispatchDir) == null) {
+                                npuNote = "현재 LiteRT-LM SDK가 Backend.NPU를 지원하지 않아 GPU로 자동 전환됨";
+                            } else {
+                                int[] npuLadder = buildLiteRtTokenLadder(initialTokens, Math.min(initialTokens, 2048));
+                                Backend npuVisionCandidate = enableVision ? createLiteRtNpuBackend(npuDispatchDir) : null;
+                                List<Backend> npuVisionList = new ArrayList<>();
+                                if (enableVision && npuVisionCandidate != null) {
+                                    npuVisionList.add(npuVisionCandidate);
+                                }
+                                if (enableVision) {
+                                    npuVisionList.add(new Backend.CPU(visionThreads, null));
+                                }
+                                npuVisionList.add(null);
+                                for (int idx = 0; idx < npuLadder.length; idx++) {
+                                    int tryTokens = npuLadder[idx];
+                                    boolean jumpTo4096 = false;
+                                    for (Backend visionBackend : npuVisionList) {
+                                        Backend npuBackend = createLiteRtNpuBackend(npuDispatchDir);
+                                        if (npuBackend == null) {
+                                            npuNote = "현재 LiteRT-LM SDK가 Backend.NPU를 지원하지 않아 GPU로 자동 전환됨";
+                                            break;
+                                        }
+                                        for (boolean trySpec : specPrefAttempts) {
+                                            boolean specApplied = false;
+                                            Object specCfg = null;
+                                            if (trySpec) {
+                                                specCfg = buildLiteRtSpeculativeConfig(true);
+                                                boolean flagApplied = setLiteRtSpeculativeDecoding(true);
+                                                specApplied = (specCfg != null) || flagApplied;
+                                                if (!specApplied) continue;
+                                            } else {
+                                                setLiteRtSpeculativeDecoding(false);
+                                            }
+                                            Engine npuEngine = null;
+                                            try {
+                                                EngineConfig npuCfg = createLiteRtEngineConfig(
+                                                    modelFile.getAbsolutePath(),
+                                                    npuBackend,
+                                                    visionBackend,
+                                                    tryTokens,
+                                                    cacheDir.getAbsolutePath(),
+                                                    specCfg
+                                                );
+                                                npuEngine = new Engine(npuCfg);
+                                                npuEngine.initialize();
+                                                loaded = npuEngine;
+                                                loadedMaxTokens = tryTokens;
+                                                loadedHasVision = (visionBackend != null);
+                                                loadedSpeculative = specApplied;
+                                                StringBuilder label = new StringBuilder("NPU");
+                                                if (loadedHasVision) label.append(" + 비전");
+                                                if (specApplied) label.append(" · MTP");
+                                                if (tryTokens < requestedTokens) label.append(" (").append(tryTokens).append("ctx 자동조정)");
+                                                actualBackend = label.toString();
+                                                break;
+                                            } catch (Throwable npuEx) {
+                                                npuNote = npuEx.getMessage() != null ? npuEx.getMessage() : npuEx.getClass().getSimpleName();
+                                                if (npuEngine != null) {
+                                                    try { npuEngine.close(); } catch (Throwable ignored) {}
+                                                }
+                                                setLiteRtSpeculativeDecoding(false);
+                                                System.runFinalization();
+                                                System.gc();
+                                                try { Thread.sleep(200L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                                                if (tryTokens > 4096 && isLiteRtFixedContextError(npuEx)) {
+                                                    fixedContextFallbackTriggered = true;
+                                                    jumpTo4096 = true;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        if (loaded != null || jumpTo4096 || npuNote != null && npuNote.contains("지원하지 않아")) break;
+                                    }
+                                    if (loaded != null || (npuNote != null && npuNote.contains("지원하지 않아"))) break;
+                                    if (jumpTo4096) {
+                                        for (int k = idx + 1; k < npuLadder.length; k++) {
+                                            if (npuLadder[k] == 4096) {
+                                                idx = k - 1;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (loaded == null && wantGpu) {
                             int[] gpuLadder = buildLiteRtTokenLadder(initialTokens, Math.min(initialTokens, 2048));
                             for (int idx = 0; idx < gpuLadder.length; idx++) {
                                 int tryTokens = gpuLadder[idx];
@@ -3990,7 +4425,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                     } else if (visionMode == VISION_GPU) {
                                         visionBackend = new Backend.GPU();
                                     }
-                                    boolean[] specAttempts = new boolean[] { true, false };
+                                    boolean[] specAttempts = specPrefAttempts;
                                     for (boolean trySpec : specAttempts) {
                                         boolean specApplied = false;
                                         Object specCfg = null;
@@ -4163,8 +4598,11 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (!httpBridgeOk) {
                             ret.put("httpBridgeError", "LiteRT 로컬 HTTP 브릿지(포트 8080) 바인딩에 실패했습니다.");
                         }
-                        if (gpuError != null) {
-                            ret.put("fallbackNote", gpuError);
+                        String combinedFallback = (gpuError != null && npuNote != null)
+                            ? (npuNote + " | " + gpuError)
+                            : (gpuError != null ? gpuError : npuNote);
+                        if (combinedFallback != null) {
+                            ret.put("fallbackNote", combinedFallback);
                         }
                         call.resolve(ret);
                     } catch (Throwable e) {
