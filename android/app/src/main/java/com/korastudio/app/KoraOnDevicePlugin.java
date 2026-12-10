@@ -12518,51 +12518,6 @@ public class KoraOnDevicePlugin extends Plugin {
         return sb.toString();
     }
 
-    /**
-     * Computes a message fingerprint from raw JSON (role + text + raw image strings)
-     * without Base64-decoding historical images so LiteRT-LM cache checks stay zero-decode fast.
-     */
-    private static String buildLiteRtRawMessageFingerprint(String role, String content, JSONObject obj) {
-        String safeRole = role != null ? role.trim().toLowerCase(Locale.ROOT) : "user";
-        String safeContent = content != null ? content : "";
-        StringBuilder sb = new StringBuilder(96);
-        sb.append(safeRole).append(':').append(safeContent.length()).append(':');
-        sb.append(sha256HexBytes(safeContent.getBytes(StandardCharsets.UTF_8)));
-        if (obj != null && "user".equals(safeRole)) {
-            JSONArray imagesArr = obj.optJSONArray("images");
-            if (imagesArr != null && imagesArr.length() > 0) {
-                sb.append(":rimg=").append(imagesArr.length());
-                for (int i = 0; i < imagesArr.length(); i++) {
-                    String s = imagesArr.optString(i, "");
-                    if (!s.isEmpty()) {
-                        sb.append(':').append(s.length()).append(':').append(sha256HexBytes(s.getBytes(StandardCharsets.UTF_8)));
-                    }
-                }
-            }
-            Object rawContent = obj.opt("content");
-            if (rawContent instanceof JSONArray) {
-                JSONArray parts = (JSONArray) rawContent;
-                for (int i = 0; i < parts.length(); i++) {
-                    JSONObject part = parts.optJSONObject(i);
-                    if (part != null && "image_url".equals(part.optString("type"))) {
-                        JSONObject imgObj = part.optJSONObject("image_url");
-                        String url = imgObj != null ? imgObj.optString("url", "") : part.optString("image_url", "");
-                        if (!url.isEmpty()) {
-                            sb.append(":uimg=").append(url.length()).append(':').append(sha256HexBytes(url.getBytes(StandardCharsets.UTF_8)));
-                        }
-                    }
-                }
-            }
-        }
-        return sb.toString();
-    }
-
-    private static String stripLiteRtTurnContext(String raw) {
-        if (raw == null || raw.isEmpty()) return "";
-        if (!raw.contains("<turn_context>")) return raw;
-        return LITERT_TURN_CONTEXT_RE.matcher(raw).replaceFirst("").trim();
-    }
-
     private static String escapeBatValue(String value) {
         if (value == null) return "";
         return value.replace("%", "%%");
