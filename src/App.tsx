@@ -524,6 +524,8 @@ export default function App() {
   const [characters, setCharacters] = useState<CharacterCard[]>(() =>
     loadSavedState('characters', INITIAL_CHARACTERS)
   );
+  const charactersRef = useRef<CharacterCard[]>(characters);
+  charactersRef.current = characters;
   const [activeCharId, setActiveCharId] = useState<string>(() =>
     loadSavedState('activeCharId', INITIAL_CHARACTERS[0].id)
   );
@@ -1331,7 +1333,10 @@ export default function App() {
     setCharacters((prev) => [card, ...prev]);
     if (card.assets.length > 0 || card.avatar.length > 50_000) {
       void saveCharAssetsToIdb(card.id, card.assets, card.avatar).then(() => {
-        if (activeCharIdRef.current === card.id) {
+        if (
+          (activeTabRef.current === 'chat' || activeTabRef.current === 'workshop') &&
+          activeCharIdRef.current === card.id
+        ) {
           hydratedAssetCharIdRef.current = card.id;
         }
       });
@@ -1625,6 +1630,9 @@ export default function App() {
 
   const handleDeleteCharacter = useCallback(
     (id: string) => {
+      if (hydratedAssetCharIdRef.current === id) {
+        hydratedAssetCharIdRef.current = null;
+      }
       void deleteCharAssetsFromIdb(id);
       const remaining = characters.filter((c) => c.id !== id);
       setCharacters(remaining);
@@ -1662,7 +1670,10 @@ export default function App() {
     }
 
     if (card.assets.length > 0) {
-      if (activeCharIdRef.current === card.id) {
+      const canHoldAssets =
+        (activeTabRef.current === 'chat' || activeTabRef.current === 'workshop') &&
+        activeCharIdRef.current === card.id;
+      if (canHoldAssets) {
         setCharacters((prev) =>
           prev.map((c) => (c.id === card.id ? card : c))
         );
@@ -1672,17 +1683,23 @@ export default function App() {
         );
       }
       void loadSingleCharAssetsFromIdb(card.id).then((existing) => {
+        if (!charactersRef.current.some((c) => c.id === card.id)) {
+          return;
+        }
         const existingAssets = existing?.assets || [];
-        const seen = new Set(
-          existingAssets.map((a) => `${(a.name || '').toLowerCase()}::${(a.alias || '').toLowerCase()}`)
+        const incomingKeys = new Set(
+          card.assets.map((a) => `${(a.name || '').toLowerCase()}::${(a.alias || '').toLowerCase()}`)
         );
         const mergedAssets = [
-          ...existingAssets,
-          ...card.assets.filter(
-            (a) => !seen.has(`${(a.name || '').toLowerCase()}::${(a.alias || '').toLowerCase()}`)
+          ...existingAssets.filter(
+            (a) => !incomingKeys.has(`${(a.name || '').toLowerCase()}::${(a.alias || '').toLowerCase()}`)
           ),
+          ...card.assets,
         ];
-        if (activeCharIdRef.current === card.id) {
+        if (
+          (activeTabRef.current === 'chat' || activeTabRef.current === 'workshop') &&
+          activeCharIdRef.current === card.id
+        ) {
           hydratedAssetCharIdRef.current = card.id;
           setCharacters((prev) =>
             prev.map((c) => (c.id === card.id ? { ...c, assets: mergedAssets } : c))

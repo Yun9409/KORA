@@ -47,7 +47,14 @@ let persistenceRequested = false;
 
 const pendingWrites = new Map<string, unknown>();
 const pendingTimers = new Map<string, number>();
+const keyWriteGen = new Map<string, number>();
 const extraFlushCallbacks = new Set<() => void>();
+
+function bumpKeyGen(key: string): number {
+  const next = (keyWriteGen.get(key) || 0) + 1;
+  keyWriteGen.set(key, next);
+  return next;
+}
 
 export async function requestPersistentAppStorage(): Promise<boolean> {
   if (typeof navigator === 'undefined' || !navigator.storage) return false;
@@ -186,7 +193,7 @@ export async function idbGetMany(keys: string[]): Promise<Record<string, unknown
   return out;
 }
 
-export async function idbSetValue(key: string, value: unknown): Promise<void> {
+async function writeIdbValueRaw(key: string, value: unknown): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
   try {
     const db = await openStudioDb();
@@ -208,7 +215,25 @@ export async function idbSetValue(key: string, value: unknown): Promise<void> {
   }
 }
 
+export async function idbSetValue(key: string, value: unknown): Promise<void> {
+  bumpKeyGen(key);
+  const existing = pendingTimers.get(key);
+  if (existing !== undefined && typeof window !== 'undefined') {
+    window.clearTimeout(existing);
+    pendingTimers.delete(key);
+  }
+  pendingWrites.delete(key);
+  await writeIdbValueRaw(key, value);
+}
+
 export async function idbDeleteValue(key: string): Promise<void> {
+  bumpKeyGen(key);
+  const existing = pendingTimers.get(key);
+  if (existing !== undefined && typeof window !== 'undefined') {
+    window.clearTimeout(existing);
+    pendingTimers.delete(key);
+  }
+  pendingWrites.delete(key);
   if (typeof indexedDB === 'undefined') return;
   try {
     const db = await openStudioDb();
@@ -233,6 +258,7 @@ export function schedulePersistedWrite(
   value: unknown,
   debounceMs = 80
 ): void {
+  bumpKeyGen(key);
   pendingWrites.set(key, value);
   const existing = pendingTimers.get(key);
   if (existing !== undefined && typeof window !== 'undefined') {
@@ -241,7 +267,7 @@ export function schedulePersistedWrite(
   if (typeof window === 'undefined' || debounceMs <= 0) {
     pendingTimers.delete(key);
     pendingWrites.delete(key);
-    void idbSetValue(key, value);
+    void writeIdbValueRaw(key, value);
     return;
   }
   const tid = window.setTimeout(() => {
@@ -249,7 +275,7 @@ export function schedulePersistedWrite(
     if (!pendingWrites.has(key)) return;
     const latest = pendingWrites.get(key);
     pendingWrites.delete(key);
-    void idbSetValue(key, latest);
+    void writeIdbValueRaw(key, latest);
   }, debounceMs);
   pendingTimers.set(key, tid);
 }
@@ -277,20 +303,24 @@ export function flushAllPendingPersistedWrites(): void {
   pendingTimers.clear();
 
   if (pendingWrites.size > 0 && typeof indexedDB !== 'undefined') {
-    const entries = Array.from(pendingWrites.entries());
+    const entries: Array<[string, unknown, number]> = Array.from(pendingWrites.entries()).map(
+      ([k, v]) => [k, v, keyWriteGen.get(k) || 0]
+    );
     pendingWrites.clear();
     const requeueEntries = () => {
-      for (const [k, v] of entries) {
-        if (!pendingWrites.has(k)) {
-          pendingWrites.set(k, v);
+      for (const [k, v, gen] of entries) {
+        if (gen === (keyWriteGen.get(k) || 0) && !pendingWrites.has(k)) {
+          schedulePersistedWrite(k, v, 500);
         }
       }
     };
     const commitEntries = (db: IDBDatabase) => {
+      const currentEntries = entries.filter(([k, , gen]) => gen === (keyWriteGen.get(k) || 0));
+      if (currentEntries.length === 0) return;
       const tx = db.transaction(STORE_KV, 'readwrite');
       const store = tx.objectStore(STORE_KV);
       const now = Date.now();
-      for (const [key, value] of entries) {
+      for (const [key, value] of currentEntries) {
         store.put({ key, value, updatedAt: now } satisfies KvRecord);
       }
       tx.onerror = () => requeueEntries();

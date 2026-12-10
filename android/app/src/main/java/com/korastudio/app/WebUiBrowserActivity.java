@@ -1001,7 +1001,12 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 downloadOriginalImageUrl(url, suggestedName, true);
                 return;
             }
-            if (url.startsWith("http://") || url.startsWith("https://")) {
+            String lowerUrl = url.toLowerCase(Locale.ROOT);
+            if (lowerUrl.startsWith("http://") || lowerUrl.startsWith("https://")) {
+                if (isBlockedPublicCleartext(url)) {
+                    showSafeToast("공개 인터넷 HTTP 다운로드는 보안상 차단됩니다.");
+                    return;
+                }
                 try {
                     DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
                     req.setMimeType(mimetype);
@@ -1499,11 +1504,25 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         try {
             String host = Uri.parse(urlStr).getHost();
             if (host == null) return false;
-            String h = host.toLowerCase(Locale.ROOT);
+            String h = host.trim().toLowerCase(Locale.ROOT);
+            while (h.endsWith(".")) {
+                h = h.substring(0, h.length() - 1);
+            }
+            if (h.startsWith("[") && h.endsWith("]") && h.length() > 2) {
+                h = h.substring(1, h.length() - 1);
+            }
+            if (h.isEmpty()) return false;
             if (h.equals("localhost") ||
                 h.equals("127.0.0.1") ||
                 h.equals("::1") ||
+                h.equals("0:0:0:0:0:0:0:1") ||
                 h.equals("0.0.0.0") ||
+                h.startsWith("fc") ||
+                h.startsWith("fd") ||
+                h.startsWith("fe8") ||
+                h.startsWith("fe9") ||
+                h.startsWith("fea") ||
+                h.startsWith("feb") ||
                 h.endsWith(".local") ||
                 h.endsWith(".lan") ||
                 h.endsWith(".home") ||
@@ -1512,8 +1531,16 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 h.endsWith(".ts.net")) {
                 return true;
             }
+            if (h.startsWith("::ffff:")) {
+                h = h.substring("::ffff:".length());
+            }
             String[] parts = h.split("\\.");
             if (parts.length == 4) {
+                for (String part : parts) {
+                    if (!part.matches("^(0|[1-9][0-9]{0,2})$")) {
+                        return false;
+                    }
+                }
                 int a = Integer.parseInt(parts[0]);
                 int b = Integer.parseInt(parts[1]);
                 int c = Integer.parseInt(parts[2]);
@@ -2166,15 +2193,63 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         } catch (Throwable ignored) {
         }
         final String cookies = tempCookies;
+        final String initialOrigin;
+        {
+            String tmpOrig = "";
+            try {
+                URL parsedInit = new URL(fileUrl);
+                tmpOrig = parsedInit.getProtocol().toLowerCase(Locale.ROOT) + "://" + parsedInit.getHost().toLowerCase(Locale.ROOT) + ":" + parsedInit.getPort();
+            } catch (Throwable ignored) {}
+            initialOrigin = tmpOrig;
+        }
         runOnIoExecutor(() -> {
+            final long MAX_IMAGE_DOWNLOAD_BYTES = 256L * 1024L * 1024L;
             HttpURLConnection conn = null;
             File tempFile = null;
             try {
-                conn = (HttpURLConnection) new URL(fileUrl).openConnection();
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(180000);
-                if (cookies != null) conn.setRequestProperty("Cookie", cookies);
-                int code = conn.getResponseCode();
+                String currentUrl = fileUrl;
+                int code = -1;
+                for (int hop = 0; hop < 5; hop++) {
+                    if (isBlockedPublicCleartext(currentUrl)) {
+                        if (manual) {
+                            showSafeToast("공개 인터넷 HTTP 다운로드는 보안상 차단됩니다.");
+                        }
+                        return;
+                    }
+                    URL parsedHop = new URL(currentUrl);
+                    String hopScheme = parsedHop.getProtocol() != null ? parsedHop.getProtocol().toLowerCase(Locale.ROOT) : "";
+                    if (!"http".equals(hopScheme) && !"https".equals(hopScheme)) {
+                        return;
+                    }
+                    String hopOrigin = hopScheme + "://" + (parsedHop.getHost() != null ? parsedHop.getHost().toLowerCase(Locale.ROOT) : "") + ":" + parsedHop.getPort();
+                    conn = (HttpURLConnection) parsedHop.openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(180000);
+                    if (hopOrigin.equals(initialOrigin)) {
+                        if (cookies != null) conn.setRequestProperty("Cookie", cookies);
+                    } else {
+                        try {
+                            String hopCookies = CookieManager.getInstance().getCookie(currentUrl);
+                            if (hopCookies != null) conn.setRequestProperty("Cookie", hopCookies);
+                        } catch (Throwable ignored) {}
+                    }
+                    code = conn.getResponseCode();
+                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        conn = null;
+                        if (loc == null || loc.trim().isEmpty()) {
+                            return;
+                        }
+                        currentUrl = new URL(parsedHop, loc.trim()).toString();
+                        continue;
+                    }
+                    break;
+                }
+                if (conn == null) {
+                    return;
+                }
                 if (code < 200 || code >= 300 || code == 204 || code == 205) {
                     if (manual) {
                         showSafeToast("원본 다운로드 실패 (HTTP " + code + ")");
@@ -2204,6 +2279,12 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     }
                     return;
                 }
+                if (expectedLen > MAX_IMAGE_DOWNLOAD_BYTES) {
+                    if (manual) {
+                        showSafeToast("원본 파일 크기가 허용 한도(256MB)를 초과했습니다.");
+                    }
+                    return;
+                }
                 File queueDir = new File(getFilesDir(), GALLERY_QUEUE_DIR);
                 if (!queueDir.exists()) queueDir.mkdirs();
                 tempFile = new File(queueDir, "tmp_" + System.currentTimeMillis() + ".part");
@@ -2216,6 +2297,10 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     byte[] buf = new byte[65536];
                     int n;
                     while ((n = is.read(buf)) != -1) {
+                        totalBytes += n;
+                        if (totalBytes > MAX_IMAGE_DOWNLOAD_BYTES) {
+                            throw new IOException("원본 파일 크기가 허용 한도(256MB)를 초과했습니다.");
+                        }
                         fos.write(buf, 0, n);
                         md.update(buf, 0, n);
                         if (headLen < headBuf.length) {
@@ -2223,7 +2308,6 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                             System.arraycopy(buf, 0, headBuf, headLen, copyLen);
                             headLen += copyLen;
                         }
-                        totalBytes += n;
                     }
                     fos.flush();
                 }

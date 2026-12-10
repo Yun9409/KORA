@@ -1659,6 +1659,9 @@ static void write_bridge_heartbeat(const WCHAR *imeDir) {
         g_lastImeInfo
     );
     if (n <= 0) return;
+    if ((size_t)n >= sizeof(line)) {
+        n = (int)(sizeof(line) - 1);
+    }
 
     WCHAR tmpPath[MAX_PATH];
     WCHAR statusPath[MAX_PATH];
@@ -1764,7 +1767,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
         DWORD wr = WaitForSingleObject(hMutex, 3000);
         if (wr != WAIT_OBJECT_0 && wr != WAIT_ABANDONED) {
             CloseHandle(hMutex);
-            if (hStopEvent) CloseHandle(hStopEvent);
+            if (hStopEvent) {
+                ResetEvent(hStopEvent);
+                CloseHandle(hStopEvent);
+            }
             return 0;
         }
     }
@@ -1780,7 +1786,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 
     uint8_t *scratchBuf = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, MAX_PAYLOAD_BYTES);
     if (!scratchBuf) {
-        if (hMutex) CloseHandle(hMutex);
+        if (hMutex) {
+            ReleaseMutex(hMutex);
+            CloseHandle(hMutex);
+        }
+        if (hStopEvent) {
+            CloseHandle(hStopEvent);
+        }
         return 1;
     }
 

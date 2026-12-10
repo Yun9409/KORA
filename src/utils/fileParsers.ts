@@ -71,17 +71,28 @@ function boundedInflate(data: Uint8Array, maxBytes: number): Uint8Array {
   return out;
 }
 
-function boundedUnzipSync(bytes: Uint8Array): Record<string, Uint8Array> {
+export function boundedUnzipBytes(
+  bytes: Uint8Array,
+  maxEntries = MAX_ZIP_ENTRIES,
+  maxTotalBytes = MAX_ZIP_TOTAL_BYTES,
+  msgs?: { entries?: string; bytes?: string }
+): Record<string, Uint8Array> {
+  const entriesErrMsg = msgs?.entries || 'ZIP 아카이브 항목 수가 허용 한도를 초과했습니다.';
+  const bytesErrMsg = msgs?.bytes || 'ZIP 아카이브 전체 압축 해제 크기가 허용 한도를 초과했습니다.';
+  const cdFiles = extractZipViaCentralDirectory(bytes, maxEntries, maxTotalBytes, entriesErrMsg, bytesErrMsg);
+  if (cdFiles && Object.keys(cdFiles).length > 0) {
+    return cdFiles;
+  }
   const files: Record<string, Uint8Array> = {};
   let entryCount = 0;
   let totalBytes = 0;
   const unzipper = new Unzip((file) => {
     entryCount += 1;
-    if (entryCount > MAX_ZIP_ENTRIES) {
-      throw new DecompressionLimitError('ZIP 아카이브 항목 수가 허용 한도를 초과했습니다.');
+    if (entryCount > maxEntries) {
+      throw new DecompressionLimitError(entriesErrMsg);
     }
-    if (typeof file.originalSize === 'number' && totalBytes + file.originalSize > MAX_ZIP_TOTAL_BYTES) {
-      throw new DecompressionLimitError('ZIP 아카이브 전체 압축 해제 크기가 허용 한도를 초과했습니다.');
+    if (typeof file.originalSize === 'number' && totalBytes + file.originalSize > maxTotalBytes) {
+      throw new DecompressionLimitError(bytesErrMsg);
     }
     const entryChunks: Uint8Array[] = [];
     let entryLen = 0;
@@ -89,8 +100,8 @@ function boundedUnzipSync(bytes: Uint8Array): Record<string, Uint8Array> {
       if (err) throw err;
       if (chunk && chunk.length > 0) {
         totalBytes += chunk.length;
-        if (totalBytes > MAX_ZIP_TOTAL_BYTES) {
-          throw new DecompressionLimitError('ZIP 아카이브 전체 압축 해제 크기가 허용 한도를 초과했습니다.');
+        if (totalBytes > maxTotalBytes) {
+          throw new DecompressionLimitError(bytesErrMsg);
         }
         entryChunks.push(chunk);
         entryLen += chunk.length;
@@ -117,6 +128,159 @@ function boundedUnzipSync(bytes: Uint8Array): Record<string, Uint8Array> {
     unzipper.push(bytes, true);
   }
   return files;
+}
+
+function extractZipViaCentralDirectory(
+  bytes: Uint8Array,
+  maxEntries: number,
+  maxTotalBytes: number,
+  entriesErrMsg: string,
+  bytesErrMsg: string
+): Record<string, Uint8Array> | null {
+  if (bytes.length < 22) return null;
+  const minScan = Math.max(0, bytes.length - 65557);
+  let eocdPos = -1;
+  for (let i = bytes.length - 22; i >= minScan; i--) {
+    if (
+      bytes[i] === 0x50 &&
+      bytes[i + 1] === 0x4b &&
+      bytes[i + 2] === 0x05 &&
+      bytes[i + 3] === 0x06
+    ) {
+      const commentLen = (bytes[i + 20] | (bytes[i + 21] << 8)) & 0xffff;
+      if (i + 22 + commentLen <= bytes.length) {
+        eocdPos = i;
+        break;
+      }
+    }
+  }
+  if (eocdPos < 0) return null;
+  const diskNum = (bytes[eocdPos + 4] | (bytes[eocdPos + 5] << 8)) & 0xffff;
+  const cdDisk = (bytes[eocdPos + 6] | (bytes[eocdPos + 7] << 8)) & 0xffff;
+  if (diskNum !== 0 || cdDisk !== 0) return null;
+
+  const cdSize =
+    (bytes[eocdPos + 12] |
+      (bytes[eocdPos + 13] << 8) |
+      (bytes[eocdPos + 14] << 16) |
+      (bytes[eocdPos + 15] << 24)) >>>
+    0;
+  const cdOffset =
+    (bytes[eocdPos + 16] |
+      (bytes[eocdPos + 17] << 8) |
+      (bytes[eocdPos + 18] << 16) |
+      (bytes[eocdPos + 19] << 24)) >>>
+    0;
+  if (
+    cdSize === 0xffffffff ||
+    cdOffset === 0xffffffff ||
+    cdSize === 0 ||
+    cdOffset + cdSize > eocdPos
+  ) {
+    return null;
+  }
+
+  const files: Record<string, Uint8Array> = {};
+  const decoder = new TextDecoder('utf-8');
+  let pos = cdOffset;
+  const cdEnd = cdOffset + cdSize;
+  let entryCount = 0;
+  let cumulativeBytes = 0;
+
+  while (pos + 46 <= cdEnd) {
+    if (
+      bytes[pos] !== 0x50 ||
+      bytes[pos + 1] !== 0x4b ||
+      bytes[pos + 2] !== 0x01 ||
+      bytes[pos + 3] !== 0x02
+    ) {
+      return null;
+    }
+    const method = (bytes[pos + 10] | (bytes[pos + 11] << 8)) & 0xffff;
+    const compSize =
+      (bytes[pos + 20] |
+        (bytes[pos + 21] << 8) |
+        (bytes[pos + 22] << 16) |
+        (bytes[pos + 23] << 24)) >>>
+      0;
+    const uncompSize =
+      (bytes[pos + 24] |
+        (bytes[pos + 25] << 8) |
+        (bytes[pos + 26] << 16) |
+        (bytes[pos + 27] << 24)) >>>
+      0;
+    const nameLen = (bytes[pos + 28] | (bytes[pos + 29] << 8)) & 0xffff;
+    const extraLen = (bytes[pos + 30] | (bytes[pos + 31] << 8)) & 0xffff;
+    const commentLen = (bytes[pos + 32] | (bytes[pos + 33] << 8)) & 0xffff;
+    const localHeaderOffset =
+      (bytes[pos + 42] |
+        (bytes[pos + 43] << 8) |
+        (bytes[pos + 44] << 16) |
+        (bytes[pos + 45] << 24)) >>>
+      0;
+
+    const nameStart = pos + 46;
+    const nextPos = nameStart + nameLen + extraLen + commentLen;
+    if (nextPos > cdEnd) return null;
+    if (
+      compSize === 0xffffffff ||
+      uncompSize === 0xffffffff ||
+      localHeaderOffset === 0xffffffff
+    ) {
+      return null;
+    }
+
+    entryCount += 1;
+    if (entryCount > maxEntries) {
+      throw new DecompressionLimitError(entriesErrMsg);
+    }
+
+    const entryName = decoder.decode(bytes.subarray(nameStart, nameStart + nameLen));
+    if (localHeaderOffset + 30 > cdOffset) return null;
+    if (
+      bytes[localHeaderOffset] !== 0x50 ||
+      bytes[localHeaderOffset + 1] !== 0x4b ||
+      bytes[localHeaderOffset + 2] !== 0x03 ||
+      bytes[localHeaderOffset + 3] !== 0x04
+    ) {
+      return null;
+    }
+
+    if (entryName && !entryName.endsWith('/')) {
+      const lfhNameLen =
+        (bytes[localHeaderOffset + 26] | (bytes[localHeaderOffset + 27] << 8)) & 0xffff;
+      const lfhExtraLen =
+        (bytes[localHeaderOffset + 28] | (bytes[localHeaderOffset + 29] << 8)) & 0xffff;
+      const dataStart = localHeaderOffset + 30 + lfhNameLen + lfhExtraLen;
+      if (dataStart + compSize > cdOffset) return null;
+      if (uncompSize > 0 && cumulativeBytes + uncompSize > maxTotalBytes) {
+        throw new DecompressionLimitError(bytesErrMsg);
+      }
+      const payload = bytes.subarray(dataStart, dataStart + compSize);
+      const remainingBytes = Math.max(0, maxTotalBytes - cumulativeBytes);
+      if (method === 0) {
+        if (payload.byteLength > remainingBytes) {
+          throw new DecompressionLimitError(bytesErrMsg);
+        }
+        const copy = new Uint8Array(payload);
+        cumulativeBytes += copy.byteLength;
+        files[entryName] = copy;
+      } else if (method === 8) {
+        const inflated = boundedInflate(payload, remainingBytes);
+        cumulativeBytes += inflated.byteLength;
+        files[entryName] = inflated;
+      } else {
+        return null;
+      }
+    }
+    pos = nextPos;
+  }
+
+  return files;
+}
+
+function boundedUnzipSync(bytes: Uint8Array): Record<string, Uint8Array> {
+  return boundedUnzipBytes(bytes, MAX_ZIP_ENTRIES, MAX_ZIP_TOTAL_BYTES);
 }
 import type {
   CharacterCard,
@@ -403,7 +567,10 @@ async function extractZipResilient(bytes: Uint8Array, minStartOffset = 0): Promi
   // Stage 1: Direct unzipSync (when ZIP starts at byte 0)
   if (pkOffset === 0) {
     try {
-      return { files: boundedUnzipSync(bytes), polyglotCoverDataUrl };
+      const files = boundedUnzipSync(bytes);
+      if (Object.keys(files).length > 0) {
+        return { files, polyglotCoverDataUrl };
+      }
     } catch (err) {
       if (isDecompLimitError(err)) throw err;
       // Fall through to local header scanner
@@ -413,10 +580,13 @@ async function extractZipResilient(bytes: Uint8Array, minStartOffset = 0): Promi
   // Stage 2: Slice from PK\x03\x04 for JPEG/PNG+ZIP polyglot CharX
   if (pkOffset > 0) {
     try {
-      return {
-        files: boundedUnzipSync(bytes.subarray(pkOffset)),
-        polyglotCoverDataUrl,
-      };
+      const files = boundedUnzipSync(bytes.subarray(pkOffset));
+      if (Object.keys(files).length > 0) {
+        return {
+          files,
+          polyglotCoverDataUrl,
+        };
+      }
     } catch (err) {
       if (isDecompLimitError(err)) throw err;
       // Central directory offsets may reference byte 0 instead of pkOffset; fall through!

@@ -8151,9 +8151,16 @@ public class KoraOnDevicePlugin extends Plugin {
         File canonicalDest = destDir.getCanonicalFile();
         String destPrefix = canonicalDest.getPath() + File.separator;
         byte[] buf = new byte[65536];
+        final int MAX_GAME_ZIP_ENTRIES = 100_000;
+        final long MAX_GAME_ZIP_BYTES = 16L * 1024L * 1024L * 1024L;
+        int extractedEntries = 0;
+        long totalExtractedBytes = 0L;
         try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(zipFile), 65536))) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
+                if (++extractedEntries > MAX_GAME_ZIP_ENTRIES) {
+                    throw new IOException("ZIP 엔트리 수가 허용 상한을 초과했습니다.");
+                }
                 String rawName = entry.getName();
                 if (rawName == null || rawName.isEmpty()) continue;
                 String normName = rawName.replace('\\', '/');
@@ -8173,7 +8180,13 @@ public class KoraOnDevicePlugin extends Plugin {
                     if (parent != null && !parent.exists()) parent.mkdirs();
                     try (FileOutputStream fos = new FileOutputStream(outFile)) {
                         int len;
-                        while ((len = zis.read(buf)) > 0) fos.write(buf, 0, len);
+                        while ((len = zis.read(buf)) > 0) {
+                            totalExtractedBytes += len;
+                            if (totalExtractedBytes > MAX_GAME_ZIP_BYTES) {
+                                throw new IOException("ZIP 압축 해제 용량이 허용 상한(16GB)을 초과했습니다.");
+                            }
+                            fos.write(buf, 0, len);
+                        }
                     }
                 }
                 zis.closeEntry();
@@ -9131,6 +9144,8 @@ public class KoraOnDevicePlugin extends Plugin {
             || lower.contains("no space")
             || msg.contains("저장 공간이 부족")
             || msg.contains("최대 허용 용량")
+            || msg.contains("허용 상한")
+            || msg.contains("잘못된 압축 경로")
             || msg.contains("7z 압축")
             || msg.contains("RAR 압축")
             || msg.contains("암호화된 ZIP")
@@ -9287,6 +9302,9 @@ public class KoraOnDevicePlugin extends Plugin {
         // Do NOT cap at 16-bit EOCD totalEntries (which wraps at 65,535 in large multi-GB games!)
         while (pos + 46 <= cdBuf.length) {
             if (readUint32LeLong(cdBuf, pos) != 0x02014b50L) break;
+            if (parsedEntries.size() >= 100_000) {
+                throw new IOException("ZIP 엔트리 수가 허용 상한을 초과했습니다.");
+            }
             int flags = readUint16Le(cdBuf, pos + 8);
             int method = readUint16Le(cdBuf, pos + 10);
             long compSize = readUint32LeLong(cdBuf, pos + 20);

@@ -1309,7 +1309,48 @@ export async function deleteWebRpgMakerGame(gameId: string): Promise<void> {
 
 export interface WebVirtualRunnerSession {
   srcUrl: string;
+  readAsset: (relPath: string) => Promise<{ buffer: ArrayBuffer; mimeType: string } | null>;
   revoke: () => void;
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('Blob read failed'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function normalizeVirtualAssetKey(raw: string): string {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  try {
+    s = decodeURIComponent(s);
+  } catch {
+    // ignore malformed URI
+  }
+  if (s.includes('%')) {
+    try {
+      s = decodeURIComponent(s);
+    } catch {
+      // ignore
+    }
+  }
+  if (typeof s.normalize === 'function') {
+    try {
+      s = s.normalize('NFC');
+    } catch {
+      // ignore
+    }
+  }
+  return s
+    .split('?')[0]
+    .split('#')[0]
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '')
+    .replace(/^\/+/, '')
+    .toLowerCase();
 }
 
 /**
@@ -1324,8 +1365,13 @@ export async function createWebVirtualRunner(
   const db = await openWebFsDb();
   const blobUrls: string[] = [];
   const assetMap: Record<string, string> = {};
+  const assetBlobs: Record<string, Blob> = {};
+  const rpcAssetSet: Record<string, 1> = {};
+  const inlineSmallLimit = 512 * 1024;
+  const inlineTextLimit = 4 * 1024 * 1024;
 
   const cssRecords: WebGameFileRecord[] = [];
+  const inlineCandidates: WebGameFileRecord[] = [];
 
   // Stream records via cursor instead of index.getAll() so 2 GB - 5 GB games never exceed Chromium's IDB IPC limit
   const { indexRecord, recordCount } = await new Promise<{
@@ -1346,13 +1392,22 @@ export async function createWebVirtualRunner(
         foundIndex = rec;
       } else if (rec.lowerPath.endsWith('.css')) {
         cssRecords.push(rec);
+        assetBlobs[rec.lowerPath] = rec.blob;
       } else {
-        const url = URL.createObjectURL(rec.blob);
-        blobUrls.push(url);
-        assetMap[rec.lowerPath] = url;
+        assetBlobs[rec.lowerPath] = rec.blob;
         const nfcKey = rec.lowerPath.normalize('NFC');
         if (nfcKey !== rec.lowerPath) {
-          assetMap[nfcKey] = url;
+          assetBlobs[nfcKey] = rec.blob;
+        }
+        const isTextAsset = /\.(?:js|mjs|json|txt|xml|svg)$/i.test(rec.lowerPath);
+        const maxInline = isTextAsset ? inlineTextLimit : inlineSmallLimit;
+        if (rec.blob.size <= maxInline) {
+          inlineCandidates.push(rec);
+        } else {
+          rpcAssetSet[rec.lowerPath] = 1;
+          if (nfcKey !== rec.lowerPath) {
+            rpcAssetSet[nfcKey] = 1;
+          }
         }
       }
       cursor.continue();
@@ -1363,11 +1418,23 @@ export async function createWebVirtualRunner(
   });
 
   if (recordCount === 0) {
-    blobUrls.forEach((u) => URL.revokeObjectURL(u));
     throw new Error('저장된 게임 파일을 찾을 수 없습니다. 게임을 다시 가져와 주세요.');
   }
 
-  // Rewrite url(...) references inside CSS files (e.g. fonts/gamefont.css) to Blob URLs
+  for (const rec of inlineCandidates) {
+    try {
+      const dataUrl = await blobToDataUrl(rec.blob);
+      assetMap[rec.lowerPath] = dataUrl;
+      const nfcKey = rec.lowerPath.normalize('NFC');
+      if (nfcKey !== rec.lowerPath) {
+        assetMap[nfcKey] = dataUrl;
+      }
+    } catch {
+      rpcAssetSet[rec.lowerPath] = 1;
+    }
+  }
+
+  // Rewrite url(...) references inside CSS files (e.g. fonts/gamefont.css) to Data URLs
   const resolveCssRelPath = (baseDir: string, relRef: string): string => {
     const stack = baseDir.split('/').filter(Boolean);
     for (const seg of relRef.split('/')) {
@@ -1394,13 +1461,11 @@ export async function createWebVirtualRunner(
       const target = assetMap[joined] || assetMap[fallbackRoot];
       return target ? `url(${quote}${target}${quote})` : full;
     });
-    const url = URL.createObjectURL(new Blob([cssText], { type: 'text/css' }));
-    blobUrls.push(url);
-    assetMap[cssRec.lowerPath] = url;
+    const cssDataUrl = await blobToDataUrl(new Blob([cssText], { type: 'text/css' }));
+    assetMap[cssRec.lowerPath] = cssDataUrl;
   }
 
   if (!indexRecord) {
-    blobUrls.forEach((u) => URL.revokeObjectURL(u));
     throw new Error('index.html 파일을 찾을 수 없습니다.');
   }
 
@@ -1427,6 +1492,24 @@ export async function createWebVirtualRunner(
     // fallback silently
   }
 
+  const initialSaves: Record<string, string> = {};
+  const saveStoragePrefix = `kora_web_rpg_save_${gameId}:`;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (k && k.startsWith(saveStoragePrefix)) {
+          const val = window.localStorage.getItem(k);
+          if (typeof val === 'string') {
+            initialSaves[k.slice(saveStoragePrefix.length)] = val;
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore storage read errors
+  }
+
   const parentOrigin =
     typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
   const virtualResolverScript = `<script>
@@ -1436,10 +1519,158 @@ export async function createWebVirtualRunner(
   window.__KORA_GAME_ENGINE__ = ${JSON.stringify(engine || 'MV')};
   window.__KORA_LOCALE_PROFILE__ = ${JSON.stringify(localeProfile || null)};
   var ASSET_MAP = ${JSON.stringify(assetMap)};
-  function resolveAsset(raw) {
-    if (typeof raw !== 'string') return raw;
+  var RPC_ASSETS = ${JSON.stringify(rpcAssetSet)};
+  var INITIAL_SAVES = ${JSON.stringify(initialSaves)};
+
+  // In-memory localStorage shim for opaque 'null' sandbox iframe (persisted via parent postMessage)
+  (function installOpaqueStorageShim() {
+    var needsShim = false;
+    try {
+      var testLs = window.localStorage;
+      void (testLs && testLs.length);
+    } catch (_) {
+      needsShim = true;
+    }
+    if (!needsShim) return;
+    var mem = Object.create(null);
+    var initKeys = Object.keys(INITIAL_SAVES || {});
+    for (var i = 0; i < initKeys.length; i++) {
+      mem[initKeys[i]] = String(INITIAL_SAVES[initKeys[i]]);
+    }
+    function syncParentStorage(op, key, value) {
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage(
+            { __koraRpgBridge: true, type: 'kora-rpg-web-storage', op: op, key: key, value: value },
+            window.__KORA_PARENT_ORIGIN__ || '*'
+          );
+        }
+      } catch (_) {}
+    }
+    var memStorage = {
+      get length() { return Object.keys(mem).length; },
+      key: function (idx) {
+        var ks = Object.keys(mem);
+        return (idx >= 0 && idx < ks.length) ? ks[idx] : null;
+      },
+      getItem: function (k) {
+        var sk = String(k);
+        return Object.prototype.hasOwnProperty.call(mem, sk) ? mem[sk] : null;
+      },
+      setItem: function (k, v) {
+        var sk = String(k);
+        var sv = String(v);
+        mem[sk] = sv;
+        syncParentStorage('set', sk, sv);
+      },
+      removeItem: function (k) {
+        var sk = String(k);
+        delete mem[sk];
+        syncParentStorage('remove', sk);
+      },
+      clear: function () {
+        mem = Object.create(null);
+        syncParentStorage('clear');
+      }
+    };
+    try {
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        get: function () { return memStorage; }
+      });
+    } catch (_) {}
+    try {
+      if (typeof Storage !== 'undefined' && Storage.prototype) {
+        var wrapProto = function (name) {
+          var orig = Storage.prototype[name];
+          Storage.prototype[name] = function () {
+            if (this === memStorage) return memStorage[name].apply(memStorage, arguments);
+            return orig.apply(this, arguments);
+          };
+        };
+        wrapProto('getItem');
+        wrapProto('setItem');
+        wrapProto('removeItem');
+        wrapProto('key');
+        wrapProto('clear');
+        var lenDesc = Object.getOwnPropertyDescriptor(Storage.prototype, 'length');
+        if (lenDesc && lenDesc.get) {
+          Object.defineProperty(Storage.prototype, 'length', {
+            configurable: true,
+            get: function () {
+              if (this === memStorage) return memStorage.length;
+              return lenDesc.get.call(this);
+            }
+          });
+        }
+      }
+    } catch (_) {}
+  })();
+
+  var rpcCache = Object.create(null);
+  var rpcInflight = Object.create(null);
+  var rpcPending = Object.create(null);
+  var rpcSeq = 1;
+  window.addEventListener('message', function (ev) {
+    if (!ev || ev.source !== window.parent) return;
+    var d = ev.data;
+    if (!d || typeof d !== 'object' || d.type !== 'kora-rpg-web-asset-res') return;
+    var cb = rpcPending[d.reqId];
+    if (!cb) return;
+    delete rpcPending[d.reqId];
+    cb(d);
+  });
+
+  function requestAssetViaRpc(normKey) {
+    if (rpcCache[normKey]) return Promise.resolve(rpcCache[normKey]);
+    if (rpcInflight[normKey]) return rpcInflight[normKey];
+    var p = new Promise(function (resolve) {
+      var reqId = 'wa-' + (rpcSeq++);
+      var timer = setTimeout(function () {
+        delete rpcPending[reqId];
+        resolve(null);
+      }, 15000);
+      rpcPending[reqId] = function (d) {
+        clearTimeout(timer);
+        if (d && d.ok && d.buffer) {
+          try {
+            var u = URL.createObjectURL(new Blob([d.buffer], { type: d.mimeType || 'application/octet-stream' }));
+            blobUrls_iframe.push(u);
+            rpcCache[normKey] = u;
+            resolve(u);
+            return;
+          } catch (_) {}
+        }
+        resolve(null);
+      };
+      try {
+        window.parent.postMessage(
+          { __koraRpgBridge: true, type: 'kora-rpg-web-asset-req', reqId: reqId, path: normKey },
+          window.__KORA_PARENT_ORIGIN__ || '*'
+        );
+      } catch (_) {
+        clearTimeout(timer);
+        delete rpcPending[reqId];
+        resolve(null);
+      }
+    }).finally(function () {
+      delete rpcInflight[normKey];
+    });
+    rpcInflight[normKey] = p;
+    return p;
+  }
+  var blobUrls_iframe = [];
+  window.addEventListener('pagehide', function () {
+    for (var i = 0; i < blobUrls_iframe.length; i++) {
+      try { URL.revokeObjectURL(blobUrls_iframe[i]); } catch (_) {}
+    }
+    blobUrls_iframe.length = 0;
+  });
+
+  function normalizeKey(raw) {
+    if (typeof raw !== 'string') return '';
     var s = raw.trim();
-    if (!s || /^(blob:|data:|https?:|javascript:|#)/i.test(s)) return raw;
+    if (!s || /^(blob:|data:|https?:|javascript:|#)/i.test(s)) return '';
     try { s = decodeURIComponent(s); } catch(_) {}
     if (s.indexOf('%') !== -1) {
       try { s = decodeURIComponent(s); } catch(_) {}
@@ -1447,19 +1678,64 @@ export async function createWebVirtualRunner(
     if (typeof s.normalize === 'function') {
       try { s = s.normalize('NFC'); } catch(_) {}
     }
-    s = s.split('?')[0].split('#')[0].replace(/\\\\/g, '/').replace(/^\\.\\//, '').replace(/^\\/+/, '').toLowerCase();
-    return ASSET_MAP[s] || raw;
+    return s.split('?')[0].split('#')[0].replace(/\\\\/g, '/').replace(/^\\.\\//, '').replace(/^\\/+/, '').toLowerCase();
+  }
+  function resolveAsset(raw) {
+    if (typeof raw !== 'string') return raw;
+    var k = normalizeKey(raw);
+    if (!k) return raw;
+    return ASSET_MAP[k] || rpcCache[k] || raw;
   }
   var origOpen = XMLHttpRequest.prototype.open;
+  var origSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function(method, url) {
     var args = Array.prototype.slice.call(arguments);
-    if (typeof url === 'string') args[1] = resolveAsset(url);
+    var asyncFlag = args.length < 3 ? true : Boolean(args[2]);
+    if (typeof url === 'string') {
+      var k = normalizeKey(url);
+      if (k && ASSET_MAP[k]) {
+        args[1] = ASSET_MAP[k];
+        this.__koraRpcMeta = null;
+      } else if (k && rpcCache[k]) {
+        args[1] = rpcCache[k];
+        this.__koraRpcMeta = null;
+      } else if (k && RPC_ASSETS[k] && asyncFlag) {
+        this.__koraRpcMeta = { key: k, args: args };
+        return;
+      } else {
+        args[1] = resolveAsset(url);
+        this.__koraRpcMeta = null;
+      }
+    }
     return origOpen.apply(this, args);
+  };
+  XMLHttpRequest.prototype.send = function(body) {
+    var xhr = this;
+    var meta = xhr.__koraRpcMeta;
+    if (meta) {
+      xhr.__koraRpcMeta = null;
+      requestAssetViaRpc(meta.key).then(function (resolvedUrl) {
+        var openArgs = meta.args.slice();
+        if (resolvedUrl) openArgs[1] = resolvedUrl;
+        origOpen.apply(xhr, openArgs);
+        origSend.call(xhr, body);
+      });
+      return;
+    }
+    return origSend.apply(this, arguments);
   };
   if (typeof window.fetch === 'function') {
     var origFetch = window.fetch.bind(window);
     window.fetch = function(input, init) {
-      if (typeof input === 'string') return origFetch(resolveAsset(input), init);
+      if (typeof input === 'string') {
+        var k = normalizeKey(input);
+        if (k && RPC_ASSETS[k] && !ASSET_MAP[k] && !rpcCache[k]) {
+          return requestAssetViaRpc(k).then(function (u) {
+            return origFetch(u || input, init);
+          });
+        }
+        return origFetch(resolveAsset(input), init);
+      }
       return origFetch(input, init);
     };
   }
@@ -1469,7 +1745,17 @@ export async function createWebVirtualRunner(
     if (!desc || !desc.set) return;
     Object.defineProperty(proto, prop, {
       get: desc.get,
-      set: function(v) { desc.set.call(this, resolveAsset(v)); },
+      set: function(v) {
+        var el = this;
+        var k = typeof v === 'string' ? normalizeKey(v) : '';
+        if (k && RPC_ASSETS[k] && !ASSET_MAP[k] && !rpcCache[k]) {
+          requestAssetViaRpc(k).then(function (u) {
+            if (u) desc.set.call(el, u);
+          });
+          return;
+        }
+        desc.set.call(this, resolveAsset(v));
+      },
       configurable: true
     });
   }
@@ -1483,6 +1769,14 @@ export async function createWebVirtualRunner(
   Element.prototype.setAttribute = function(name, value) {
     var ln = String(name || '').toLowerCase();
     if ((ln === 'src' || ln === 'href') && typeof value === 'string') {
+      var el = this;
+      var k = normalizeKey(value);
+      if (k && RPC_ASSETS[k] && !ASSET_MAP[k] && !rpcCache[k]) {
+        requestAssetViaRpc(k).then(function (u) {
+          if (u) origSetAttr.call(el, name, u);
+        });
+        return;
+      }
       return origSetAttr.call(this, name, resolveAsset(value));
     }
     return origSetAttr.call(this, name, value);
@@ -1504,7 +1798,17 @@ export async function createWebVirtualRunner(
 
   return {
     srcUrl: indexBlobUrl,
+    readAsset: async (relPath: string) => {
+      const k = normalizeVirtualAssetKey(relPath);
+      const blob = assetBlobs[k];
+      if (!blob) return null;
+      const buffer = await blob.arrayBuffer();
+      return { buffer, mimeType: blob.type || guessRpgMime(k) };
+    },
     revoke: () => {
+      for (const k of Object.keys(assetBlobs)) {
+        delete assetBlobs[k];
+      }
       for (const u of blobUrls) {
         try {
           URL.revokeObjectURL(u);

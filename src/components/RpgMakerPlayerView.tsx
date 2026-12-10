@@ -442,10 +442,13 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
   const allowSameOriginSandbox = useMemo(() => {
     if (!runnerSrc) return false;
-    if (runnerSrc.startsWith('blob:')) return true;
+    if (runnerSrc.startsWith('blob:')) return false;
     if (activeGame?.source !== 'native') return false;
     try {
       const parsed = new URL(runnerSrc, window.location.href);
+      if (typeof window !== 'undefined' && window.location?.origin && parsed.origin === window.location.origin) {
+        return false;
+      }
       const host = parsed.hostname.toLowerCase();
       return (
         (host === '127.0.0.1' || host === 'localhost') &&
@@ -725,6 +728,103 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
       }
       const data = ev.data;
       if (!data || typeof data !== 'object' || !data.__koraRpgBridge) return;
+
+      if (data.type === 'kora-rpg-web-asset-req') {
+        const reqId = String(data.reqId || '');
+        const relPath = String(data.path || '');
+        const session = webSessionRef.current;
+        if (!session || !reqId || !relPath) {
+          try {
+            expectedWin.postMessage(
+              { __koraRpgBridge: true, type: 'kora-rpg-web-asset-res', reqId, ok: false, mimeType: '' },
+              '*'
+            );
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        void session
+          .readAsset(relPath)
+          .then((res) => {
+            const win = iframeRef.current?.contentWindow;
+            if (!win || win !== expectedWin) return;
+            if (res && res.buffer) {
+              win.postMessage(
+                {
+                  __koraRpgBridge: true,
+                  type: 'kora-rpg-web-asset-res',
+                  reqId,
+                  ok: true,
+                  mimeType: res.mimeType || 'application/octet-stream',
+                  buffer: res.buffer,
+                },
+                '*',
+                [res.buffer]
+              );
+            } else {
+              win.postMessage(
+                { __koraRpgBridge: true, type: 'kora-rpg-web-asset-res', reqId, ok: false, mimeType: '' },
+                '*'
+              );
+            }
+          })
+          .catch(() => {
+            const win = iframeRef.current?.contentWindow;
+            if (!win || win !== expectedWin) return;
+            try {
+              win.postMessage(
+                { __koraRpgBridge: true, type: 'kora-rpg-web-asset-res', reqId, ok: false, mimeType: '' },
+                '*'
+              );
+            } catch {
+              // ignore
+            }
+          });
+        return;
+      }
+
+      if (data.type === 'kora-rpg-web-storage') {
+        const curGame = activeGameRef.current;
+        if (!curGame || curGame.source !== 'web_idb' || !curGame.id) return;
+        const prefix = `kora_web_rpg_save_${curGame.id}:`;
+        const op = String(data.op || '');
+        try {
+          const ls = window.localStorage;
+          if (!ls) return;
+          if (op === 'set') {
+            const rawKey = typeof data.key === 'string' ? data.key : '';
+            const rawVal = typeof data.value === 'string' ? data.value : '';
+            if (!rawKey || rawKey.length > 256 || rawVal.length > 2_000_000) return;
+            const fullKey = prefix + rawKey;
+            if (ls.getItem(fullKey) === null) {
+              let count = 0;
+              for (let i = 0; i < ls.length; i++) {
+                const k = ls.key(i);
+                if (k && k.startsWith(prefix)) count++;
+              }
+              if (count >= 200) return;
+            }
+            ls.setItem(fullKey, rawVal);
+          } else if (op === 'remove') {
+            const rawKey = typeof data.key === 'string' ? data.key : '';
+            if (!rawKey || rawKey.length > 256) return;
+            ls.removeItem(prefix + rawKey);
+          } else if (op === 'clear') {
+            const toRemove: string[] = [];
+            for (let i = 0; i < ls.length; i++) {
+              const k = ls.key(i);
+              if (k && k.startsWith(prefix)) toRemove.push(k);
+            }
+            for (const k of toRemove) {
+              ls.removeItem(k);
+            }
+          }
+        } catch {
+          // ignore storage quota/access errors
+        }
+        return;
+      }
 
       if (data.type === 'kora-rpg-ready') {
         const p = prefsRef.current;

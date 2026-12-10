@@ -1465,6 +1465,15 @@ export async function sendLocalLlmChat(
     if (onStream && allowStreaming) {
       const streamFetch = getNativeWebViewFetch() || fetch;
       const streamUrl = resolveEffectiveHttpUrl(completionsUrl);
+      if (
+        isNativeAndroidApp() &&
+        streamUrl.toLowerCase().startsWith('http://') &&
+        !isPrivateOrLocalCleartextAllowed(streamUrl)
+      ) {
+        throw new Error(
+          '공개 인터넷 주소는 HTTPS(https://)만 허용됩니다. 사설 LAN/Tailscale 주소만 HTTP 연결이 가능합니다.'
+        );
+      }
       const streamController = new AbortController();
       const onExternalAbort = () => streamController.abort();
       if (signal) {

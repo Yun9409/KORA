@@ -1062,14 +1062,20 @@ export function evaluateRisuCbs(input: string, opts: CbsEvalContext): string {
 }
 
 function sanitizeCssText(css: string): string {
-  return css
-    .replace(/@import[^;]*;?/gi, '')
-    .replace(/expression\s*\([^)]*\)/gi, '')
-    .replace(/javascript\s*:/gi, '')
-    .replace(/vbscript\s*:/gi, '')
-    .replace(/behavior\s*:[^;]*;?/gi, '')
-    .replace(/-moz-binding\s*:[^;]*;?/gi, '')
-    .replace(/url\(\s*['"]?\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^)]*\)/gi, 'none');
+  let out = css;
+  for (let i = 0; i < 6; i++) {
+    const next = out
+      .replace(/@import[^;]*;?/gi, '')
+      .replace(/expression\s*\([^)]*\)/gi, '')
+      .replace(/javascript\s*:/gi, '')
+      .replace(/vbscript\s*:/gi, '')
+      .replace(/behavior\s*:[^;]*;?/gi, '')
+      .replace(/-moz-binding\s*:[^;]*;?/gi, '')
+      .replace(/url\(\s*['"]?\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^)]*\)/gi, 'none');
+    if (next === out) break;
+    out = next;
+  }
+  return out.replace(/</g, '\\3c ');
 }
 
 function isSafeMediaOrLinkUrl(raw: string, allowNavLinks = false): boolean {

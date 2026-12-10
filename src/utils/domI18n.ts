@@ -1542,7 +1542,12 @@ function processSingleTextNode(node: Text, lang: AppLanguage): void {
   if (!originalTextMap.has(node)) {
     if (!HAS_HANGUL_RE.test(currentVal)) return;
     originalTextMap.set(node, currentVal);
-  } else if (currentVal !== lastApplied && HAS_HANGUL_RE.test(currentVal)) {
+  } else if (currentVal !== lastApplied) {
+    if (!HAS_HANGUL_RE.test(currentVal)) {
+      originalTextMap.delete(node);
+      lastAppliedTextMap.delete(node);
+      return;
+    }
     // React genuinely updated this text node to new Korean text; refresh stored source
     originalTextMap.set(node, currentVal);
   }
@@ -1659,7 +1664,12 @@ function processElementAttrs(el: Element, lang: AppLanguage): void {
     if (!savedAttrs.has(attr)) {
       if (!HAS_HANGUL_RE.test(val)) continue;
       savedAttrs.set(attr, val);
-    } else if (val !== prevApplied && HAS_HANGUL_RE.test(val)) {
+    } else if (val !== prevApplied) {
+      if (!HAS_HANGUL_RE.test(val)) {
+        savedAttrs.delete(attr);
+        appliedAttrs.delete(attr);
+        continue;
+      }
       savedAttrs.set(attr, val);
     }
     const orig = savedAttrs.get(attr);

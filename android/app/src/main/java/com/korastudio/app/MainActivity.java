@@ -827,6 +827,7 @@ public class MainActivity extends BridgeActivity {
         if (request == null) return null;
         Uri uri = request.getUrl();
         if (uri == null) return null;
+        if (uri.getPort() != -1) return null;
         String host = uri.getHost();
         if (!"localhost".equalsIgnoreCase(host)) return null;
 
@@ -886,6 +887,7 @@ public class MainActivity extends BridgeActivity {
         if (request == null) return null;
         Uri uri = request.getUrl();
         if (uri == null) return null;
+        if (uri.getPort() != -1) return null;
         String host = uri.getHost();
         if (!"localhost".equalsIgnoreCase(host)) return null;
 
