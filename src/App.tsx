@@ -1,5 +1,5 @@
 import { lazy, Suspense, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Menu, Monitor, Moon, Sun } from 'lucide-react';
+import { ArrowLeft, Menu, Monitor, Moon, Settings, Sun } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { KoraCartridge } from './types/cartridge';
 import type {
@@ -276,6 +276,7 @@ export default function App() {
   const [ltmInitialSessionId, setLtmInitialSessionId] = useState<string | null>(null);
   const [vaultOpen, setVaultOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [exitToastVisible, setExitToastVisible] = useState(false);
   const [wallpaper, setWallpaper] = useState<{ dataUrl: string; dim: number }>({
     dataUrl: '',
     dim: 45,
@@ -300,11 +301,26 @@ export default function App() {
 
   const tabStackRef = useRef<AppTab[]>(['home']);
   const activeTabRef = useRef<AppTab>('home');
+  const drawerOpenRef = useRef(false);
+  const vaultOpenRef = useRef(false);
+  const lastExitBackAtRef = useRef(0);
+  const exitToastTimerRef = useRef<number | null>(null);
   const activeCharIdRef = useRef<string | null>(null);
   const hydratedAssetCharIdRef = useRef<string | null>(null);
   const dropletNavTimerRef = useRef<number | null>(null);
   const dropletClearTimerRef = useRef<number | null>(null);
   activeTabRef.current = activeTab;
+  drawerOpenRef.current = drawerOpen;
+  vaultOpenRef.current = vaultOpen;
+
+  const dismissExitToast = useCallback(() => {
+    if (exitToastTimerRef.current !== null) {
+      window.clearTimeout(exitToastTimerRef.current);
+      exitToastTimerRef.current = null;
+    }
+    lastExitBackAtRef.current = 0;
+    setExitToastVisible(false);
+  }, []);
 
   useEffect(() => {
     installGlobalPersistenceLifecycle();
@@ -408,6 +424,9 @@ export default function App() {
       if (dropletClearTimerRef.current !== null) {
         window.clearTimeout(dropletClearTimerRef.current);
       }
+      if (exitToastTimerRef.current !== null) {
+        window.clearTimeout(exitToastTimerRef.current);
+      }
     };
   }, []);
 
@@ -452,74 +471,142 @@ export default function App() {
     []
   );
 
-  const navigateToTab = useCallback((nextTab: AppTab) => {
-    const resolvedTab: AppTab = nextTab === 'models' ? 'settings' : nextTab;
-    const prevTab = activeTabRef.current;
-    if (resolvedTab !== 'ltm') {
-      setLtmInitialSessionId(null);
-    }
-    if (nextTab === 'models') {
-      setSettingsInitialSection('inference');
-    }
-    if (prevTab !== resolvedTab) {
-      if (resolvedTab === 'home') {
-        tabStackRef.current = ['home'];
-      } else {
-        const stack = tabStackRef.current;
-        if (stack[stack.length - 1] !== resolvedTab) {
-          tabStackRef.current = [...stack, resolvedTab];
+  const navigateToTab = useCallback(
+    (nextTab: AppTab) => {
+      dismissExitToast();
+      const resolvedTab: AppTab = nextTab === 'models' ? 'settings' : nextTab;
+      const prevTab = activeTabRef.current;
+      if (resolvedTab !== 'ltm') {
+        setLtmInitialSessionId(null);
+      }
+      if (nextTab === 'models') {
+        setSettingsInitialSection('inference');
+      }
+      if (prevTab !== resolvedTab) {
+        if (resolvedTab === 'home') {
+          tabStackRef.current = ['home'];
+        } else {
+          const stack = tabStackRef.current;
+          if (stack[stack.length - 1] !== resolvedTab) {
+            tabStackRef.current = [...stack, resolvedTab];
+          }
+        }
+        activeTabRef.current = resolvedTab;
+        try {
+          window.history.pushState({ koraTab: resolvedTab }, '');
+        } catch {
+          // Ignore history state restrictions in sandboxed frames
         }
       }
-      activeTabRef.current = resolvedTab;
-      try {
-        window.history.pushState({ koraTab: resolvedTab }, '');
-      } catch {
-        // Ignore history state restrictions in sandboxed frames
+      startTransition(() => {
+        setActiveTab(resolvedTab);
+      });
+    },
+    [dismissExitToast]
+  );
+
+  const stepBackNavigation = useCallback(
+    (source: 'ui' | 'hardware' = 'ui'): 'handled' | 'exit' => {
+      // 1. Close topmost open modal / drawer / lightbox / inline editor first
+      if (consumeTopOverlayBackHandler()) {
+        dismissExitToast();
+        return 'handled';
       }
-    }
-    startTransition(() => {
-      setActiveTab(resolvedTab);
-    });
-  }, []);
+      if (vaultOpenRef.current) {
+        setVaultOpen(false);
+        dismissExitToast();
+        return 'handled';
+      }
+      if (drawerOpenRef.current) {
+        setDrawerOpen(false);
+        dismissExitToast();
+        return 'handled';
+      }
+      // 2. Step back through mini-app history stack (`settings` -> `chat` -> `home`)
+      const stack = tabStackRef.current;
+      if (stack.length > 1) {
+        dismissExitToast();
+        const nextStack = stack.slice(0, -1);
+        const target = nextStack[nextStack.length - 1] || 'home';
+        tabStackRef.current = nextStack;
+        activeTabRef.current = target;
+        startTransition(() => {
+          setActiveTab(target);
+        });
+        return 'handled';
+      }
+      if (activeTabRef.current !== 'home') {
+        dismissExitToast();
+        tabStackRef.current = ['home'];
+        activeTabRef.current = 'home';
+        startTransition(() => {
+          setActiveTab('home');
+        });
+        return 'handled';
+      }
+      // 3. Pure Home root with zero overlays open: require 2nd back press within 2s on hardware back
+      if (source === 'hardware') {
+        const now = Date.now();
+        if (lastExitBackAtRef.current > 0 && now - lastExitBackAtRef.current <= 2000) {
+          dismissExitToast();
+          return 'exit';
+        }
+        lastExitBackAtRef.current = now;
+        setExitToastVisible(true);
+        if (exitToastTimerRef.current !== null) {
+          window.clearTimeout(exitToastTimerRef.current);
+        }
+        exitToastTimerRef.current = window.setTimeout(() => {
+          exitToastTimerRef.current = null;
+          lastExitBackAtRef.current = 0;
+          setExitToastVisible(false);
+        }, 2000);
+        try {
+          window.history.pushState({ koraGuard: true }, '');
+        } catch {
+          // Ignore history state restrictions in sandboxed frames
+        }
+        return 'handled';
+      }
+      return 'exit';
+    },
+    [dismissExitToast]
+  );
 
-  const stepBackNavigation = useCallback((): 'handled' | 'exit' => {
-    // 1. Close topmost open modal / drawer / lightbox / inline editor first
-    if (consumeTopOverlayBackHandler()) {
-      return 'handled';
-    }
-    // 2. Step back through mini-app history stack (`settings` -> `chat` -> `home`)
-    const stack = tabStackRef.current;
-    if (stack.length > 1) {
-      const nextStack = stack.slice(0, -1);
-      const target = nextStack[nextStack.length - 1] || 'home';
-      tabStackRef.current = nextStack;
-      activeTabRef.current = target;
-      startTransition(() => {
-        setActiveTab(target);
-      });
-      return 'handled';
-    }
-    if (activeTabRef.current !== 'home') {
-      tabStackRef.current = ['home'];
-      activeTabRef.current = 'home';
-      startTransition(() => {
-        setActiveTab('home');
-      });
-      return 'handled';
-    }
-    // 3. Already at root Home Launcher with zero overlays open
-    return 'exit';
-  }, []);
-
-  // Register native Android back bridge (`MainActivity.java` OnBackPressedCallback) + browser popstate
+  // Guard WebView/browser history so hardware/gesture back stays inside the app
   useEffect(() => {
-    window.__koraHandleBack = () => stepBackNavigation();
+    try {
+      window.history.replaceState({ koraRoot: true }, '');
+      window.history.pushState({ koraGuard: true }, '');
+    } catch {
+      // Ignore history state restrictions in sandboxed frames
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!drawerOpen && !vaultOpen) return;
+    try {
+      window.history.pushState({ koraOverlay: true }, '');
+    } catch {
+      // Ignore history state restrictions in sandboxed frames
+    }
+  }, [drawerOpen, vaultOpen]);
+
+  // Register native Android back bridge (`MainActivity.java` OnBackPressedCallback), Capacitor `backButton`, and `popstate`
+  useEffect(() => {
+    window.__koraHandleBack = () => stepBackNavigation('hardware');
     const onPopState = () => {
-      stepBackNavigation();
+      stepBackNavigation('hardware');
+    };
+    const onBackButton = (e: Event) => {
+      e.preventDefault();
+      stepBackNavigation('hardware');
     };
     window.addEventListener('popstate', onPopState);
+    document.addEventListener('backbutton', onBackButton, false);
     return () => {
       window.removeEventListener('popstate', onPopState);
+      document.removeEventListener('backbutton', onBackButton, false);
       delete window.__koraHandleBack;
     };
   }, [stepBackNavigation]);
@@ -1838,7 +1925,7 @@ export default function App() {
             {activeTab !== 'home' ? (
               <button
                 type="button"
-                onClick={() => stepBackNavigation()}
+                onClick={() => stepBackNavigation('ui')}
                 className="kora-press min-h-[44px] px-2 -ml-1 rounded-full flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-[#E3E3E3] hover:bg-black/5 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0"
                 aria-label={t('nav.back')}
               >
@@ -1871,8 +1958,19 @@ export default function App() {
             </button>
           )}
 
-          {/* Right: Clean Theme Switch Button */}
-          <div className="flex items-center shrink-0">
+          {/* Right: Quick Settings (Home) + Theme Switch Button */}
+          <div className="flex items-center gap-0.5 shrink-0">
+            {activeTab === 'home' && (
+              <button
+                type="button"
+                onClick={() => navigateToTab('settings')}
+                className="kora-press touch-target rounded-full text-slate-600 dark:text-[#C4C7C5] hover:bg-black/5 dark:hover:bg-white/[0.06] flex items-center justify-center shrink-0"
+                aria-label="설정"
+                title="설정"
+              >
+                <Settings className="w-[18px] h-[18px]" />
+              </button>
+            )}
             <button
               type="button"
               onClick={handleCycleTheme}
@@ -1994,7 +2092,7 @@ export default function App() {
 
             {activeTab === 'chat' && (
               <ChatWorkspace
-                onBack={stepBackNavigation}
+                onBack={() => stepBackNavigation('ui')}
                 characters={characters}
                 activeCharId={activeCharId}
                 onSelectChar={setActiveCharId}
@@ -2065,7 +2163,7 @@ export default function App() {
 
             {activeTab === 'group' && (
               <GroupChatView
-                onBack={stepBackNavigation}
+                onBack={() => stepBackNavigation('ui')}
                 onUpdateSettings={updateSettings}
                 characters={characters}
                 worldviews={groupWorldviews}
@@ -2454,6 +2552,26 @@ export default function App() {
 
       {/* Home-only Water Droplet Drop & Concentric Glass Ripple Overlay */}
       <DropletTransitionOverlay event={dropletEvent} />
+
+      {/* 2-Tap Back Exit Toast */}
+      <AnimatePresence>
+        {exitToastVisible && (
+          <motion.div
+            key="kora-exit-toast"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 8 }}
+            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none fixed inset-x-0 bottom-[max(1.5rem,var(--safe-bottom))] z-[60] flex justify-center px-4"
+          >
+            <div className="px-4 py-2.5 rounded-full bg-[#242832] text-[#E3E3E3] text-xs sm:text-sm font-medium shadow-lg">
+              뒤로 버튼을 한 번 더 누르면 앱이 종료됩니다
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

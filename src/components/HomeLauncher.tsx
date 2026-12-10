@@ -153,13 +153,13 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
             <span className="text-[#1A73E8] dark:text-[#A8C7FA]">Studio</span>
           </h1>
           <p className="text-[13px] sm:text-sm text-slate-600 dark:text-[#C4C7C5] leading-relaxed max-w-xl">
-            온디바이스 AI 모델과 창작 도구를 한곳에서 바로 실행해 보세요. 현재 모델:{' '}
+            온디바이스 AI 모델과 창작 도구를 한곳에서 바로 실행해 보세요.{' '}
             <button
               type="button"
-              onClick={(e) => onOpenApp('settings', getClickOrigin(e), '#A8C7FA')}
-              className="text-[#1A73E8] dark:text-[#A8C7FA] underline underline-offset-4 font-medium hover:opacity-80 transition-opacity"
+              onClick={(e) => onOpenApp('models', getClickOrigin(e), '#A8C7FA')}
+              className="text-[#1A73E8] dark:text-[#A8C7FA] underline underline-offset-4 font-medium hover:opacity-80 transition-opacity text-left"
             >
-              {currentModelLabel}
+              현재 모델: {currentModelLabel}
             </button>
           </p>
         </section>

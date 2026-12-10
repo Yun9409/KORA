@@ -15,6 +15,7 @@ import android.os.Bundle;
 import android.os.Message;
 import android.provider.Settings;
 import android.view.View;
+import android.widget.Toast;
 import android.webkit.CookieManager;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
@@ -74,6 +75,7 @@ public class MainActivity extends BridgeActivity {
     private static final Object RENDER_CRASH_LOCK = new Object();
     private static volatile long lastRenderCrashRecreateAt = 0L;
     private static volatile int consecutiveRenderCrashCount = 0;
+    private long lastNativeExitBackAt = 0L;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -270,36 +272,49 @@ public class MainActivity extends BridgeActivity {
 
         // Intercept Android hardware / gesture back navigation:
         // Close open modals/drawers first, then navigate back through mini-app history to Home,
-        // and only move task to background when already at Home root (preserving loaded local LLM in RAM).
+        // and require a second back press within 2 seconds at Home root before exiting.
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
                 Bridge currentBridge = getBridge();
                 WebView webView = currentBridge != null ? currentBridge.getWebView() : null;
                 if (webView == null) {
-                    moveTaskToBack(true);
+                    handleNativeDoubleBackExit();
                     return;
                 }
                 webView.evaluateJavascript(
-                    "(function(){ try { return window.__koraHandleBack ? window.__koraHandleBack() : 'exit'; } catch(e) { return 'exit'; } })()",
+                    "(function(){ try { return typeof window.__koraHandleBack === 'function' ? String(window.__koraHandleBack()) : 'unready'; } catch(e) { return 'error'; } })()",
                     result -> {
                         if ("\"handled\"".equals(result)) {
+                            lastNativeExitBackAt = 0L;
                             return;
                         }
                         if ("\"exit\"".equals(result)) {
-                            moveTaskToBack(true);
+                            lastNativeExitBackAt = 0L;
+                            finish();
                             return;
                         }
-                        if (webView.canGoBack()) {
-                            webView.goBack();
-                        } else {
-                            moveTaskToBack(true);
-                        }
+                        handleNativeDoubleBackExit();
                     }
                 );
             }
         });
         ensureKeepAliveServiceStarted();
+    }
+
+    private void handleNativeDoubleBackExit() {
+        long now = System.currentTimeMillis();
+        if (lastNativeExitBackAt > 0L && (now - lastNativeExitBackAt) <= 2000L) {
+            lastNativeExitBackAt = 0L;
+            finish();
+            return;
+        }
+        lastNativeExitBackAt = now;
+        Toast.makeText(
+            MainActivity.this,
+            "뒤로 버튼을 한 번 더 누르면 앱이 종료됩니다",
+            Toast.LENGTH_SHORT
+        ).show();
     }
 
     private boolean isExternalHttpUri(Uri uri) {
