@@ -3734,7 +3734,7 @@ public class KoraOnDevicePlugin extends Plugin {
         String preferredBackend = call.getString("backend", "gpu");
         int maxTokens = safeInt(call, "maxTokens", 8192);
         int availCores = Math.max(2, Runtime.getRuntime().availableProcessors());
-        int defaultThreads = Math.max(1, Math.min(availCores, detectPerformanceCoreCount()));
+        int defaultThreads = Math.max(1, Math.min(availCores, detectLlamaThreadProfile()[0]));
         int threads = Math.max(1, Math.min(availCores, safeInt(call, "threads", defaultThreads)));
         boolean enableVision = safeBool(call, "enableVision", false);
 
