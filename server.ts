@@ -587,6 +587,43 @@ app.post('/api/llm/chat', async (req, res) => {
   }
 });
 
+const MAX_IMAGE_PROXY_BYTES = 50 * 1024 * 1024;
+const MAX_IMAGE_PROXY_TEXT_BYTES = 10 * 1024 * 1024;
+
+async function readResponseBytesBounded(response: globalThis.Response, maxBytes: number): Promise<Buffer> {
+  const clHeader = response.headers.get('content-length');
+  if (clHeader) {
+    const clNum = Number(clHeader);
+    if (Number.isFinite(clNum) && clNum > maxBytes) {
+      throw new Error(`응답 크기가 제한(${Math.round(maxBytes / (1024 * 1024))}MB)을 초과했습니다.`);
+    }
+  }
+  const body = response.body;
+  if (!body) {
+    return Buffer.alloc(0);
+  }
+  const reader = body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error(`응답 크기가 제한(${Math.round(maxBytes / (1024 * 1024))}MB)을 초과했습니다.`);
+        }
+        chunks.push(Buffer.from(value));
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
 // Remote HTTPS Image Generation Proxy (supports OpenRouter, NovelAI V5/V4.5 binary ZIP, OpenAI Images, Gemini REST, Custom HTTPS APIs)
 app.post('/api/image/proxy', async (req, res) => {
   try {
@@ -621,10 +658,11 @@ app.post('/api/image/proxy', async (req, res) => {
         headers,
         body: upperMethod === 'POST' && payload ? JSON.stringify(payload) : undefined,
       },
-      1_800_000
+      300_000
     );
     if (!response.ok) {
-      const errText = await response.text().catch(() => '');
+      const errBuf = await readResponseBytesBounded(response, 64 * 1024).catch(() => Buffer.alloc(0));
+      const errText = errBuf.toString('utf8');
       return res.status(response.status).json({
         error: `이미지 API 오류 (HTTP ${response.status}): ${errText.slice(0, 240)}`,
       });
@@ -636,15 +674,16 @@ app.post('/api/image/proxy', async (req, res) => {
       contentType.includes('octet-stream') ||
       contentType.startsWith('image/')
     ) {
-      const arrayBuf = await response.arrayBuffer();
-      const base64 = Buffer.from(arrayBuf).toString('base64');
+      const rawBuf = await readResponseBytesBounded(response, MAX_IMAGE_PROXY_BYTES);
+      const base64 = rawBuf.toString('base64');
       return res.json({
         isBinary: true,
         contentType,
         base64,
       });
     }
-    const rawText = await response.text();
+    const textBuf = await readResponseBytesBounded(response, MAX_IMAGE_PROXY_TEXT_BYTES);
+    const rawText = textBuf.toString('utf8');
     let parsedData: unknown = rawText;
     try {
       parsedData = rawText ? JSON.parse(rawText) : {};
@@ -655,7 +694,8 @@ app.post('/api/image/proxy', async (req, res) => {
   } catch (err) {
     const message =
       err instanceof Error ? err.message : '원격 이미지 API 호출 중 오류가 발생했습니다.';
-    res.status(502).json({ error: message });
+    const status = message.includes('제한') ? 413 : 502;
+    res.status(status).json({ error: message });
   }
 });
 

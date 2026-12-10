@@ -71,7 +71,9 @@ public class MainActivity extends BridgeActivity {
     private volatile byte[] cachedSystemFontBytes = null;
     private volatile String cachedSystemFontMime = "font/ttf";
     private volatile boolean systemFontResolved = false;
-    private long lastRenderCrashRecreateAt = 0L;
+    private static final Object RENDER_CRASH_LOCK = new Object();
+    private static volatile long lastRenderCrashRecreateAt = 0L;
+    private static volatile int consecutiveRenderCrashCount = 0;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -238,8 +240,20 @@ public class MainActivity extends BridgeActivity {
                 @Override
                 public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                     long now = System.currentTimeMillis();
-                    if (!isFinishing() && !isDestroyed() && (now - lastRenderCrashRecreateAt > 4000L)) {
-                        lastRenderCrashRecreateAt = now;
+                    boolean shouldRecreate = false;
+                    synchronized (RENDER_CRASH_LOCK) {
+                        if (now - lastRenderCrashRecreateAt > 60_000L) {
+                            consecutiveRenderCrashCount = 0;
+                        }
+                        if (!isFinishing() && !isDestroyed()
+                            && (now - lastRenderCrashRecreateAt > 4000L)
+                            && consecutiveRenderCrashCount < 3) {
+                            lastRenderCrashRecreateAt = now;
+                            consecutiveRenderCrashCount++;
+                            shouldRecreate = true;
+                        }
+                    }
+                    if (shouldRecreate) {
                         runOnUiThread(() -> {
                             if (!isFinishing() && !isDestroyed()) {
                                 try {

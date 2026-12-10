@@ -712,9 +712,9 @@ function resolveLeafMacro(innerRaw: string, ctx: Required<Pick<CbsEvalContext, '
     case 'inlayeddata':
     case 'source': {
       if (ctx.hideAllImages) return '';
-      if (rest.toLowerCase() === 'char') return ctx.card?.avatar || '';
+      if (rest.toLowerCase() === 'char') return sanitizeSafeMediaUrl(ctx.card?.avatar);
       const found = resolveRisuAsset(rest, ctx.assets);
-      return found ? found.dataUrl : '';
+      return found ? sanitizeSafeMediaUrl(found.dataUrl) : '';
     }
     case 'img':
     case 'image':
@@ -725,16 +725,17 @@ function resolveLeafMacro(innerRaw: string, ctx: Required<Pick<CbsEvalContext, '
     case 'bgm': {
       if (ctx.hideAllImages) return '';
       const found = resolveRisuAsset(rest, ctx.assets);
-      if (!found) {
+      const safeSrc = found ? sanitizeSafeMediaUrl(found.dataUrl) : '';
+      if (!found || !safeSrc) {
         return `<span class="kora-cue">${escapeHtml(rest.trim())}</span>`;
       }
       if (found.type.startsWith('video/')) {
-        return `<video class="kora-asset-media" src="${found.dataUrl}" autoplay loop muted playsinline controls></video>`;
+        return `<video class="kora-asset-media" src="${escapeHtml(safeSrc)}" autoplay loop muted playsinline controls></video>`;
       }
       if (found.type.startsWith('audio/')) {
-        return `<audio class="kora-asset-audio" src="${found.dataUrl}" controls></audio>`;
+        return `<audio class="kora-asset-audio" src="${escapeHtml(safeSrc)}" controls></audio>`;
       }
-      return `<img class="kora-asset-img" src="${found.dataUrl}" alt="${escapeHtml(found.alias || found.name)}" />`;
+      return `<img class="kora-asset-img" src="${escapeHtml(safeSrc)}" alt="${escapeHtml(found.alias || found.name)}" />`;
     }
     case 'button': {
       const label = (args[0] || '').trim() || '버튼';
@@ -1034,47 +1035,136 @@ export function evaluateRisuCbs(input: string, opts: CbsEvalContext): string {
   return out;
 }
 
+function sanitizeCssText(css: string): string {
+  return css
+    .replace(/@import[^;]*;?/gi, '')
+    .replace(/expression\s*\([^)]*\)/gi, '')
+    .replace(/javascript\s*:/gi, '')
+    .replace(/vbscript\s*:/gi, '')
+    .replace(/behavior\s*:[^;]*;?/gi, '')
+    .replace(/-moz-binding\s*:[^;]*;?/gi, '')
+    .replace(/url\(\s*['"]?\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^)]*\)/gi, 'none');
+}
+
+function isSafeMediaOrLinkUrl(raw: string, allowNavLinks = false): boolean {
+  const trimmed = raw.replace(/[\u0000-\u001f\u007f\s]+/g, '');
+  if (!trimmed) return true;
+  if (trimmed.startsWith('#') || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
+    return true;
+  }
+  const lower = trimmed.toLowerCase();
+  if (/^(?:javascript|vbscript|file):/.test(lower)) {
+    return false;
+  }
+  if (lower.startsWith('data:')) {
+    return /^data:(?:image\/(?:png|jpe?g|gif|webp|avif|bmp|ico)|video\/(?:mp4|webm|ogg|quicktime)|audio\/(?:mpeg|mp3|wav|ogg|aac|flac|webm|mp4))[;,]/i.test(
+      trimmed
+    );
+  }
+  if (lower.startsWith('blob:') || lower.startsWith('https:') || lower.startsWith('http:')) {
+    return true;
+  }
+  if (allowNavLinks && !/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    return true;
+  }
+  return !/^[a-z][a-z0-9+.-]*:/i.test(trimmed);
+}
+
+function sanitizeSafeMediaUrl(raw?: string): string {
+  const val = (raw || '').trim();
+  if (!val) return '';
+  return isSafeMediaOrLinkUrl(val, false) ? val : '';
+}
+
 /**
  * Strictly sanitizes RisuAI card HTML/CSS before rendering inside a script-disabled sandbox iframe.
  */
 export function sanitizeRisuHtml(html: string): string {
+  if (!html) return '';
+
+  if (typeof DOMParser !== 'undefined') {
+    try {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const blockedTags = new Set([
+        'script',
+        'noscript',
+        'iframe',
+        'object',
+        'embed',
+        'applet',
+        'form',
+        'base',
+        'link',
+        'meta',
+        'foreignobject',
+      ]);
+      const urlAttrs = new Set(['href', 'src', 'poster', 'action', 'xlink:href', 'formaction']);
+
+      const cleanElementTree = (root: ParentNode | null) => {
+        if (!root) return;
+        const nodes = Array.from(root.querySelectorAll('*'));
+        for (const el of nodes) {
+          const tag = el.tagName.toLowerCase();
+          if (blockedTags.has(tag)) {
+            el.remove();
+            continue;
+          }
+          if (tag === 'style') {
+            el.textContent = sanitizeCssText(el.textContent || '');
+          }
+          for (const attr of Array.from(el.attributes)) {
+            const attrName = attr.name.toLowerCase();
+            if (attrName.startsWith('on') || attrName === 'srcdoc') {
+              el.removeAttribute(attr.name);
+              continue;
+            }
+            if (urlAttrs.has(attrName)) {
+              const allowNav = attrName === 'href';
+              if (!isSafeMediaOrLinkUrl(attr.value, allowNav)) {
+                el.setAttribute(attr.name, '');
+              }
+              continue;
+            }
+            if (attrName === 'style') {
+              el.setAttribute(attr.name, sanitizeCssText(attr.value));
+            }
+          }
+        }
+      };
+
+      cleanElementTree(doc.head);
+      cleanElementTree(doc.body);
+
+      const headStyles = Array.from(doc.head?.querySelectorAll('style') || [])
+        .map((s) => `<style>${sanitizeCssText(s.textContent || '')}</style>`)
+        .join('');
+      return headStyles + (doc.body ? doc.body.innerHTML : '');
+    } catch {
+      // Fall through to strict regex fallback
+    }
+  }
+
   let clean = html;
-
   clean = clean.replace(
-    /<\s*(script|noscript|iframe|object|embed|applet|form|base|link|meta)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
+    /<\s*(script|noscript|iframe|object|embed|applet|form|base|link|meta|foreignobject)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
     ''
   );
   clean = clean.replace(
-    /<\s*(script|iframe|object|embed|applet|base|link|meta)\b[^>]*\/?>/gi,
+    /<\s*(script|iframe|object|embed|applet|base|link|meta|foreignobject)\b[^>]*\/?>/gi,
     ''
   );
-
   clean = clean.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_, css: string) => {
-    const safeCss = css
-      .replace(/@import[^;]*;?/gi, '')
-      .replace(/expression\s*\([^)]*\)/gi, '')
-      .replace(/javascript\s*:/gi, '')
-      .replace(/behavior\s*:[^;]*;?/gi, '')
-      .replace(/url\(\s*['"]?\s*(?:javascript|vbscript):[^)]*\)/gi, 'none');
-    return `<style>${safeCss}</style>`;
+    return `<style>${sanitizeCssText(css)}</style>`;
   });
-
   clean = clean.replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-
   clean = clean.replace(
-    /\b(href|src|poster|action)\s*=\s*(["'])\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"']*\2/gi,
+    /\b(href|src|poster|action)\s*=\s*(["'])\s*(?:javascript|vbscript|data\s*:\s*(?:text\/html|image\/svg\+xml))[^"']*\2/gi,
     '$1=""'
   );
   clean = clean.replace(
     /\bstyle\s*=\s*(["'])([\s\S]*?)\1/gi,
-    (_, quote: string, val: string) => {
-      const safeVal = val
-        .replace(/expression\s*\([^)]*\)/gi, '')
-        .replace(/javascript\s*:/gi, '');
-      return `style=${quote}${safeVal}${quote}`;
-    }
+    (_, quote: string, val: string) => `style=${quote}${sanitizeCssText(val)}${quote}`
   );
-
   return clean;
 }
 
@@ -1234,13 +1324,19 @@ export function processRisuDisplayContent(
     }
 
     if (matchedAsset && matchedAsset.type.startsWith('image/')) {
-      const isBg = /^place$|^bg$|^scene$|^location$/i.test(segments[0] || '');
-      const caption = segments.length > 1 ? segments.slice(isBg ? 1 : 0).join(' · ') : trimmed;
-      return `<figure class="kora-asset-card ${isBg ? 'kora-asset-bg' : 'kora-asset-portrait'}"><img src="${matchedAsset.dataUrl}" alt="${escapeHtml(caption)}" /><figcaption>${escapeHtml(caption)}</figcaption></figure>`;
+      const safeSrc = sanitizeSafeMediaUrl(matchedAsset.dataUrl);
+      if (safeSrc) {
+        const isBg = /^place$|^bg$|^scene$|^location$/i.test(segments[0] || '');
+        const caption = segments.length > 1 ? segments.slice(isBg ? 1 : 0).join(' · ') : trimmed;
+        return `<figure class="kora-asset-card ${isBg ? 'kora-asset-bg' : 'kora-asset-portrait'}"><img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(caption)}" /><figcaption>${escapeHtml(caption)}</figcaption></figure>`;
+      }
     }
 
     if (matchedAsset && matchedAsset.type.startsWith('audio/')) {
-      return `<div class="kora-cue-wrap"><span class="kora-cue">${escapeHtml(trimmed)}</span><audio class="kora-asset-audio" src="${matchedAsset.dataUrl}" controls></audio></div>`;
+      const safeSrc = sanitizeSafeMediaUrl(matchedAsset.dataUrl);
+      if (safeSrc) {
+        return `<div class="kora-cue-wrap"><span class="kora-cue">${escapeHtml(trimmed)}</span><audio class="kora-asset-audio" src="${escapeHtml(safeSrc)}" controls></audio></div>`;
+      }
     }
 
     const cleanLabel = segments

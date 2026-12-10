@@ -491,6 +491,7 @@ export async function ensureLocalLlmLoaded(
       (!wantLiteRtVision || status.liteRtHasVision) &&
       (!lastLoadedSignature || lastLoadedSignature === desiredSignature)
     ) {
+      lastLoadedSignature = desiredSignature;
       return;
     }
     if (
@@ -502,9 +503,11 @@ export async function ensureLocalLlmLoaded(
       const loadedMmproj = status.llamaLoadedMmprojPath || '';
       if (desiredMmprojPath) {
         if (loadedMmproj === desiredMmprojPath && status.llamaHasVision) {
+          lastLoadedSignature = desiredSignature;
           return;
         }
       } else if (settings.llamaMmprojModelId !== 'off' || !loadedMmproj) {
+        lastLoadedSignature = desiredSignature;
         return;
       }
     }

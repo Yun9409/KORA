@@ -127,6 +127,11 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
     return registerGlobalFlushHook(flushRisuIframe);
   }, [flushRisuIframe]);
 
+  const pendingCardImportRef = useRef<PendingRisuCardImport | null>(pendingCardImport || null);
+  pendingCardImportRef.current = pendingCardImport || null;
+  const onConsumePendingCardImportRef = useRef(onConsumePendingCardImport);
+  onConsumePendingCardImportRef.current = onConsumePendingCardImport;
+
   const deliverPendingCardImport = useCallback(() => {
     if (!isActive || !pendingCardImport || !iframeLoadedRef.current) return;
     const win = iframeRef.current?.contentWindow;
@@ -141,11 +146,34 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
         },
         window.location.origin
       );
-      onConsumePendingCardImport?.();
     } catch {
       // Ignore cross-frame timing errors
     }
-  }, [isActive, onConsumePendingCardImport, pendingCardImport]);
+  }, [isActive, pendingCardImport]);
+
+  useEffect(() => {
+    const onMessage = (ev: MessageEvent) => {
+      const expectedWin = iframeRef.current?.contentWindow;
+      if (
+        !ev ||
+        ev.origin !== window.location.origin ||
+        !expectedWin ||
+        ev.source !== expectedWin
+      ) {
+        return;
+      }
+      const data = ev.data as { type?: string; ok?: boolean } | undefined;
+      if (data?.type === 'kora:risu-ready') {
+        deliverPendingCardImport();
+      } else if (data?.type === 'kora:import-card-ack' && data.ok) {
+        if (pendingCardImportRef.current) {
+          onConsumePendingCardImportRef.current?.();
+        }
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [deliverPendingCardImport]);
 
   useEffect(() => {
     if (bundleStatus === 'ready') {
@@ -159,7 +187,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
     if (pendingCardImport) {
       window.setTimeout(() => {
         deliverPendingCardImport();
-      }, 250);
+      }, 400);
     }
   }, [deliverPendingCardImport, pendingCardImport, syncRisuLanguage]);
 

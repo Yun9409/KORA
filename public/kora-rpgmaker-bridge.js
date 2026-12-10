@@ -24,6 +24,7 @@
   // and wraps window.fetch. Games under /rpgmaker/* only load local same-origin assets and need native XHR/fetch.
   (function restoreNativeHttpInGameFrame() {
     try {
+      if (window.location && window.location.protocol === 'blob:') return;
       if (typeof window.CapacitorWebFetch === 'function') {
         window.fetch = window.CapacitorWebFetch;
       }
@@ -1538,10 +1539,17 @@
         unlockWebAudio();
         lastNativeTouchEventMs = Date.now();
 
+        if (!isRpgTouchEngine()) {
+          activeTouchId = null;
+          wasTwoFinger = false;
+          flushPreviousGesture();
+          return;
+        }
+
         var firstTouch = ev.touches[0];
         var hitEl = document.elementFromPoint(firstTouch.clientX, firstTouch.clientY) || ev.target;
         var nativeInteractive = isNativeHtmlInteractive(hitEl);
-        var interceptRpgTouch = isRpgTouchEngine() && !nativeInteractive;
+        var interceptRpgTouch = !nativeInteractive;
 
         if (interceptRpgTouch) {
           if (ev.cancelable) ev.preventDefault();
@@ -1584,7 +1592,7 @@
         lastScreenY = t.screenY;
         startTarget = hitEl;
 
-        if (!interceptRpgTouch && nativeInteractive) {
+        if (!interceptRpgTouch) {
           return;
         }
 
@@ -1604,10 +1612,13 @@
     window.addEventListener(
       'touchmove',
       function (ev) {
-        var interceptRpgTouch = isRpgTouchEngine() && !isNativeHtmlInteractive(startTarget);
+        if (!isRpgTouchEngine()) return;
+        var interceptRpgTouch = !isNativeHtmlInteractive(startTarget);
         if (interceptRpgTouch) {
           if (ev.cancelable) ev.preventDefault();
           ev.stopPropagation();
+        } else {
+          return;
         }
         if (wasTwoFinger || activeTouchId === null || !ev.touches) return;
         var t = null;
@@ -1641,10 +1652,13 @@
       'touchend',
       function (ev) {
         lastNativeTouchEventMs = Date.now();
-        var interceptRpgTouch = isRpgTouchEngine() && !isNativeHtmlInteractive(startTarget);
+        if (!isRpgTouchEngine()) return;
+        var interceptRpgTouch = !isNativeHtmlInteractive(startTarget);
         if (interceptRpgTouch) {
           if (ev.cancelable) ev.preventDefault();
           ev.stopPropagation();
+        } else {
+          return;
         }
         if (wasTwoFinger) {
           if (!ev.touches || ev.touches.length === 0) {
@@ -1829,7 +1843,6 @@
         Object.defineProperty(ev, 'which', { get: function () { return keyCode || 0; } });
       } catch (_) {}
       document.dispatchEvent(ev);
-      window.dispatchEvent(ev);
     } catch (_) {}
   }
 

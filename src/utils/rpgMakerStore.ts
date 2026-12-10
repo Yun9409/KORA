@@ -541,8 +541,11 @@ async function finalizeWebGameImport(
   const gameFiles: RawGameFile[] = [];
   const lowerMap = new Map<string, Blob>();
 
+  const hasPathPrefix = (path: string, prefix: string): boolean =>
+    !prefix || path.toLowerCase().startsWith(prefix.toLowerCase());
+
   for (const item of entries) {
-    if (!item.path.startsWith(rootPrefix)) continue;
+    if (!hasPathPrefix(item.path, rootPrefix)) continue;
     const relPath = item.path.slice(rootPrefix.length);
     if (!relPath || relPath.endsWith('/')) continue;
     const lowerRel = relPath.toLowerCase();
@@ -561,7 +564,7 @@ async function finalizeWebGameImport(
   if (/(^|\/)www\/$/i.test(rootPrefix)) {
     const outerPrefix = rootPrefix.slice(0, rootPrefix.length - 'www/'.length);
     for (const item of entries) {
-      if (!item.path.startsWith(outerPrefix) || item.path.startsWith(rootPrefix)) continue;
+      if (!hasPathPrefix(item.path, outerPrefix) || hasPathPrefix(item.path, rootPrefix)) continue;
       const outerRel = item.path.slice(outerPrefix.length);
       if (!outerRel || outerRel.endsWith('/')) continue;
       if (/\.(exe|dll|pak|bin|dat|so|dylib|node|ico|pdb)$/i.test(outerRel)) continue;
@@ -1058,9 +1061,11 @@ export async function importWebRpgMakerZip(file: File): Promise<RpgMakerGameEntr
           /\.(png|webp|jpg|jpeg)$/i.test(lowerRel));
 
       try {
+        const hasPrefixInsensitive = (path: string, prefix: string): boolean =>
+          !prefix || path.toLowerCase().startsWith(prefix.toLowerCase());
         for (const item of cdEntries) {
           let normalizedRel = '';
-          if (item.path.startsWith(rootPrefix)) {
+          if (hasPrefixInsensitive(item.path, rootPrefix)) {
             const relPath = item.path.slice(rootPrefix.length);
             if (!relPath || relPath.endsWith('/')) continue;
             const lowerRel = relPath.toLowerCase();
@@ -1068,7 +1073,7 @@ export async function importWebRpgMakerZip(file: File): Promise<RpgMakerGameEntr
               entryFile && lowerRel === entryFile.toLowerCase() && !writtenLower.has('index.html')
                 ? 'index.html'
                 : relPath;
-          } else if (isWwwRoot && item.path.startsWith(outerPrefix)) {
+          } else if (isWwwRoot && hasPrefixInsensitive(item.path, outerPrefix)) {
             const outerRel = item.path.slice(outerPrefix.length);
             if (!outerRel || outerRel.endsWith('/')) continue;
             if (/\.(exe|dll|pak|bin|dat|so|dylib|node|ico|pdb)$/i.test(outerRel)) continue;
@@ -1363,6 +1368,18 @@ export async function createWebVirtualRunner(
   }
 
   // Rewrite url(...) references inside CSS files (e.g. fonts/gamefont.css) to Blob URLs
+  const resolveCssRelPath = (baseDir: string, relRef: string): string => {
+    const stack = baseDir.split('/').filter(Boolean);
+    for (const seg of relRef.split('/')) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') {
+        if (stack.length > 0) stack.pop();
+      } else {
+        stack.push(seg);
+      }
+    }
+    return stack.join('/').toLowerCase();
+  };
   for (const cssRec of cssRecords) {
     let cssText = await cssRec.blob.text();
     const cssDir = cssRec.lowerPath.includes('/')
@@ -1371,12 +1388,10 @@ export async function createWebVirtualRunner(
     cssText = cssText.replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (full, quote, ref) => {
       const cleaned = String(ref || '').trim();
       if (!cleaned || /^(data:|blob:|https?:|\/)/i.test(cleaned)) return full;
-      const joined = normalizeSlashPath(
-        cleaned.startsWith('../')
-          ? cleaned.replace(/^(\.\.\/)+/, '')
-          : cssDir + cleaned.replace(/^\.\//, '')
-      ).toLowerCase();
-      const target = assetMap[joined] || assetMap[normalizeSlashPath(cleaned).toLowerCase()];
+      const cleanNoQuery = cleaned.split('?')[0].split('#')[0];
+      const joined = resolveCssRelPath(cssDir, cleanNoQuery);
+      const fallbackRoot = resolveCssRelPath('', cleanNoQuery);
+      const target = assetMap[joined] || assetMap[fallbackRoot];
       return target ? `url(${quote}${target}${quote})` : full;
     });
     const url = URL.createObjectURL(new Blob([cssText], { type: 'text/css' }));
@@ -1665,6 +1680,9 @@ export async function translateRpgMakerDialogue(params: {
     const res = await runTranslateWith(effectiveSettings);
     rawText = (res.text || '').trim();
   } catch (err) {
+    if (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw err;
+    }
     if (
       effectiveSettings.activeLlmRuntime === 'api' &&
       params.fallbackToLocalOnRefusal !== false
@@ -1840,6 +1858,9 @@ Rules:
     const res = await runVisionWith(effectiveSettings);
     raw = (res.text || '').trim();
   } catch (err) {
+    if (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw err;
+    }
     if (
       effectiveSettings.activeLlmRuntime === 'api' &&
       params.fallbackToLocalOnRefusal !== false

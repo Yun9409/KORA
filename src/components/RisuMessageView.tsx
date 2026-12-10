@@ -67,6 +67,7 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = ({
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; img-src data: blob: https: http:; media-src data: blob: https: http:; font-src data: https: http:;" />
 <style>
   *, *::before, *::after { box-sizing: border-box; }
   :root {

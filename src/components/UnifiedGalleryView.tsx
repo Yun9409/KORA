@@ -720,8 +720,11 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
           showToast('갤러리를 새로고침했습니다.');
         }
       } catch (e) {
-        if (!silent && mountedRef.current) {
-          showToast(e instanceof Error ? e.message : '동기화에 실패했습니다.');
+        if (mountedRef.current) {
+          const msg = e instanceof Error ? e.message : '동기화에 실패했습니다.';
+          if (!silent || /저장|IndexedDB|트랜잭션|Quota/i.test(msg)) {
+            showToast(msg);
+          }
         }
       } finally {
         if (mountedRef.current) {
@@ -951,8 +954,14 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
           imported.push(item);
         }
         added += 1;
-      } catch {
-        // Skip unreadable file
+      } catch (err) {
+        if (!added && mountedRef.current) {
+          showToast(
+            err instanceof Error
+              ? `미디어 저장 실패: ${err.message}`
+              : '미디어 저장 중 오류가 발생했습니다.',
+          );
+        }
       }
     }
     if (added > 0) {

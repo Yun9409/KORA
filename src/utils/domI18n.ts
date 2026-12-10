@@ -1598,10 +1598,7 @@ function processTextRun(run: Text[], lang: AppLanguage): void {
 
   if (!HAS_HANGUL_RE.test(joinedSource)) {
     for (const node of run) {
-      const orig = originalTextMap.get(node) ?? node.nodeValue ?? '';
-      if (node.nodeValue !== orig) {
-        node.nodeValue = orig;
-      }
+      originalTextMap.set(node, node.nodeValue ?? '');
       lastAppliedTextMap.delete(node);
     }
     return;
@@ -1766,6 +1763,7 @@ export function applyDomI18nLanguage(lang: AppLanguage): void {
         }
       }
     } finally {
+      activeObserver?.takeRecords();
       isApplying = false;
     }
   });

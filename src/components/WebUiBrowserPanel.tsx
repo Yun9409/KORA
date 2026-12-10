@@ -342,8 +342,14 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
               : 'AI 엔드포인트 WebUI',
         desktopMode,
         autoCapture: autoDownloadGallery,
-        comfyUrl: normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188'),
-        forgeUrl: normalizeUrl(settings.forgeBaseUrl || 'http://127.0.0.1:7860'),
+        comfyUrl:
+          preset === 'comfyui'
+            ? normalized
+            : normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188'),
+        forgeUrl:
+          preset === 'forge'
+            ? normalized
+            : normalizeUrl(settings.forgeBaseUrl || 'http://127.0.0.1:7860'),
         customUrl: normalizeUrl(
           preset === 'custom' ? normalized : settings.customImageApiUrl || ''
         ),

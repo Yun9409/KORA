@@ -408,9 +408,10 @@ export interface KoraOnDevicePlugin {
     customUrl?: string;
     koreanCsv?: string;
   }): Promise<{ ok: boolean }>;
-  drainCapturedWebUiImages(): Promise<{
+  drainCapturedWebUiImages(options?: { deferDelete?: boolean }): Promise<{
     images: Array<{
       id: string;
+      queueKey?: string;
       dataUrl: string;
       mediaType?: 'image' | 'video';
       mimeType?: string;
@@ -427,6 +428,10 @@ export interface KoraOnDevicePlugin {
       fileSize?: number;
       createdAt?: string;
     }>;
+  }>;
+  ackCapturedWebUiImages(options: { keys: string[] }): Promise<{
+    ok: boolean;
+    deletedCount: number;
   }>;
   scanExternalGalleryImages(options?: {
     existingIds?: string[];

@@ -692,16 +692,16 @@ static double raw_to_double(uint64_t raw, uint8_t valType) {
     }
 }
 
-static uint64_t double_to_raw(double d, uint8_t valType) {
+static uint64_t values_to_raw(double d, int64_t iv, BOOL hasFrac, uint8_t valType) {
     uint64_t raw = 0;
     switch (valType) {
         case VAL_I16: {
-            int16_t v = (int16_t)llround(d);
+            int16_t v = hasFrac ? (int16_t)llround(d) : (int16_t)iv;
             memcpy(&raw, &v, sizeof(v));
             break;
         }
         case VAL_I32: {
-            int32_t v = (int32_t)llround(d);
+            int32_t v = hasFrac ? (int32_t)llround(d) : (int32_t)iv;
             memcpy(&raw, &v, sizeof(v));
             break;
         }
@@ -716,7 +716,7 @@ static uint64_t double_to_raw(double d, uint8_t valType) {
             break;
         }
         case VAL_I64: {
-            int64_t v = (int64_t)llround(d);
+            int64_t v = hasFrac ? (int64_t)llround(d) : iv;
             memcpy(&raw, &v, sizeof(v));
             break;
         }
@@ -1007,10 +1007,20 @@ static BOOL write_typed_value(HANDLE hProc, uint64_t addr, uint8_t valType, uint
     if (WriteProcessMemory(hProc, (LPVOID)(uintptr_t)addr, &raw, sz, &written) && written == sz) {
         return TRUE;
     }
+    MEMORY_BASIC_INFORMATION qmbi;
+    DWORD newProt = PAGE_READWRITE;
+    if (VirtualQueryEx(hProc, (LPCVOID)(uintptr_t)addr, &qmbi, sizeof(qmbi)) != 0) {
+        DWORD baseProt = qmbi.Protect & 0xFF;
+        if (baseProt == PAGE_EXECUTE || baseProt == PAGE_EXECUTE_READ ||
+            baseProt == PAGE_EXECUTE_READWRITE || baseProt == PAGE_EXECUTE_WRITECOPY) {
+            newProt = PAGE_EXECUTE_READWRITE;
+        }
+    }
     DWORD oldProt = 0;
-    if (VirtualProtectEx(hProc, (LPVOID)(uintptr_t)addr, sz, PAGE_READWRITE, &oldProt)) {
+    if (VirtualProtectEx(hProc, (LPVOID)(uintptr_t)addr, sz, newProt, &oldProt)) {
         BOOL ok = WriteProcessMemory(hProc, (LPVOID)(uintptr_t)addr, &raw, sz, &written) && written == sz;
-        VirtualProtectEx(hProc, (LPVOID)(uintptr_t)addr, sz, oldProt, &oldProt);
+        DWORD restoreDummy = 0;
+        VirtualProtectEx(hProc, (LPVOID)(uintptr_t)addr, sz, oldProt, &restoreDummy);
         return ok;
     }
     return FALSE;
@@ -1055,11 +1065,11 @@ static BOOL perform_first_scan(DWORD pid, uint8_t scanType, const char *valStr, 
     g_hitCount = 0;
     g_scanTruncated = FALSE;
 
-    BOOL checkI32 = (scanType == VAL_I32) || (scanType == VAL_AUTO && !hasFrac);
+    BOOL checkI32 = (scanType == VAL_I32 || scanType == VAL_AUTO) && !hasFrac;
     BOOL checkF32 = (scanType == VAL_F32) || (scanType == VAL_AUTO);
     BOOL checkF64 = (scanType == VAL_F64) || (scanType == VAL_AUTO);
-    BOOL checkI64 = (scanType == VAL_I64);
-    BOOL checkI16 = (scanType == VAL_I16);
+    BOOL checkI64 = (scanType == VAL_I64) && !hasFrac;
+    BOOL checkI16 = (scanType == VAL_I16) && !hasFrac;
 
     if (checkI32 && (targetInt < -2147483648LL || targetInt > 2147483647LL)) checkI32 = FALSE;
     if (checkI16 && (hasFrac || targetInt < -32768 || targetInt > 32767)) checkI16 = FALSE;
@@ -1473,7 +1483,7 @@ static BOOL process_cheat_command(const WCHAR *imeDir) {
             ok = FALSE;
             snprintf(msg, sizeof(msg), "주소 또는 새 값이 올바르지 않습니다");
         } else {
-            uint64_t raw = double_to_raw(d, vt);
+            uint64_t raw = values_to_raw(d, iv, hf, vt);
             HANDLE hProc = OpenProcess(PROCESS_VM_WRITE | PROCESS_VM_OPERATION, FALSE, pid);
             if (!hProc) {
                 ok = FALSE;
@@ -1506,7 +1516,7 @@ static BOOL process_cheat_command(const WCHAR *imeDir) {
                 size_t limit = g_hitCount < 64 ? g_hitCount : 64;
                 size_t changed = 0;
                 for (size_t i = 0; i < limit; i++) {
-                    uint64_t raw = double_to_raw(d, g_hits[i].valType);
+                    uint64_t raw = values_to_raw(d, iv, hf, g_hits[i].valType);
                     if (write_typed_value(hProc, g_hits[i].addr, g_hits[i].valType, raw)) {
                         g_hits[i].lastRaw = raw;
                         int fi = find_freeze_index(g_hits[i].addr, g_hits[i].valType);
@@ -1528,7 +1538,7 @@ static BOOL process_cheat_command(const WCHAR *imeDir) {
         int64_t iv = 0;
         BOOL hf = FALSE;
         if (valStr[0] && parse_user_number(valStr, &d, &iv, &hf)) {
-            raw = double_to_raw(d, vt);
+            raw = values_to_raw(d, iv, hf, vt);
             haveVal = TRUE;
         } else {
             HANDLE hProc = OpenProcess(PROCESS_VM_READ, FALSE, pid);

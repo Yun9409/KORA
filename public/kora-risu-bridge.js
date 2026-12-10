@@ -668,17 +668,24 @@
           var tries = 0;
           var dispatchCardDrop = function () {
             var appRoot = document.getElementById('app');
-            var target =
-              document.querySelector('main') ||
-              (appRoot && appRoot.firstElementChild) ||
-              document.body;
-            if ((!appRoot || appRoot.children.length === 0) && tries < 20) {
+            var mainTarget = document.querySelector('main');
+            var bodyText = (document.body && document.body.innerText) ? document.body.innerText : '';
+            var stillLoading =
+              bodyText.indexOf('Loading...') !== -1 &&
+              (bodyText.indexOf('Checking Account') !== -1 ||
+                bodyText.indexOf('Loading Remote Save File') !== -1 ||
+                bodyText.indexOf('Loading Local Save File') !== -1 ||
+                bodyText.indexOf('Checking Drive Sync') !== -1);
+            if ((!mainTarget || stillLoading || !appRoot || appRoot.children.length === 0) && tries < 60) {
               tries += 1;
               setTimeout(dispatchCardDrop, 200);
               return;
             }
+            var target = mainTarget || (appRoot && appRoot.firstElementChild) || document.body;
+            if (!target) return;
             var dt = new DataTransfer();
             dt.items.add(cardFile);
+            var dispatchedDrop = false;
             ['dragenter', 'dragover', 'drop'].forEach(function (evtName) {
               try {
                 var evt = new DragEvent(evtName, {
@@ -687,8 +694,17 @@
                   dataTransfer: dt,
                 });
                 target.dispatchEvent(evt);
+                if (evtName === 'drop') dispatchedDrop = true;
               } catch (e2) {}
             });
+            try {
+              if (dispatchedDrop && window.parent && window.parent !== window) {
+                window.parent.postMessage(
+                  { type: 'kora:import-card-ack', ok: true, fileName: cardFile.name },
+                  window.location.origin
+                );
+              }
+            } catch (e3) {}
           };
           dispatchCardDrop();
         } catch (e) {}
@@ -1012,6 +1028,11 @@
           var existing = document.getElementById(recoveryBarId);
           if (existing) existing.remove();
           clearInterval(bootWatchTimer);
+          try {
+            if (window.parent && window.parent !== window) {
+              window.parent.postMessage({ type: 'kora:risu-ready' }, window.location.origin);
+            }
+          } catch (eReady) {}
           return;
         }
 

@@ -77,10 +77,25 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
     };
   }, [pack.id, pack.kind, reloadNonce]);
 
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
+  const onOpenModelsAppRef = useRef(onOpenModelsApp);
+  onOpenModelsAppRef.current = onOpenModelsApp;
+  const onOpenSettingsAppRef = useRef(onOpenSettingsApp);
+  onOpenSettingsAppRef.current = onOpenSettingsApp;
+  const llmConsentRef = useRef<'unknown' | 'granted' | 'denied'>('unknown');
+
+  useEffect(() => {
+    llmConsentRef.current = 'unknown';
+  }, [pack.id]);
+
   // Lightweight offline Kora Pack Bridge (`window.postMessage`) for local .zip / .kpack.json mini-apps
   useEffect(() => {
     if (pack.kind !== 'custom_webapp') return;
     const activeControllers = new Set<AbortController>();
+    const recentCallTimestamps: number[] = [];
     const safeReply = (target: Window, payload: unknown) => {
       try {
         target.postMessage(payload, '*');
@@ -101,34 +116,75 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
         | undefined;
       if (!data?.type || !data.type.startsWith('kora:')) return;
       const source = expectedWin;
+      const curSettings = settingsRef.current;
 
       if (data.type === 'kora:open-models') {
-        onOpenModelsApp();
+        onOpenModelsAppRef.current();
         return;
       }
       if (data.type === 'kora:open-settings') {
-        onOpenSettingsApp();
+        onOpenSettingsAppRef.current();
         return;
       }
       if (data.type === 'kora:info') {
         safeReply(source, {
           type: 'kora:info:result',
           requestId: data.requestId,
-          theme: resolveEffectiveTheme(settings.theme),
-          themeMode: settings.theme,
-          language: settings.language,
-          runtime: settings.activeLlmRuntime,
-          model: settings.llmModelName,
+          theme: resolveEffectiveTheme(curSettings.theme),
+          themeMode: curSettings.theme,
+          language: curSettings.language,
+          runtime: curSettings.activeLlmRuntime,
+          model: curSettings.llmModelName,
         });
         return;
       }
       if (data.type === 'kora:chat' && Array.isArray(data.messages)) {
+        if (llmConsentRef.current === 'unknown') {
+          const allowed = window.confirm(
+            `커스텀 웹앱 모듈 "${pack.name}"이(가) Kora AI 모델 호출을 요청했습니다. 이 세션 동안 허용할까요?`
+          );
+          llmConsentRef.current = allowed ? 'granted' : 'denied';
+        }
+        if (llmConsentRef.current !== 'granted') {
+          safeReply(source, {
+            type: 'kora:chat:result',
+            requestId: data.requestId,
+            ok: false,
+            error: '사용자가 커스텀 웹앱의 AI 모델 호출을 거부했습니다.',
+          });
+          return;
+        }
+        if (activeControllers.size >= 2) {
+          safeReply(source, {
+            type: 'kora:chat:result',
+            requestId: data.requestId,
+            ok: false,
+            error: '동시 AI 요청 상한(2건)을 초과했습니다. 잠시 후 다시 시도해 주세요.',
+          });
+          return;
+        }
+        const now = Date.now();
+        while (recentCallTimestamps.length > 0 && now - recentCallTimestamps[0] > 60_000) {
+          recentCallTimestamps.shift();
+        }
+        if (recentCallTimestamps.length >= 20) {
+          safeReply(source, {
+            type: 'kora:chat:result',
+            requestId: data.requestId,
+            ok: false,
+            error: '분당 AI 요청 횟수 제한(20회)을 초과했습니다.',
+          });
+          return;
+        }
+        recentCallTimestamps.push(now);
+
         const msgs = data.messages;
         const controller = new AbortController();
         activeControllers.add(controller);
         try {
-          const reply = await runWithLocalLlmLifecycle(settings, models, () =>
-            sendLocalLlmChat(settings, data.system || '', msgs, controller.signal)
+          const latestSettings = settingsRef.current;
+          const reply = await runWithLocalLlmLifecycle(latestSettings, modelsRef.current, () =>
+            sendLocalLlmChat(latestSettings, data.system || '', msgs, controller.signal)
           );
           if (controller.signal.aborted) return;
           safeReply(source, {
@@ -159,7 +215,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       }
       activeControllers.clear();
     };
-  }, [pack.kind, settings, models, onOpenModelsApp, onOpenSettingsApp]);
+  }, [pack.id, pack.kind, pack.name]);
 
   const handleOpenNativeBrowser = async () => {
     if (!normalizedUrl) return;

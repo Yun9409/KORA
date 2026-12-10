@@ -442,6 +442,9 @@ async function imageFetchOnce(
     return await fetch(url, { ...init, signal: controller.signal });
   } catch (err) {
     if (externalSignal?.aborted) throw createAbortError();
+    if (controller.signal.aborted) {
+      throw new Error(`요청 시간 초과 (${Math.round(timeoutMs / 1000)}초)`);
+    }
     throw err;
   } finally {
     if (timer !== null) clearTimeout(timer);
@@ -1727,14 +1730,32 @@ function injectParamsIntoComfyApiGraph(
   if (hasAnyPlaceholder) {
     const escapedPrompt = JSON.stringify(options.prompt).slice(1, -1);
     const escapedNeg = trimmedNeg ? JSON.stringify(trimmedNeg).slice(1, -1) : '';
-    textToParse = rawWorkflowJson
-      .replace(/\{\{(positive|prompt)\}\}/g, escapedPrompt)
-      .replace(/\{\{(negative_prompt|negative)\}\}/g, escapedNeg)
-      .replace(/"\{\{seed\}\}"|\{\{seed\}\}/g, String(options.seed))
-      .replace(/"\{\{width\}\}"|\{\{width\}\}/g, String(options.width))
-      .replace(/"\{\{height\}\}"|\{\{height\}\}/g, String(options.height))
-      .replace(/"\{\{steps\}\}"|\{\{steps\}\}/g, String(options.steps))
-      .replace(/"\{\{cfg\}\}"|\{\{cfg\}\}/g, String(options.cfg));
+    textToParse = rawWorkflowJson.replace(
+      /"?\{\{(positive|prompt|negative_prompt|negative|seed|width|height|steps|cfg)\}\}"?/g,
+      (full, key: string) => {
+        const quoted = full.startsWith('"') && full.endsWith('"');
+        switch (key) {
+          case 'positive':
+          case 'prompt':
+            return quoted ? JSON.stringify(options.prompt) : escapedPrompt;
+          case 'negative_prompt':
+          case 'negative':
+            return quoted ? JSON.stringify(trimmedNeg) : escapedNeg;
+          case 'seed':
+            return String(options.seed);
+          case 'width':
+            return String(options.width);
+          case 'height':
+            return String(options.height);
+          case 'steps':
+            return String(options.steps);
+          case 'cfg':
+            return String(options.cfg);
+          default:
+            return full;
+        }
+      }
+    );
   }
 
   const parsed = JSON.parse(textToParse) as Record<string, unknown>;

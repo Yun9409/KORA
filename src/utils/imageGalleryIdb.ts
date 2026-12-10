@@ -609,9 +609,10 @@ export async function syncUnifiedGalleryFromNative(
         return merged;
       };
 
-      // 1. Drain newly auto-captured WebUI Browser queue images
+      // 1. Drain newly auto-captured WebUI Browser queue images (two-phase: ack only after IDB write succeeds)
+      const ackedQueueKeys: string[] = [];
       try {
-        const drained = await KoraOnDevice.drainCapturedWebUiImages();
+        const drained = await KoraOnDevice.drainCapturedWebUiImages({ deferDelete: true });
         const drainedList = Array.isArray(drained?.images) ? drained.images : [];
         for (const img of drainedList) {
           if (!img) continue;
@@ -623,6 +624,7 @@ export async function syncUnifiedGalleryFromNative(
             Boolean(fn && VIDEO_EXT_RE.test(fn)) ||
             Boolean(img.dataUrl?.startsWith('data:video/'));
           if (!img.dataUrl && !img.thumbnailDataUrl && !(isVid && img.nativePath)) {
+            if (img.queueKey) ackedQueueKeys.push(img.queueKey);
             continue;
           }
           const resolvedId = id || `webui-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -663,17 +665,27 @@ export async function syncUnifiedGalleryFromNative(
             hasDuplicateKey(target)
           ) {
             if (item.id) seenIds.add(item.id);
+            if (img.queueKey) ackedQueueKeys.push(img.queueKey);
             continue;
           }
-          registerSeenKeys(item);
           await saveGalleryImageToIdb(item);
+          registerSeenKeys(item);
+          if (img.queueKey) ackedQueueKeys.push(img.queueKey);
           allNewItems.push(item);
         }
         if (allNewItems.length > 0) {
           emitSnapshot();
         }
-      } catch {
-        // Ignore bridge errors gracefully
+      } catch (err) {
+        if (ackedQueueKeys.length > 0) {
+          await KoraOnDevice.ackCapturedWebUiImages({ keys: ackedQueueKeys }).catch(() => {});
+          ackedQueueKeys.length = 0;
+        }
+        throw err;
+      } finally {
+        if (ackedQueueKeys.length > 0) {
+          await KoraOnDevice.ackCapturedWebUiImages({ keys: ackedQueueKeys }).catch(() => {});
+        }
       }
 
       // 2. Scan Nightmare & WebUI output folders / MediaStore in safe incremental batches (no 24/99-image cap)
@@ -815,8 +827,8 @@ export async function syncUnifiedGalleryFromNative(
               seenIds.add(item.id);
               continue;
             }
-            registerSeenKeys(item);
             await saveGalleryImageToIdb(item);
+            registerSeenKeys(item);
             allNewItems.push(item);
             batchAdded += 1;
           }
@@ -990,17 +1002,18 @@ export async function saveGalleryImageToIdb(
   } else if (isGalleryItemTombstoned(target)) {
     return;
   }
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openGalleryDb();
+    db = await openGalleryDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_IMAGES, 'readwrite');
+      const tx = db!.transaction(STORE_IMAGES, 'readwrite');
       tx.objectStore(STORE_IMAGES).put(item);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onerror = () => reject(tx.error || new Error('갤러리 저장 트랜잭션에 실패했습니다.'));
+      tx.onabort = () => reject(tx.error || new Error('갤러리 저장 트랜잭션이 중단되었습니다.'));
     });
-    db.close();
-  } catch {
-    // Ignore storage errors
+  } finally {
+    db?.close();
   }
 }
 

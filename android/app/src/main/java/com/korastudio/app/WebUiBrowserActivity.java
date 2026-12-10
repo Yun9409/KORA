@@ -805,12 +805,43 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             @Override
             public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
                 String url = error != null ? error.getUrl() : "";
-                if (isPrivateOrLanHost(url)) {
-                    handler.proceed();
-                } else {
+                if (!isActivityAlive()) {
                     handler.cancel();
-                    recordPageError("SSL 인증서 오류: " + url, true);
+                    return;
                 }
+                final java.util.concurrent.atomic.AtomicBoolean resolved = new java.util.concurrent.atomic.AtomicBoolean(false);
+                runOnUiThread(() -> {
+                    if (!isActivityAlive()) {
+                        if (resolved.compareAndSet(false, true)) handler.cancel();
+                        return;
+                    }
+                    try {
+                        new AlertDialog.Builder(WebUiBrowserActivity.this)
+                            .setTitle("SSL 보안 인증서 경고")
+                            .setMessage("이 페이지의 SSL 인증서를 신뢰할 수 없습니다:\n" + url + "\n\n로컬 서버나 자체 서명 인증서를 직접 확인한 경우에만 계속 진행하세요.")
+                            .setPositiveButton("계속 진행", (d, w) -> {
+                                if (resolved.compareAndSet(false, true)) handler.proceed();
+                            })
+                            .setNegativeButton("취소 (안전)", (d, w) -> {
+                                if (resolved.compareAndSet(false, true)) {
+                                    handler.cancel();
+                                    recordPageError("SSL 인증서 거부됨: " + url, true);
+                                }
+                            })
+                            .setOnCancelListener(d -> {
+                                if (resolved.compareAndSet(false, true)) {
+                                    handler.cancel();
+                                    recordPageError("SSL 인증서 취소됨: " + url, true);
+                                }
+                            })
+                            .show();
+                    } catch (Throwable t) {
+                        if (resolved.compareAndSet(false, true)) {
+                            handler.cancel();
+                            recordPageError("SSL 인증서 오류: " + url, true);
+                        }
+                    }
+                });
             }
         });
 
@@ -1010,21 +1041,21 @@ public class WebUiBrowserActivity extends AppCompatActivity {
      * 3. Unfiltered diagnostic capture (console.error, window.onerror, unhandledrejection, failed fetch, WebSocket errors).
      */
     private String buildSecureContextPolyfillJs(boolean includeClipboard) {
+        String nonceLiteral = includeClipboard ? JSONObject.quote(bridgeNonce) : "\"\"";
         String clipShim = includeClipboard
             ? ("try{" +
                "  if(typeof navigator!=='undefined'&&!navigator.clipboard){" +
                "    var clipFallback={" +
-               "      writeText:function(t){try{if(window.KoraGallery&&window.KoraGallery.copyText)window.KoraGallery.copyText(String(t||''));}catch(e){}return Promise.resolve();}" +
+               "      writeText:function(t){try{if(window.KoraGallery&&window.KoraGallery.copyText)window.KoraGallery.copyText(String(t||''),__koraPolyNonce);}catch(e){}return Promise.resolve();}" +
                "    };" +
                "    try{Object.defineProperty(navigator,'clipboard',{value:clipFallback,configurable:true});}catch(e){navigator.clipboard=clipFallback;}" +
                "  }" +
                "}catch(e){}")
             : "";
-        return BUILD_SECURE_CONTEXT_POLYFILL_JS_HEAD + clipShim + BUILD_SECURE_CONTEXT_POLYFILL_JS_TAIL;
+        return "(function(){var __koraPolyNonce=" + nonceLiteral + ";" + BUILD_SECURE_CONTEXT_POLYFILL_JS_HEAD + clipShim + BUILD_SECURE_CONTEXT_POLYFILL_JS_TAIL;
     }
 
     private static final String BUILD_SECURE_CONTEXT_POLYFILL_JS_HEAD =
-        "(function(){" +
         "if(window.__koraPolyfillInstalled)return;" +
         "window.__koraPolyfillInstalled=true;" +
         "window.__koraDiag=[];" +
@@ -1032,7 +1063,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         "  try{" +
         "    var s=tag+': '+String(msg||'');" +
         "    if(window.__koraDiag.length<40)window.__koraDiag.push(s);" +
-        "    if(window.KoraGallery&&window.KoraGallery.onPageError)window.KoraGallery.onPageError(s);" +
+        "    if(__koraPolyNonce&&window.KoraGallery&&window.KoraGallery.onPageError)window.KoraGallery.onPageError(s,__koraPolyNonce);" +
         "  }catch(e){}" +
         "}" +
         "function makeUuid(){" +
@@ -1752,21 +1783,21 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
-        public void onStatusMessage(String message) {
-            if (!isTrustedWebUiUrl(currentPageUrl)) return;
+        public void onStatusMessage(String message, String nonce) {
+            if (!bridgeNonce.equals(nonce) || !isTrustedWebUiUrl(currentPageUrl)) return;
             if (message == null || message.trim().isEmpty()) return;
             showSafeToast(message);
         }
 
         @JavascriptInterface
-        public void onPageError(String message) {
-            if (!isTrustedWebUiUrl(currentPageUrl)) return;
+        public void onPageError(String message, String nonce) {
+            if (!bridgeNonce.equals(nonce) || !isTrustedWebUiUrl(currentPageUrl)) return;
             recordPageError(message, false);
         }
 
         @JavascriptInterface
-        public void copyText(String text) {
-            if (!isTrustedWebUiUrl(currentPageUrl)) return;
+        public void copyText(String text, String nonce) {
+            if (!bridgeNonce.equals(nonce) || !isTrustedWebUiUrl(currentPageUrl)) return;
             runOnUiThread(() -> {
                 try {
                     ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -1906,7 +1937,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "    var fr=new FileReader();" +
             "    fr.onloadend=function(){try{if(typeof fr.result==='string'&&(fr.result.indexOf('data:image/')===0||fr.result.indexOf('data:video/')===0)&&window.KoraGallery&&window.KoraGallery.onOutputDataDownloaded){window.KoraGallery.onOutputDataDownloaded(fr.result,fileName||'',getPromptText(),location.href,true,__koraNonce);}}catch(e){}};" +
             "    fr.readAsDataURL(b);" +
-            "  }).catch(function(){try{if(window.KoraGallery&&window.KoraGallery.onStatusMessage)window.KoraGallery.onStatusMessage('Blob 결과물 다운로드에 실패했습니다.');}catch(e){}});" +
+            "  }).catch(function(){try{if(window.KoraGallery&&window.KoraGallery.onStatusMessage)window.KoraGallery.onStatusMessage('Blob 결과물 다운로드에 실패했습니다.',__koraNonce);}catch(e){}});" +
             "};" +
             "function downloadOutputSrc(src,fileName,manual){" +
             "  if(!src)return;" +
@@ -2003,7 +2034,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "    if(isOriginalOutputUrl(s)||s.indexOf('blob:')===0||s.indexOf('data:image/')===0){downloadOutputSrc(s,'',true);return;}" +
             "  }" +
             "  if(imgs.length>0){downloadOutputSrc(imgs[imgs.length-1].currentSrc||imgs[imgs.length-1].src,'',true);return;}" +
-            "  try{if(window.KoraGallery&&window.KoraGallery.onStatusMessage)window.KoraGallery.onStatusMessage('다운로드할 생성 결과물 파일을 찾지 못했습니다.');}catch(e){}" +
+            "  try{if(window.KoraGallery&&window.KoraGallery.onStatusMessage)window.KoraGallery.onStatusMessage('다운로드할 생성 결과물 파일을 찾지 못했습니다.',__koraNonce);}catch(e){}" +
             "};" +
             "window.__koraInsertTag=function(tag){" +
             "  var el=document.activeElement;" +

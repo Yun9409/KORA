@@ -60,36 +60,45 @@ export function decodeMsgpack(bytes: Uint8Array): unknown {
     return b;
   };
 
-  const readArr = (len: number): unknown[] => {
+  const MAX_MSGPACK_DEPTH = 64;
+
+  const readArr = (len: number, depth: number): unknown[] => {
     if (len < 0 || len > bytes.length - o) {
       throw new Error('MsgPack array length exceeds buffer');
     }
     const arr: unknown[] = new Array(len);
-    for (let i = 0; i < len; i++) arr[i] = read();
+    for (let i = 0; i < len; i++) arr[i] = read(depth + 1);
     return arr;
   };
 
-  const readMap = (len: number): Record<string, unknown> => {
+  const readMap = (len: number, depth: number): Record<string, unknown> => {
     if (len < 0 || len * 2 > bytes.length - o) {
       throw new Error('MsgPack map length exceeds buffer');
     }
     const m: Record<string, unknown> = {};
     for (let i = 0; i < len; i++) {
-      const k = read();
+      const k = read(depth + 1);
       const keyStr =
         typeof k === 'string' || typeof k === 'number' ? String(k) : JSON.stringify(k);
-      m[keyStr] = read();
+      const val = read(depth + 1);
+      if (keyStr === '__proto__' || keyStr === 'constructor' || keyStr === 'prototype') {
+        continue;
+      }
+      m[keyStr] = val;
     }
     return m;
   };
 
-  function read(): unknown {
+  function read(depth = 0): unknown {
+    if (depth > MAX_MSGPACK_DEPTH) {
+      throw new Error('MsgPack maximum nesting depth exceeded');
+    }
     need(1);
     const b = bytes[o++];
     if (b <= 0x7f) return b;
     if (b >= 0xe0) return b - 256;
-    if ((b & 0xf0) === 0x80) return readMap(b & 0x0f);
-    if ((b & 0xf0) === 0x90) return readArr(b & 0x0f);
+    if ((b & 0xf0) === 0x80) return readMap(b & 0x0f, depth);
+    if ((b & 0xf0) === 0x90) return readArr(b & 0x0f, depth);
     if ((b & 0xe0) === 0xa0) return readStr(b & 0x1f);
 
     switch (b) {
@@ -238,25 +247,25 @@ export function decodeMsgpack(bytes: Uint8Array): unknown {
         need(2);
         const l = view.getUint16(o, false);
         o += 2;
-        return readArr(l);
+        return readArr(l, depth);
       }
       case 0xdd: {
         need(4);
         const l = view.getUint32(o, false);
         o += 4;
-        return readArr(l);
+        return readArr(l, depth);
       }
       case 0xde: {
         need(2);
         const l = view.getUint16(o, false);
         o += 2;
-        return readMap(l);
+        return readMap(l, depth);
       }
       case 0xdf: {
         need(4);
         const l = view.getUint32(o, false);
         o += 4;
-        return readMap(l);
+        return readMap(l, depth);
       }
       default:
         throw new Error(`Unsupported MsgPack byte 0x${b.toString(16)}`);

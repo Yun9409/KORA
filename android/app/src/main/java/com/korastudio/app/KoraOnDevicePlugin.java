@@ -5752,6 +5752,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @PluginMethod
     public void drainCapturedWebUiImages(PluginCall call) {
+        final boolean deferDelete = Boolean.TRUE.equals(call.getBoolean("deferDelete", false));
         FILE_SAVE_EXECUTOR.execute(() -> {
             try {
                 Context ctx = getContext();
@@ -5796,6 +5797,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                         || isSupportedGalleryVideoName(fileName);
                                     JSObject item = new JSObject();
                                     item.put("id", idVal);
+                                    item.put("queueKey", metaFile.getName());
                                     item.put("prompt", meta.optString("prompt", isVid ? "WebUI 생성 영상" : "WebUI 브라우저에서 생성됨"));
                                     item.put("model", meta.optString("model", "WebUI 브라우저"));
                                     item.put("fileName", meta.optString("publicFileName", fileName));
@@ -5866,7 +5868,11 @@ public class KoraOnDevicePlugin extends Plugin {
                                         batchBytes += rawBytes.length;
                                     }
                                     imagesArr.put(item);
-                                    try { imgFile.delete(); } catch (Throwable ignored) {}
+                                    if (deferDelete) {
+                                        consumeEntry = false;
+                                    } else {
+                                        try { imgFile.delete(); } catch (Throwable ignored) {}
+                                    }
                                 }
                             } catch (Throwable ignored) {
                                 // Skip malformed entry cleanly
@@ -5883,6 +5889,55 @@ public class KoraOnDevicePlugin extends Plugin {
                 call.resolve(ret);
             } catch (Throwable e) {
                 call.reject("WebUI 자동 저장 이미지 동기화 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void ackCapturedWebUiImages(PluginCall call) {
+        final JSArray keys = call.getArray("keys");
+        FILE_SAVE_EXECUTOR.execute(() -> {
+            int deletedCount = 0;
+            try {
+                Context ctx = getContext();
+                if (ctx != null && keys != null) {
+                    File queueDir = new File(ctx.getFilesDir(), WebUiBrowserActivity.GALLERY_QUEUE_DIR);
+                    if (queueDir.exists() && queueDir.isDirectory()) {
+                        String canonicalQueueRoot = queueDir.getCanonicalPath() + File.separator;
+                        for (int i = 0; i < keys.length(); i++) {
+                            String metaName = keys.optString(i, "").trim();
+                            if (metaName.isEmpty() || metaName.contains("/") || metaName.contains("\\") || metaName.contains("..") || !metaName.endsWith(".json")) {
+                                continue;
+                            }
+                            File metaFile = new File(queueDir, metaName).getCanonicalFile();
+                            if (!metaFile.getPath().startsWith(canonicalQueueRoot) || !metaFile.isFile()) {
+                                continue;
+                            }
+                            try {
+                                String rawMeta = readFileUtf8(metaFile);
+                                JSONObject meta = new JSONObject(rawMeta);
+                                String fileName = meta.optString("fileName", "").trim();
+                                if (!fileName.isEmpty() && !fileName.contains("/") && !fileName.contains("\\") && !fileName.contains("..")) {
+                                    File imgFile = new File(queueDir, fileName).getCanonicalFile();
+                                    if (imgFile.getPath().startsWith(canonicalQueueRoot) && imgFile.isFile()) {
+                                        imgFile.delete();
+                                    }
+                                }
+                            } catch (Throwable ignored) {
+                                // Best-effort media cleanup
+                            }
+                            if (metaFile.delete()) {
+                                deletedCount++;
+                            }
+                        }
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("deletedCount", deletedCount);
+                call.resolve(ret);
+            } catch (Throwable e) {
+                call.reject("WebUI 큐 정리 실패: " + e.getMessage());
             }
         });
     }
@@ -12485,15 +12540,31 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
-        sActivePlugin = null;
+        WeakReference<KoraOnDevicePlugin> curRef = sActivePlugin;
+        if (curRef != null && curRef.get() == this) {
+            sActivePlugin = null;
+        }
         final List<NativeFileSaveSession> pendingSessions = new ArrayList<>(nativeFileSaveSessions.values());
         nativeFileSaveSessions.clear();
-        IO_EXECUTOR.execute(() -> {
-            for (NativeFileSaveSession s : pendingSessions) {
-                abortNativeFileSaveSession(s);
+        if (!pendingSessions.isEmpty()) {
+            IO_EXECUTOR.execute(() -> {
+                for (NativeFileSaveSession s : pendingSessions) {
+                    abortNativeFileSaveSession(s);
+                }
+            });
+        }
+        Activity act = getActivity();
+        boolean preserveAcrossConfigChange = (act != null && !act.isFinishing());
+        if (!preserveAcrossConfigChange) {
+            Process proc = llamaProcess;
+            if (proc != null) {
+                try {
+                    proc.destroyForcibly();
+                } catch (Throwable ignored) {
+                }
             }
             ensureAllLocalEnginesUnloadedInternal("handleOnDestroy", false);
-        });
+        }
         super.handleOnDestroy();
     }
 }

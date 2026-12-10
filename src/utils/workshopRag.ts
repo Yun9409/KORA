@@ -348,7 +348,7 @@ export function buildWorkshopRagIndex(
   worldviews: GroupWorldview[],
 ): WorkshopRagIndex {
   const chunks: WorkshopRagChunk[] = [];
-  const termDocFreq: Record<string, number> = {};
+  const termDocFreq: Record<string, number> = Object.create(null);
   let characterChunkCount = 0;
   let worldviewChunkCount = 0;
   let lorebookChunkCount = 0;
@@ -358,7 +358,10 @@ export function buildWorkshopRagIndex(
       `${chunk.title} ${chunk.keywords.join(' ')} ${(chunk.secondaryKeys || []).join(' ')} ${chunk.content}`,
     );
     for (const tok of tokens) {
-      termDocFreq[tok] = (termDocFreq[tok] || 0) + 1;
+      const prevDf = Object.prototype.hasOwnProperty.call(termDocFreq, tok)
+        ? termDocFreq[tok]
+        : 0;
+      termDocFreq[tok] = prevDf + 1;
     }
     chunks.push({ ...chunk, tokens });
     if (chunk.scope === 'worldview') {
@@ -857,8 +860,13 @@ export function searchWorkshopRag(
   const queryHasAppearanceCue = looksLikeAppearanceText(combinedQuery);
 
   const totalDocs = Math.max(1, index.chunks.length);
-  const idf = (term: string): number =>
-    1 + Math.log((totalDocs + 1) / ((index.termDocFreq?.[term] || 0) + 1));
+  const idf = (term: string): number => {
+    const df =
+      index.termDocFreq && Object.prototype.hasOwnProperty.call(index.termDocFreq, term)
+        ? index.termDocFreq[term]
+        : 0;
+    return 1 + Math.log((totalDocs + 1) / (df + 1));
+  };
 
   const scored: WorkshopRagHit[] = [];
 
