@@ -1,3 +1,4 @@
+import { CapacitorHttp } from '@capacitor/core';
 import { unzipSync } from 'fflate';
 import type {
   ActiveLoraItem,
@@ -585,6 +586,59 @@ export async function resolveRemoteOrJsonCall(options: {
       headers['X-Title'] = 'Kora Studio';
     }
     Object.assign(headers, extraHeaders);
+
+    if (isNativeAndroidApp() && expectBinary && method === 'POST' && !isLoopbackHttpUrl(targetUrl)) {
+      if (signal?.aborted) throw createAbortError();
+      const effectiveUrl = resolveEffectiveHttpUrl(targetUrl);
+      const nativeRes = await CapacitorHttp.request({
+        url: effectiveUrl,
+        method: 'POST',
+        headers,
+        data: payload,
+        responseType: 'arraybuffer',
+        connectTimeout: Math.min(timeoutMs, 60000),
+        readTimeout: timeoutMs,
+      });
+      if (signal?.aborted) throw createAbortError();
+      const ct =
+        (nativeRes.headers &&
+          (nativeRes.headers['content-type'] || nativeRes.headers['Content-Type'])) ||
+        '';
+      if (nativeRes.status < 200 || nativeRes.status >= 300) {
+        let errText = '';
+        if (typeof nativeRes.data === 'string') {
+          try {
+            errText = new TextDecoder().decode(base64ToUint8(nativeRes.data));
+          } catch {
+            errText = nativeRes.data;
+          }
+        } else if (nativeRes.data && typeof nativeRes.data === 'object') {
+          try {
+            errText = JSON.stringify(nativeRes.data);
+          } catch {
+            errText = '';
+          }
+        }
+        throw new Error(
+          `HTTP ${nativeRes.status}${errText ? `: ${errText.slice(0, 260)}` : ''}`
+        );
+      }
+      let bytes: Uint8Array;
+      if (typeof nativeRes.data === 'string') {
+        bytes = base64ToUint8(nativeRes.data);
+      } else if (nativeRes.data instanceof ArrayBuffer) {
+        bytes = new Uint8Array(nativeRes.data);
+      } else if (ArrayBuffer.isView(nativeRes.data)) {
+        bytes = new Uint8Array(
+          nativeRes.data.buffer,
+          nativeRes.data.byteOffset,
+          nativeRes.data.byteLength
+        );
+      } else {
+        throw new Error('네이티브 바이너리 응답 형식을 해석할 수 없습니다.');
+      }
+      return { isBinary: true, contentType: ct, bytes };
+    }
 
     const res = await imageFetch(
       targetUrl,

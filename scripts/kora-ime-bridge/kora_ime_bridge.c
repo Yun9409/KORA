@@ -110,6 +110,8 @@ typedef struct {
 static DWORD       g_selfPid = 0;
 static DWORD       g_targetPid = 0;
 static char        g_targetProcName[128] = "";
+static char        g_ipcToken[64] = "";
+static char        g_expectedExeName[128] = "";
 static CheatHit   *g_hits = NULL;
 static size_t      g_hitCount = 0;
 static size_t      g_hitCap = 0;
@@ -462,11 +464,30 @@ static void send_unicode_via_wm_char(HWND target, const WCHAR *text, size_t coun
 
 static void inject_ime_payload(const uint8_t *buf, DWORD size) {
     if (size < 8) return;
-    if (buf[0] != KORA_MAGIC_0 ||
-        buf[1] != KORA_MAGIC_1 ||
-        buf[2] != KORA_MAGIC_2 ||
-        buf[3] != KORA_MAGIC_3) {
+    size_t headerLen = 8;
+    BOOL isV2 = (buf[0] == KORA_MAGIC_0 &&
+                 buf[1] == KORA_MAGIC_1 &&
+                 buf[2] == KORA_MAGIC_2 &&
+                 buf[3] == '2');
+    BOOL isV1 = (buf[0] == KORA_MAGIC_0 &&
+                 buf[1] == KORA_MAGIC_1 &&
+                 buf[2] == KORA_MAGIC_2 &&
+                 buf[3] == KORA_MAGIC_3);
+    if (!isV1 && !isV2) {
         return;
+    }
+    if (g_ipcToken[0] != '\0') {
+        size_t tokLen = strlen(g_ipcToken);
+        if (!isV2 || size < (DWORD)(8 + tokLen)) {
+            return;
+        }
+        if (memcmp(buf + 8, g_ipcToken, tokLen) != 0) {
+            return;
+        }
+        headerLen = 8 + tokLen;
+    } else if (isV2) {
+        if (size < 40) return;
+        headerLen = 40;
     }
 
     uint8_t mode = buf[4];
@@ -498,9 +519,9 @@ static void inject_ime_payload(const uint8_t *buf, DWORD size) {
         Sleep(12);
     }
 
-    size_t textBytes = (size_t)(size - 8);
+    size_t textBytes = (size_t)(size - headerLen);
     size_t charCount = textBytes / sizeof(WCHAR);
-    const WCHAR *text = (const WCHAR *)(buf + 8);
+    const WCHAR *text = (const WCHAR *)(buf + headerLen);
 
     if (charCount > 0) {
         if (mode == KORA_MODE_CLIPBOARD_PASTE) {
@@ -876,8 +897,16 @@ static BOOL is_pid_alive(DWORD pid) {
     return ok;
 }
 
+static BOOL is_allowed_cheat_pid(DWORD pid) {
+    if (pid == 0 || pid == g_selfPid) return FALSE;
+    char name[128];
+    if (!lookup_process_name(pid, name, sizeof(name))) return FALSE;
+    if (is_system_process_name(name)) return FALSE;
+    return TRUE;
+}
+
 static DWORD resolve_target_process(DWORD requestedPid) {
-    if (requestedPid != 0 && is_pid_alive(requestedPid)) {
+    if (requestedPid != 0 && is_pid_alive(requestedPid) && is_allowed_cheat_pid(requestedPid)) {
         if (requestedPid != g_targetPid) {
             g_targetPid = requestedPid;
             g_hitCount = 0;
@@ -888,7 +917,7 @@ static DWORD resolve_target_process(DWORD requestedPid) {
         return g_targetPid;
     }
 
-    if (g_targetPid != 0 && is_pid_alive(g_targetPid)) {
+    if (g_targetPid != 0 && is_pid_alive(g_targetPid) && is_allowed_cheat_pid(g_targetPid)) {
         if (!g_targetProcName[0]) {
             lookup_process_name(g_targetPid, g_targetProcName, sizeof(g_targetProcName));
         }
@@ -901,6 +930,19 @@ static DWORD resolve_target_process(DWORD requestedPid) {
     g_hitCount = 0;
     g_scanTruncated = FALSE;
     ZeroMemory(g_freezes, sizeof(g_freezes));
+
+    /* 0. Prefer launched game executable name if specified */
+    if (g_expectedExeName[0]) {
+        ProcInfo list[MAX_PROC_LIST];
+        size_t n = list_game_processes(list, MAX_PROC_LIST);
+        for (size_t i = 0; i < n; i++) {
+            if (cstr_eq_i(list[i].name, g_expectedExeName)) {
+                g_targetPid = list[i].pid;
+                snprintf(g_targetProcName, sizeof(g_targetProcName), "%s", list[i].name);
+                return g_targetPid;
+            }
+        }
+    }
 
     /* 1. Try foreground window PID */
     HWND fg = GetForegroundWindow();
@@ -1373,8 +1415,9 @@ static BOOL process_cheat_command(const WCHAR *imeDir) {
     if (!readOk || got == 0) return FALSE;
     cmdBuf[got] = '\0';
 
-    char seqStr[32], cmd[32], pidStr[32], typeStr[16], opStr[16], valStr[64], addrStr[32], valTypeStr[16];
+    char seqStr[32], tokStr[64], cmd[32], pidStr[32], typeStr[16], opStr[16], valStr[64], addrStr[32], valTypeStr[16];
     parse_kv_line(cmdBuf, "seq", seqStr, sizeof(seqStr));
+    parse_kv_line(cmdBuf, "token", tokStr, sizeof(tokStr));
     parse_kv_line(cmdBuf, "cmd", cmd, sizeof(cmd));
     parse_kv_line(cmdBuf, "pid", pidStr, sizeof(pidStr));
     parse_kv_line(cmdBuf, "type", typeStr, sizeof(typeStr));
@@ -1382,6 +1425,10 @@ static BOOL process_cheat_command(const WCHAR *imeDir) {
     parse_kv_line(cmdBuf, "val", valStr, sizeof(valStr));
     parse_kv_line(cmdBuf, "addr", addrStr, sizeof(addrStr));
     parse_kv_line(cmdBuf, "valtype", valTypeStr, sizeof(valTypeStr));
+
+    if (g_ipcToken[0] != '\0' && strcmp(tokStr, g_ipcToken) != 0) {
+        return FALSE;
+    }
 
     DWORD reqPid = (DWORD)strtoul(pidStr, NULL, 10);
     DWORD pid = resolve_target_process(reqPid);
@@ -1605,20 +1652,42 @@ static void write_bridge_heartbeat(const WCHAR *imeDir) {
     }
 }
 
+static const WCHAR *parse_next_cmd_arg(const WCHAR *p, WCHAR *outBuf, size_t cap) {
+    outBuf[0] = L'\0';
+    if (!p) return NULL;
+    while (*p == L' ' || *p == L'\t') p++;
+    if (!*p) return p;
+    size_t i = 0;
+    if (*p == L'"') {
+        p++;
+        while (*p && *p != L'"') {
+            if (i + 1 < cap) outBuf[i++] = *p;
+            p++;
+        }
+        if (*p == L'"') p++;
+    } else {
+        while (*p && *p != L' ' && *p != L'\t') {
+            if (i + 1 < cap) outBuf[i++] = *p;
+            p++;
+        }
+    }
+    outBuf[i] = L'\0';
+    return p;
+}
+
 static void resolve_ime_dir(WCHAR *outDir, size_t cap, const WCHAR *cmdLine) {
     outDir[0] = L'\0';
     if (cmdLine && *cmdLine) {
-        const WCHAR *p = cmdLine;
-        while (*p == L' ' || *p == L'\t') p++;
-        if (*p == L'"') {
-            p++;
-            size_t i = 0;
-            while (*p && *p != L'"' && i + 1 < cap) outDir[i++] = *p++;
-            outDir[i] = L'\0';
-        } else if (*p) {
-            size_t i = 0;
-            while (*p && *p != L' ' && *p != L'\t' && i + 1 < cap) outDir[i++] = *p++;
-            outDir[i] = L'\0';
+        const WCHAR *p = parse_next_cmd_arg(cmdLine, outDir, cap);
+        WCHAR tokW[64];
+        WCHAR exeW[128];
+        p = parse_next_cmd_arg(p, tokW, sizeof(tokW) / sizeof(tokW[0]));
+        parse_next_cmd_arg(p, exeW, sizeof(exeW) / sizeof(exeW[0]));
+        if (tokW[0]) {
+            wstr_to_utf8(tokW, g_ipcToken, (int)sizeof(g_ipcToken));
+        }
+        if (exeW[0]) {
+            wstr_to_utf8(exeW, g_expectedExeName, (int)sizeof(g_expectedExeName));
         }
         size_t len = wslen(outDir);
         while (len > 3 && (outDir[len - 1] == L'\\' || outDir[len - 1] == L'/')) {

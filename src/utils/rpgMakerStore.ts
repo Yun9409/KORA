@@ -1412,8 +1412,11 @@ export async function createWebVirtualRunner(
     // fallback silently
   }
 
+  const parentOrigin =
+    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
   const virtualResolverScript = `<script>
 (function(){
+  window.__KORA_PARENT_ORIGIN__ = ${JSON.stringify(parentOrigin)};
   window.__KORA_RPG_GAME_ID__ = ${JSON.stringify(gameId)};
   window.__KORA_GAME_ENGINE__ = ${JSON.stringify(engine || 'MV')};
   window.__KORA_LOCALE_PROFILE__ = ${JSON.stringify(localeProfile || null)};

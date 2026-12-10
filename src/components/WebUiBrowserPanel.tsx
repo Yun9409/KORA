@@ -24,7 +24,7 @@ import {
   searchKoreanTags,
   type KoreanTagEntry,
 } from '../data/koreanTagCsv';
-import { normalizeUrl } from '../utils/localBackends';
+import { isSafeHttpUrl, normalizeUrl } from '../utils/localBackends';
 import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
 import {
   idbGetMany,
@@ -56,12 +56,37 @@ interface SavedBookmark {
 
 const BOOKMARKS_KEY = 'kora_webui_bookmarks_v1';
 
+function isAllowedWebUiIframeUrl(rawUrl: string): boolean {
+  const norm = normalizeUrl(rawUrl);
+  if (!norm || !isSafeHttpUrl(norm)) return false;
+  try {
+    if (typeof window !== 'undefined' && new URL(norm).origin === window.location.origin) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function loadBookmarks(): SavedBookmark[] {
   try {
     const raw = localStorage.getItem(BOOKMARKS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((b) => {
+        const safeUrl = typeof b?.url === 'string' ? normalizeUrl(b.url) : '';
+        return safeUrl && isAllowedWebUiIframeUrl(safeUrl)
+          ? {
+              id: String(b.id || `bm-${Date.now()}`),
+              label: String(b.label || safeUrl),
+              url: safeUrl,
+            }
+          : null;
+      })
+      .filter((b): b is SavedBookmark => Boolean(b));
   } catch {
     return [];
   }
@@ -125,7 +150,15 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
       if (!active) return;
       const savedBm = stored[PERSIST_KEYS.WEBUI_BOOKMARKS];
       if (Array.isArray(savedBm) && savedBm.length > 0) {
-        setBookmarks(savedBm as SavedBookmark[]);
+        const safeBookmarks = (savedBm as SavedBookmark[])
+          .map((b) => {
+            const safeUrl = typeof b?.url === 'string' ? normalizeUrl(b.url) : '';
+            return safeUrl && isAllowedWebUiIframeUrl(safeUrl)
+              ? { ...b, url: safeUrl }
+              : null;
+          })
+          .filter((b): b is SavedBookmark => Boolean(b));
+        if (safeBookmarks.length > 0) setBookmarks(safeBookmarks);
       }
       const savedPrefs = stored[PERSIST_KEYS.WEBUI_PREFS] as
         | { desktopMode?: boolean; autoDownloadGallery?: boolean }
@@ -220,7 +253,10 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
 
   const handleAddBookmark = () => {
     const normalized = normalizeUrl(urlInput);
-    if (!normalized) return;
+    if (!normalized || !isAllowedWebUiIframeUrl(normalized)) {
+      setErrorMsg('http:// 또는 https:// 형식의 올바른 외부 WebUI 주소를 입력해 주세요.');
+      return;
+    }
     if (bookmarks.some((b) => b.url === normalized)) {
       setNotice('이미 북마크에 등록된 주소입니다.');
       return;
@@ -250,7 +286,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
           : settings.customImageApiUrl || 'http://192.168.0.10:8188';
     setUrlInput(target);
     const normalized = normalizeUrl(target);
-    setActiveUrl(normalized);
+    setActiveUrl(isAllowedWebUiIframeUrl(normalized) ? normalized : '');
     setIframeKey((k) => k + 1);
   };
 
@@ -258,8 +294,8 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
     if (e) e.preventDefault();
     setErrorMsg(null);
     const normalized = normalizeUrl(urlInput);
-    if (!normalized) {
-      setErrorMsg('접속할 ComfyUI 또는 Forge Neo 주소를 입력해 주세요.');
+    if (!normalized || !isAllowedWebUiIframeUrl(normalized)) {
+      setErrorMsg('http:// 또는 https:// 형식의 올바른 ComfyUI 또는 Forge Neo 주소를 입력해 주세요.');
       return;
     }
     setUrlInput(normalized);
@@ -278,8 +314,8 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
   const handleOpenNativeBrowser = async () => {
     setErrorMsg(null);
     const normalized = normalizeUrl(urlInput || activeUrl);
-    if (!normalized) {
-      setErrorMsg('접속할 엔드포인트 주소를 입력해 주세요.');
+    if (!normalized || !isAllowedWebUiIframeUrl(normalized)) {
+      setErrorMsg('http:// 또는 https:// 형식의 올바른 엔드포인트 주소를 입력해 주세요.');
       return;
     }
     if (preset === 'comfyui') onUpdateSettings({ comfyBaseUrl: normalized });
@@ -523,8 +559,14 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setUrlInput(bm.url);
-                    setActiveUrl(bm.url);
+                    const safeUrl = normalizeUrl(bm.url);
+                    if (!safeUrl || !isAllowedWebUiIframeUrl(safeUrl)) {
+                      setErrorMsg('허용되지 않는 북마크 URL입니다.');
+                      return;
+                    }
+                    setErrorMsg(null);
+                    setUrlInput(safeUrl);
+                    setActiveUrl(safeUrl);
                     setIframeKey((k) => k + 1);
                   }}
                   className="px-2.5 py-1.5 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:text-[#3B9EFF]"
@@ -706,12 +748,13 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
           fullscreen ? 'flex-1 min-h-0' : 'h-[64dvh] min-h-[340px]'
         }`}
       >
-        {activeUrl ? (
+        {activeUrl && isAllowedWebUiIframeUrl(activeUrl) ? (
           <>
             <iframe
               key={`${activeUrl}::${iframeKey}`}
               src={activeUrl}
               title="WebUI 브라우저"
+              sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-popups"
               className="w-full flex-1 border-0 bg-[#0B0C0F]"
               allow="clipboard-read; clipboard-write; fullscreen"
             />

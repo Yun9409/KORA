@@ -1,5 +1,7 @@
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -12,9 +14,39 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '127.0.0.1';
 
 app.use(express.json({ limit: '25mb' }));
+
+function requireServerTokenIfConfigured(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const expected = (process.env.KORA_SERVER_TOKEN || '').trim();
+  if (!expected) {
+    return next();
+  }
+  const hdrToken =
+    typeof req.headers['x-kora-token'] === 'string'
+      ? req.headers['x-kora-token'].trim()
+      : '';
+  const authHeader =
+    typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+  const bearer = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : '';
+  if (hdrToken === expected || bearer === expected) {
+    return next();
+  }
+  return res.status(401).json({ error: '서버 인증 토큰이 필요합니다.' });
+}
+
+app.use('/api/llm', requireServerTokenIfConfigured);
+app.use('/api/image', requireServerTokenIfConfigured);
+app.use('/api/chat', requireServerTokenIfConfigured);
+app.use('/api/prompt', requireServerTokenIfConfigured);
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -67,15 +99,16 @@ app.get('/api/hub/huggingface', async (req, res) => {
 
     const headerToken =
       typeof req.headers['x-hub-token'] === 'string' ? req.headers['x-hub-token'].trim() : '';
-    const hfToken = headerToken || process.env.HF_TOKEN || '';
+    const isMirror = mirror === 'hf-mirror';
+    const hfToken = isMirror ? headerToken : headerToken || process.env.HF_TOKEN || '';
 
     const upstreamBase =
-      mirror === 'hf-mirror' ? 'https://hf-mirror.com' : 'https://huggingface.co';
+      isMirror ? 'https://hf-mirror.com' : 'https://huggingface.co';
     const hfHeaders: Record<string, string> = {
       Accept: 'application/json',
       'User-Agent': 'KoraStudio-ModelHub/1.0',
     };
-    if (hfToken) {
+    if (hfToken && !isMirror) {
       hfHeaders.Authorization = `Bearer ${hfToken}`;
     }
     const response = await fetch(
@@ -258,6 +291,49 @@ app.post('/api/prompt/enhance', async (req, res) => {
   }
 });
 
+function isBlockedIpAddress(rawIp: string): boolean {
+  const clean = rawIp.trim().toLowerCase().split('%')[0];
+  const ipVer = net.isIP(clean);
+  if (ipVer === 4) {
+    const parts = clean.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return true;
+    }
+    const [a, b, c] = parts;
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 192 && b === 0 && c === 0) ||
+      (a === 192 && b === 0 && c === 2) ||
+      (a === 198 && (b === 18 || b === 19)) ||
+      a >= 224
+    );
+  }
+  if (ipVer === 6) {
+    if (clean === '::' || clean === '::1') return true;
+    if (clean.startsWith('fc') || clean.startsWith('fd')) return true;
+    if (clean.startsWith('fe8') || clean.startsWith('fe9') || clean.startsWith('fea') || clean.startsWith('feb')) {
+      return true;
+    }
+    if (clean.startsWith('ff')) return true;
+    if (clean.startsWith('::ffff:')) {
+      return isBlockedIpAddress(clean.slice('::ffff:'.length));
+    }
+    return false;
+  }
+  return true;
+}
+
+function isAllowedOpenRouterHost(hostname: string): boolean {
+  const clean = hostname.trim().toLowerCase().replace(/\.+$/, '');
+  return clean === 'openrouter.ai' || clean.endsWith('.openrouter.ai');
+}
+
 // Strict URL validation for remote HTTPS OpenAI-compatible API proxy (blocks loopback, private & metadata ranges)
 function validatePublicHttpsUrl(rawUrl: string): URL {
   let candidate = (rawUrl || '').trim();
@@ -273,10 +349,11 @@ function validatePublicHttpsUrl(rawUrl: string): URL {
   if (parsed.protocol !== 'https:') {
     throw new Error('원격 프록시는 HTTPS 주소만 허용됩니다. 로컬 주소는 기기에서 직접 연결됩니다.');
   }
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
   if (
     !host ||
     host === 'localhost' ||
+    host.endsWith('.localhost') ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
     host === 'metadata.google.internal' ||
@@ -285,19 +362,33 @@ function validatePublicHttpsUrl(rawUrl: string): URL {
   ) {
     throw new Error('허용되지 않는 호스트 주소입니다.');
   }
-  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4Match) {
-    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
-    const isBlocked =
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127);
-    if (isBlocked) {
+  if (net.isIP(host) !== 0 && isBlockedIpAddress(host)) {
+    throw new Error('내부/사설 IP 주소는 원격 프록시로 호출할 수 없습니다.');
+  }
+  return parsed;
+}
+
+async function validatePublicHttpsUrlWithDns(rawUrl: string): Promise<URL> {
+  const parsed = validatePublicHttpsUrl(rawUrl);
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  if (net.isIP(host) !== 0) {
+    if (isBlockedIpAddress(host)) {
       throw new Error('내부/사설 IP 주소는 원격 프록시로 호출할 수 없습니다.');
+    }
+    return parsed;
+  }
+  let resolved: Array<{ address: string }>;
+  try {
+    resolved = await dns.lookup(host, { all: true, verbatim: true });
+  } catch {
+    throw new Error('원격 호스트의 DNS 주소를 확인할 수 없습니다.');
+  }
+  if (!resolved || resolved.length === 0) {
+    throw new Error('원격 호스트의 DNS 주소를 확인할 수 없습니다.');
+  }
+  for (const entry of resolved) {
+    if (isBlockedIpAddress(entry.address)) {
+      throw new Error('내부/사설 IP 주소로 해석되는 호스트는 호출할 수 없습니다.');
     }
   }
   return parsed;
@@ -327,13 +418,13 @@ function buildRemoteHeaders(
     'Content-Type': 'application/json',
     'User-Agent': 'KoraStudio/1.0',
   };
+  const isOpenRouter = isAllowedOpenRouterHost(parsedUrl.hostname);
   const resolvedToken =
-    token?.trim() ||
-    (parsedUrl.hostname.endsWith('openrouter.ai') ? process.env.OPENROUTER_API_KEY || '' : '');
+    token?.trim() || (isOpenRouter ? process.env.OPENROUTER_API_KEY || '' : '');
   if (resolvedToken) {
     headers.Authorization = `Bearer ${resolvedToken}`;
   }
-  if (parsedUrl.hostname.endsWith('openrouter.ai')) {
+  if (isOpenRouter) {
     headers['HTTP-Referer'] = process.env.APP_URL || 'https://kora-studio.local';
     headers['X-Title'] = 'Kora Studio';
   }
@@ -341,15 +432,36 @@ function buildRemoteHeaders(
   return headers;
 }
 
+function stripSensitiveHeadersForCrossOrigin(headers?: HeadersInit): HeadersInit | undefined {
+  if (!headers || typeof headers !== 'object' || Array.isArray(headers)) {
+    return headers;
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers as Record<string, string>)) {
+    const lower = k.toLowerCase();
+    if (
+      lower === 'authorization' ||
+      lower === 'cookie' ||
+      lower === 'x-api-key' ||
+      lower === 'x-goog-api-key'
+    ) {
+      continue;
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
 async function fetchValidatedHttpsWithRedirects(
   initialUrl: URL,
   init: RequestInit,
   timeoutMs: number
 ): Promise<Response> {
-  let currentUrl = initialUrl;
+  let currentUrl = await validatePublicHttpsUrlWithDns(initialUrl.toString());
+  let currentInit = init;
   for (let hop = 0; hop < 4; hop++) {
     const response = await fetch(currentUrl.toString(), {
-      ...init,
+      ...currentInit,
       redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -365,7 +477,14 @@ async function fetchValidatedHttpsWithRedirects(
         throw new Error(`리다이렉트 위치가 비어 있습니다 (HTTP ${response.status}).`);
       }
       const nextRaw = new URL(location, currentUrl).toString();
-      currentUrl = validatePublicHttpsUrl(nextRaw);
+      const nextUrl = await validatePublicHttpsUrlWithDns(nextRaw);
+      if (nextUrl.origin !== currentUrl.origin) {
+        currentInit = {
+          ...currentInit,
+          headers: stripSensitiveHeadersForCrossOrigin(currentInit.headers),
+        };
+      }
+      currentUrl = nextUrl;
       continue;
     }
     return response;
@@ -584,8 +703,8 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Kora Studio server running on http://0.0.0.0:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`Kora Studio server running on http://${HOST}:${PORT}`);
   });
 }
 

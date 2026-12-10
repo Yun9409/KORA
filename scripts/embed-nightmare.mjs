@@ -125,7 +125,8 @@ const NIGHTMARE_PRERELEASE = Boolean(resolvedRelease.prerelease);
 const NIGHTMARE_APK_URL = resolvedRelease.apkUrl;
 
 const TMP_DIR = process.env.NIGHTMARE_TMP || '/tmp/kora-nightmare-stage';
-const SRC_DIR = path.join(TMP_DIR, 'src');
+const SAFE_TAG_DIR = NIGHTMARE_TAG.replace(/[^a-zA-Z0-9._-]/g, '_');
+const SRC_DIR = path.join(TMP_DIR, `src-${SAFE_TAG_DIR}`);
 const APK_FILE = path.join(TMP_DIR, `nightmare-${NIGHTMARE_VERSION}.apk`);
 const APK_UNZIP = path.join(TMP_DIR, 'apk');
 const TARGET_MOD = path.join(ROOT, 'android', 'nightmare');

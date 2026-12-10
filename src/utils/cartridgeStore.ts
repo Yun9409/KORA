@@ -4,7 +4,20 @@ import type {
   KoraCartridge,
   KoraPackManifest,
 } from '../types/cartridge';
-import { normalizeUrl } from './localBackends';
+import { isSafeHttpUrl, normalizeUrl } from './localBackends';
+
+function isAllowedExternalEndpoint(url: string): boolean {
+  if (!url || !isSafeHttpUrl(url)) return false;
+  try {
+    const parsed = new URL(url);
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      if (parsed.origin === window.location.origin) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 import { downloadBlobCrossPlatform } from './nativeFileDownload';
 import {
   idbGetValue,
@@ -486,8 +499,8 @@ export async function importCartridgeFile(file: File): Promise<ImportedPackResul
     }
 
     const normalizedEndpoint = normalizeUrl(manifest.endpointUrl || '');
-    if (!normalizedEndpoint) {
-      throw new Error('엔드포인트 팩에는 endpointUrl이 필요합니다.');
+    if (!isAllowedExternalEndpoint(normalizedEndpoint)) {
+      throw new Error('엔드포인트 팩에는 안전한 http:// 또는 https:// 외부 주소가 필요합니다.');
     }
 
     const cartridge: KoraCartridge = {
@@ -532,6 +545,9 @@ export async function importCartridgeFile(file: File): Promise<ImportedPackResul
     // If the zip manifest explicitly declares a custom endpoint pack without HTML
     if (manifest.kind === 'custom_endpoint' && manifest.endpointUrl) {
       const normalized = normalizeUrl(manifest.endpointUrl);
+      if (!isAllowedExternalEndpoint(normalized)) {
+        throw new Error('엔드포인트 팩에는 안전한 http:// 또는 https:// 외부 주소가 필요합니다.');
+      }
       const cartridge: KoraCartridge = {
         id: packId,
         name: (manifest.name || baseName).trim(),

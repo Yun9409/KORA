@@ -3,7 +3,7 @@ import { ExternalLink, Globe, RefreshCw } from 'lucide-react';
 import type { KoraCartridge } from '../types/cartridge';
 import type { EngineSettings, LocalModel } from '../types/studio';
 import { loadWebAppBundleFromIdb } from '../utils/cartridgeStore';
-import { normalizeUrl, sendLocalLlmChat } from '../utils/localBackends';
+import { isSafeHttpUrl, normalizeUrl, sendLocalLlmChat } from '../utils/localBackends';
 import { runWithLocalLlmLifecycle } from '../utils/onDeviceLifecycle';
 import {
   exportActiveKoreanTagCsv,
@@ -34,7 +34,18 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  const normalizedUrl = pack.endpointUrl ? normalizeUrl(pack.endpointUrl) : '';
+  const rawNormalizedUrl = pack.endpointUrl ? normalizeUrl(pack.endpointUrl) : '';
+  const normalizedUrl = (() => {
+    if (!rawNormalizedUrl || !isSafeHttpUrl(rawNormalizedUrl)) return '';
+    try {
+      if (typeof window !== 'undefined' && new URL(rawNormalizedUrl).origin === window.location.origin) {
+        return '';
+      }
+      return rawNormalizedUrl;
+    } catch {
+      return '';
+    }
+  })();
 
   useEffect(() => {
     if (pack.kind !== 'custom_webapp') {
@@ -231,14 +242,19 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
           sandbox="allow-scripts allow-forms allow-downloads allow-modals allow-popups"
           className="flex-1 w-full h-full border-0 bg-white dark:bg-[#0B0C0F]"
         />
-      ) : (
+      ) : normalizedUrl ? (
         <iframe
           key={`${pack.id}-${normalizedUrl}-${reloadNonce}`}
           src={normalizedUrl}
           title={pack.name}
+          sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-popups"
           allow="clipboard-read; clipboard-write; fullscreen"
           className="flex-1 w-full h-full border-0 bg-[#0B0C0F]"
         />
+      ) : (
+        <div className="flex-1 flex items-center justify-center p-6 text-xs text-rose-500">
+          허용되지 않는 엔드포인트 URL입니다. (http:// 또는 https:// 외부 주소만 지원)
+        </div>
       )}
     </div>
   );

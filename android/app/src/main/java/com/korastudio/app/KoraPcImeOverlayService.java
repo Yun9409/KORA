@@ -54,6 +54,7 @@ public class KoraPcImeOverlayService extends Service {
     public static final String ACTION_START = "com.korastudio.app.action.START_PC_IME_OVERLAY";
     public static final String ACTION_STOP = "com.korastudio.app.action.STOP_PC_IME_OVERLAY";
     public static final String EXTRA_IME_DIR = "imeDir";
+    public static final String EXTRA_IME_TOKEN = "imeToken";
 
     private static final String PREFS_NAME = "kora_pc_ime_overlay_prefs";
     private static final String KEY_INPUT_MODE_V2 = "input_mode_v2";
@@ -151,6 +152,7 @@ public class KoraPcImeOverlayService extends Service {
     private int activeTab = TAB_IME;
     private int inputMode = MODE_WM_CHAR_POST;
     private File imeDir;
+    private volatile String ipcSessionToken = "";
 
     private int bubbleX = 24;
     private int bubbleY = 120;
@@ -193,6 +195,10 @@ public class KoraPcImeOverlayService extends Service {
             String customDir = intent.getStringExtra(EXTRA_IME_DIR);
             if (customDir != null && !customDir.trim().isEmpty()) {
                 imeDir = new File(customDir.trim());
+            }
+            String customToken = intent.getStringExtra(EXTRA_IME_TOKEN);
+            if (customToken != null) {
+                ipcSessionToken = customToken.replaceAll("[^a-fA-F0-9]", "");
             }
         }
 
@@ -1207,6 +1213,32 @@ public class KoraPcImeOverlayService extends Service {
                     ? new byte[0]
                     : safeText.getBytes(StandardCharsets.UTF_16LE);
 
+                byte[] tokBytes = ipcSessionToken != null
+                    ? ipcSessionToken.getBytes(StandardCharsets.US_ASCII)
+                    : new byte[0];
+                if (tokBytes.length == 32) {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream(40 + utf16.length);
+                    baos.write('K');
+                    baos.write('I');
+                    baos.write('M');
+                    baos.write('2');
+                    baos.write(clampedMode);
+                    baos.write(clampedFlags);
+                    baos.write(clampedBs);
+                    baos.write(clampedDelay);
+                    baos.write(tokBytes);
+                    if (utf16.length > 0) {
+                        baos.write(utf16);
+                    }
+                    long ts = System.currentTimeMillis();
+                    int seq = MSG_SEQ.incrementAndGet() % 10000;
+                    String baseName = String.format(Locale.US, "msg_%013d_%04d", ts, seq);
+                    File tmpFile = new File(targetDir, baseName + ".tmp");
+                    File finalFile = new File(targetDir, baseName + ".bin");
+
+                    writeFileAtomically(tmpFile, finalFile, baos.toByteArray());
+                    return;
+                }
                 ByteArrayOutputStream baos = new ByteArrayOutputStream(8 + utf16.length);
                 baos.write('K');
                 baos.write('I');
@@ -1367,6 +1399,9 @@ public class KoraPcImeOverlayService extends Service {
 
                 StringBuilder sb = new StringBuilder();
                 sb.append("seq=").append(seq).append('\n');
+                if (ipcSessionToken != null && !ipcSessionToken.isEmpty()) {
+                    sb.append("token=").append(ipcSessionToken).append('\n');
+                }
                 sb.append("cmd=").append(cmd).append('\n');
                 sb.append("pid=").append(pidToSend).append('\n');
                 sb.append("type=").append(scanType).append('\n');

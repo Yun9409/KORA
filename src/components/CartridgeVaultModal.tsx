@@ -174,7 +174,16 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
       return;
     }
     if (!normalized) {
-      setErrorMsg('연결할 엔드포인트 주소를 입력해 주세요.');
+      setErrorMsg('http:// 또는 https:// 형식의 올바른 엔드포인트 주소를 입력해 주세요.');
+      return;
+    }
+    try {
+      if (typeof window !== 'undefined' && new URL(normalized).origin === window.location.origin) {
+        setErrorMsg('앱 내부 오리진은 외부 엔드포인트 팩으로 등록할 수 없습니다.');
+        return;
+      }
+    } catch {
+      setErrorMsg('올바른 엔드포인트 주소를 입력해 주세요.');
       return;
     }
 

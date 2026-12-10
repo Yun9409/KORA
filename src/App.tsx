@@ -1487,6 +1487,8 @@ export default function App() {
           customImageAccessToken: prev.customImageAccessToken,
           hfToken: prev.hfToken,
           civitaiToken: prev.civitaiToken,
+          componentManifestUrl: prev.componentManifestUrl,
+          risuOtaManifestUrl: prev.risuOtaManifestUrl,
         }));
       }
       window.setTimeout(() => {

@@ -1250,12 +1250,26 @@
     },
   };
 
+  var PARENT_ORIGIN = (function resolveParentOrigin() {
+    if (typeof window.__KORA_PARENT_ORIGIN__ === 'string' && window.__KORA_PARENT_ORIGIN__) {
+      return window.__KORA_PARENT_ORIGIN__;
+    }
+    try {
+      if (window.location && window.location.origin && window.location.origin !== 'null') {
+        return window.location.origin;
+      }
+    } catch (_) {}
+    return '';
+  })();
+
   function postParent(payload) {
     try {
       if (window.parent && window.parent !== window) {
+        var targetOrigin = PARENT_ORIGIN || (window.location && window.location.origin !== 'null' ? window.location.origin : '');
+        if (!targetOrigin) return;
         window.parent.postMessage(
           Object.assign({ __koraRpgBridge: true, gameId: GAME_ID }, payload),
-          '*'
+          targetOrigin
         );
       }
     } catch (_) {
@@ -3597,6 +3611,8 @@
 
   // 9. Parent <-> Game Message Channel
   window.addEventListener('message', function (ev) {
+    if (ev.source !== window.parent) return;
+    if (PARENT_ORIGIN && ev.origin !== PARENT_ORIGIN) return;
     var data = ev.data;
     if (!data || typeof data !== 'object') return;
 

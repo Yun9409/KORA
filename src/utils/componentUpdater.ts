@@ -14,6 +14,36 @@ export const DEFAULT_COMPONENT_MANIFEST_URL =
 export const DEFAULT_RISU_OTA_MANIFEST_URL =
   'https://github.com/Yun9409/KORA/releases/download/risu-latest/risu-version.json';
 
+const TRUSTED_OTA_HOSTS = new Set<string>([
+  'github.com',
+  'api.github.com',
+  'raw.githubusercontent.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+]);
+
+export function isAllowedOtaHttpsUrl(rawUrl: string): boolean {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    if (TRUSTED_OTA_HOSTS.has(host) || host.endsWith('.githubusercontent.com')) {
+      return true;
+    }
+    try {
+      const defHost = new URL(DEFAULT_COMPONENT_MANIFEST_URL).hostname.toLowerCase();
+      if (host === defHost) return true;
+    } catch {
+      // ignore
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export interface RemoteComponentManifest {
   appVersion?: string;
   versionCode?: number;
@@ -262,12 +292,18 @@ export async function runOneClickComponentUpdate(options: {
   onStep?: (msg: string) => void;
 }): Promise<ComponentUpdateSummary> {
   const isNative = isNativeAndroidApp();
-  const manifestUrl = (
+  const rawManifestUrl = (
     options.manifestUrl || DEFAULT_COMPONENT_MANIFEST_URL
   ).trim();
-  const risuManifestUrl = (
+  const rawRisuManifestUrl = (
     options.risuManifestUrl || DEFAULT_RISU_OTA_MANIFEST_URL
   ).trim();
+  const manifestUrl = isAllowedOtaHttpsUrl(rawManifestUrl)
+    ? rawManifestUrl
+    : DEFAULT_COMPONENT_MANIFEST_URL;
+  const risuManifestUrl = isAllowedOtaHttpsUrl(rawRisuManifestUrl)
+    ? rawRisuManifestUrl
+    : DEFAULT_RISU_OTA_MANIFEST_URL;
   const autoApplyOta = options.autoApplyOta ?? true;
   const autoInstallApk = options.autoInstallApk ?? false;
   const report = options.onStep || (() => undefined);
@@ -319,9 +355,12 @@ export async function runOneClickComponentUpdate(options: {
 
   let appliedRisuShort = '';
   if (isNative && autoApplyOta) {
-    const targetRisuManifest =
+    const candidateRisuManifest =
       remoteManifest?.risu?.manifestUrl || risuManifestUrl;
-    if (targetRisuManifest) {
+    const targetRisuManifest = isAllowedOtaHttpsUrl(candidateRisuManifest)
+      ? candidateRisuManifest
+      : risuManifestUrl;
+    if (targetRisuManifest && isAllowedOtaHttpsUrl(targetRisuManifest)) {
       report('RisuAI 최신 OTA 번들 확인 · 적용 중...');
       try {
         const currentRisuBuiltAt = installed.risuMeta?.builtAt || '';
@@ -354,7 +393,14 @@ export async function runOneClickComponentUpdate(options: {
         (currentWebSha ? currentWebSha.slice(0, 7) : installed.installedInfo?.versionName || '내장');
 
   let appliedWebShort = '';
-  if (isNative && autoApplyOta && manifestUrl && remoteManifest?.webBundle?.bundleUrl) {
+  if (
+    isNative &&
+    autoApplyOta &&
+    manifestUrl &&
+    isAllowedOtaHttpsUrl(manifestUrl) &&
+    remoteManifest?.webBundle?.bundleUrl &&
+    isAllowedOtaHttpsUrl(remoteManifest.webBundle.bundleUrl)
+  ) {
     const remoteWebSha = remoteManifest.webBundle.sha || '';
     const isNewerWeb =
       Boolean(remoteWebSha) &&
@@ -384,7 +430,12 @@ export async function runOneClickComponentUpdate(options: {
     installed.hasCustomTags &&
     Boolean(installed.tagFileName) &&
     !installed.tagFileName.startsWith('danbooru_ko_');
-  if (autoApplyOta && !isUserCustomTagCsv && remoteManifest?.koreanTagCsv?.url) {
+  if (
+    autoApplyOta &&
+    !isUserCustomTagCsv &&
+    remoteManifest?.koreanTagCsv?.url &&
+    isAllowedOtaHttpsUrl(remoteManifest.koreanTagCsv.url)
+  ) {
     const csvCtrl = new AbortController();
     const csvTimer = window.setTimeout(() => csvCtrl.abort(), 15000);
     try {
@@ -420,7 +471,8 @@ export async function runOneClickComponentUpdate(options: {
     installed.installedInfo?.versionName || installed.localManifest?.appVersion || '1.0';
   const remoteVersionCode = remoteManifest?.versionCode || 0;
   const remoteVersionName = remoteManifest?.appVersion || '';
-  const apkUrl = remoteManifest?.apkUrl || '';
+  const rawApkUrl = remoteManifest?.apkUrl || '';
+  const apkUrl = isAllowedOtaHttpsUrl(rawApkUrl) ? rawApkUrl : '';
   const apkUpdateAvailable =
     Boolean(apkUrl) &&
     remoteVersionCode > 0 &&

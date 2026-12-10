@@ -67,16 +67,32 @@ function looksLikePrivateOrPlainHttpTarget(hostAndPath: string): boolean {
  * - LAN / Tailscale / loopback / raw IPv4 / custom ports (:8188, :7860, :11434...) -> `http://`
  * - Public domains (openrouter.ai, api.openai.com, *.trycloudflare.com, *.ts.net) -> `https://`
  */
+export function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL((url || '').trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeUrl(url: string): string {
   let trimmed = (url || '').trim().replace(/\s+/g, '').replace(/\/+$/, '');
   if (!trimmed) return '';
   // Fix accidental double scheme typos like "https://http://100.x.x.x:8188"
   trimmed = trimmed.replace(/^(https?:\/\/)+(https?:\/\/)/i, '$2');
-  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
-    const scheme = looksLikePrivateOrPlainHttpTarget(trimmed) ? 'http' : 'https';
-    return `${scheme}://${trimmed}`;
+  const candidate = !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+    ? `${looksLikePrivateOrPlainHttpTarget(trimmed) ? 'http' : 'https'}://${trimmed}`
+    : trimmed;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    return candidate;
+  } catch {
+    return '';
   }
-  return trimmed;
 }
 
 export function canDowngradeToHttp(rawUrl: string): boolean {

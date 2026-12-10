@@ -216,6 +216,10 @@ public class MainActivity extends BridgeActivity {
                     if (sysFont != null) {
                         return sysFont;
                     }
+                    WebResourceResponse rpgBridge = tryServeRpgBridgeScript(request);
+                    if (rpgBridge != null) {
+                        return rpgBridge;
+                    }
                     WebResourceResponse rpgMaker = tryServeRpgMakerFile(request);
                     if (rpgMaker != null) {
                         return rpgMaker;
@@ -736,17 +740,54 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private static boolean isAllowedLocalHost(Uri uri) {
+        if (uri == null || uri.getPort() != -1) return false;
+        String host = uri.getHost();
+        return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host);
+    }
+
+    private WebResourceResponse tryServeRpgBridgeScript(WebResourceRequest request) {
+        if (request == null) return null;
+        Uri uri = request.getUrl();
+        if (!isAllowedLocalHost(uri)) return null;
+        String path = uri.getPath();
+        if (!"/kora-rpgmaker-bridge.js".equals(path)) return null;
+
+        try {
+            InputStream stream = null;
+            File otaBridge = new File(new File(getFilesDir(), "kora_web_ota"), "kora-rpgmaker-bridge.js");
+            if (otaBridge.isFile()) {
+                stream = new FileInputStream(otaBridge);
+            } else if ("127.0.0.1".equals(uri.getHost())) {
+                stream = getAssets().open("public/kora-rpgmaker-bridge.js");
+            }
+            if (stream == null) return null;
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-store, no-cache, must-revalidate");
+            return new WebResourceResponse(
+                "application/javascript",
+                "UTF-8",
+                200,
+                "OK",
+                headers,
+                stream
+            );
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
     private WebResourceResponse tryServeSystemFont(WebResourceRequest request) {
         if (request == null) return null;
         Uri uri = request.getUrl();
-        if (uri == null) return null;
-        if (!"localhost".equalsIgnoreCase(uri.getHost())) return null;
+        if (!isAllowedLocalHost(uri)) return null;
         String path = uri.getPath();
         if (!"/_kora_system_font".equals(path)) return null;
 
         ensureSystemFontResolved();
         Map<String, String> headers = new HashMap<>();
-        headers.put("Access-Control-Allow-Origin", "*");
+        String scheme = uri.getScheme() != null ? uri.getScheme() : "http";
+        headers.put("Access-Control-Allow-Origin", scheme + "://" + uri.getHost());
         headers.put("Cache-Control", "no-cache");
         if (cachedSystemFontBytes != null && cachedSystemFontBytes.length > 0) {
             return new WebResourceResponse(
@@ -814,7 +855,6 @@ public class MainActivity extends BridgeActivity {
             String encoding = isTextMime(mime) ? "UTF-8" : null;
             Map<String, String> headers = new HashMap<>();
             headers.put("Cache-Control", "no-store, no-cache, must-revalidate");
-            headers.put("Access-Control-Allow-Origin", "*");
             return new WebResourceResponse(
                 mime,
                 encoding,
@@ -846,7 +886,6 @@ public class MainActivity extends BridgeActivity {
                 try {
                     Map<String, String> headers = new HashMap<>();
                     headers.put("Cache-Control", "no-store, no-cache, must-revalidate");
-                    headers.put("Access-Control-Allow-Origin", "*");
                     return new WebResourceResponse(
                         "application/javascript",
                         "UTF-8",
@@ -893,7 +932,6 @@ public class MainActivity extends BridgeActivity {
             String encoding = isTextMime(mime) ? "UTF-8" : null;
             Map<String, String> headers = new HashMap<>();
             headers.put("Cache-Control", "no-cache");
-            headers.put("Access-Control-Allow-Origin", "*");
             return new WebResourceResponse(
                 mime,
                 encoding,
@@ -1330,7 +1368,6 @@ public class MainActivity extends BridgeActivity {
     private static WebResourceResponse makeRpg404Response() {
         Map<String, String> headers = new HashMap<>();
         headers.put("Cache-Control", "no-store");
-        headers.put("Access-Control-Allow-Origin", "*");
         return new WebResourceResponse(
             "text/plain",
             "UTF-8",
@@ -1442,7 +1479,6 @@ public class MainActivity extends BridgeActivity {
             byte[] outBytes = arr.toString().getBytes(StandardCharsets.UTF_8);
             Map<String, String> headers = new HashMap<>();
             headers.put("Cache-Control", "no-store");
-            headers.put("Access-Control-Allow-Origin", "*");
             headers.put("Content-Length", String.valueOf(outBytes.length));
             return new WebResourceResponse(
                 "application/json",
@@ -1460,9 +1496,7 @@ public class MainActivity extends BridgeActivity {
     private WebResourceResponse tryServeRpgMakerFile(WebResourceRequest request) {
         if (request == null) return null;
         Uri uri = request.getUrl();
-        if (uri == null) return null;
-        String host = uri.getHost();
-        if (!"localhost".equalsIgnoreCase(host)) return null;
+        if (!isAllowedLocalHost(uri)) return null;
 
         String path = uri.getPath();
         if (path == null || !path.startsWith("/rpgmaker/")) {
@@ -1547,7 +1581,6 @@ public class MainActivity extends BridgeActivity {
             String encoding = (contentEncoding == null && isTextMime(mime)) ? "UTF-8" : null;
             Map<String, String> headers = new HashMap<>();
             headers.put("Cache-Control", "no-cache");
-            headers.put("Access-Control-Allow-Origin", "*");
             if (contentEncoding != null) {
                 headers.put("Content-Encoding", contentEncoding);
             }
@@ -1581,7 +1614,8 @@ public class MainActivity extends BridgeActivity {
                     ? "/kora-rpgmaker-bridge.js?v=" + bridgeVersionStamp
                     : "/kora-rpgmaker-bridge.js";
                 String bridgeTag =
-                    "<script>window.__KORA_RPG_GAME_ID__=" + safeGameIdJson + ";" +
+                    "<script>window.__KORA_PARENT_ORIGIN__=\"http://localhost\";" +
+                    "window.__KORA_RPG_GAME_ID__=" + safeGameIdJson + ";" +
                     "window.__KORA_GAME_ENGINE__=" + safeEngineJson + ";" +
                     "window.__KORA_LOCALE_PROFILE__=" + localeJson + ";</script>" +
                     "<script src=\"" + bridgeSrc + "\"></script>";

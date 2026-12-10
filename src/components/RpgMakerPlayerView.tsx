@@ -440,12 +440,27 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     []
   );
 
+  const expectedGameOrigin = useMemo(() => {
+    if (!runnerSrc) return '';
+    if (runnerSrc.startsWith('blob:')) return 'null';
+    try {
+      return new URL(runnerSrc, window.location.href).origin;
+    } catch {
+      return '';
+    }
+  }, [runnerSrc]);
+
+  const expectedGameOriginRef = useRef(expectedGameOrigin);
+  expectedGameOriginRef.current = expectedGameOrigin;
+
   // Post a message into the running MV/MZ iframe
   const postToGame = useCallback((payload: Record<string, unknown>) => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
+    const origin = expectedGameOriginRef.current;
+    const targetOrigin = !origin || origin === 'null' ? '*' : origin;
     try {
-      win.postMessage(payload, '*');
+      win.postMessage(payload, targetOrigin);
     } catch {
       // ignore
     }
@@ -673,6 +688,14 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   // Listen for bridge messages from the game iframe
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
+      const expectedWin = iframeRef.current?.contentWindow;
+      if (!expectedWin || ev.source !== expectedWin) return;
+      const expectedOrigin = expectedGameOriginRef.current;
+      if (expectedOrigin === 'null') {
+        if (ev.origin !== 'null') return;
+      } else if (expectedOrigin && ev.origin !== expectedOrigin) {
+        return;
+      }
       const data = ev.data;
       if (!data || typeof data !== 'object' || !data.__koraRpgBridge) return;
 
@@ -1104,7 +1127,12 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
       }
 
       if (game.source === 'native') {
-        const url = game.launchUrl || `/rpgmaker/${game.id}/index.html`;
+        const rawLaunch = game.launchUrl || `/rpgmaker/${game.id}/index.html`;
+        const url = isAndroid
+          ? rawLaunch.startsWith('/')
+            ? `http://127.0.0.1${rawLaunch}`
+            : rawLaunch.replace(/^http:\/\/localhost(?=\/)/i, 'http://127.0.0.1')
+          : rawLaunch;
         setActiveGame({ ...game, lastPlayedAt: now });
         setRunnerSrc(url);
         setRunnerReloadKey((k) => k + 1);
@@ -1963,6 +1991,11 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             ref={iframeRef}
             src={runnerSrc}
             title={activeGame.title}
+            sandbox={
+              activeGame.source === 'native' && /^https?:\/\/127\.0\.0\.1\//i.test(runnerSrc)
+                ? 'allow-scripts allow-same-origin allow-forms allow-pointer-lock allow-modals'
+                : 'allow-scripts allow-forms allow-pointer-lock allow-modals'
+            }
             className="w-full h-full border-0 bg-black block"
             allow="autoplay; fullscreen; gamepad"
           />

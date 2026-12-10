@@ -4660,14 +4660,30 @@ public class KoraOnDevicePlugin extends Plugin {
         call.resolve(ret);
     }
 
+    private static boolean isTrustedHttpsOtaUrl(String rawUrl) {
+        if (rawUrl == null) return false;
+        String trimmed = rawUrl.trim();
+        if (!trimmed.startsWith("https://")) return false;
+        try {
+            URL u = new URL(trimmed);
+            if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
+            String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.ROOT).replaceAll("\\.+$", "") : "";
+            return "github.com".equals(host)
+                || "api.github.com".equals(host)
+                || host.endsWith(".githubusercontent.com");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     @PluginMethod
     public void installWebOtaFromUrl(PluginCall call) {
         final String manifestUrl = call.getString("manifestUrl", "").trim();
         final String currentSha = call.getString("currentSha", "").trim();
         final boolean force = safeBool(call, "force", false);
 
-        if (manifestUrl.isEmpty() || (!manifestUrl.startsWith("https://") && !manifestUrl.startsWith("http://"))) {
-            call.reject("유효한 구성요소 매니페스트 URL을 입력해 주세요.");
+        if (!isTrustedHttpsOtaUrl(manifestUrl)) {
+            call.reject("보안상 신뢰된 HTTPS 매니페스트 주소만 지원합니다.");
             return;
         }
 
@@ -4704,6 +4720,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 String bundleUrl = wb != null
                     ? wb.optString("bundleUrl", "").trim()
                     : manifest.optString("bundleUrl", "").trim();
+                String expectedBundleSha256 = wb != null
+                    ? wb.optString("sha256", "").trim().toLowerCase(Locale.ROOT)
+                    : manifest.optString("sha256", "").trim().toLowerCase(Locale.ROOT);
 
                 if (bundleUrl.isEmpty()) {
                     int slash = manifestUrl.lastIndexOf('/');
@@ -4711,8 +4730,8 @@ public class KoraOnDevicePlugin extends Plugin {
                         bundleUrl = manifestUrl.substring(0, slash + 1) + "kora-web-bundle.zip";
                     }
                 }
-                if (bundleUrl.isEmpty()) {
-                    call.reject("매니페스트에 kora-web-bundle.zip 경로가 없습니다.");
+                if (bundleUrl.isEmpty() || !isTrustedHttpsOtaUrl(bundleUrl)) {
+                    call.reject("신뢰된 HTTPS 웹 번들 경로가 아닙니다.");
                     return;
                 }
 
@@ -4731,7 +4750,13 @@ public class KoraOnDevicePlugin extends Plugin {
 
                 updateMessage = "웹 코어 OTA 번들 다운로드 중...";
                 zipTemp = new File(getContext().getCacheDir(), "kora-web-ota-" + System.currentTimeMillis() + ".zip");
-                downloadFileWithProgress(bundleUrl, zipTemp, 120000);
+                downloadFileWithProgress(bundleUrl, zipTemp, 120000, true);
+                if (expectedBundleSha256.length() == 64) {
+                    String actualHash = sha256HexFile(zipTemp, 512L * 1024L * 1024L);
+                    if (!expectedBundleSha256.equalsIgnoreCase(actualHash)) {
+                        throw new IOException("웹 코어 OTA 번들의 SHA-256 무결성 검증에 실패했습니다.");
+                    }
+                }
 
                 updateStage = "extracting";
                 updateMessage = "웹 코어 압축 해제 및 무결성 검증 중...";
@@ -4843,10 +4868,11 @@ public class KoraOnDevicePlugin extends Plugin {
     @PluginMethod
     public void downloadAndInstallApkUpdate(PluginCall call) {
         final String apkUrl = call.getString("apkUrl", "").trim();
+        final String expectedSha256 = call.getString("sha256", "").trim().toLowerCase(Locale.ROOT);
         final String fileName = call.getString("fileName", "KoraStudio-update.apk").trim();
         final String componentLabel = call.getString("componentName", "통합 네이티브 APK").trim();
-        if (apkUrl.isEmpty() || !apkUrl.startsWith("https://")) {
-            call.reject("보안상 HTTPS APK 다운로드 주소만 지원합니다.");
+        if (!isTrustedHttpsOtaUrl(apkUrl)) {
+            call.reject("보안상 신뢰된 HTTPS APK 다운로드 주소만 지원합니다.");
             return;
         }
 
@@ -4871,9 +4897,16 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (!safeName.endsWith(".apk")) safeName = safeName + ".apk";
                 File apkFile = new File(updatesDir, safeName);
 
-                downloadFileWithProgress(apkUrl, apkFile, 600000);
+                downloadFileWithProgress(apkUrl, apkFile, 600000, true);
                 if (!apkFile.isFile() || apkFile.length() < 1024 * 1024) {
                     throw new IOException("다운로드된 APK 파일이 손상되었거나 크기가 너무 작습니다.");
+                }
+                if (expectedSha256.length() == 64) {
+                    String actualHash = sha256HexFile(apkFile, 1024L * 1024L * 1024L);
+                    if (!expectedSha256.equalsIgnoreCase(actualHash)) {
+                        apkFile.delete();
+                        throw new IOException("다운로드된 APK의 SHA-256 무결성 검증에 실패했습니다.");
+                    }
                 }
 
                 updateStage = "installing";
@@ -4948,7 +4981,11 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private void downloadFileWithProgress(String urlStr, File destFile, int timeoutMs) throws IOException {
-        HttpURLConnection conn = openHttpWithRedirects(urlStr, timeoutMs);
+        downloadFileWithProgress(urlStr, destFile, timeoutMs, false);
+    }
+
+    private void downloadFileWithProgress(String urlStr, File destFile, int timeoutMs, boolean requireHttps) throws IOException {
+        HttpURLConnection conn = openHttpWithRedirects(urlStr, timeoutMs, requireHttps);
         try {
             long total = conn.getContentLengthLong();
             updateTotalBytes = Math.max(0L, total);
@@ -5018,8 +5055,8 @@ public class KoraOnDevicePlugin extends Plugin {
         final String currentBuiltAt = call.getString("currentBuiltAt", "").trim();
         final boolean force = safeBool(call, "force", false);
 
-        if (manifestUrl.isEmpty() || (!manifestUrl.startsWith("https://") && !manifestUrl.startsWith("http://"))) {
-            call.reject("유효한 RisuAI 업데이트 매니페스트 URL을 입력해 주세요.");
+        if (!isTrustedHttpsOtaUrl(manifestUrl)) {
+            call.reject("보안상 신뢰된 HTTPS RisuAI 업데이트 매니페스트 URL만 지원합니다.");
             return;
         }
 
@@ -5030,7 +5067,7 @@ public class KoraOnDevicePlugin extends Plugin {
             File backupDir = new File(getContext().getFilesDir(), "risu_ota_prev");
 
             try {
-                String manifestJson = downloadTextWithRedirects(manifestUrl, 20000);
+                String manifestJson = downloadTextWithRedirects(manifestUrl, 20000, true);
                 JSONObject manifest = new JSONObject(manifestJson);
                 String remoteSha = manifest.optString("sha", "").trim();
                 String shortSha = manifest.optString(
@@ -5041,6 +5078,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 String commitMessage = manifest.optString("commitMessage", "");
                 String builtAt = manifest.optString("builtAt", "").trim();
                 String bundleUrl = manifest.optString("bundleUrl", "").trim();
+                String expectedBundleSha256 = manifest.optString("sha256", "").trim().toLowerCase(Locale.ROOT);
 
                 if (bundleUrl.isEmpty()) {
                     // Derive sibling risu-bundle.zip from manifestUrl
@@ -5049,8 +5087,8 @@ public class KoraOnDevicePlugin extends Plugin {
                         bundleUrl = manifestUrl.substring(0, slash + 1) + "risu-bundle.zip";
                     }
                 }
-                if (bundleUrl.isEmpty()) {
-                    call.reject("매니페스트에 risu-bundle.zip 경로가 없습니다.");
+                if (bundleUrl.isEmpty() || !isTrustedHttpsOtaUrl(bundleUrl)) {
+                    call.reject("신뢰된 HTTPS risu-bundle.zip 경로가 아닙니다.");
                     return;
                 }
 
@@ -5074,7 +5112,13 @@ public class KoraOnDevicePlugin extends Plugin {
 
                 // Download zip to cache
                 zipTemp = new File(getContext().getCacheDir(), "risu-ota-" + System.currentTimeMillis() + ".zip");
-                downloadFileWithRedirects(bundleUrl, zipTemp, 120000);
+                downloadFileWithRedirects(bundleUrl, zipTemp, 120000, true);
+                if (expectedBundleSha256.length() == 64) {
+                    String actualHash = sha256HexFile(zipTemp, 512L * 1024L * 1024L);
+                    if (!expectedBundleSha256.equalsIgnoreCase(actualHash)) {
+                        throw new IOException("RisuAI OTA 번들의 SHA-256 무결성 검증에 실패했습니다.");
+                    }
+                }
 
                 // Clean staging dir and extract zip safely
                 deleteDirRecursive(stagingDir);
@@ -5183,9 +5227,17 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private HttpURLConnection openHttpWithRedirects(String urlStr, int timeoutMs) throws IOException {
+        return openHttpWithRedirects(urlStr, timeoutMs, false);
+    }
+
+    private HttpURLConnection openHttpWithRedirects(String urlStr, int timeoutMs, boolean requireHttps) throws IOException {
         String current = urlStr;
         for (int hops = 0; hops < 6; hops++) {
-            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            URL parsedCurrent = new URL(current);
+            if (requireHttps && !"https".equalsIgnoreCase(parsedCurrent.getProtocol())) {
+                throw new IOException("HTTPS가 아닌 리다이렉트가 차단되었습니다: " + parsedCurrent.getProtocol());
+            }
+            HttpURLConnection conn = (HttpURLConnection) parsedCurrent.openConnection();
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
@@ -5198,7 +5250,11 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (location == null || location.trim().isEmpty()) {
                     throw new IOException("HTTP " + code + " 리다이렉트 주소 없음");
                 }
-                current = new URL(new URL(current), location).toString();
+                URL nextUrl = new URL(parsedCurrent, location);
+                if (requireHttps && !"https".equalsIgnoreCase(nextUrl.getProtocol())) {
+                    throw new IOException("HTTPS에서 비보안 프로토콜로의 리다이렉트가 차단되었습니다.");
+                }
+                current = nextUrl.toString();
                 continue;
             }
             if (code < 200 || code >= 300) {
@@ -5211,7 +5267,11 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private String downloadTextWithRedirects(String urlStr, int timeoutMs) throws IOException {
-        HttpURLConnection conn = openHttpWithRedirects(urlStr, timeoutMs);
+        return downloadTextWithRedirects(urlStr, timeoutMs, false);
+    }
+
+    private String downloadTextWithRedirects(String urlStr, int timeoutMs, boolean requireHttps) throws IOException {
+        HttpURLConnection conn = openHttpWithRedirects(urlStr, timeoutMs, requireHttps);
         try (InputStream in = new BufferedInputStream(conn.getInputStream())) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
@@ -5225,8 +5285,8 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
-    private void downloadFileWithRedirects(String urlStr, File destFile, int timeoutMs) throws IOException {
-        HttpURLConnection conn = openHttpWithRedirects(urlStr, timeoutMs);
+    private void downloadFileWithRedirects(String urlStr, File destFile, int timeoutMs, boolean requireHttps) throws IOException {
+        HttpURLConnection conn = openHttpWithRedirects(urlStr, timeoutMs, requireHttps);
         try (InputStream in = new BufferedInputStream(conn.getInputStream());
              OutputStream out = new FileOutputStream(destFile)) {
             byte[] buf = new byte[16384];
@@ -6723,7 +6783,6 @@ public class KoraOnDevicePlugin extends Plugin {
                 String pathKey = "path:" + child.getAbsolutePath().replace('\\', '/').toLowerCase(Locale.ROOT);
                 String fileHash = "";
                 boolean matched = targetIds.contains(id)
-                    || targetFileNames.contains(nameLower)
                     || (!nameSizeKey.isEmpty() && targetFileKeys.contains(nameSizeKey))
                     || targetFileKeys.contains(pathKey);
                 if (!matched && !targetHashes.isEmpty()) {
@@ -6773,7 +6832,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 Set<String> targetIds = new HashSet<>();
                 Set<String> targetIdsLower = new HashSet<>();
-                Set<String> targetFileNames = new HashSet<>();
+                Set<String> nightmareDeleteNames = new HashSet<>();
                 Set<String> targetNativePaths = new HashSet<>();
                 Set<String> targetMediaUris = new HashSet<>();
                 Set<String> targetHashes = new HashSet<>();
@@ -6783,6 +6842,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     JSONObject obj = itemsArr.optJSONObject(i);
                     if (obj == null) continue;
                     String id = obj.optString("id", "").trim();
+                    String sourceCat = obj.optString("source", "").trim().toLowerCase(Locale.ROOT);
                     String fileName = obj.optString("fileName", "").trim();
                     String nativePath = obj.optString("nativePath", "").trim();
                     String mediaUri = obj.optString("mediaUri", "").trim();
@@ -6795,15 +6855,19 @@ public class KoraOnDevicePlugin extends Plugin {
                     if (!contentHash.isEmpty()) targetHashes.add(contentHash);
                     if (!fileName.isEmpty()) {
                         String baseLower = new File(fileName).getName().toLowerCase(Locale.ROOT);
-                        targetFileNames.add(baseLower);
                         if (fileSize > 0L) targetFileKeys.add(baseLower + ":" + fileSize);
+                        if ("nightmare".equals(sourceCat)) {
+                            nightmareDeleteNames.add(new File(fileName).getName());
+                        }
                     }
                     if (!nativePath.isEmpty()) {
                         targetNativePaths.add(nativePath);
                         String baseLower = new File(nativePath).getName().toLowerCase(Locale.ROOT);
-                        targetFileNames.add(baseLower);
                         targetFileKeys.add("path:" + nativePath.replace('\\', '/').toLowerCase(Locale.ROOT));
                         if (fileSize > 0L) targetFileKeys.add(baseLower + ":" + fileSize);
+                        if ("nightmare".equals(sourceCat)) {
+                            nightmareDeleteNames.add(new File(nativePath).getName());
+                        }
                     }
                     if (!mediaUri.isEmpty()) {
                         targetMediaUris.add(mediaUri);
@@ -6927,7 +6991,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                 String computedId = buildExternalGalleryId(src, name, size);
                                 String altId = buildExternalGalleryId("nightmare".equals(src) ? "webui" : "nightmare", name, size);
                                 String nameSizeKey = size > 0L ? (nameLower + ":" + size) : "";
-                                if (targetIds.contains(computedId) || targetIds.contains(altId) || targetFileNames.contains(nameLower) || (!nameSizeKey.isEmpty() && targetFileKeys.contains(nameSizeKey))) {
+                                if (targetIds.contains(computedId) || targetIds.contains(altId) || (!nameSizeKey.isEmpty() && targetFileKeys.contains(nameSizeKey))) {
                                     long mediaId = idxId >= 0 ? c.getLong(idxId) : -1L;
                                     if (mediaId >= 0L) {
                                         urisToDelete.add(Uri.withAppendedPath(
@@ -6962,7 +7026,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 };
                 for (File d : nightmareDirs) {
                     deletedFiles += deleteMatchingGalleryFilesInDir(
-                        d, "nightmare", 0, targetIds, targetFileNames,
+                        d, "nightmare", 0, targetIds, Collections.emptySet(),
                         targetHashes, targetFileKeys, deletedPublicPaths, excludedRoots
                     );
                 }
@@ -6974,7 +7038,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 };
                 for (File d : webuiDirs) {
                     deletedFiles += deleteMatchingGalleryFilesInDir(
-                        d, "webui", 0, targetIds, targetFileNames,
+                        d, "webui", 0, targetIds, Collections.emptySet(),
                         targetHashes, targetFileKeys, deletedPublicPaths, excludedRoots
                     );
                 }
@@ -6986,7 +7050,11 @@ public class KoraOnDevicePlugin extends Plugin {
                         for (File vf : vFiles) {
                             String vNameLower = vf.getName().toLowerCase(Locale.ROOT);
                             String baseId = vNameLower.replaceFirst("\\.[^.]+$", "");
-                            if (targetIdsLower.contains(baseId) || targetFileNames.contains(vNameLower)) {
+                            String nameSizeKey = vf.length() > 0L ? (vNameLower + ":" + vf.length()) : "";
+                            String pathKey = "path:" + vf.getAbsolutePath().replace('\\', '/').toLowerCase(Locale.ROOT);
+                            if (targetIdsLower.contains(baseId)
+                                    || targetFileKeys.contains(pathKey)
+                                    || (!nameSizeKey.isEmpty() && targetFileKeys.contains(nameSizeKey))) {
                                 String fHash = sha256HexFile(vf, 32L * 1024L * 1024L);
                                 if (!fHash.isEmpty()) targetHashes.add(fHash);
                                 if (vf.length() > 0L) targetFileKeys.add(vNameLower + ":" + vf.length());
@@ -7042,7 +7110,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                 String computedId = buildExternalGalleryId(src, name, size);
                                 String altId = buildExternalGalleryId("nightmare".equals(src) ? "webui" : "nightmare", name, size);
                                 String nameSizeKey = size > 0L ? (nameLower + ":" + size) : "";
-                                if (targetIds.contains(computedId) || targetIds.contains(altId) || targetFileNames.contains(nameLower) || (!nameSizeKey.isEmpty() && targetFileKeys.contains(nameSizeKey))) {
+                                if (targetIds.contains(computedId) || targetIds.contains(altId) || (!nameSizeKey.isEmpty() && targetFileKeys.contains(nameSizeKey))) {
                                     long mediaId = idxId >= 0 ? vc.getLong(idxId) : -1L;
                                     if (mediaId >= 0L) {
                                         vidUrisToDelete.add(Uri.withAppendedPath(
@@ -7069,7 +7137,11 @@ public class KoraOnDevicePlugin extends Plugin {
                         for (File qf : qFiles) {
                             String qNameLower = qf.getName().toLowerCase(Locale.ROOT);
                             String baseId = qNameLower.replaceFirst("\\.[^.]+$", "");
-                            if (targetIdsLower.contains(baseId) || targetFileNames.contains(qNameLower)) {
+                            String pathKey = "path:" + qf.getAbsolutePath().replace('\\', '/').toLowerCase(Locale.ROOT);
+                            String nameSizeKey = qf.length() > 0L ? (qNameLower + ":" + qf.length()) : "";
+                            if (targetIdsLower.contains(baseId)
+                                    || targetFileKeys.contains(pathKey)
+                                    || (!nameSizeKey.isEmpty() && targetFileKeys.contains(nameSizeKey))) {
                                 if (!qNameLower.endsWith(".json")) {
                                     String fHash = sha256HexFile(qf, 32L * 1024L * 1024L);
                                     if (!fHash.isEmpty()) targetHashes.add(fHash);
@@ -7101,7 +7173,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 try {
                     Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
                     Method delMethod = bridge.getMethod("deleteImage", Context.class, String.class);
-                    for (String fn : targetFileNames) {
+                    for (String fn : nightmareDeleteNames) {
                         delMethod.invoke(null, ctx.getApplicationContext(), fn);
                     }
                 } catch (Throwable ignored) {
@@ -11545,13 +11617,29 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
+    private static String sanitizeBatchLiteral(String value) {
+        if (value == null) return "";
+        return value.replaceAll("[\\r\\n\\0\"&|<>^!]", "").replace("%", "%%");
+    }
+
+    private static String sanitizeBatchExecArgs(String value) {
+        if (value == null) return "";
+        return value.replaceAll("[\\r\\n\\0&|<>^%!\"]", " ").trim();
+    }
+
+    private static String sanitizeDesktopValue(String value) {
+        if (value == null) return "";
+        return value.replaceAll("[\\r\\n\\0]", " ").trim();
+    }
+
     private File writePcGameLauncherBatch(
         File shortcutsDir,
         String safeId,
         File exeFile,
         String execArgs,
         StagedWineCjkFonts cjkFonts,
-        File imeDir
+        File imeDir,
+        String imeSessionToken
     ) throws IOException {
         File batFile = new File(shortcutsDir, "launch_" + safeId + ".bat");
         File canonExeFile = exeFile.getCanonicalFile();
@@ -11559,7 +11647,11 @@ public class KoraOnDevicePlugin extends Plugin {
         String canonDir = parentDir != null ? parentDir.getAbsolutePath() : "";
         String gameDosDir = androidPathToWineDosPath(canonDir);
         String gameZDir = "Z:" + canonDir.replace('\\', '/').replace('/', '\\');
-        String trimmedArgs = execArgs != null ? execArgs.trim() : "";
+        String trimmedArgs = sanitizeBatchExecArgs(execArgs);
+        String safeExeName = sanitizeBatchLiteral(canonExeFile.getName());
+        if (safeExeName.isEmpty()) {
+            throw new IOException("실행 파일 이름이 올바르지 않습니다.");
+        }
 
         StringBuilder bat = new StringBuilder(1792);
         bat.append("@echo off\r\n");
@@ -11570,11 +11662,11 @@ public class KoraOnDevicePlugin extends Plugin {
             String fontsCanonDir = cjkFonts.fontsDir.getCanonicalPath();
             String fontsDosDir = androidPathToWineDosPath(fontsCanonDir);
             String fontsZDir = "Z:" + fontsCanonDir.replace('\\', '/').replace('/', '\\');
-            String safeFontFile = escapeBatValue(cjkFonts.fontFileName);
-            String safeRegFile = escapeBatValue(cjkFonts.regFileName);
+            String safeFontFile = sanitizeBatchLiteral(cjkFonts.fontFileName);
+            String safeRegFile = sanitizeBatchLiteral(cjkFonts.regFileName);
 
-            bat.append("set \"KORA_FONT_DIR=").append(escapeBatValue(fontsDosDir)).append("\"\r\n");
-            bat.append("if not exist \"%KORA_FONT_DIR%\\").append(safeFontFile).append("\" set \"KORA_FONT_DIR=").append(escapeBatValue(fontsZDir)).append("\"\r\n");
+            bat.append("set \"KORA_FONT_DIR=").append(sanitizeBatchLiteral(fontsDosDir)).append("\"\r\n");
+            bat.append("if not exist \"%KORA_FONT_DIR%\\").append(safeFontFile).append("\" set \"KORA_FONT_DIR=").append(sanitizeBatchLiteral(fontsZDir)).append("\"\r\n");
             bat.append("if not exist \"%WINDIR%\\Fonts\" mkdir \"%WINDIR%\\Fonts\" >nul 2>&1\r\n");
             bat.append("set \"KORA_MARK=%WINDIR%\\Fonts\\.kora_cjk_v2_").append(cjkFonts.fingerprint).append(".ok\"\r\n");
             bat.append("if not exist \"%WINDIR%\\Fonts\\").append(safeFontFile).append("\" (\r\n");
@@ -11596,8 +11688,9 @@ public class KoraOnDevicePlugin extends Plugin {
             String imeCanonDir = imeDir.getCanonicalPath();
             String imeDosDir = androidPathToWineDosPath(imeCanonDir);
             String imeZDir = "Z:" + imeCanonDir.replace('\\', '/').replace('/', '\\');
-            bat.append("set \"KORA_IME_DIR=").append(escapeBatValue(imeDosDir)).append("\"\r\n");
-            bat.append("if not exist \"%KORA_IME_DIR%\\kora_ime_bridge64.exe\" if not exist \"%KORA_IME_DIR%\\kora_ime_bridge.exe\" set \"KORA_IME_DIR=").append(escapeBatValue(imeZDir)).append("\"\r\n");
+            String safeTok = imeSessionToken != null ? imeSessionToken.replaceAll("[^a-fA-F0-9]", "") : "";
+            bat.append("set \"KORA_IME_DIR=").append(sanitizeBatchLiteral(imeDosDir)).append("\"\r\n");
+            bat.append("if not exist \"%KORA_IME_DIR%\\kora_ime_bridge64.exe\" if not exist \"%KORA_IME_DIR%\\kora_ime_bridge.exe\" set \"KORA_IME_DIR=").append(sanitizeBatchLiteral(imeZDir)).append("\"\r\n");
             bat.append("set \"KORA_BRIDGE_EXE=kora_ime_bridge.exe\"\r\n");
             bat.append("if exist \"%KORA_IME_DIR%\\kora_ime_bridge64.exe\" (\r\n");
             bat.append("  if exist \"%WINDIR%\\syswow64\" set \"KORA_BRIDGE_EXE=kora_ime_bridge64.exe\"\r\n");
@@ -11606,14 +11699,14 @@ public class KoraOnDevicePlugin extends Plugin {
             bat.append(")\r\n");
             bat.append("if exist \"%KORA_IME_DIR%\\%KORA_BRIDGE_EXE%\" (\r\n");
             bat.append("  cd /d \"%KORA_IME_DIR%\"\r\n");
-            bat.append("  start \"\" \"%KORA_BRIDGE_EXE%\" \"%KORA_IME_DIR%\"\r\n");
+            bat.append("  start \"\" \"%KORA_BRIDGE_EXE%\" \"%KORA_IME_DIR%\" \"").append(safeTok).append("\" \"").append(safeExeName).append("\"\r\n");
             bat.append(")\r\n");
         }
 
-        bat.append("set \"KORA_GAME_DIR=").append(escapeBatValue(gameDosDir)).append("\"\r\n");
-        bat.append("if not exist \"%KORA_GAME_DIR%\" set \"KORA_GAME_DIR=").append(escapeBatValue(gameZDir)).append("\"\r\n");
+        bat.append("set \"KORA_GAME_DIR=").append(sanitizeBatchLiteral(gameDosDir)).append("\"\r\n");
+        bat.append("if not exist \"%KORA_GAME_DIR%\" set \"KORA_GAME_DIR=").append(sanitizeBatchLiteral(gameZDir)).append("\"\r\n");
         bat.append("cd /d \"%KORA_GAME_DIR%\"\r\n");
-        bat.append("start \"\" \"").append(escapeBatValue(canonExeFile.getName())).append("\"");
+        bat.append("start \"\" \"").append(safeExeName).append("\"");
         if (!trimmedArgs.isEmpty()) {
             bat.append(" ").append(trimmedArgs);
         }
@@ -11667,8 +11760,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 File desktopFile = new File(shortcutsDir, safeId + ".desktop");
 
                 String launchTargetDosPath = androidPathToWineDosPath(exeFile.getCanonicalPath());
-                String effectiveExecArgs = execArgs != null ? execArgs.trim() : "";
+                String effectiveExecArgs = sanitizeBatchExecArgs(execArgs);
                 String extraEnvVars = "";
+                final String imeSessionToken = UUID.randomUUID().toString().replace("-", "");
 
                 StagedWineCjkFonts cjkFonts = stageWineCjkFontPack(locale, rt.packageName);
                 File imeDir = stageWineImeBridge();
@@ -11676,7 +11770,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (cjkFonts != null && cjkFonts.fontsConfFile != null && cjkFonts.fontsConfFile.isFile()) {
                     try {
                         String fcPath = cjkFonts.fontsConfFile.getCanonicalPath();
-                        if (!fcPath.contains(" ")) {
+                        if (!fcPath.contains(" ") && !fcPath.contains("\n") && !fcPath.contains("\r")) {
                             extraEnvVars = "FONTCONFIG_FILE=" + fcPath;
                         }
                     } catch (Throwable ignored) {
@@ -11686,7 +11780,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
                 if (cjkFonts != null || imeDir != null) {
                     try {
-                        File batFile = writePcGameLauncherBatch(shortcutsDir, safeId, exeFile, effectiveExecArgs, cjkFonts, imeDir);
+                        File batFile = writePcGameLauncherBatch(shortcutsDir, safeId, exeFile, effectiveExecArgs, cjkFonts, imeDir, imeSessionToken);
                         String batDosPath = androidPathToWineDosPath(batFile.getCanonicalPath());
                         launchTargetDosPath = "C:\\windows\\system32\\cmd.exe";
                         effectiveExecArgs = "/c " + (batDosPath.contains(" ") ? "\"" + batDosPath + "\"" : batDosPath);
@@ -11696,16 +11790,20 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
 
                 // Winlator CMod StringUtils.unescape strips backslashes twice -> write 4 backslashes per separator
-                String escapedDosPath = launchTargetDosPath.replace("\\", "\\\\\\\\");
+                String cleanTargetDosPath = sanitizeDesktopValue(launchTargetDosPath);
+                String escapedDosPath = cleanTargetDosPath.replace("\\", "\\\\\\\\");
+                String quotedExecTarget = escapedDosPath.contains(" ") ? "\"" + escapedDosPath + "\"" : escapedDosPath;
                 String winePrefix = "/data/user/0/" + rt.packageName + "/files/imagefs/home/xuser/.wine";
-                String lcAll = mapLocaleToWineLcAll(locale);
-                String safeTitle = title.replace('\n', ' ').replace('\r', ' ').trim();
-                if (safeTitle.isEmpty()) safeTitle = exeFile.getName();
+                String lcAll = sanitizeDesktopValue(mapLocaleToWineLcAll(locale)).replaceAll("[^A-Za-z0-9_.@-]", "");
+                String rawScreen = screenSize != null ? screenSize.trim() : "";
+                String safeScreenSize = rawScreen.matches("^\\d{3,5}x\\d{3,5}$") ? rawScreen : "1280x720";
+                String safeTitle = sanitizeDesktopValue(title);
+                if (safeTitle.isEmpty()) safeTitle = sanitizeDesktopValue(exeFile.getName());
 
                 StringBuilder sb = new StringBuilder();
                 sb.append("[Desktop Entry]\n");
                 sb.append("Name=").append(safeTitle).append("\n");
-                sb.append("Exec=env WINEPREFIX=\"").append(winePrefix).append("\" wine ").append(escapedDosPath).append("\n");
+                sb.append("Exec=env WINEPREFIX=\"").append(winePrefix).append("\" wine ").append(quotedExecTarget).append("\n");
                 sb.append("Type=Application\n");
                 sb.append("StartupNotify=true\n");
                 sb.append("container_id=").append(containerId).append("\n\n");
@@ -11713,14 +11811,12 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (!lcAll.isEmpty()) {
                     sb.append("lc_all=").append(lcAll).append("\n");
                 }
-                if (screenSize != null && !screenSize.trim().isEmpty()) {
-                    sb.append("screenSize=").append(screenSize.trim()).append("\n");
-                }
+                sb.append("screenSize=").append(safeScreenSize).append("\n");
                 if (!extraEnvVars.isEmpty()) {
-                    sb.append("envVars=").append(extraEnvVars).append("\n");
+                    sb.append("envVars=").append(sanitizeDesktopValue(extraEnvVars)).append("\n");
                 }
                 if (!effectiveExecArgs.isEmpty()) {
-                    sb.append("execArgs=").append(effectiveExecArgs).append("\n");
+                    sb.append("execArgs=").append(sanitizeDesktopValue(effectiveExecArgs)).append("\n");
                 }
 
                 try (FileOutputStream fos = new FileOutputStream(desktopFile, false)) {
@@ -11747,6 +11843,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                     Intent ov = new Intent(act, KoraPcImeOverlayService.class);
                                     ov.setAction(KoraPcImeOverlayService.ACTION_START);
                                     ov.putExtra(KoraPcImeOverlayService.EXTRA_IME_DIR, imeDirPath);
+                                    ov.putExtra(KoraPcImeOverlayService.EXTRA_IME_TOKEN, imeSessionToken);
                                     act.startService(ov);
                                 } catch (Throwable ignored) {
                                     // Never block PC game launch if overlay fails to start
@@ -11771,6 +11868,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             Intent ov = new Intent(ctx, KoraPcImeOverlayService.class);
                             ov.setAction(KoraPcImeOverlayService.ACTION_START);
                             ov.putExtra(KoraPcImeOverlayService.EXTRA_IME_DIR, imeDirPath);
+                            ov.putExtra(KoraPcImeOverlayService.EXTRA_IME_TOKEN, imeSessionToken);
                             ctx.startService(ov);
                         } catch (Throwable ignored) {
                             // Never block PC game launch

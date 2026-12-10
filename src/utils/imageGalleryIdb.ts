@@ -1114,27 +1114,36 @@ export async function deleteGalleryItemsCompletely(
   // 3. Delete source files & MediaStore rows in Android native layer
   let nativeDeleted = 0;
   if (isNativeAndroidApp()) {
-    try {
-      const res = await KoraOnDevice.deleteExternalGalleryImages({
-        items: expandedTargets.map((item) => {
-          const size =
-            item.fileSize && item.fileSize > 0
-              ? item.fileSize
-              : estimateDataUrlByteSize(item.dataUrl);
-          return {
-            id: item.id,
-            source: getGallerySourceCategory(item),
-            fileName: extractCandidateFileName(item) || undefined,
-            nativePath: item.nativePath || undefined,
-            mediaUri: item.mediaUri || undefined,
-            ...(item.contentHash ? { contentHash: item.contentHash } : {}),
-            ...(size > 0 ? { fileSize: size } : {}),
-          };
-        }),
-      });
-      nativeDeleted = (res.deletedFiles || 0) + (res.deletedMediaRows || 0);
-    } catch {
-      // Keep local deletion & tombstones intact even if OS denies scoped storage delete on third-party files
+    const diskTargets = expandedTargets.filter((item) => {
+      const cat = getGallerySourceCategory(item);
+      if (cat === 'import' || cat === 'chat') {
+        return Boolean(item.nativePath || item.mediaUri);
+      }
+      return true;
+    });
+    if (diskTargets.length > 0) {
+      try {
+        const res = await KoraOnDevice.deleteExternalGalleryImages({
+          items: diskTargets.map((item) => {
+            const size =
+              item.fileSize && item.fileSize > 0
+                ? item.fileSize
+                : estimateDataUrlByteSize(item.dataUrl);
+            return {
+              id: item.id,
+              source: getGallerySourceCategory(item),
+              fileName: extractCandidateFileName(item) || undefined,
+              nativePath: item.nativePath || undefined,
+              mediaUri: item.mediaUri || undefined,
+              ...(item.contentHash ? { contentHash: item.contentHash } : {}),
+              ...(size > 0 ? { fileSize: size } : {}),
+            };
+          }),
+        });
+        nativeDeleted = (res.deletedFiles || 0) + (res.deletedMediaRows || 0);
+      } catch {
+        // Keep local deletion & tombstones intact even if OS denies scoped storage delete on third-party files
+      }
     }
   }
 

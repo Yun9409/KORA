@@ -595,7 +595,7 @@ jobs:
           source /tmp/kora-versions.env || true
           LATEST_LITERT="${LITERT_VER:-0.20.1}"
           echo "Using resolved Java-25-compatible litertlm-android release: $LATEST_LITERT"
-          ./gradlew assembleDebug \
+          ./gradlew assembleRelease \
             -PliteRtLmVersion="$LATEST_LITERT" \
             -PkoraVersionCode="$VERSION_CODE" \
             -PkoraVersionName="$VERSION_NAME"
@@ -603,25 +603,25 @@ jobs:
 
       - name: Verify embedded ARM64 native LLM, Nightmare NPU engines & RisuAI inside APK
         run: |
-          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "libllama_server\.so|libggml.*\.so|libstable_diffusion_core\.so|libnmjs\.so|libnmqnn\.so|assets/ditlibs/|assets/tags/danbooru_ko\.csv|assets/kora_ime_bridge(64)?\.exe|litert|assets/public/risu/index\.html"
-          test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libllama_server.so") -ge 1
-          test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libstable_diffusion_core.so") -ge 1
-          test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libnmjs.so") -ge 1
-          test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "libnmqnn.so") -ge 1
-          test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "assets/tags/danbooru_ko.csv") -ge 1
-          test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "assets/kora_ime_bridge64.exe") -ge 1
-          test $(unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -c "assets/kora_ime_bridge.exe") -ge 1
+          unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -E "libllama_server\.so|libggml.*\.so|libstable_diffusion_core\.so|libnmjs\.so|libnmqnn\.so|assets/ditlibs/|assets/tags/danbooru_ko\.csv|assets/kora_ime_bridge(64)?\.exe|litert|assets/public/risu/index\.html"
+          test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "libllama_server.so") -ge 1
+          test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "libstable_diffusion_core.so") -ge 1
+          test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "libnmjs.so") -ge 1
+          test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "libnmqnn.so") -ge 1
+          test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "assets/tags/danbooru_ko.csv") -ge 1
+          test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "assets/kora_ime_bridge64.exe") -ge 1
+          test $(unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -c "assets/kora_ime_bridge.exe") -ge 1
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk | head -n 6
+            "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/release/app-release.apk | head -n 6
           fi
-          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh android/app/build/outputs/apk/release/app-release.apk
 
       - name: Publish Kora Studio Components & APK to kora-latest release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk /tmp/kora-ota/KoraStudio-latest.apk
+          cp android/app/build/outputs/apk/release/app-release.apk /tmp/kora-ota/KoraStudio-latest.apk
           if gh release view kora-latest >/dev/null 2>&1; then
             gh release upload kora-latest /tmp/kora-ota/kora-components.json /tmp/kora-ota/kora-web-bundle.zip /tmp/kora-ota/KoraStudio-latest.apk --clobber || true
           else
