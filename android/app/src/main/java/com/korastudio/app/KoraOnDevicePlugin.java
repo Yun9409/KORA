@@ -70,6 +70,7 @@ import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.PushbackInputStream;
 import java.io.RandomAccessFile;
@@ -196,6 +197,8 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String llamaLoadedPath = "";
     private volatile String llamaLoadedMmprojPath = "";
     private volatile String llamaActiveBackend = "";
+    private volatile String llamaBackendKind = "";
+    private volatile String llamaFallbackReason = "";
     private volatile int llamaPort = 8080;
     private volatile int llamaLoadedContextSize = 0;
     private volatile int llamaRequestedContextSize = 0;
@@ -216,12 +219,6 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean llamaSupportsReasoningFormatFlag = false;
     private volatile boolean llamaSupportsCacheReuseFlag = false;
     private volatile boolean llamaSupportsApiKeyFlag = false;
-    private volatile boolean llamaSupportsCacheRamFlag = false;
-    private volatile boolean llamaSupportsCtxCheckpointsFlag = false;
-    private volatile boolean llamaSupportsSlotsFlag = false;
-    private volatile boolean llamaSupportsSlotSavePathFlag = false;
-    private volatile boolean llamaReadyAndVerified = false;
-    private volatile String llamaActiveSlotFile = "";
     private volatile String localLlmApiToken = "";
 
     private synchronized String getOrCreateLocalLlmApiToken() {
@@ -282,6 +279,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean liteRtHasVision = false;
     private volatile boolean liteRtSpeculativeEnabled = false;
     private volatile boolean liteRtCancelRequested = false;
+    private volatile boolean lastLiteRtRepetitionAborted = false;
     private Conversation cachedLiteRtConversation = null;
     private Engine cachedLiteRtEngineRef = null;
     private String cachedLiteRtSystemPrompt = null;
@@ -1483,6 +1481,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("llamaLoadedMmprojPath", llamaAlive ? llamaLoadedMmprojPath : "");
                 ret.put("llamaHasVision", llamaAlive && !llamaLoadedMmprojPath.isEmpty());
                 ret.put("llamaActiveBackend", llamaAlive ? llamaActiveBackend : "");
+                ret.put("llamaBackendKind", llamaAlive ? llamaBackendKind : "");
+                ret.put("llamaFallbackReason", llamaAlive ? llamaFallbackReason : "");
                 ret.put("llamaContextSize", llamaAlive ? llamaLoadedContextSize : 0);
                 ret.put("llamaRequestedContextSize", llamaAlive ? llamaRequestedContextSize : 0);
                 ret.put("llamaThreads", llamaAlive ? llamaEffectiveThreads : 0);
@@ -2354,8 +2354,8 @@ public class KoraOnDevicePlugin extends Plugin {
         int availCores = Math.max(2, Runtime.getRuntime().availableProcessors());
         int threads = safeInt(call, "threads", 4);
         int threadsBatch = safeInt(call, "threadsBatch", 6);
-        int batchSize = safeInt(call, "batchSize", 1024);
-        int ubatchSize = safeInt(call, "ubatchSize", 512);
+        int batchSize = safeInt(call, "batchSize", 512);
+        int ubatchSize = safeInt(call, "ubatchSize", 256);
         int nGpuLayers = safeInt(call, "nGpuLayers", -1);
         final boolean usingLegacyThreadDefaults = (threads == 4 && threadsBatch == 4 && availCores >= 6);
         final int effThreads = Math.max(1, Math.min(availCores, (threads <= 0 || usingLegacyThreadDefaults)
@@ -2365,9 +2365,9 @@ public class KoraOnDevicePlugin extends Plugin {
             ? Math.max(effThreads, Math.min(8, availCores))
             : threadsBatch));
 
-        String kvCacheTypeK = call.getString("kvCacheTypeK", "q8_0");
-        String kvCacheTypeV = call.getString("kvCacheTypeV", "q8_0");
-        String flashAttn = call.getString("flashAttn", "auto");
+        String kvCacheTypeK = call.getString("kvCacheTypeK", "f16");
+        String kvCacheTypeV = call.getString("kvCacheTypeV", "f16");
+        String flashAttn = call.getString("flashAttn", "off");
         boolean useMmap = safeBool(call, "useMmap", true);
         boolean useMlock = safeBool(call, "useMlock", false);
         boolean contextShift = safeBool(call, "contextShift", true);
@@ -2442,12 +2442,13 @@ public class KoraOnDevicePlugin extends Plugin {
                     boolean effMlock = maxMemoryMode ? false : useMlock;
                     String safeK = (kvCacheTypeK != null && VALID_KV_TYPES.contains(kvCacheTypeK.toLowerCase(Locale.ROOT)))
                         ? kvCacheTypeK.toLowerCase(Locale.ROOT)
-                        : "q8_0";
+                        : "f16";
                     String safeV = (kvCacheTypeV != null && VALID_KV_TYPES.contains(kvCacheTypeV.toLowerCase(Locale.ROOT)))
                         ? kvCacheTypeV.toLowerCase(Locale.ROOT)
-                        : "q8_0";
-                    String faMode = "auto";
+                        : "f16";
+                    String faMode = "off";
                     if ("on".equalsIgnoreCase(flashAttn)) faMode = "on";
+                    else if ("auto".equalsIgnoreCase(flashAttn)) faMode = "auto";
                     else if ("off".equalsIgnoreCase(flashAttn)) faMode = "off";
                     // Quantized V cache requires Flash Attention in llama.cpp
                     if (!"f16".equals(safeV) && !"bf16".equals(safeV) && !"f32".equals(safeV) && "off".equals(faMode)) {
@@ -2468,10 +2469,16 @@ public class KoraOnDevicePlugin extends Plugin {
 
                     boolean noMmprojOffload = false;
                     boolean appliedAutoTightFit = false;
+                    List<String> fallbackNotes = new ArrayList<>();
 
-                    // Mobile RAM-aware sizing: keep 1024/512 prompt throughput under headroom and throttle only under RAM pressure
+                    // Mobile RAM-aware sizing: keep 1024/512 prompt throughput under headroom and throttle on long ctx or RAM pressure.
+                    // Never force q4_0 KV or FA=on silently (causes multilingual token corruption on mobile GGUF).
                     effBatch = Math.min(effBatch, 1024);
                     effUbatch = Math.min(effUbatch, 512);
+                    if (effCtx >= 32768) {
+                        effBatch = Math.min(effBatch, 512);
+                        effUbatch = Math.min(effUbatch, 256);
+                    }
                     if (maxMemoryMode && availRamBytes > 0L) {
                         double pressure = (double) totalWeightBytes / (double) availRamBytes;
                         if (pressure > 0.65) {
@@ -2482,26 +2489,20 @@ public class KoraOnDevicePlugin extends Plugin {
                                 noMmprojOffload = true;
                             }
                         }
-                        if (pressure > 0.72) {
-                            if ("f16".equals(safeK) || "bf16".equals(safeK) || "f32".equals(safeK) || "q8_0".equals(safeK)) {
-                                safeK = "q4_0";
-                            }
-                            if ("f16".equals(safeV) || "bf16".equals(safeV) || "f32".equals(safeV) || "q8_0".equals(safeV)) {
-                                safeV = "q4_0";
-                            }
-                            faMode = "on";
-                        }
                         double cpuFallbackThreshold = (vulkanSafeMode && "auto".equalsIgnoreCase(effAcc)) ? 0.76 : 0.78;
                         if (pressure > cpuFallbackThreshold && "auto".equalsIgnoreCase(effAcc) && nGpuLayers < 0) {
                             // Offloading >76-78% of available unified RAM to Vulkan/HTP duplicates weights into non-evictable
                             // anonymous/DMA RAM and triggers Android OOM/SIGKILL. Use demand-paged CPU mmap instead.
                             nglArg = "0";
                             effAcc = "cpu";
+                            fallbackNotes.add("가용 RAM 부족으로 CPU mmap 전환");
                         }
                         if (pressure > 0.85) {
                             effCtx = Math.min(effCtx, 4096);
                             effBatch = Math.min(effBatch, 256);
                             effUbatch = Math.min(effUbatch, 128);
+                        } else if (pressure > 0.75 && effCtx > 16384) {
+                            effCtx = 16384;
                         }
                     }
 
@@ -2517,19 +2518,17 @@ public class KoraOnDevicePlugin extends Plugin {
                         initialHtpDevices = 2;
                     }
 
-                    // COOPMAT is already disabled at build & env level; always verify inference coherence on accelerated
-                    // or quantized-KV/FA paths and walk a strict safe fallback ladder if logits corrupt:
+                    // COOPMAT is already disabled at build & env level; always verify inference coherence on ALL paths
+                    // (including CPU/64K) and walk a strict safe fallback ladder if logits corrupt:
                     // Stage 1 (requested) -> Stage 2A (isolated Vulkan) -> Stage 2B (Vulkan F16 KV + FA off)
-                    // -> Stage 2C (Vulkan FP32 GGML_VK_DISABLE_F16=1) -> Stage 3 (CPU mmap rescue)
+                    // -> Stage 2C (Vulkan FP32 GGML_VK_DISABLE_F16=1) -> Stage 2D (Adreno OpenCL) -> Stage 3 (CPU mmap rescue)
                     String stage1K = safeK;
                     String stage1V = safeV;
                     String stage1Fa = faMode;
                     boolean hasHexagonBackend = hasHexagonSupport(getContext().getApplicationInfo().nativeLibraryDir);
-                    boolean stage1RunsCheck =
-                        (!"cpu".equalsIgnoreCase(effAcc) && !"0".equals(nglArg))
-                            || !"f16".equals(stage1K)
-                            || !"off".equals(stage1Fa);
+                    boolean stage1RunsCheck = true;
                     boolean usedVulkanFp32Fallback = false;
+                    String winningAcc = effAcc;
 
                     // Stage 1: Requested accelerator (auto -> isolated Hexagon if present, else Vulkan)
                     String firstErr = launchLlamaAttempt(
@@ -2577,6 +2576,8 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (vkErr == null) {
                             firstErr = null;
                             effAcc = "vulkan";
+                            winningAcc = "vulkan";
+                            fallbackNotes.add("Hexagon NPU 폴백 → Vulkan");
                         } else {
                             firstErr = vkErr;
                             triedSafeVulkanTuple = vulkanSafeMode;
@@ -2602,6 +2603,8 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (vkRetryErr == null) {
                             firstErr = null;
                             effAcc = "vulkan";
+                            winningAcc = "vulkan";
+                            fallbackNotes.add("Vulkan F16 KV · FA OFF 안전모드");
                         } else {
                             firstErr = vkRetryErr;
                         }
@@ -2627,7 +2630,9 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (vkFp32Err == null) {
                             firstErr = null;
                             effAcc = "vulkan";
+                            winningAcc = "vulkan";
                             usedVulkanFp32Fallback = true;
+                            fallbackNotes.add("Vulkan FP16 오류 → FP32 셰이더 폴백");
                         } else {
                             firstErr = vkFp32Err;
                         }
@@ -2652,6 +2657,8 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (oclErr == null) {
                             firstErr = null;
                             effAcc = "opencl";
+                            winningAcc = "opencl";
+                            fallbackNotes.add("Vulkan 폴백 → Adreno OpenCL");
                         } else {
                             firstErr = oclErr;
                         }
@@ -2673,6 +2680,8 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (vkOclErr == null) {
                             firstErr = null;
                             effAcc = "vulkan";
+                            winningAcc = "vulkan";
+                            fallbackNotes.add("OpenCL 폴백 → Vulkan");
                         } else {
                             firstErr = vkOclErr;
                         }
@@ -2681,32 +2690,33 @@ public class KoraOnDevicePlugin extends Plugin {
                     boolean memoryRescueUsed = appliedAutoTightFit && "0".equals(nglArg);
 
                     // Stage 3: Safe pure-CPU mmap rescue (--device none -ngl 0).
-                    // Prioritizes exact F16 KV + FA off when RAM headroom allows, eliminating quantized-KV/FA bugs completely.
+                    // Always uses exact F16 KV + FA off so quantized-KV / FA / 64K attention glitches are eliminated cleanly.
                     boolean stageUsedGpuOrNpu = !"0".equals(nglArg) && !"cpu".equalsIgnoreCase(effAcc);
-                    if (firstErr != null && (stageUsedGpuOrNpu || !"f16".equals(stage1K) || !"off".equals(stage1Fa) || (maxMemoryMode && effCtx > 2048))) {
+                    if (firstErr != null && (stageUsedGpuOrNpu || !"f16".equals(stage1K) || !"f16".equals(stage1V) || !"off".equals(stage1Fa) || effCtx > 4096)) {
+                        String stageFailReason = firstErr;
                         stopLlamaInternal();
                         System.gc();
-                        int rescueCtx = looksLikeLlamaOomError(firstErr)
-                            ? ("0".equals(nglArg) ? Math.min(effCtx, 2048) : Math.min(effCtx, 4096))
+                        int rescueCtx = looksLikeLlamaOomError(stageFailReason)
+                            ? Math.min(effCtx, 4096)
                             : Math.min(effCtx, 8192);
-                        boolean enoughHeadroomForF16 = availRamBytes <= 0L
-                            || availRamBytes > totalWeightBytes + (2048L * 1024L * 1024L);
-                        boolean enoughHeadroomForQ8 = availRamBytes <= 0L
-                            || availRamBytes > totalWeightBytes + (1280L * 1024L * 1024L);
-                        String rescueKv = enoughHeadroomForF16 ? "f16" : (enoughHeadroomForQ8 ? "q8_0" : "q4_0");
-                        String rescueFa = enoughHeadroomForF16 ? "off" : "on";
-                        int rescueBatch = enoughHeadroomForQ8 ? 512 : 256;
-                        int rescueUbatch = enoughHeadroomForQ8 ? 256 : 128;
+                        int rescueBatch = 512;
+                        int rescueUbatch = 256;
                         String rescueErr = launchLlamaAttempt(
                             llamaBin, modelFile, resolvedMmproj, port, rescueCtx, effThreads, effThreadsBatch,
-                            rescueBatch, rescueUbatch, "0", rescueKv, rescueKv, rescueFa, true, false,
+                            rescueBatch, rescueUbatch, "0", "f16", "f16", "off", true, false,
                             contextShift, useJinja, chatTemplateMode, customChatTemplate,
                             ropeFreqBase, ropeFreqScale, "cpu", true, resolvedMmproj != null,
                             Math.max(bootTimeoutMs, 150_000L), 1, parallelSlots, reasoningFormat, false, false
                         );
                         if (rescueErr == null) {
                             firstErr = null;
+                            winningAcc = "cpu";
                             memoryRescueUsed = true;
+                            if (stageUsedGpuOrNpu) {
+                                fallbackNotes.add("가속기 검증/로딩 실패 → CPU 안전모드(F16 KV)");
+                            } else {
+                                fallbackNotes.add("고용량 컨텍스트/KV 오류 → CPU F16·" + rescueCtx + "ctx 안전 복구");
+                            }
                         } else {
                             firstErr = rescueErr;
                         }
@@ -2717,23 +2727,54 @@ public class KoraOnDevicePlugin extends Plugin {
                         return;
                     }
 
-                    String detected = llamaActiveBackend.isEmpty() ? "CPU" : llamaActiveBackend;
+                    String detected = llamaActiveBackend;
+                    if (detected.isEmpty()) {
+                        if ("cpu".equalsIgnoreCase(winningAcc) || "0".equals(nglArg)) {
+                            detected = "CPU";
+                        } else if ("opencl".equalsIgnoreCase(winningAcc)) {
+                            detected = "OpenCL GPU";
+                        } else if ("vulkan".equalsIgnoreCase(winningAcc)) {
+                            detected = "Vulkan GPU";
+                        } else if ("hexagon".equalsIgnoreCase(winningAcc) || ("auto".equalsIgnoreCase(winningAcc) && hasHexagonBackend)) {
+                            detected = "Hexagon NPU";
+                        } else {
+                            detected = "CPU";
+                        }
+                    }
+                    String detectedLower = detected.toLowerCase(Locale.ROOT);
+                    String backendKind = "cpu";
+                    if (detectedLower.contains("hexagon") || detectedLower.contains("htp") || detectedLower.contains("npu")) {
+                        backendKind = "hexagon";
+                    } else if (detectedLower.contains("opencl")) {
+                        backendKind = "opencl";
+                    } else if (detectedLower.contains("vulkan")) {
+                        backendKind = "vulkan";
+                    } else if ("0".equals(nglArg) || "cpu".equalsIgnoreCase(winningAcc)) {
+                        backendKind = "cpu";
+                    }
                     if (usedVulkanFp32Fallback && !detected.contains("FP32 안전모드")) {
                         detected = detected + " (FP32 안전모드)";
                     }
                     if (memoryRescueUsed && !detected.contains("메모리 최적화")) {
                         detected = detected + " (대용량 메모리 최적화)";
                     }
-                    llamaActiveBackend = detected;
-
-                    String slotKey = modelFile.getAbsolutePath() + "|" + modelFile.length() + "|"
-                        + llamaLoadedContextSize + "|" + stage1K + "|" + stage1V + "|" + detected;
-                    String slotFileName = "slot_" + sha256HexBytes(slotKey.getBytes(StandardCharsets.UTF_8)).substring(0, 16) + ".bin";
-                    llamaActiveSlotFile = slotFileName;
-                    if (llamaSupportsSlotsFlag && llamaSupportsSlotSavePathFlag && parallelSlots == 1) {
-                        restoreLlamaActiveSlotBestEffort(port, slotFileName);
+                    if (llamaLoadedContextSize > 0 && llamaRequestedContextSize > llamaLoadedContextSize) {
+                        boolean hasCtxNote = false;
+                        for (String n : fallbackNotes) {
+                            if (n.contains("ctx") || n.contains("컨텍스트")) {
+                                hasCtxNote = true;
+                                break;
+                            }
+                        }
+                        if (!hasCtxNote) {
+                            fallbackNotes.add("컨텍스트 " + llamaRequestedContextSize + "→" + llamaLoadedContextSize + " 자동 조정");
+                        }
                     }
-                    llamaReadyAndVerified = true;
+                    String fallbackReasonJoined = String.join(" · ", fallbackNotes);
+                    llamaActiveBackend = detected;
+                    llamaBackendKind = backendKind;
+                    llamaFallbackReason = fallbackReasonJoined;
+
                     JSObject ret = new JSObject();
                     ret.put("ok", true);
                     ret.put("baseUrl", "http://127.0.0.1:" + port + "/v1");
@@ -2744,6 +2785,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     ret.put("port", port);
                     ret.put("localApiToken", getOrCreateLocalLlmApiToken());
                     ret.put("backend", detected);
+                    ret.put("backendKind", backendKind);
+                    ret.put("fallbackReason", fallbackReasonJoined);
                     ret.put("memoryRescueMode", memoryRescueUsed);
                     ret.put("contextSize", llamaLoadedContextSize);
                     ret.put("requestedContextSize", llamaRequestedContextSize);
@@ -2777,10 +2820,6 @@ public class KoraOnDevicePlugin extends Plugin {
                 llamaSupportsReasoningFormatFlag = helpOut.contains("--reasoning-format");
                 llamaSupportsCacheReuseFlag = helpOut.contains("--cache-reuse");
                 llamaSupportsApiKeyFlag = helpOut.contains("--api-key");
-                llamaSupportsCacheRamFlag = helpOut.contains("--cache-ram");
-                llamaSupportsCtxCheckpointsFlag = helpOut.contains("--ctx-checkpoints");
-                llamaSupportsSlotsFlag = helpOut.contains("--slots");
-                llamaSupportsSlotSavePathFlag = helpOut.contains("--slot-save-path");
                 llamaCapsProbed = true;
             }
         } catch (Exception ignored) {
@@ -2857,13 +2896,13 @@ public class KoraOnDevicePlugin extends Plugin {
         llamaLoadedPath = modelFile.getAbsolutePath();
         llamaLoadedMmprojPath = mmprojFile != null ? mmprojFile.getAbsolutePath() : "";
         llamaActiveBackend = "";
+        llamaBackendKind = "";
+        llamaFallbackReason = "";
         llamaLoadedContextSize = effContextSize;
         llamaEffectiveThreads = effThreadsVal;
         llamaEffectiveThreadsBatch = effThreadsBatchVal;
         llamaEffectiveBatchSize = effBatchVal;
         llamaEffectiveUbatchSize = effUbatchVal;
-        llamaReadyAndVerified = false;
-        llamaActiveSlotFile = "";
         synchronized (llamaLogRing) {
             llamaLogRing.clear();
         }
@@ -2957,38 +2996,29 @@ public class KoraOnDevicePlugin extends Plugin {
         if (llamaSupportsContextShiftFlag) {
             cmd.add(contextShift ? "--context-shift" : "--no-context-shift");
         }
-        // Bound mobile prompt cache RAM & context checkpoints (defaults are 8192 MiB / 32 checkpoints on desktop)
-        if (llamaSupportsCacheRamFlag) {
-            long totalRamBytes = readRealMemoryStats().totalBytes;
-            cmd.add("--cache-ram");
-            cmd.add(totalRamBytes > 10L * 1024L * 1024L * 1024L ? "512" : "256");
-        }
-        if (llamaSupportsCtxCheckpointsFlag) {
-            cmd.add("--ctx-checkpoints");
-            cmd.add("4");
-        }
-        if (llamaSupportsSlotsFlag && llamaSupportsSlotSavePathFlag && parallelSlots == 1) {
-            File slotDir = getLlamaSlotsDir();
-            cmd.add("--slots");
-            cmd.add("--slot-save-path");
-            cmd.add(slotDir.getAbsolutePath());
-        }
         // Standard exact-prefix KV reuse uses cache_prompt:true; skip --cache-reuse SWA/RoPE KV shifting
-        // which can corrupt attention/logits on Gemma 4, Qwen, and Llama models.
+        // and disk slot save/restore which can corrupt attention/logits or first-turn slots.
 
-        if ("custom".equalsIgnoreCase(chatTemplateMode) && customChatTemplate != null && !customChatTemplate.trim().isEmpty()) {
+        String trimmedCustomTpl = customChatTemplate != null ? customChatTemplate.trim() : "";
+        boolean hasCustomJinjaTpl = "custom".equalsIgnoreCase(chatTemplateMode)
+            && !trimmedCustomTpl.isEmpty()
+            && (trimmedCustomTpl.contains("{{") || trimmedCustomTpl.contains("{%"));
+        if (hasCustomJinjaTpl) {
             cmd.add("--jinja");
             File tplFile = new File(getContext().getCacheDir(), "kora_custom_template.jinja");
             try (FileOutputStream fos = new FileOutputStream(tplFile, false)) {
-                fos.write(customChatTemplate.getBytes(StandardCharsets.UTF_8));
+                fos.write(trimmedCustomTpl.getBytes(StandardCharsets.UTF_8));
                 fos.flush();
             }
             cmd.add("--chat-template-file");
             cmd.add(tplFile.getAbsolutePath());
+        } else if (useJinja) {
+            // CRITICAL: When --jinja is active, llama-server treats --chat-template <arg> as a raw Jinja template body
+            // if passed alongside --jinja (passing "gemma" makes Minja emit literal "gemma" and drop all messages!).
+            // Always use the GGUF model's embedded tokenizer.chat_template when Jinja is enabled.
+            cmd.add("--jinja");
         } else {
-            if (useJinja) {
-                cmd.add("--jinja");
-            } else if (llamaSupportsNoJinjaFlag) {
+            if (llamaSupportsNoJinjaFlag) {
                 cmd.add("--no-jinja");
             }
             if (chatTemplateMode != null && VALID_BUILTIN_TEMPLATES.contains(chatTemplateMode.toLowerCase(Locale.ROOT))) {
@@ -3015,31 +3045,16 @@ public class KoraOnDevicePlugin extends Plugin {
 
         final CountDownLatch logDoneLatch = new CountDownLatch(1);
         IO_EXECUTOR.execute(() -> {
-            StringBuilder lineBuf = new StringBuilder();
-            try (InputStream is = proc.getInputStream()) {
-                byte[] buf = new byte[4096];
-                int n;
-                while ((n = is.read(buf)) != -1) {
-                    String chunk = new String(buf, 0, n, StandardCharsets.UTF_8);
-                    for (int i = 0; i < chunk.length(); i++) {
-                        char c = chunk.charAt(i);
-                        if (c == '\n' || c == '\r') {
-                            if (lineBuf.length() > 0) {
-                                pushLlamaLog(lineBuf.toString());
-                                lineBuf.setLength(0);
-                            }
-                        } else {
-                            lineBuf.append(c);
-                        }
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (!line.isEmpty()) {
+                        pushLlamaLog(line);
                     }
                 }
             } catch (Exception ignored) {
                 // stream closed on shutdown
             } finally {
-                if (lineBuf.length() > 0) {
-                    pushLlamaLog(lineBuf.toString());
-                    lineBuf.setLength(0);
-                }
                 logDoneLatch.countDown();
             }
         });
@@ -3057,6 +3072,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 llamaLoadedPath = "";
                 llamaLoadedMmprojPath = "";
                 llamaActiveBackend = "";
+                llamaBackendKind = "";
+                llamaFallbackReason = "";
                 llamaLoadedContextSize = 0;
                 llamaEffectiveThreads = 0;
                 llamaEffectiveThreadsBatch = 0;
@@ -3069,7 +3086,7 @@ public class KoraOnDevicePlugin extends Plugin {
             }
             if (checkLocalHttpOk("http://127.0.0.1:" + port + "/health")) {
                 if (runInferenceSmokeTest) {
-                    String smokeErr = probeLlamaInferenceReady(port, proc, 30_000L);
+                    String smokeErr = probeLlamaInferenceReady(port, proc, 30_000L, parallelSlots);
                     if (smokeErr != null) {
                         String tail = getLlamaLogTail();
                         stopLlamaInternal();
@@ -3197,117 +3214,16 @@ public class KoraOnDevicePlugin extends Plugin {
         return unloaded;
     }
 
-    private File getLlamaSlotsDir() {
-        File dir = new File(getContext().getCacheDir(), "llama_slots");
-        if (!dir.exists()) {
-            dir.mkdirs();
-        }
-        return dir;
-    }
-
-    private void pruneOldLlamaSlotFiles(File slotDir, String keepName) {
-        try {
-            File[] files = slotDir.listFiles((d, name) -> name != null && name.endsWith(".bin"));
-            if (files == null || files.length <= 2) return;
-            java.util.Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-            for (int i = 2; i < files.length; i++) {
-                if (keepName == null || !keepName.equals(files[i].getName())) {
-                    files[i].delete();
-                }
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private void saveLlamaActiveSlotBestEffort(int port, String slotFileName) {
-        if (slotFileName == null || slotFileName.isEmpty()) return;
-        HttpURLConnection conn = null;
-        try {
-            File slotDir = getLlamaSlotsDir();
-            conn = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/slots/0?action=save").openConnection();
-            conn.setRequestMethod("POST");
-            conn.setDoOutput(true);
-            conn.setConnectTimeout(800);
-            conn.setReadTimeout(2000);
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("Authorization", "Bearer " + getOrCreateLocalLlmApiToken());
-            conn.setRequestProperty("Connection", "close");
-            String body = new JSONObject().put("filename", slotFileName).toString();
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(body.getBytes(StandardCharsets.UTF_8));
-                os.flush();
-            }
-            int code = conn.getResponseCode();
-            InputStream rs = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            if (rs != null) {
-                try {
-                    byte[] drain = new byte[512];
-                    while (rs.read(drain) != -1) {}
-                } finally {
-                    try { rs.close(); } catch (Throwable ignored) {}
-                }
-            }
-            pruneOldLlamaSlotFiles(slotDir, slotFileName);
-        } catch (Throwable ignored) {
-            // Best-effort KV snapshot save
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-    }
-
-    private void restoreLlamaActiveSlotBestEffort(int port, String slotFileName) {
-        if (slotFileName == null || slotFileName.isEmpty()) return;
-        File slotFile = new File(getLlamaSlotsDir(), slotFileName);
-        if (!slotFile.isFile() || slotFile.length() <= 0L) return;
-        // Ignore stale snapshots older than 12 hours
-        if ((System.currentTimeMillis() - slotFile.lastModified()) > 12L * 3600L * 1000L) {
-            slotFile.delete();
-            return;
-        }
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/slots/0?action=restore").openConnection();
-            conn.setRequestMethod("POST");
-            conn.setDoOutput(true);
-            conn.setConnectTimeout(800);
-            conn.setReadTimeout(2500);
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("Authorization", "Bearer " + getOrCreateLocalLlmApiToken());
-            conn.setRequestProperty("Connection", "close");
-            String body = new JSONObject().put("filename", slotFileName).toString();
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(body.getBytes(StandardCharsets.UTF_8));
-                os.flush();
-            }
-            int code = conn.getResponseCode();
-            InputStream rs = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            if (rs != null) {
-                try {
-                    byte[] drain = new byte[512];
-                    while (rs.read(drain) != -1) {}
-                } finally {
-                    try { rs.close(); } catch (Throwable ignored) {}
-                }
-            }
-        } catch (Throwable ignored) {
-            // Best-effort KV snapshot restore; server proceeds with normal prefill
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-    }
-
     private boolean stopLlamaInternal() {
         Process p = llamaProcess;
         boolean wasRunning = p != null && p.isAlive();
-        if (wasRunning && llamaReadyAndVerified && llamaSupportsSlotsFlag && llamaSupportsSlotSavePathFlag && !llamaActiveSlotFile.isEmpty()) {
-            saveLlamaActiveSlotBestEffort(llamaPort, llamaActiveSlotFile);
-        }
-        llamaReadyAndVerified = false;
-        llamaActiveSlotFile = "";
         llamaProcess = null;
         llamaLoadedModel = "";
         llamaLoadedPath = "";
         llamaLoadedMmprojPath = "";
         llamaActiveBackend = "";
+        llamaBackendKind = "";
+        llamaFallbackReason = "";
         llamaLoadedContextSize = 0;
         llamaEffectiveThreads = 0;
         llamaEffectiveThreadsBatch = 0;
@@ -3383,21 +3299,54 @@ public class KoraOnDevicePlugin extends Plugin {
             return "빈 출력 반환";
         }
         String lower = generated.toLowerCase(Locale.ROOT);
-        if (generated.indexOf('\uFFFD') >= 0 || generated.indexOf('\u0000') >= 0 || lower.contains("<unused")) {
+        if (generated.indexOf('\uFFFD') >= 0
+                || generated.indexOf('\u0000') >= 0
+                || lower.contains("<unused")
+                || lower.contains("<|endoftext|>")) {
             return "깨진 토큰/특수토큰 감지";
         }
         int nonAsciiCount = 0;
         int digitCount = 0;
+        int scriptMask = 0;
         for (int i = 0; i < generated.length(); i++) {
             char c = generated.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 >= generated.length() || !Character.isLowSurrogate(generated.charAt(i + 1))) {
+                    return "잘못된 UTF-16 대리쌍 감지";
+                }
+                i++;
+                nonAsciiCount++;
+                scriptMask |= 16;
+                continue;
+            }
+            if (Character.isLowSurrogate(c)) {
+                return "잘못된 UTF-16 하위 대리문자 감지";
+            }
+            if (c < 0x20 && c != '\n' && c != '\r' && c != '\t') {
+                return "제어 문자 깨짐 감지";
+            }
             if (c >= '0' && c <= '9') {
                 digitCount++;
             } else if (c > 0x7E && c != '\u2013' && c != '\u2014' && c != '\u2018' && c != '\u2019' && c != '\u201C' && c != '\u201D') {
                 nonAsciiCount++;
+                if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x3040 && c <= 0x30FF)) {
+                    scriptMask |= 1; // CJK / Kana
+                } else if ((c >= 0xAC00 && c <= 0xD7AF) || (c >= 0x1100 && c <= 0x11FF) || (c >= 0x3130 && c <= 0x318F)) {
+                    scriptMask |= 2; // Hangul
+                } else if (c >= 0x0400 && c <= 0x04FF) {
+                    scriptMask |= 4; // Cyrillic
+                } else if (c >= 0x0600 && c <= 0x06FF) {
+                    scriptMask |= 8; // Arabic
+                } else {
+                    scriptMask |= 16; // Other non-ASCII
+                }
             }
         }
         boolean hasExpected16 = generated.contains("16");
-        if (nonAsciiCount >= 3) {
+        if (Integer.bitCount(scriptMask) >= 2) {
+            return "다국어 스크립트 노이즈 폭주 감지";
+        }
+        if (nonAsciiCount >= 2) {
             return "다국어 깨진 토큰 감지 (non-ASCII=" + nonAsciiCount + ")";
         }
         if (!hasExpected16 && digitCount == 0) {
@@ -3409,8 +3358,8 @@ public class KoraOnDevicePlugin extends Plugin {
         return null;
     }
 
-    private String probeLlamaInferenceReady(int port, Process proc, long timeoutMs) {
-        // ~55 tokens (crosses 32-token FA tiles) so quantized-KV / Vulkan FP16 / Hexagon HTP logit corruption is caught immediately.
+    private String probeLlamaInferenceReady(int port, Process proc, long timeoutMs, int parallelSlots) {
+        // ~55 tokens (crosses 32-token FA tiles) so quantized-KV / Vulkan FP16 / Hexagon HTP / KleidiAI logit corruption is caught immediately.
         String smokePrompt = "The quick brown fox jumps over the lazy dog. Counting numbers in order from one to twenty is simple and clear. Here is the sequence: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, ";
         String[] endpoints = new String[] {
             "http://127.0.0.1:" + port + "/completion",
@@ -3420,19 +3369,24 @@ public class KoraOnDevicePlugin extends Plugin {
         try {
             JSONObject cBody = new JSONObject();
             cBody.put("prompt", smokePrompt);
-            cBody.put("n_predict", 6);
+            cBody.put("n_predict", 12);
             cBody.put("temperature", 0);
             cBody.put("top_k", 1);
             cBody.put("seed", 42);
             cBody.put("cache_prompt", false);
+            cBody.put("n_keep", 0);
+            if (parallelSlots > 1) {
+                cBody.put("id_slot", parallelSlots - 1);
+            }
 
             JSONObject oBody = new JSONObject();
             oBody.put("model", "local");
             oBody.put("prompt", smokePrompt);
-            oBody.put("max_tokens", 6);
+            oBody.put("max_tokens", 12);
             oBody.put("temperature", 0);
             oBody.put("top_k", 1);
             oBody.put("seed", 42);
+            oBody.put("cache_prompt", false);
 
             bodies = new String[] { cBody.toString(), oBody.toString() };
         } catch (Exception jsonEx) {
@@ -3459,7 +3413,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 int code = conn.getResponseCode();
                 InputStream respStream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-                StringBuilder bodySb = new StringBuilder();
+                ByteArrayOutputStream respBaos = new ByteArrayOutputStream();
                 if (respStream != null) {
                     try {
                         byte[] buf = new byte[2048];
@@ -3467,18 +3421,20 @@ public class KoraOnDevicePlugin extends Plugin {
                         int totalRead = 0;
                         while ((n = respStream.read(buf)) != -1) {
                             if (totalRead < 16384) {
-                                bodySb.append(new String(buf, 0, Math.min(n, 16384 - totalRead), StandardCharsets.UTF_8));
+                                int toWrite = Math.min(n, 16384 - totalRead);
+                                respBaos.write(buf, 0, toWrite);
+                                totalRead += toWrite;
                             }
-                            totalRead += n;
                         }
                     } finally {
                         try { respStream.close(); } catch (Throwable ignored) {}
                     }
                 }
+                String rawResp = new String(respBaos.toByteArray(), StandardCharsets.UTF_8);
                 if (code == 200) {
                     String generated = "";
                     try {
-                        JSONObject respJson = new JSONObject(bodySb.toString());
+                        JSONObject respJson = new JSONObject(rawResp);
                         if (i == 0) {
                             generated = respJson.optString("content", "");
                         } else {
@@ -3491,7 +3447,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             }
                         }
                     } catch (Exception ignored) {
-                        generated = bodySb.toString();
+                        generated = rawResp;
                     }
                     return validateLlamaSmokeOutput(generated);
                 }
@@ -4218,7 +4174,7 @@ public class KoraOnDevicePlugin extends Plugin {
         int defaultThreads = Math.max(1, Math.min(availCores, detectPerformanceCoreCount()));
         int threads = Math.max(1, Math.min(availCores, safeInt(call, "threads", defaultThreads)));
         boolean enableVision = safeBool(call, "enableVision", false);
-        boolean enableSpeculative = safeBool(call, "enableSpeculative", true);
+        boolean enableSpeculative = safeBool(call, "enableSpeculative", false);
 
         if (modelPath == null || modelPath.trim().isEmpty()) {
             call.reject("로드할 .litertlm 모델 파일 경로를 먼저 선택해 주세요.");
@@ -4979,9 +4935,13 @@ public class KoraOnDevicePlugin extends Plugin {
                 if ("POST".equals(method) && (path.endsWith("/chat/completions") || "/chat/completions".equals(path))) {
                     JSONObject reqJson = new JSONObject(bodyStr.isEmpty() ? "{}" : bodyStr);
                     JSONArray msgs = reqJson.optJSONArray("messages");
-                    double temp = Math.max(0.0, Math.min(2.0, reqJson.optDouble("temperature", 0.8)));
-                    double topP = Math.max(0.05, Math.min(1.0, reqJson.optDouble("top_p", 0.95)));
-                    int topK = Math.max(1, reqJson.optInt("top_k", 40));
+                    double temp = Math.max(0.0, Math.min(1.5, reqJson.optDouble("temperature", 0.8)));
+                    double topP = Math.max(0.1, Math.min(0.98, reqJson.optDouble("top_p", 0.95)));
+                    int rawTopK = reqJson.optInt("top_k", 64);
+                    int topK = rawTopK <= 0 ? 64 : Math.max(1, Math.min(128, rawTopK));
+                    if (topK == 1 && temp > 0.05) {
+                        topK = 40;
+                    }
                     int seed = reqJson.optInt("seed", -1);
                     boolean wantStream = reqJson.optBoolean("stream", false);
 
@@ -5204,12 +5164,119 @@ public class KoraOnDevicePlugin extends Plugin {
         return Message.Companion.user(safeText);
     }
 
+    private static int estimateLiteRtTokens(String text) {
+        if (text == null || text.isEmpty()) return 0;
+        int cjkOrHangul = 0;
+        int len = text.length();
+        for (int i = 0; i < len; i++) {
+            char c = text.charAt(i);
+            if ((c >= 0xAC00 && c <= 0xD7AF)
+                || (c >= 0x4E00 && c <= 0x9FFF)
+                || (c >= 0x3400 && c <= 0x4DBF)
+                || (c >= 0x3040 && c <= 0x30FF)
+                || (c >= 0x3130 && c <= 0x318F)
+                || (c >= 0x1100 && c <= 0x11FF)
+                || (c >= 0xF900 && c <= 0xFAFF)) {
+                cjkOrHangul++;
+            }
+        }
+        int other = len - cjkOrHangul;
+        return Math.max(1, (int) Math.ceil(cjkOrHangul * 1.25 + other * 0.35)) + 8;
+    }
+
+    /**
+     * Emits only complete UTF-16 code-point / Hangul-Jamo / combining-mark boundaries so
+     * incremental LiteRT-LM callbacks never push dangling surrogates or half-assembled characters to WebView.
+     */
+    private static String drainSafeUtf16Chunk(StringBuilder pendingEmit, boolean flushAll) {
+        int len = pendingEmit.length();
+        if (len == 0) return "";
+        if (!flushAll) {
+            int end = len;
+            while (end > 0) {
+                char last = pendingEmit.charAt(end - 1);
+                int type = Character.getType(last);
+                boolean isCombining = type == Character.NON_SPACING_MARK
+                    || type == Character.COMBINING_SPACING_MARK
+                    || type == Character.ENCLOSING_MARK;
+                boolean isTrailingJamo = (last >= 0x1100 && last <= 0x11FF);
+                boolean isSpecialJoiner = (last == '\u200D') || (last >= 0xFE00 && last <= 0xFE0F);
+                if (Character.isHighSurrogate(last)
+                    || (end <= 32 && (isCombining || isTrailingJamo || isSpecialJoiner))) {
+                    end--;
+                } else {
+                    break;
+                }
+            }
+            if (end <= 0) return "";
+            String out = pendingEmit.substring(0, end);
+            pendingEmit.delete(0, end);
+            return out;
+        }
+        StringBuilder cleaned = new StringBuilder(len);
+        for (int i = 0; i < len; i++) {
+            char c = pendingEmit.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 < len && Character.isLowSurrogate(pendingEmit.charAt(i + 1))) {
+                    cleaned.append(c);
+                    cleaned.append(pendingEmit.charAt(++i));
+                }
+            } else if (!Character.isLowSurrogate(c)) {
+                cleaned.append(c);
+            }
+        }
+        pendingEmit.setLength(0);
+        return cleaned.toString();
+    }
+
+    /**
+     * Detects severe degeneration loops (e.g. "뺨 뺨 뺨..." or "멍멍멍...") at the tail of acc
+     * and returns the cut index right after the 2nd occurrence so generation can abort cleanly.
+     */
+    private static int findPathologicalRepetitionCutIndex(StringBuilder acc) {
+        int len = acc.length();
+        if (len < 48) return -1;
+        for (int u = 1; u <= 16; u++) {
+            int minRepeats = (u == 1) ? 12 : 8;
+            if (len < u * minRepeats) continue;
+            boolean hasWordChar = false;
+            int unitStart = len - u;
+            for (int k = 0; k < u; k++) {
+                if (Character.isLetterOrDigit(acc.charAt(unitStart + k))) {
+                    hasWordChar = true;
+                    break;
+                }
+            }
+            if (!hasWordChar) continue;
+            int repeats = 1;
+            int pos = unitStart - u;
+            while (pos >= 0) {
+                boolean match = true;
+                for (int k = 0; k < u; k++) {
+                    if (acc.charAt(pos + k) != acc.charAt(unitStart + k)) {
+                        match = false;
+                        break;
+                    }
+                }
+                if (!match) break;
+                repeats++;
+                pos -= u;
+            }
+            if (repeats >= minRepeats) {
+                int firstRepeatStart = pos + u;
+                return Math.min(len, firstRepeatStart + (u * 2));
+            }
+        }
+        return -1;
+    }
+
     private String sendLiteRtConversation(
         Conversation conv,
         String fallbackText,
         List<byte[]> images,
         String requestId
     ) throws Exception {
+        lastLiteRtRepetitionAborted = false;
         Object contentsPayload = buildLiteRtMultimodalContents(fallbackText, images);
         Message messagePayload = buildLiteRtUserMessage(fallbackText, images);
 
@@ -5274,16 +5341,28 @@ public class KoraOnDevicePlugin extends Plugin {
                         (proxy, method, args) -> {
                             String mName = method.getName();
                             if ("onMessage".equals(mName) && args != null && args.length > 0 && args[0] != null) {
-                                String chunk = String.valueOf(args[0]);
+                                String rawChunk = String.valueOf(args[0]);
+                                String chunk = rawChunk.indexOf('\u0000') >= 0
+                                    ? rawChunk.replace("\u0000", "")
+                                    : rawChunk;
                                 String emitNow = null;
+                                boolean triggerRepAbort = false;
                                 synchronized (acc) {
+                                    if (lastLiteRtRepetitionAborted) {
+                                        return null;
+                                    }
                                     String delta;
                                     int curLen = acc.length();
-                                    // Fast O(1) incremental path; only allocate acc.toString() if SDK sends cumulative prefix
+                                    // Fast O(1) incremental path; also handles cumulative callbacks whose previous tail had a partial UTF-8 \uFFFD
                                     if (curLen > 0 && chunk.length() >= curLen && chunk.charAt(0) == acc.charAt(0)) {
                                         String cur = acc.toString();
                                         if (chunk.startsWith(cur)) {
                                             delta = chunk.substring(curLen);
+                                            acc.setLength(0);
+                                            acc.append(chunk);
+                                        } else if (curLen > 1 && cur.charAt(curLen - 1) == '\uFFFD'
+                                                && chunk.startsWith(cur.substring(0, curLen - 1))) {
+                                            delta = chunk.substring(curLen - 1);
                                             acc.setLength(0);
                                             acc.append(chunk);
                                         } else {
@@ -5294,13 +5373,21 @@ public class KoraOnDevicePlugin extends Plugin {
                                         delta = chunk;
                                         acc.append(chunk);
                                     }
-                                    if (!delta.isEmpty()) {
+                                    int cutIdx = findPathologicalRepetitionCutIndex(acc);
+                                    if (cutIdx >= 0) {
+                                        lastLiteRtRepetitionAborted = true;
+                                        acc.setLength(cutIdx);
+                                        pendingEmit.setLength(0);
+                                        triggerRepAbort = true;
+                                    } else if (!delta.isEmpty()) {
                                         pendingEmit.append(delta);
                                         long nowNs = System.nanoTime();
                                         if (lastEmitNs[0] == 0L || (nowNs - lastEmitNs[0]) >= EMIT_INTERVAL_NS) {
-                                            emitNow = pendingEmit.toString();
-                                            pendingEmit.setLength(0);
-                                            lastEmitNs[0] = nowNs;
+                                            String safeOut = drainSafeUtf16Chunk(pendingEmit, false);
+                                            if (!safeOut.isEmpty()) {
+                                                emitNow = safeOut;
+                                                lastEmitNs[0] = nowNs;
+                                            }
                                         }
                                     }
                                 }
@@ -5310,14 +5397,17 @@ public class KoraOnDevicePlugin extends Plugin {
                                     ev.put("delta", emitNow);
                                     notifyListeners("liteRtChunk", ev);
                                 }
+                                if (triggerRepAbort) {
+                                    try { conv.cancelProcess(); } catch (Throwable ignored) {}
+                                    latch.countDown();
+                                }
                                 return null;
                             }
                             if ("onDone".equals(mName) || "onComplete".equals(mName)) {
                                 String flushRemaining = null;
                                 synchronized (acc) {
                                     if (pendingEmit.length() > 0) {
-                                        flushRemaining = pendingEmit.toString();
-                                        pendingEmit.setLength(0);
+                                        flushRemaining = drainSafeUtf16Chunk(pendingEmit, true);
                                     }
                                 }
                                 if (flushRemaining != null && !flushRemaining.isEmpty()) {
@@ -5484,8 +5574,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (matches && liteRtLoadedMaxTokens > 0) {
                     try {
                         int usedTokens = cachedLiteRtConversation.getTokenCount();
-                        int estIncoming = Math.max(16, (lastUserText.length() / 3));
-                        if (usedTokens + estIncoming >= liteRtLoadedMaxTokens - 384) {
+                        int estIncoming = estimateLiteRtTokens(lastUserText);
+                        int safetyReserve = Math.max(768, liteRtLoadedMaxTokens / 4);
+                        if (usedTokens + estIncoming >= liteRtLoadedMaxTokens - safetyReserve) {
                             matches = false;
                         }
                     } catch (Throwable ignored) {
@@ -5510,6 +5601,8 @@ public class KoraOnDevicePlugin extends Plugin {
         } else {
             closeCachedLiteRtConversationLocked();
             List<Message> initialMessages = new ArrayList<>(historyIndices.size());
+            List<Integer> initialMsgTokens = new ArrayList<>(historyIndices.size());
+            int totalHistoryTokens = 0;
             for (int idx : historyIndices) {
                 JSONObject obj = rawList.optJSONObject(idx);
                 if (obj == null) continue;
@@ -5521,6 +5614,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 List<byte[]> msgImages = "user".equals(role) ? extractMessageImages(obj) : Collections.emptyList();
                 if (content.isEmpty() && msgImages.isEmpty()) continue;
+                int msgTok = estimateLiteRtTokens(content) + (msgImages.size() * 256);
+                totalHistoryTokens += msgTok;
+                initialMsgTokens.add(msgTok);
                 if ("assistant".equals(role) || "model".equals(role)) {
                     initialMessages.add(Message.Companion.model(content));
                 } else if ("system".equals(role)) {
@@ -5529,7 +5625,24 @@ public class KoraOnDevicePlugin extends Plugin {
                     initialMessages.add(buildLiteRtUserMessage(content, msgImages));
                 }
             }
-            Contents sysContents = !trimmedSys.isEmpty() ? Contents.Companion.of(trimmedSys) : null;
+            String effectiveSys = trimmedSys;
+            if (liteRtLoadedMaxTokens > 0) {
+                int maxInputBudget = Math.max(512, (int) (liteRtLoadedMaxTokens * 0.68));
+                int lastTurnTokens = estimateLiteRtTokens(lastUserText) + (lastUserImages.size() * 256);
+                int sysTokens = estimateLiteRtTokens(effectiveSys);
+                while (!initialMessages.isEmpty() && (sysTokens + totalHistoryTokens + lastTurnTokens) > maxInputBudget) {
+                    initialMessages.remove(0);
+                    totalHistoryTokens -= initialMsgTokens.remove(0);
+                }
+                if ((sysTokens + lastTurnTokens) > maxInputBudget && effectiveSys.length() > 200) {
+                    int allowedSysTok = Math.max(128, maxInputBudget - lastTurnTokens);
+                    int keepChars = Math.max(160, (int) ((effectiveSys.length() * (double) allowedSysTok) / Math.max(1, sysTokens)));
+                    if (keepChars < effectiveSys.length()) {
+                        effectiveSys = effectiveSys.substring(0, keepChars).trim();
+                    }
+                }
+            }
+            Contents sysContents = !effectiveSys.isEmpty() ? Contents.Companion.of(effectiveSys) : null;
             int resolvedSeed = seed >= 0 ? seed : (int) (System.currentTimeMillis() & 0x7fffffff);
             SamplerConfig sampler = new SamplerConfig(topK, topP, temperature, resolvedSeed);
             ConversationConfig convConfig = createLiteRtConversationConfig(
@@ -5550,6 +5663,13 @@ public class KoraOnDevicePlugin extends Plugin {
                 cachedLiteRtConversation = targetConv;
                 closeCachedLiteRtConversationLocked();
                 throw new RuntimeException("LiteRT-LM 생성이 취소되었습니다.");
+            }
+            if (lastLiteRtRepetitionAborted || (replyText != null && replyText.indexOf('\uFFFD') >= 0)) {
+                // Never reuse KV cache if generation hit a repetition collapse or UTF-8 corruption
+                activeLiteRtConversation = null;
+                cachedLiteRtConversation = targetConv;
+                closeCachedLiteRtConversationLocked();
+                return replyText != null ? replyText : "";
             }
             List<String> nextTranscript = new ArrayList<>(incomingPrefixFingerprints.size() + 2);
             nextTranscript.addAll(incomingPrefixFingerprints);
@@ -5601,9 +5721,13 @@ public class KoraOnDevicePlugin extends Plugin {
         String systemInstruction = call.getString("systemInstruction", "");
         JSArray messagesArr = call.getArray("messages");
         String requestId = call.getString("requestId", "");
-        double temperature = Math.max(0.0, Math.min(2.0, safeDouble(call, "temperature", 0.8)));
-        double topP = Math.max(0.05, Math.min(1.0, safeDouble(call, "topP", 0.95)));
-        int topK = Math.max(1, safeInt(call, "topK", 40));
+        double temperature = Math.max(0.0, Math.min(1.5, safeDouble(call, "temperature", 0.8)));
+        double topP = Math.max(0.1, Math.min(0.98, safeDouble(call, "topP", 0.95)));
+        int rawTopK = safeInt(call, "topK", 64);
+        int topK = rawTopK <= 0 ? 64 : Math.max(1, Math.min(128, rawTopK));
+        if (topK == 1 && temperature > 0.05) {
+            topK = 40;
+        }
         int seed = safeInt(call, "seed", -1);
 
         if (messagesArr == null || messagesArr.length() == 0) {

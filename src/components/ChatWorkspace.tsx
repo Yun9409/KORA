@@ -66,6 +66,7 @@ import {
   compressImageFileToDataUrl,
   extractThinkingAndContent,
   fitMessagesToContextBudget,
+  resolveLocalExecutionModelLabel,
   sendLocalLlmChat,
   testLocalLlmConnection,
   type LlmChatMessage,
@@ -550,6 +551,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const pendingHistoryRef = useRef<ChatMessage[] | null>(null);
   const pendingAppendRef = useRef(false);
   const pendingTargetRef = useRef<{ charId: string; sessionId: string } | null>(null);
+  const pendingModelLabelRef = useRef<string>('');
 
   // Abort in-flight generation when switching character or session so output never leaks across chats
   useEffect(() => {
@@ -565,6 +567,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     pendingHistoryRef.current = null;
     pendingAppendRef.current = false;
     pendingTargetRef.current = null;
+    pendingModelLabelRef.current = '';
     streamingContentRef.current = '';
     streamingThinkingRef.current = '';
     sendingLockRef.current = false;
@@ -716,6 +719,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const activeTurns = historySource.filter(
       (m, idx) => !m.disabled && !(activeSession?.firstMessageDisabled && idx === 0)
     );
+    const effectiveRuntimeCtx = getEffectiveContextSizeForRuntime(settings);
+    const isTightLocalCtx =
+      (settings.activeLlmRuntime === 'litert_native' ||
+        settings.activeLlmRuntime === 'llama_native') &&
+      effectiveRuntimeCtx <= 4096;
+    const baseLoreSettings = activeChar.loreSettings || linkedWorldview?.loreSettings;
+    const effectiveLoreSettings =
+      isTightLocalCtx && baseLoreSettings
+        ? {
+            ...baseLoreSettings,
+            tokenBudget: Math.min(baseLoreSettings.tokenBudget ?? 1500, 450),
+          }
+        : baseLoreSettings;
+    const rawMaxLtm = ltmSettings?.enabled ? ltmSettings.maxInjectedMemories : 0;
     return getUnifiedRagEngine().search({
       caller: 'chat:solo',
       mode: 'solo',
@@ -728,11 +745,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       excludeSelfProfileCharId: activeChar.id,
       ltmEnabled: Boolean(ltmSettings?.enabled),
       includeCharToCharInSolo: ltmSettings?.includeCharToCharInSolo ?? true,
-      maxLtmHits: ltmSettings?.enabled ? ltmSettings.maxInjectedMemories : 0,
+      maxLtmHits: isTightLocalCtx ? Math.min(rawMaxLtm, 2) : rawMaxLtm,
       activeTurnCount: activeTurns.filter((m) => m.role !== 'system').length,
-      sentHistoryWindow: effectiveMaxHistoryTurns,
+      sentHistoryWindow: isTightLocalCtx
+        ? Math.min(effectiveMaxHistoryTurns, 8)
+        : effectiveMaxHistoryTurns,
       settings,
-      loreSettings: activeChar.loreSettings || linkedWorldview?.loreSettings,
+      loreSettings: effectiveLoreSettings,
       includeLore: charxEnabled,
       includeLtm: Boolean(ltmSettings?.enabled),
       enabled: charxEnabled || Boolean(ltmSettings?.enabled),
@@ -802,6 +821,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
     const greetingIdxForHistory = historySource[0]?.greetingIndex ?? firstMsgGreetingIdx;
     const effectiveRuntimeCtx = getEffectiveContextSizeForRuntime(settings);
+    const activeCbsModelName =
+      settings.activeLlmRuntime === 'llama_native' ||
+      settings.activeLlmRuntime === 'litert_native'
+        ? activeModelChipLabel !== '모델 선택'
+          ? activeModelChipLabel
+          : settings.llmModelName
+        : settings.llmModelName;
     const evalPromptCbs = (raw: string) =>
       evaluateRisuCbs(raw, {
         charName: effectiveCharName,
@@ -816,7 +842,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         personaDesc: activePersona?.description || '',
         authorNote: activeSession?.authorNote || '',
         globalNote: effectiveGlobalNote,
-        modelName: settings.llmModelName,
+        modelName: activeCbsModelName,
         maxContext: effectiveRuntimeCtx,
       }).trim();
 
@@ -1431,6 +1457,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const historySnap = pendingHistoryRef.current;
     const appendMode = pendingAppendRef.current;
     const targetSnap = pendingTargetRef.current;
+    const stoppedModelBadge =
+      pendingModelLabelRef.current ||
+      (settings.activeLlmRuntime === 'llama_native' ||
+      settings.activeLlmRuntime === 'litert_native'
+        ? activeModelChipLabel !== '모델 선택'
+          ? activeModelChipLabel
+          : '로컬 모델'
+        : settings.llmModelName) ||
+      '중단됨';
 
     if ((partialContent || partialThinking) && historySnap && targetSnap) {
       const displayContent =
@@ -1449,7 +1484,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               thinking: partialThinking
                 ? [m.thinking, partialThinking].filter(Boolean).join('\n\n---\n\n')
                 : m.thinking,
-              modelUsed: settings.llmModelName || m.modelUsed || '중단됨',
+              modelUsed: stoppedModelBadge || m.modelUsed || '중단됨',
             };
           });
           return {
@@ -1469,7 +1504,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             hour: '2-digit',
             minute: '2-digit',
           }),
-          modelUsed: settings.llmModelName || '중단됨',
+          modelUsed: stoppedModelBadge,
         };
         patchTargetSession(targetSnap.charId, targetSnap.sessionId, (sess) => ({
           ...sess,
@@ -1487,6 +1522,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     pendingHistoryRef.current = null;
     pendingAppendRef.current = false;
     pendingTargetRef.current = null;
+    pendingModelLabelRef.current = '';
     streamingContentRef.current = '';
     streamingThinkingRef.current = '';
     sendingLockRef.current = false;
@@ -1556,6 +1592,26 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       const isLocalRuntimeForRun =
         effectiveChatSettings.activeLlmRuntime === 'llama_native' ||
         effectiveChatSettings.activeLlmRuntime === 'litert_native';
+      const activeLocalModelObj = isLocalRuntimeForRun
+        ? localLlms.find((m) => m.id === effectiveChatSettings.activeLocalModelId) ||
+          localLlms.find((m) => {
+            const isL =
+              (m.format || '').toUpperCase() === 'LITERT' ||
+              /\.(litertlm|task)$/i.test(m.fileName);
+            return effectiveChatSettings.activeLlmRuntime === 'litert_native' ? isL : !isL;
+          }) ||
+          localLlms[0]
+        : undefined;
+      const activeLocalDisplayName = activeLocalModelObj
+        ? activeLocalModelObj.name || activeLocalModelObj.fileName
+        : '';
+      pendingModelLabelRef.current = isLocalRuntimeForRun
+        ? resolveLocalExecutionModelLabel(
+            effectiveChatSettings,
+            undefined,
+            activeLocalDisplayName
+          )
+        : effectiveChatSettings.llmModelName || '';
       let systemPromptForRun = [
         promptBundleForRun.staticSystemPrompt,
         promptBundleForRun.dynamicTurnContext,
@@ -1606,7 +1662,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   ? 'writing'
                   : 'preparing';
               setStreamPhase((prev) => (prev === nextPhase ? prev : nextPhase));
-            }
+            },
+            { activeLocalModelName: activeLocalDisplayName || undefined }
           );
         },
         {

@@ -59,6 +59,8 @@ export interface OnDeviceEngineStatus {
   llamaLoadedMmprojPath?: string;
   llamaHasVision?: boolean;
   llamaActiveBackend?: string;
+  llamaBackendKind?: string;
+  llamaFallbackReason?: string;
   llamaContextSize?: number;
   llamaRequestedContextSize?: number;
   llamaThreads?: number;
@@ -153,6 +155,8 @@ export interface StartLlamaResult {
   port: number;
   localApiToken?: string;
   backend?: string;
+  backendKind?: string;
+  fallbackReason?: string;
   mmprojPath?: string;
   hasVision?: boolean;
   memoryRescueMode?: boolean;

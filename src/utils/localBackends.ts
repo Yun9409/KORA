@@ -14,7 +14,11 @@ import {
   normalizeTemperature,
   normalizeTopP,
 } from './presetUtils';
-import { getEffectiveContextSizeForRuntime } from './onDeviceLifecycle';
+import {
+  getActiveLlamaRuntimeInfo,
+  getActiveLiteRtRuntimeInfo,
+  getEffectiveContextSizeForRuntime,
+} from './onDeviceLifecycle';
 
 export interface BackendConnectionResult {
   ok: boolean;
@@ -954,9 +958,14 @@ export function fitMessagesToContextBudget(
     contextSize: settings.contextSize,
     liteRtContextSize: settings.liteRtContextSize,
   });
-  const rawReserve = Math.max(256, Math.round(settings.contextReserveTokens ?? 1024));
+  const isLiteRtRuntime = settings.activeLlmRuntime === 'litert_native';
+  const rawReserve = Math.max(
+    isLiteRtRuntime && effectiveContextSize <= 4096 ? 1400 : 256,
+    Math.round(settings.contextReserveTokens ?? 1024)
+  );
   const reserveTokens = Math.min(rawReserve, Math.floor(effectiveContextSize * 0.55));
-  const scale = options?.budgetScale ?? 1;
+  const liteRtSafetyScale = isLiteRtRuntime ? (effectiveContextSize <= 4096 ? 0.85 : 0.9) : 1;
+  const scale = (options?.budgetScale ?? 1) * liteRtSafetyScale;
   const inputBudget = Math.max(
     512,
     Math.floor((effectiveContextSize - reserveTokens - 96) * scale)
@@ -988,7 +997,12 @@ export function fitMessagesToContextBudget(
   let systemCompacted = false;
   let sysTokens = rawSysTokens;
   const lastMsgTok = msgTokens[msgTokens.length - 1] || 0;
-  const maxSysFraction = strategy === 'compact_system' ? 0.55 : 0.68;
+  const maxSysFraction =
+    isLiteRtRuntime && effectiveContextSize <= 4096
+      ? 0.5
+      : strategy === 'compact_system'
+        ? 0.55
+        : 0.68;
   const maxSysCap = Math.max(256, Math.floor(inputBudget * maxSysFraction));
 
   if (sysTokens + Math.min(lastMsgTok, Math.floor(inputBudget * 0.35)) > inputBudget || (strategy === 'compact_system' && sysTokens > maxSysCap)) {
@@ -1070,6 +1084,52 @@ export function fitMessagesToContextBudget(
 export interface SendLlmChatOptions {
   /** Request structured JSON object output when supported by the endpoint/model */
   jsonMode?: boolean;
+  /** Display name of the currently active local model (so remote settings.llmModelName never leaks) */
+  activeLocalModelName?: string;
+}
+
+function stripLocalModelExt(name?: string): string {
+  return (name || '')
+    .trim()
+    .replace(/\.(gguf|litertlm|task)$/i, '')
+    .trim();
+}
+
+export function resolveLocalExecutionModelLabel(
+  settings: Pick<EngineSettings, 'activeLlmRuntime' | 'llmModelName'>,
+  serverModel?: string,
+  explicitLocalName?: string
+): string {
+  if (settings.activeLlmRuntime === 'litert_native') {
+    const info = getActiveLiteRtRuntimeInfo();
+    const base =
+      stripLocalModelExt(explicitLocalName) ||
+      stripLocalModelExt(serverModel) ||
+      stripLocalModelExt(info?.modelName) ||
+      'LiteRT-LM';
+    const backend = info?.backend || '';
+    return backend ? `${base} (LiteRT ${backend})` : `${base} (LiteRT)`;
+  }
+  if (settings.activeLlmRuntime === 'llama_native') {
+    const info = getActiveLlamaRuntimeInfo();
+    const base =
+      stripLocalModelExt(explicitLocalName) ||
+      stripLocalModelExt(info?.modelName) ||
+      stripLocalModelExt(serverModel) ||
+      'llama.cpp';
+    const backend = info?.backend || '';
+    const shortBackend = backend.includes('Hexagon')
+      ? 'Hexagon'
+      : backend.includes('OpenCL')
+        ? 'OpenCL'
+        : backend.includes('Vulkan')
+          ? 'Vulkan'
+          : backend.includes('CPU')
+            ? 'CPU'
+            : '';
+    return shortBackend ? `${base} (GGUF · ${shortBackend})` : `${base} (로컬 GGUF)`;
+  }
+  return (serverModel || settings.llmModelName || '').trim();
 }
 
 export async function sendLocalLlmChat(
@@ -1156,12 +1216,23 @@ export async function sendLocalLlmChat(
             reject(createAbortError());
             return;
           }
+          const liteTemp = Number.isFinite(settings.temperature)
+            ? Math.max(0, Math.min(1.5, normalizeTemperature(settings.temperature) ?? 0.8))
+            : 0.8;
+          const liteTopP =
+            Number.isFinite(settings.topP) && settings.topP > 0
+              ? Math.max(0.1, Math.min(0.98, normalizeTopP(settings.topP) ?? 0.95))
+              : 0.95;
+          const liteTopK =
+            Number.isFinite(settings.topK) && settings.topK > 0
+              ? Math.max(1, Math.min(128, Math.round(settings.topK)))
+              : 64;
           KoraOnDevice.chatLiteRt({
             systemInstruction: liteRtSys,
             messages: liteRtMsgs,
-            temperature: settings.temperature,
-            topP: settings.topP,
-            topK: settings.topK,
+            temperature: liteTemp,
+            topP: liteTopP,
+            topK: liteTopK === 1 && liteTemp > 0.05 ? 40 : liteTopK,
             seed: settings.seed,
             requestId: onStream && allowLiteRtStream ? requestId : '',
           })
@@ -1230,7 +1301,11 @@ export async function sendLocalLlmChat(
     return {
       text: parsedLiteRt.content || rawLiteRtText,
       thinking: parsedLiteRt.thinking || undefined,
-      model: `${res.model} (LiteRT ${res.backend})`,
+      model: resolveLocalExecutionModelLabel(
+        settings,
+        res.model,
+        options?.activeLocalModelName
+      ),
     };
   }
 
@@ -1375,8 +1450,15 @@ export async function sendLocalLlmChat(
   const localFrequencyPenalty = isLocal ? normalizePenalty(settings.frequencyPenalty) : undefined;
   const localPresencePenalty = isLocal ? normalizePenalty(settings.presencePenalty) : undefined;
 
+  const requestModelName =
+    settings.activeLlmRuntime === 'llama_native'
+      ? stripLocalModelExt(options?.activeLocalModelName) ||
+        stripLocalModelExt(getActiveLlamaRuntimeInfo()?.modelName) ||
+        'local-gguf-model'
+      : settings.llmModelName || 'local-gguf-model';
+
   const body: Record<string, unknown> = {
-    model: settings.llmModelName || 'local-gguf-model',
+    model: requestModelName,
     messages: formattedMessages,
     ...(remoteSampling
       ? remoteSampling
@@ -1431,7 +1513,7 @@ export async function sendLocalLlmChat(
   const normalizedSamplers = (settings.samplersOrder || '').trim();
   const isThinkingCapableModel =
     /(qwen3|qwen-?4|deepseek|qwq|r1|think|reason|glm-?4|kimi|gemma-?4|gpt-oss)/i.test(
-      settings.llmModelName || ''
+      requestModelName
     );
   if (isLocal) {
     body.cache_prompt = settings.cachePrompt;
@@ -1787,10 +1869,11 @@ export async function sendLocalLlmChat(
           return {
             text: finalParsed.content,
             thinking: finalParsed.thinking || undefined,
-            model:
-              settings.activeLlmRuntime === 'llama_native'
-                ? `${settings.llmModelName || resolvedModel || 'llama.cpp'} (로컬 GGUF)`
-                : resolvedModel || settings.llmModelName,
+            model: resolveLocalExecutionModelLabel(
+              settings,
+              resolvedModel,
+              options?.activeLocalModelName
+            ),
           };
         } else {
           // Server ignored stream:true and returned standard JSON
@@ -1809,10 +1892,11 @@ export async function sendLocalLlmChat(
           return {
             text: finalParsed.content,
             thinking: finalParsed.thinking || undefined,
-            model:
-              settings.activeLlmRuntime === 'llama_native'
-                ? `${settings.llmModelName || data.model || 'llama.cpp'} (로컬 GGUF)`
-                : data.model || settings.llmModelName,
+            model: resolveLocalExecutionModelLabel(
+              settings,
+              data.model,
+              options?.activeLocalModelName
+            ),
           };
         }
       } catch (err) {
@@ -1845,7 +1929,14 @@ export async function sendLocalLlmChat(
       }
 
       if (!fellBackToNonStream) {
-        return { text: '', model: settings.llmModelName };
+        return {
+          text: '',
+          model: resolveLocalExecutionModelLabel(
+            settings,
+            undefined,
+            options?.activeLocalModelName
+          ),
+        };
       }
     }
 
@@ -1931,10 +2022,11 @@ export async function sendLocalLlmChat(
     return {
       text: finalText,
       thinking: parsed.thinking || undefined,
-      model:
-        settings.activeLlmRuntime === 'llama_native'
-          ? `${settings.llmModelName || data.model || 'llama.cpp'} (로컬 GGUF)`
-          : data.model || settings.llmModelName,
+      model: resolveLocalExecutionModelLabel(
+        settings,
+        data.model,
+        options?.activeLocalModelName
+      ),
     };
   }
 
@@ -2082,8 +2174,13 @@ export async function sendVisionLlmPrompt(
   const isLocal = isLocalOrLanUrl(completionsUrl);
   const directMode = isLocal || isNativeAndroidApp();
 
+  const visionRequestModel =
+    settings.activeLlmRuntime === 'llama_native'
+      ? stripLocalModelExt(getActiveLlamaRuntimeInfo()?.modelName) || 'local-vision-model'
+      : settings.llmModelName || 'local-vision-model';
+
   const body: Record<string, unknown> = {
-    model: settings.llmModelName || 'local-vision-model',
+    model: visionRequestModel,
     temperature: 0.15,
     max_tokens: 2048,
     ...(isLocal ? { chat_template_kwargs: { enable_thinking: false } } : {}),
@@ -2158,7 +2255,7 @@ export async function sendVisionLlmPrompt(
       text: stripThinkingIfDisabled(rawContent, false),
       model:
         settings.activeLlmRuntime === 'llama_native'
-          ? `${settings.llmModelName || data.model || 'llama.cpp'} (로컬 비전)`
+          ? `${stripLocalModelExt(getActiveLlamaRuntimeInfo()?.modelName) || stripLocalModelExt(data.model) || 'llama.cpp'} (로컬 비전)`
           : data.model || settings.llmModelName,
     };
   }

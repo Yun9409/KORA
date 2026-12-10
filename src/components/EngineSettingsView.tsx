@@ -775,8 +775,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         const backendNote = res.backend ? ` · 가속: ${res.backend}` : '';
         const visionNote = res.hasVision ? ' · Vision(mmproj) 활성' : '';
         const rescueNote = res.memoryRescueMode ? ' · 대용량 RAM 복구(CPU mmap)' : '';
+        const fallbackNote = res.fallbackReason ? ` · 폴백: ${res.fallbackReason}` : '';
         setLoaderNotice(
-          `llama.cpp 재시작 완료: ${res.modelName}${backendNote}${visionNote}${rescueNote} (K:${settings.kvCacheTypeK} / V:${settings.kvCacheTypeV} · FA:${settings.flashAttn} · ctx:${res.contextSize || settings.contextSize})`
+          `llama.cpp 재시작 완료: ${res.modelName}${backendNote}${visionNote}${rescueNote}${fallbackNote} (K:${settings.kvCacheTypeK} / V:${settings.kvCacheTypeV} · FA:${settings.flashAttn} · ctx:${res.contextSize || settings.contextSize})`
         );
       }
       void KoraOnDevice.getEngineStatus()
@@ -4611,29 +4612,47 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
                   llama.cpp (.gguf) 하드웨어 가속 백엔드
                 </p>
-                {engineStatus?.llamaRunning && engineStatus.llamaActiveBackend && (
+                {(llamaInfo?.backend || (engineStatus?.llamaRunning && engineStatus.llamaActiveBackend)) && (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span
-                      className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold ${
-                        /vulkan|hexagon|npu|htp|opencl|gpu/i.test(engineStatus.llamaActiveBackend)
-                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                          : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                      }`}
-                    >
-                      실행 중: {engineStatus.llamaActiveBackend}
-                    </span>
-                    {llamaInfo && llamaInfo.effectiveContextSize > 0 && (
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[11px] font-mono ${
-                          llamaInfo.contextReduced
-                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 font-semibold'
-                            : 'bg-[var(--kora-surface-2)] text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        ctx {llamaInfo.effectiveContextSize} · t {llamaInfo.threads}/{llamaInfo.threadsBatch} · b {llamaInfo.batchSize}/{llamaInfo.ubatchSize}
-                        {llamaInfo.contextReduced ? ' (RAM 보호 조정)' : ''}
-                      </span>
-                    )}
+                    {(() => {
+                      const activeBackend =
+                        llamaInfo?.backend || engineStatus?.llamaActiveBackend || 'CPU';
+                      const activeFallback =
+                        llamaInfo?.fallbackReason || engineStatus?.llamaFallbackReason || '';
+                      return (
+                        <>
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold ${
+                              /vulkan|hexagon|npu|htp|opencl|gpu/i.test(activeBackend)
+                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            실행 중: {activeBackend}
+                          </span>
+                          {llamaInfo && llamaInfo.effectiveContextSize > 0 && (
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[11px] font-mono ${
+                                llamaInfo.contextReduced
+                                  ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 font-semibold'
+                                  : 'bg-[var(--kora-surface-2)] text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              ctx {llamaInfo.contextReduced
+                                ? `${llamaInfo.requestedContextSize}→${llamaInfo.effectiveContextSize}`
+                                : llamaInfo.effectiveContextSize}{' '}
+                              · t {llamaInfo.threads}/{llamaInfo.threadsBatch} · b {llamaInfo.batchSize}/{llamaInfo.ubatchSize}
+                              {llamaInfo.contextReduced ? ' (RAM 보호 조정)' : ''}
+                            </span>
+                          )}
+                          {activeFallback && (
+                            <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-amber-500/12 text-amber-700 dark:text-amber-300">
+                              폴백: {activeFallback}
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 )}
               </div>
@@ -4672,7 +4691,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 })}
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Hexagon NPU · Vulkan GPU · Adreno OpenCL · KleidiAI CPU 자동/수동 가속 (GPU 레이어 -1 = 자동)
+                Hexagon NPU · Vulkan GPU · Adreno OpenCL · CPU 자동/수동 가속 (GPU 레이어 -1 = 자동)
               </p>
             </div>
 
@@ -4723,12 +4742,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     LiteRT-LM MTP 추측 디코딩 (Speculative Decoding)
                   </span>
                   <span className="block text-[11px] text-slate-500 dark:text-slate-400">
-                    지원 모델에서 토큰 생성 가속 · 일부 기기에서 속도가 떨어지면 끄기(OFF) 권장
+                    실험적 기능 (기본 OFF 권장) · 활성화 시 일부 모델에서 반복 루프나 출력 저하가 발생할 수 있습니다
                   </span>
                 </div>
                 <input
                   type="checkbox"
-                  checked={settings.liteRtSpeculativeDecoding !== false}
+                  checked={Boolean(settings.liteRtSpeculativeDecoding)}
                   onChange={(e) =>
                     onUpdateSettings({ liteRtSpeculativeDecoding: e.target.checked })
                   }
@@ -5337,7 +5356,18 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               <input
                 type="checkbox"
                 checked={settings.useJinja}
-                onChange={(e) => onUpdateSettings({ useJinja: e.target.checked })}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  const patch: Partial<EngineSettings> = { useJinja: checked };
+                  if (
+                    checked &&
+                    settings.chatTemplateMode !== 'auto' &&
+                    settings.chatTemplateMode !== 'custom'
+                  ) {
+                    patch.chatTemplateMode = 'auto';
+                  }
+                  onUpdateSettings(patch);
+                }}
                 className="w-4 h-4 accent-[#3B9EFF] shrink-0"
               />
             </label>
@@ -5348,11 +5378,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </label>
               <select
                 value={settings.chatTemplateMode}
-                onChange={(e) =>
-                  onUpdateSettings({
-                    chatTemplateMode: e.target.value as ChatTemplatePreset,
-                  })
-                }
+                onChange={(e) => {
+                  const nextMode = e.target.value as ChatTemplatePreset;
+                  const patch: Partial<EngineSettings> = { chatTemplateMode: nextMode };
+                  if (nextMode === 'auto' || nextMode === 'custom') {
+                    patch.useJinja = true;
+                  } else {
+                    // Built-in template names must run with --no-jinja so llama-server does not interpret the name as a literal Jinja body
+                    patch.useJinja = false;
+                  }
+                  onUpdateSettings(patch);
+                }}
                 className="kora-input w-full h-10 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100"
               >
                 {CHAT_TEMPLATE_PRESETS.map((opt) => (
@@ -5361,6 +5397,13 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   </option>
                 ))}
               </select>
+              {settings.useJinja &&
+                settings.chatTemplateMode !== 'auto' &&
+                settings.chatTemplateMode !== 'custom' && (
+                  <p className="text-[11px] text-amber-600 dark:text-amber-300">
+                    Jinja2 활성 시 내장 프리셋({settings.chatTemplateMode}) 대신 GGUF 모델 내장 템플릿이 자동 적용됩니다.
+                  </p>
+                )}
             </div>
 
             {settings.chatTemplateMode === 'custom' && (
@@ -6093,9 +6136,18 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                       {engineStatus?.llamaRunning
-                        ? `실행 중 (${engineStatus.llamaActiveBackend || 'CPU'}) · ${engineStatus.llamaLoadedModel || 'GGUF'}`
+                        ? `실행 중 (${engineStatus.llamaActiveBackend || 'CPU'}${
+                            engineStatus.llamaContextSize
+                              ? ` · ctx ${engineStatus.llamaContextSize}`
+                              : ''
+                          }) · ${engineStatus.llamaLoadedModel || 'GGUF'}`
                         : '현재 실행 중인 llama-server 없음'}
                     </p>
+                    {engineStatus?.llamaRunning && engineStatus.llamaFallbackReason && (
+                      <p className="text-[11px] text-amber-600 dark:text-amber-300 truncate">
+                        폴백: {engineStatus.llamaFallbackReason}
+                      </p>
+                    )}
                   </div>
                   <button
                     type="button"

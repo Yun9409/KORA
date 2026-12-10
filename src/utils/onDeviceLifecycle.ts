@@ -145,6 +145,8 @@ export interface ActiveLlamaRuntimeInfo {
   modelPath: string;
   modelName: string;
   backend: string;
+  backendKind: string;
+  fallbackReason: string;
   requestedContextSize: number;
   effectiveContextSize: number;
   threads: number;
@@ -183,6 +185,8 @@ function setActiveLlamaRuntimeInfo(next: ActiveLlamaRuntimeInfo | null): void {
     prev?.modelPath === next?.modelPath &&
     prev?.modelName === next?.modelName &&
     prev?.backend === next?.backend &&
+    prev?.backendKind === next?.backendKind &&
+    prev?.fallbackReason === next?.fallbackReason &&
     prev?.requestedContextSize === next?.requestedContextSize &&
     prev?.effectiveContextSize === next?.effectiveContextSize &&
     prev?.threads === next?.threads &&
@@ -233,6 +237,8 @@ export function syncActiveLlamaRuntimeFromStatus(
     modelPath: status.llamaLoadedPath || '',
     modelName: status.llamaLoadedModel || '',
     backend,
+    backendKind: status.llamaBackendKind || '',
+    fallbackReason: status.llamaFallbackReason || '',
     requestedContextSize,
     effectiveContextSize,
     threads: Math.max(0, Math.round(status.llamaThreads || 0)),
@@ -263,6 +269,8 @@ function updateLlamaRuntimeInfoFromStartResult(
     modelPath: res.modelPath || '',
     modelName: res.modelName || '',
     backend: res.backend || '',
+    backendKind: res.backendKind || '',
+    fallbackReason: res.fallbackReason || '',
     requestedContextSize,
     effectiveContextSize,
     threads: Math.max(0, Math.round(res.threads || 0)),
@@ -559,7 +567,7 @@ function buildLocalLlmLoadSignature(
       backend: settings.liteRtBackend || 'gpu',
       contextSize: getRequestedLiteRtContextSize(settings),
       nThreads: settings.nThreads,
-      speculative: settings.liteRtSpeculativeDecoding !== false,
+      speculative: Boolean(settings.liteRtSpeculativeDecoding),
     });
   }
   return JSON.stringify({
@@ -855,7 +863,7 @@ export async function ensureLocalLlmLoaded(
         maxTokens: requestedLiteRtCtx,
         threads: settings.nThreads,
         enableVision: wantLiteRtVision,
-        enableSpeculative: settings.liteRtSpeculativeDecoding !== false,
+        enableSpeculative: Boolean(settings.liteRtSpeculativeDecoding),
       });
       setLocalLlmAuthToken(liteRes?.localApiToken, parsePortFromBaseUrl(liteRes?.baseUrl) ?? 8080);
       updateLiteRtRuntimeInfoFromLoadResult(liteRes);
@@ -870,7 +878,11 @@ export async function ensureLocalLlmLoaded(
       );
       setLocalLlmAuthToken(startRes?.localApiToken, startRes?.port);
       updateLlamaRuntimeInfoFromStartResult(startRes, settings.contextSize);
-      if (startRes.contextSize && startRes.contextSize < settings.contextSize) {
+      if (startRes.fallbackReason) {
+        onStatus?.(
+          `${startRes.backend || '로컬 백엔드'} 로드됨 (${startRes.fallbackReason})`
+        );
+      } else if (startRes.contextSize && startRes.contextSize < settings.contextSize) {
         onStatus?.(
           `메모리 보호를 위해 GGUF 컨텍스트가 ${settings.contextSize} → ${startRes.contextSize}으로 자동 조정되었습니다.`
         );
@@ -1001,7 +1013,7 @@ export async function reloadLocalLlmWithLifecycle(
           backend: settings.liteRtBackend || 'gpu',
           maxTokens: getRequestedLiteRtContextSize(settings),
           threads: settings.nThreads,
-          enableSpeculative: settings.liteRtSpeculativeDecoding !== false,
+          enableSpeculative: Boolean(settings.liteRtSpeculativeDecoding),
         });
         setLocalLlmAuthToken(res?.localApiToken, parsePortFromBaseUrl(res?.baseUrl) ?? 8080);
         updateLiteRtRuntimeInfoFromLoadResult(res);

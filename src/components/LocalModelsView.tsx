@@ -686,10 +686,23 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                   llama.cpp (.gguf):{' '}
                   {engineStatus.hasLlamaBinary
                     ? engineStatus.llamaRunning
-                      ? `실행 중 (${engineStatus.llamaLoadedModel})`
+                      ? `실행 중 (${engineStatus.llamaLoadedModel}${
+                          engineStatus.llamaActiveBackend
+                            ? ` · ${engineStatus.llamaActiveBackend}`
+                            : ''
+                        }${
+                          engineStatus.llamaContextSize
+                            ? ` · ${engineStatus.llamaContextSize} ctx`
+                            : ''
+                        })`
                       : '대기 중'
                     : '미포함'}
                 </p>
+                {engineStatus.llamaRunning && engineStatus.llamaFallbackReason && (
+                  <p className="text-[11px] text-amber-600 dark:text-amber-300">
+                    폴백 사유: {engineStatus.llamaFallbackReason}
+                  </p>
+                )}
                 <p className="text-slate-600 dark:text-slate-300">
                   LiteRT-LM (.litertlm):{' '}
                   {engineStatus.hasLiteRtEngine
@@ -849,11 +862,47 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                             ? ` · 실행 중 (${engineStatus.liteRtMaxTokens} ctx${
                                 engineStatus.liteRtContextFallbackApplied ? ' · 자동 폴백' : ''
                               })`
-                            : ' · 실행 중'
+                            : !isLiteRt && engineStatus?.llamaRunning
+                              ? ` · 실행 중 (${engineStatus.llamaActiveBackend || 'CPU'}${
+                                  engineStatus.llamaContextSize
+                                    ? ` · ${engineStatus.llamaContextSize} ctx`
+                                    : ''
+                                })`
+                              : ' · 실행 중'
                           : isSelected
                             ? ' · 선택됨 (자동 로드)'
                             : ''}
                       </p>
+
+                      {running && !isLiteRt && engineStatus?.llamaRunning && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold ${
+                              /vulkan|hexagon|npu|htp|opencl|gpu/i.test(
+                                engineStatus.llamaActiveBackend || ''
+                              )
+                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                            }`}
+                          >
+                            {engineStatus.llamaActiveBackend || 'CPU'}
+                          </span>
+                          {engineStatus.llamaContextSize ? (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-mono bg-[var(--kora-surface-3)] text-slate-600 dark:text-slate-300">
+                              {engineStatus.llamaRequestedContextSize &&
+                              engineStatus.llamaRequestedContextSize >
+                                engineStatus.llamaContextSize
+                                ? `ctx ${engineStatus.llamaRequestedContextSize}→${engineStatus.llamaContextSize}`
+                                : `ctx ${engineStatus.llamaContextSize}`}
+                            </span>
+                          ) : null}
+                          {engineStatus.llamaFallbackReason && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-medium bg-amber-500/12 text-amber-700 dark:text-amber-300">
+                              {engineStatus.llamaFallbackReason}
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       {model.filePath && (
                         <p className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate">

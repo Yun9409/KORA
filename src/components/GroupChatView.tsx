@@ -874,6 +874,22 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     setStreamPhase('preparing');
 
     const effectiveSettings = applyPresetSampling(settings, activePreset || undefined);
+    const isLocalGroupRuntime =
+      effectiveSettings.activeLlmRuntime === 'llama_native' ||
+      effectiveSettings.activeLlmRuntime === 'litert_native';
+    const activeGroupLocalModel = isLocalGroupRuntime
+      ? localLlms.find((m) => m.id === effectiveSettings.activeLocalModelId) ||
+        localLlms.find((m) => {
+          const isL =
+            (m.format || '').toUpperCase() === 'LITERT' ||
+            /\.(litertlm|task)$/i.test(m.fileName);
+          return effectiveSettings.activeLlmRuntime === 'litert_native' ? isL : !isL;
+        }) ||
+        localLlms[0]
+      : undefined;
+    const activeGroupLocalName = activeGroupLocalModel
+      ? activeGroupLocalModel.name || activeGroupLocalModel.fileName
+      : undefined;
     const res = await sendLocalLlmChat(
       effectiveSettings,
       systemPrompt,
@@ -889,7 +905,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             ? 'writing'
             : 'preparing';
         setStreamPhase((prev) => (prev === nextPhase ? prev : nextPhase));
-      }
+      },
+      { activeLocalModelName: activeGroupLocalName }
     );
 
     // Strip accidental leading speaker prefix if model emitted "Name: " & apply editoutput regex

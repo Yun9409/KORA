@@ -189,7 +189,7 @@ jobs:
           ) || echo "Static OpenCL ICD Loader setup failed (non-fatal); proceeding without OpenCL."
           rm -rf /tmp/opencl-headers-src /tmp/opencl-icd-src
 
-          # Attempt 1: Static 16KB-aligned Snapdragon Hexagon NPU + Vulkan GPU + OpenCL (Adreno) + KleidiAI CPU build inside official container.
+          # Attempt 1: Static 16KB-aligned Snapdragon Hexagon NPU + Vulkan GPU + OpenCL (Adreno) + CPU build inside official container.
           # Uses BUILD_SHARED_LIBS=OFF + GGML_STATIC=ON + GGML_BACKEND_DL=OFF + c++_static + ZERO patchelf
           # so ARM64 host never hits cross-.so STL / Android 14-16 linker64 PT_LOAD SIGSEGV (exit 139);
           # only Hexagon DSP skeleton ELFs (libggml-htp*.so) are staged alongside static libllama_server.so.
@@ -251,12 +251,9 @@ jobs:
               -DLLAMA_BUILD_TOOLS=ON \
               -DLLAMA_BUILD_SERVER=ON
           }
-          if ! configure_npu_llama ON "$OCL_FLAGS"; then
-            echo "CMake configure with KleidiAI/OpenCL failed; retrying without KleidiAI..."
-            if ! configure_npu_llama OFF "$OCL_FLAGS"; then
-              echo "CMake configure with OpenCL failed; retrying with GGML_OPENCL=OFF..."
-              configure_npu_llama OFF "-DGGML_OPENCL=OFF"
-            fi
+          if ! configure_npu_llama OFF "$OCL_FLAGS"; then
+            echo "CMake configure with OpenCL failed; retrying with GGML_OPENCL=OFF..."
+            configure_npu_llama OFF "-DGGML_OPENCL=OFF"
           fi
           cmake --build build-sd-npu --target llama-server -j"$(nproc)"
           for T in $(ninja -C build-sd-npu -t targets all 2>/dev/null | cut -d: -f1 | grep -E '^(ggml-htp|htp-v)' | sort -u); do
@@ -283,7 +280,7 @@ jobs:
                 && echo "$NEEDED_CHECK" | grep -q "libvulkan.so" \
                 && ! echo "$NEEDED_CHECK" | grep -qE "libc\+\+_shared\.so|libOpenCL\.so|libllama\.so|libggml\.so"; then
                 LLAMA_BUILT_HEXAGON=1
-                echo "Static 16KB Hexagon NPU + Vulkan GPU + OpenCL + KleidiAI CPU llama.cpp build SUCCEEDED!"
+                echo "Static 16KB Hexagon NPU + Vulkan GPU + OpenCL + CPU llama.cpp build SUCCEEDED!"
               else
                 echo "Static Hexagon container validation failed (bin=$CAND_BIN, skel=$HAS_HTP_SKEL); falling back to NDK Vulkan GPU build..."
               fi
@@ -301,7 +298,7 @@ jobs:
               cp -f "$HTP_SO" "android/app/src/main/jniLibs/arm64-v8a/$CLEAN_HTP"
             done
           else
-            # Guaranteed single-binary Android NDK Static Vulkan GPU + OpenCL + KleidiAI CPU build
+            # Guaranteed single-binary Android NDK Static Vulkan GPU + OpenCL + CPU build
             HOST_OCL_FLAGS="-DGGML_OPENCL=OFF"
             if [ -f /tmp/ocl-sdk/lib/libOpenCL.a ] && [ -f /tmp/ocl-sdk/include/CL/cl.h ]; then
               HOST_OCL_FLAGS="-DGGML_OPENCL=ON -DGGML_OPENCL_EMBED_KERNELS=ON -DGGML_OPENCL_USE_ADRENO_KERNELS=ON -DGGML_OPENCL_SMALL_ALLOC=ON -DOpenCL_INCLUDE_DIR=/tmp/ocl-sdk/include -DOpenCL_LIBRARY=/tmp/ocl-sdk/lib/libOpenCL.a"
@@ -342,10 +339,8 @@ jobs:
                 -DLLAMA_BUILD_TOOLS=ON \
                 -DLLAMA_BUILD_SERVER=ON
             }
-            if ! configure_host_llama ON "$HOST_OCL_FLAGS"; then
-              if ! configure_host_llama OFF "$HOST_OCL_FLAGS"; then
-                configure_host_llama OFF "-DGGML_OPENCL=OFF"
-              fi
+            if ! configure_host_llama OFF "$HOST_OCL_FLAGS"; then
+              configure_host_llama OFF "-DGGML_OPENCL=OFF"
             fi
             cmake --build /tmp/native-build/llamacpp/build --target llama-server -j"$(nproc)"
             LLAMA_BIN=$(find /tmp/native-build/llamacpp/build/bin -maxdepth 2 -type f -name "llama-server" | head -n 1)
