@@ -1,6 +1,209 @@
-import type { EngineSettings, RisuPreset } from '../types/studio';
+import type { EngineSettings, PresetSamplingOverrides, RisuPreset } from '../types/studio';
 import { evaluateRisuCbs } from './risuRenderer';
 import { parseMultiSelectIndices } from './risupCodec';
+
+function toFiniteSamplingNumber(raw: unknown): number | undefined {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : undefined;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function roundSampling(v: number): number {
+  return Math.round(v * 10000) / 10000;
+}
+
+function clampSampling(v: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, v));
+}
+
+export function normalizeTemperature(raw: unknown): number | undefined {
+  const num = toFiniteSamplingNumber(raw);
+  if (num === undefined) return undefined;
+  let v = num;
+  if (v > 2 && v <= 200) v = v / 100;
+  else if (v > 200) v = v / 1000;
+  return roundSampling(clampSampling(v, 0.0, 2.0));
+}
+
+export function normalizeRepetitionPenalty(raw: unknown): number | undefined {
+  const num = toFiniteSamplingNumber(raw);
+  if (num === undefined || num <= 0) return undefined;
+  const v = num > 10 ? num / 100 : num;
+  return roundSampling(clampSampling(v, 0.01, 2.0));
+}
+
+export function normalizeTopP(raw: unknown): number | undefined {
+  const num = toFiniteSamplingNumber(raw);
+  if (num === undefined || num <= 0) return undefined;
+  let v = num;
+  if (v > 1 && v <= 100) v = v / 100;
+  else if (v > 100) v = v / 1000;
+  return roundSampling(clampSampling(v, 0.01, 1.0));
+}
+
+export function normalizeMinP(raw: unknown): number | undefined {
+  const num = toFiniteSamplingNumber(raw);
+  if (num === undefined || num <= 0) return undefined;
+  const v = num > 1 ? num / 100 : num;
+  return roundSampling(clampSampling(v, 0.01, 1.0));
+}
+
+export function normalizePenalty(raw: unknown): number | undefined {
+  const num = toFiniteSamplingNumber(raw);
+  if (num === undefined) return undefined;
+  const v = Math.abs(num) > 2 ? num / 100 : num;
+  return roundSampling(clampSampling(v, -2.0, 2.0));
+}
+
+export function normalizeTopK(raw: unknown): number | undefined {
+  const num = toFiniteSamplingNumber(raw);
+  if (num === undefined || num <= 0) return undefined;
+  const n = Math.round(num);
+  return n >= 1 ? n : undefined;
+}
+
+export function normalizeMaxTokens(raw: unknown): number | undefined {
+  const num = toFiniteSamplingNumber(raw);
+  if (num === undefined || num <= 0) return undefined;
+  return Math.min(200000, Math.max(1, Math.round(num)));
+}
+
+export function normalizePresetSamplingOverrides(
+  raw?: PresetSamplingOverrides | Record<string, unknown> | null
+): PresetSamplingOverrides | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: PresetSamplingOverrides = {};
+
+  const temperature = normalizeTemperature(src.temperature);
+  if (temperature !== undefined) out.temperature = temperature;
+
+  const topP = normalizeTopP(src.topP ?? src.top_p);
+  if (topP !== undefined) out.topP = topP;
+
+  const topKNum = toFiniteSamplingNumber(src.topK ?? src.top_k);
+  if (topKNum !== undefined) {
+    out.topK = topKNum <= 0 ? 0 : normalizeTopK(topKNum);
+  }
+
+  const minPNum = toFiniteSamplingNumber(src.minP ?? src.min_p);
+  if (minPNum !== undefined) {
+    out.minP = minPNum <= 0 ? 0 : normalizeMinP(minPNum);
+  }
+
+  const repNum = toFiniteSamplingNumber(
+    src.repeatPenalty ?? src.repetition_penalty ?? src.rep_pen
+  );
+  if (repNum !== undefined) {
+    out.repeatPenalty = repNum <= 0 ? 0 : normalizeRepetitionPenalty(repNum);
+  }
+
+  const frequencyPenalty = normalizePenalty(src.frequencyPenalty ?? src.frequency_penalty);
+  if (frequencyPenalty !== undefined) out.frequencyPenalty = frequencyPenalty;
+
+  const presencePenalty = normalizePenalty(src.presencePenalty ?? src.presence_penalty);
+  if (presencePenalty !== undefined) out.presencePenalty = presencePenalty;
+
+  const maxTokens = normalizeMaxTokens(src.maxTokens ?? src.max_tokens ?? src.maxResponse);
+  if (maxTokens !== undefined) out.maxTokens = maxTokens;
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function normalizePreset(
+  preset: RisuPreset,
+  options?: { captureOriginalIfMissing?: boolean }
+): RisuPreset {
+  const samplingOverrides = normalizePresetSamplingOverrides(preset.samplingOverrides);
+  const originalSamplingOverrides =
+    preset.originalSamplingOverrides !== undefined
+      ? normalizePresetSamplingOverrides(preset.originalSamplingOverrides)
+      : options?.captureOriginalIfMissing && samplingOverrides
+        ? { ...samplingOverrides }
+        : undefined;
+
+  return {
+    ...preset,
+    samplingOverrides,
+    originalSamplingOverrides,
+  };
+}
+
+export function normalizePresetList(
+  presets: RisuPreset[],
+  options?: { captureOriginalIfMissing?: boolean }
+): RisuPreset[] {
+  return presets.map((p) => normalizePreset(p, options));
+}
+
+export interface NormalizedRemoteSamplingPayload {
+  temperature?: number;
+  top_p?: number;
+  top_k?: number;
+  min_p?: number;
+  repetition_penalty?: number;
+  frequency_penalty?: number;
+  presence_penalty?: number;
+  max_tokens?: number;
+}
+
+export function buildNormalizedRemoteSamplingPayload(
+  settings: Pick<
+    EngineSettings,
+    | 'temperature'
+    | 'topP'
+    | 'topK'
+    | 'minP'
+    | 'repeatPenalty'
+    | 'frequencyPenalty'
+    | 'presencePenalty'
+    | 'maxTokens'
+  >,
+  options?: { includeExtended?: boolean }
+): NormalizedRemoteSamplingPayload {
+  const payload: NormalizedRemoteSamplingPayload = {};
+
+  const temperature = normalizeTemperature(settings.temperature);
+  if (temperature !== undefined) payload.temperature = temperature;
+
+  const topP = normalizeTopP(settings.topP);
+  if (topP !== undefined) payload.top_p = topP;
+
+  const frequencyPenalty = normalizePenalty(settings.frequencyPenalty);
+  if (frequencyPenalty !== undefined && frequencyPenalty !== 0) {
+    payload.frequency_penalty = frequencyPenalty;
+  }
+
+  const presencePenalty = normalizePenalty(settings.presencePenalty);
+  if (presencePenalty !== undefined && presencePenalty !== 0) {
+    payload.presence_penalty = presencePenalty;
+  }
+
+  if (options?.includeExtended) {
+    const topK = normalizeTopK(settings.topK);
+    if (topK !== undefined) payload.top_k = topK;
+
+    const minP = normalizeMinP(settings.minP);
+    if (minP !== undefined) payload.min_p = minP;
+
+    const repeatPenalty = normalizeRepetitionPenalty(settings.repeatPenalty);
+    if (repeatPenalty !== undefined && repeatPenalty !== 1) {
+      payload.repetition_penalty = repeatPenalty;
+    }
+  }
+
+  const maxTokens = normalizeMaxTokens(settings.maxTokens);
+  if (maxTokens !== undefined) payload.max_tokens = maxTokens;
+
+  return payload;
+}
 
 /**
  * Resolves the active RisuP preset across all Kora views.
@@ -15,25 +218,24 @@ export function resolveActivePreset(
 }
 
 /**
- * Merges a RisuP preset's samplingOverrides onto global EngineSettings when present.
+ * Merges a RisuP preset's normalized samplingOverrides onto global EngineSettings when present.
  * Used uniformly across ChatWorkspace, GroupChatView, and CharacterWorkshopView.
  */
 export function applyPresetSampling(
   settings: EngineSettings,
   preset?: RisuPreset | null
 ): EngineSettings {
-  const ov = preset?.samplingOverrides;
+  const ov = normalizePresetSamplingOverrides(preset?.samplingOverrides);
   if (!ov) return settings;
   const next: EngineSettings = { ...settings };
-  if (typeof ov.temperature === 'number' && Number.isFinite(ov.temperature)) {
-    next.temperature = ov.temperature;
-  }
-  if (typeof ov.topP === 'number' && Number.isFinite(ov.topP)) {
-    next.topP = ov.topP;
-  }
-  if (typeof ov.repeatPenalty === 'number' && Number.isFinite(ov.repeatPenalty)) {
-    next.repeatPenalty = ov.repeatPenalty;
-  }
+  if (ov.temperature !== undefined) next.temperature = ov.temperature;
+  if (ov.topP !== undefined) next.topP = ov.topP;
+  if (ov.topK !== undefined) next.topK = ov.topK;
+  if (ov.minP !== undefined) next.minP = ov.minP;
+  if (ov.repeatPenalty !== undefined) next.repeatPenalty = ov.repeatPenalty;
+  if (ov.frequencyPenalty !== undefined) next.frequencyPenalty = ov.frequencyPenalty;
+  if (ov.presencePenalty !== undefined) next.presencePenalty = ov.presencePenalty;
+  if (ov.maxTokens !== undefined) next.maxTokens = ov.maxTokens;
   return next;
 }
 

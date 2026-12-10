@@ -99,6 +99,7 @@ import {
 import { CollapsibleBlock } from './CollapsibleBlock';
 import { LocalModelsView } from './LocalModelsView';
 import { NumericInput } from './NumericInput';
+import { formatSamplingSummary, PresetSamplingEditor } from './PresetSamplingEditor';
 import {
   PresetRegexControlList,
   PresetToggleControlList,
@@ -2808,15 +2809,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                         </p>
                         {activePreset.samplingOverrides && (
                           <p className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
-                            {activePreset.samplingOverrides.temperature !== undefined
-                              ? `Temp ${activePreset.samplingOverrides.temperature} `
-                              : ''}
-                            {activePreset.samplingOverrides.topP !== undefined
-                              ? `TopP ${activePreset.samplingOverrides.topP} `
-                              : ''}
-                            {activePreset.samplingOverrides.repeatPenalty !== undefined
-                              ? `Rep ${activePreset.samplingOverrides.repeatPenalty}`
-                              : ''}
+                            {formatSamplingSummary(activePreset.samplingOverrides)}
                           </p>
                         )}
                       </div>
@@ -2831,8 +2824,19 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                                 ? { temperature: ov.temperature }
                                 : {}),
                               ...(ov.topP !== undefined ? { topP: ov.topP } : {}),
-                              ...(ov.repeatPenalty !== undefined
+                              ...(ov.topK !== undefined ? { topK: ov.topK } : {}),
+                              ...(ov.minP !== undefined ? { minP: ov.minP } : {}),
+                              ...(ov.repeatPenalty !== undefined && ov.repeatPenalty > 0
                                 ? { repeatPenalty: ov.repeatPenalty }
+                                : {}),
+                              ...(ov.frequencyPenalty !== undefined
+                                ? { frequencyPenalty: ov.frequencyPenalty }
+                                : {}),
+                              ...(ov.presencePenalty !== undefined
+                                ? { presencePenalty: ov.presencePenalty }
+                                : {}),
+                              ...(ov.maxTokens !== undefined
+                                ? { maxTokens: ov.maxTokens }
                                 : {}),
                             });
                             setPresetNotice(
@@ -2846,6 +2850,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       )}
                     </div>
                   </div>
+                  <PresetSamplingEditor
+                    preset={activePreset}
+                    settings={settings}
+                    onUpdatePreset={onUpdatePreset}
+                    onNotice={(msg) => setPresetNotice(msg)}
+                  />
                 </div>
 
                 {/* Matching Chat Preset Modal Tabs */}

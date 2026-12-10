@@ -340,6 +340,17 @@ export interface RisuPromptBlock {
   enabled: boolean;
 }
 
+export interface PresetSamplingOverrides {
+  temperature?: number;
+  topP?: number;
+  topK?: number;
+  minP?: number;
+  repeatPenalty?: number;
+  frequencyPenalty?: number;
+  presencePenalty?: number;
+  maxTokens?: number;
+}
+
 export interface RisuPreset {
   id: string;
   name: string;
@@ -352,11 +363,8 @@ export interface RisuPreset {
   toggleValues?: Record<string, string>;
   promptBlocks?: RisuPromptBlock[];
   regexScripts: RegexScript[];
-  samplingOverrides?: {
-    temperature?: number;
-    topP?: number;
-    repeatPenalty?: number;
-  };
+  samplingOverrides?: PresetSamplingOverrides;
+  originalSamplingOverrides?: PresetSamplingOverrides;
 }
 
 export interface ChatMessage {

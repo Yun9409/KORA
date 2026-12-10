@@ -6,6 +6,14 @@ import {
   KoraOnDevice,
   setLocalLlmAuthToken,
 } from './nativeBridge';
+import {
+  buildNormalizedRemoteSamplingPayload,
+  normalizeMinP,
+  normalizePenalty,
+  normalizeRepetitionPenalty,
+  normalizeTemperature,
+  normalizeTopP,
+} from './presetUtils';
 
 export interface BackendConnectionResult {
   ok: boolean;
@@ -1325,13 +1333,44 @@ export async function sendLocalLlmChat(
     .map((s) => s.trim())
     .filter(Boolean);
 
+  const remoteSampling = !isLocal
+    ? buildNormalizedRemoteSamplingPayload(settings, {
+        includeExtended: isOpenRouterEndpoint(completionsUrl),
+      })
+    : null;
+
+  const localFrequencyPenalty = isLocal ? normalizePenalty(settings.frequencyPenalty) : undefined;
+  const localPresencePenalty = isLocal ? normalizePenalty(settings.presencePenalty) : undefined;
+
   const body: Record<string, unknown> = {
     model: settings.llmModelName || 'local-gguf-model',
     messages: formattedMessages,
-    temperature: settings.temperature,
-    top_p: settings.topP,
-    ...(settings.frequencyPenalty !== 0 ? { frequency_penalty: settings.frequencyPenalty } : {}),
-    ...(settings.presencePenalty !== 0 ? { presence_penalty: settings.presencePenalty } : {}),
+    ...(remoteSampling
+      ? remoteSampling
+      : {
+          ...(Number.isFinite(settings.temperature)
+            ? {
+                temperature:
+                  settings.temperature > 5
+                    ? (normalizeTemperature(settings.temperature) ?? 0.8)
+                    : Math.max(0, settings.temperature),
+              }
+            : {}),
+          ...(Number.isFinite(settings.topP) && settings.topP > 0
+            ? {
+                top_p:
+                  settings.topP > 1
+                    ? (normalizeTopP(settings.topP) ?? 0.95)
+                    : settings.topP,
+              }
+            : {}),
+          ...(localFrequencyPenalty !== undefined && localFrequencyPenalty !== 0
+            ? { frequency_penalty: localFrequencyPenalty }
+            : {}),
+          ...(localPresencePenalty !== undefined && localPresencePenalty !== 0
+            ? { presence_penalty: localPresencePenalty }
+            : {}),
+        }),
     ...(settings.seed >= 0 ? { seed: settings.seed } : {}),
     ...(stopList.length > 0 ? { stop: stopList } : {}),
     ...(settings.reasoningEffort !== 'auto'
@@ -1345,13 +1384,14 @@ export async function sendLocalLlmChat(
     fitted.effectiveContextSize - fitted.estimatedInputTokens - 48
   );
   const safeMaxFallback = Math.min(6144, Math.max(512, remainingForOutput));
-  if (settings.maxTokens > 0) {
-    body.max_tokens = settings.maxTokens;
-    if (isLocal) {
-      body.n_predict = settings.maxTokens;
+  if (isLocal) {
+    if (settings.maxTokens > 0) {
+      const localMaxTok = Math.max(1, Math.round(settings.maxTokens));
+      body.max_tokens = localMaxTok;
+      body.n_predict = localMaxTok;
+    } else {
+      body.n_predict = safeMaxFallback;
     }
-  } else if (isLocal) {
-    body.n_predict = safeMaxFallback;
   }
 
   // Full llama.cpp / LM Studio / Unsloth local inference & sampler extensions
@@ -1367,11 +1407,18 @@ export async function sendLocalLlmChat(
         enable_thinking: options?.jsonMode ? false : settings.enableThinking,
       };
     }
-    if (settings.topK > 0) body.top_k = settings.topK;
-    if (settings.minP > 0) body.min_p = settings.minP;
+    if (settings.topK > 0) body.top_k = Math.round(settings.topK);
+    if (settings.minP > 0) {
+      body.min_p = settings.minP > 1 ? (normalizeMinP(settings.minP) ?? 0.05) : settings.minP;
+    }
     if (settings.typicalP > 0 && settings.typicalP < 1) body.typical_p = settings.typicalP;
     if (settings.topNSigma > 0) body.top_n_sigma = settings.topNSigma;
-    body.repeat_penalty = settings.repeatPenalty;
+    if (Number.isFinite(settings.repeatPenalty) && settings.repeatPenalty > 0) {
+      body.repeat_penalty =
+        settings.repeatPenalty > 10
+          ? (normalizeRepetitionPenalty(settings.repeatPenalty) ?? 1)
+          : settings.repeatPenalty;
+    }
     body.repeat_last_n = settings.repeatPenaltyRange;
 
     if (settings.dynatempRange > 0) {
@@ -1396,11 +1443,6 @@ export async function sendLocalLlmChat(
     if (samplerSeq.length > 0 && normalizedSamplers !== DEFAULT_SAMPLERS_ORDER) {
       body.samplers = samplerSeq;
     }
-  } else if (isOpenRouterEndpoint(completionsUrl)) {
-    // OpenRouter also supports min_p, top_k, and repetition_penalty natively
-    if (settings.topK > 0) body.top_k = settings.topK;
-    if (settings.minP > 0) body.min_p = settings.minP;
-    if (settings.repeatPenalty !== 1) body.repetition_penalty = settings.repeatPenalty;
   }
 
   if (options?.jsonMode) {
@@ -1427,9 +1469,12 @@ export async function sendLocalLlmChat(
   const buildMinimalOpenAiBody = (): Record<string, unknown> => ({
     model: body.model,
     messages: body.messages,
-    temperature: settings.temperature,
-    top_p: settings.topP,
-    max_tokens: settings.maxTokens > 0 ? settings.maxTokens : Math.min(4096, safeMaxFallback),
+    ...(body.temperature !== undefined ? { temperature: body.temperature } : {}),
+    ...(body.top_p !== undefined ? { top_p: body.top_p } : {}),
+    max_tokens:
+      typeof body.max_tokens === 'number' && body.max_tokens > 0
+        ? body.max_tokens
+        : Math.min(4096, safeMaxFallback),
   });
 
   const initialTimeoutMs =

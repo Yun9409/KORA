@@ -301,6 +301,7 @@ import {
   parseRisuCustomToggles,
   RisupDecompLimitError,
 } from './risupCodec';
+import { normalizePresetSamplingOverrides } from './presetUtils';
 
 // RPack decoding is provided by ./risupCodec
 
@@ -1606,12 +1607,7 @@ export async function parseRisuPresetFile(file: File): Promise<RisuPreset> {
     (t) => t.kind !== 'divider' && t.kind !== 'group' && t.kind !== 'caption'
   ).length;
 
-  const rawTemp =
-    typeof parsed.temperature === 'number'
-      ? parsed.temperature > 2
-        ? parsed.temperature / 100
-        : parsed.temperature
-      : undefined;
+  const samplingOverrides = normalizePresetSamplingOverrides(parsed);
 
   return {
     id: `preset-${Date.now()}`,
@@ -1646,14 +1642,8 @@ export async function parseRisuPresetFile(file: File): Promise<RisuPreset> {
     toggleValues: initialValues,
     promptBlocks: promptBlocks.length > 0 ? promptBlocks : undefined,
     regexScripts,
-    samplingOverrides: {
-      temperature: rawTemp,
-      topP: typeof parsed.top_p === 'number' ? parsed.top_p : undefined,
-      repeatPenalty:
-        typeof parsed.repetition_penalty === 'number'
-          ? parsed.repetition_penalty
-          : undefined,
-    },
+    samplingOverrides,
+    originalSamplingOverrides: samplingOverrides ? { ...samplingOverrides } : undefined,
   };
 }
 

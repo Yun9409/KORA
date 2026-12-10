@@ -88,6 +88,7 @@ import {
   type UnifiedRagTraceEntry,
 } from '../utils/unifiedRagEngine';
 import { RagContextBadge } from './RagContextBadge';
+import { PresetSamplingEditor } from './PresetSamplingEditor';
 import { WorkshopLorebookList } from './WorkshopLorebookList';
 import { WorkshopCopilotTab } from './WorkshopCopilotTab';
 import type {
@@ -152,6 +153,7 @@ interface CharacterWorkshopViewProps {
   activePresetId: string;
   onSelectPreset: (id: string) => void;
   onAddPreset: (preset: RisuPreset) => void;
+  onUpdatePreset: (preset: RisuPreset) => void;
   models?: LocalModel[];
   settings: EngineSettings;
   ltmMemories?: LtmMemoryNode[];
@@ -476,6 +478,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   activePresetId,
   onSelectPreset,
   onAddPreset,
+  onUpdatePreset,
   models = [],
   settings,
   ltmMemories = [],
@@ -4423,6 +4426,15 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   />
                   AI 입력에 프리셋 반영
                 </label>
+                {activePreset && (
+                  <PresetSamplingEditor
+                    preset={activePreset}
+                    settings={settings}
+                    onUpdatePreset={onUpdatePreset}
+                    compact
+                    onNotice={(msg) => setNotice(msg)}
+                  />
+                )}
               </div>
 
               {/* Global RAG Controls & Logs */}

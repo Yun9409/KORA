@@ -45,6 +45,7 @@ import {
   loadTokensSyncFallback,
   saveTokensToDevice,
 } from './utils/tokenVault';
+import { normalizePreset, normalizePresetList } from './utils/presetUtils';
 import type { PendingRisuCardImport } from './components/RisuFullMiniApp';
 import {
   deleteCharAssetsFromIdb,
@@ -620,7 +621,9 @@ export default function App() {
   );
   activeCharIdRef.current = activeCharId;
   const [presets, setPresets] = useState<RisuPreset[]>(() =>
-    loadSavedState('presets', INITIAL_PRESETS)
+    normalizePresetList(loadSavedState('presets', INITIAL_PRESETS), {
+      captureOriginalIfMissing: true,
+    })
   );
   const [activePresetId, setActivePresetId] = useState<string>(() =>
     loadSavedState('activePresetId', INITIAL_PRESETS[0].id)
@@ -875,7 +878,9 @@ export default function App() {
             setActiveCharId(core.activeCharId);
           }
           if (Array.isArray(core.presets)) {
-            setPresets(core.presets);
+            setPresets(
+              normalizePresetList(core.presets, { captureOriginalIfMissing: true })
+            );
           }
           if (typeof core.activePresetId === 'string') {
             setActivePresetId(core.activePresetId);
@@ -1480,6 +1485,14 @@ export default function App() {
     }));
   };
 
+  const handleAddPreset = useCallback((p: RisuPreset) => {
+    setPresets((prev) => [normalizePreset(p, { captureOriginalIfMissing: true }), ...prev]);
+  }, []);
+
+  const handleUpdatePreset = useCallback((p: RisuPreset) => {
+    setPresets((prev) => prev.map((x) => (x.id === p.id ? normalizePreset(p) : x)));
+  }, []);
+
   const handleDeletePersona = useCallback(
     (id: string) => {
       const remaining = personas.filter((x) => x.id !== id);
@@ -1604,7 +1617,12 @@ export default function App() {
         : null;
 
       const normalizedPresets = Array.isArray(data.presets)
-        ? data.presets.filter((p): p is RisuPreset => Boolean(p && typeof p === 'object' && typeof p.id === 'string'))
+        ? normalizePresetList(
+            data.presets.filter((p): p is RisuPreset =>
+              Boolean(p && typeof p === 'object' && typeof p.id === 'string')
+            ),
+            { captureOriginalIfMissing: true }
+          )
         : null;
 
       const normalizedPersonas = Array.isArray(data.personas)
@@ -2101,10 +2119,8 @@ export default function App() {
                 presets={presets}
                 activePresetId={activePresetId}
                 onSelectPreset={setActivePresetId}
-                onAddPreset={(p) => setPresets((prev) => [p, ...prev])}
-                onUpdatePreset={(p) =>
-                  setPresets((prev) => prev.map((x) => (x.id === p.id ? p : x)))
-                }
+                onAddPreset={handleAddPreset}
+                onUpdatePreset={handleUpdatePreset}
                 onDeletePreset={(id) => {
                   setPresets((prev) => {
                     const next = prev.filter((x) => x.id !== id);
@@ -2334,7 +2350,8 @@ export default function App() {
                 presets={presets}
                 activePresetId={activePresetId}
                 onSelectPreset={setActivePresetId}
-                onAddPreset={(p) => setPresets((prev) => [p, ...prev])}
+                onAddPreset={handleAddPreset}
+                onUpdatePreset={handleUpdatePreset}
                 models={models}
                 settings={settings}
                 ltmMemories={ltmMemories}
@@ -2405,10 +2422,8 @@ export default function App() {
                 presets={presets}
                 activePresetId={activePresetId}
                 onSelectPreset={setActivePresetId}
-                onAddPreset={(p) => setPresets((prev) => [p, ...prev])}
-                onUpdatePreset={(p) =>
-                  setPresets((prev) => prev.map((x) => (x.id === p.id ? p : x)))
-                }
+                onAddPreset={handleAddPreset}
+                onUpdatePreset={handleUpdatePreset}
                 onDeletePreset={(id) => {
                   setPresets((prev) => {
                     const next = prev.filter((x) => x.id !== id);
