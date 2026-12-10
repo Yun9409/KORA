@@ -88,6 +88,13 @@ import {
   type UnifiedRagTraceEntry,
 } from '../utils/unifiedRagEngine';
 import { RagContextBadge } from './RagContextBadge';
+import { WorkshopLorebookList } from './WorkshopLorebookList';
+import { WorkshopCopilotTab } from './WorkshopCopilotTab';
+import type {
+  CopilotLoreProposal,
+  CopilotUndoSnapshot,
+  WorkshopCopilotProposal,
+} from '../utils/workshopCopilot';
 import {
   applyPresetSampling,
   buildPresetGuidanceText,
@@ -103,7 +110,7 @@ import {
 } from '../utils/cardExport';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 
-export type WorkshopTab = 'character' | 'lorebook' | 'group_world' | 'ai_builder';
+export type WorkshopTab = 'copilot' | 'character' | 'lorebook' | 'worldview';
 
 type EditableCardField =
   | 'name'
@@ -150,7 +157,6 @@ interface CharacterWorkshopViewProps {
   ltmMemories?: LtmMemoryNode[];
   initialTab?: WorkshopTab;
   onSyncFirstMessage?: (charId: string, firstMessage: string) => void;
-  onSendToRisuAI?: (card: CharacterCard) => void | Promise<void>;
   onOpenChat: () => void;
   onOpenGroupChat: () => void;
   onOpenSettings: () => void;
@@ -368,7 +374,7 @@ const CARD_FIELD_META: Record<
   },
   tags: {
     label: '태그',
-    guide: '캐릭터와 세계관을 대표하는 태그 4~8개를 쉼표(,)로 구분한 한 줄 텍스트로만 출력하세요. 예: 판타지, 츤데레, 학원, 한국어',
+    guide: '캐릭터와 배경을 대표하는 태그 4~8개를 쉼표(,)로 구분한 한 줄 텍스트로만 출력하세요. 예: 미스터리, 차분함, 기록관, 한국어',
     singleLine: true,
   },
   personality: {
@@ -475,7 +481,6 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   ltmMemories = [],
   initialTab,
   onSyncFirstMessage,
-  onSendToRisuAI,
   onOpenChat,
   onOpenGroupChat,
   onOpenSettings,
@@ -527,6 +532,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const [aiRequest, setAiRequest] = useState('');
   const [translateTargetLang, setTranslateTargetLang] = useState<CardTranslateLang>('auto');
   const [undoSnapshot, setUndoSnapshot] = useState<CharacterCard | null>(null);
+  const [copilotUndo, setCopilotUndo] = useState<CopilotUndoSnapshot | null>(null);
   const [aiStatusText, setAiStatusText] = useState<string | null>(null);
 
   // Workshop Global Lightweight RAG & Visual Sheet Generation State (lazily indexed on demand / debounced)
@@ -637,10 +643,6 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const [worldLoreSearch, setWorldLoreSearch] = useState('');
   const [worldAiTopic, setWorldAiTopic] = useState('');
   const [worldAiLoreCount, setWorldAiLoreCount] = useState(4);
-  const [aiConcept, setAiConcept] = useState('');
-  const [aiTone, setAiTone] = useState('자연스러운 한국어 롤플레잉');
-  const [aiLoreCount, setAiLoreCount] = useState(3);
-  const [aiDraft, setAiDraft] = useState<GeneratedCharacterDraft | null>(null);
   const [aiLoreTopic, setAiLoreTopic] = useState('');
   const [aiLoreBatchCount, setAiLoreBatchCount] = useState(3);
 
@@ -648,9 +650,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [galleryPickerMode, setGalleryPickerMode] = useState<
-    'avatar' | 'asset' | 'ai_draft' | null
+    'avatar' | 'asset' | null
   >(null);
-  const [aiDraftAvatar, setAiDraftAvatar] = useState<string>('');
 
   const abortRef = useRef<AbortController | null>(null);
   const cardImportRef = useRef<HTMLInputElement>(null);
@@ -668,18 +669,6 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     setWorkshopImgPreview(null);
     setLastGlobalRagSync(null);
   }, [activeChar?.id]);
-
-  const filteredWorldLorebook = useMemo(() => {
-    const list = activeWorldview?.lorebook || [];
-    const q = worldLoreSearch.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (entry) =>
-        entry.name.toLowerCase().includes(q) ||
-        entry.content.toLowerCase().includes(q) ||
-        entry.keys.some((k) => k.toLowerCase().includes(q))
-    );
-  }, [activeWorldview, worldLoreSearch]);
 
   const updateWorldviewField = (patch: Partial<GroupWorldview>, targetId?: string) => {
     const idToUpdate = targetId || activeWorldviewIdRef.current;
@@ -739,6 +728,18 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     });
   };
 
+  const handleDuplicateWorldLoreEntry = (entry: LorebookEntry) => {
+    if (!activeWorldview) return;
+    const copy: LorebookEntry = {
+      ...entry,
+      id: `wlore-copy-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: `${entry.name} (복사)`,
+    };
+    updateWorldviewField({
+      lorebook: [...activeWorldview.lorebook, copy],
+    });
+  };
+
   const handleDeleteWorldLoreEntry = (id: string) => {
     if (!activeWorldview) return;
     updateWorldviewField({
@@ -769,11 +770,16 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     }
   };
 
-  const handleGenerateWorldviewWithAi = async (mode: 'full' | 'lore_only') => {
+  const handleGenerateWorldviewWithAi = async (
+    mode: 'full' | 'lore_only',
+    topicOverride?: string,
+    countOverride?: number
+  ) => {
     const targetWv = activeWorldview;
     if (!targetWv) return;
     const targetWvId = targetWv.id;
-    const topic = worldAiTopic.trim() || targetWv.name || '판타지 학원 도시';
+    const topic = (topicOverride ?? worldAiTopic).trim() || targetWv.name || '공용 배경 세계관';
+    const loreCount = countOverride ?? worldAiLoreCount;
     const ragRes = runScopedRag({
       caller: `worldview:${mode}`,
       query: [topic, targetWv.name, targetWv.description.slice(0, 200)]
@@ -796,7 +802,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       ].join('\n');
       const userMsg = [
         `[세계관 컨셉/주제] ${topic}`,
-        `[생성할 공유 로어북 수] ${worldAiLoreCount}개 (첫 항목은 alwaysActive: true로 핵심 배경 요약)`,
+        `[생성할 공유 로어북 수] ${loreCount}개 (첫 항목은 alwaysActive: true로 핵심 배경 요약)`,
         ragBlock,
         '한국어로 자연스럽고 구체적으로 작성하세요.',
       ]
@@ -859,7 +865,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         `[현재 세계관] ${activeWorldview.name}`,
         activeWorldview.description ? `[세계관 개요] ${activeWorldview.description}` : '',
         `[추가할 로어북 주제] ${topic}`,
-        `[생성 개수] ${worldAiLoreCount}개`,
+        `[생성 개수] ${loreCount}개`,
         ragBlock,
       ]
         .filter(Boolean)
@@ -902,18 +908,6 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       );
     }
   };
-
-  const filteredLorebook = useMemo(() => {
-    const list = activeChar?.lorebook || [];
-    const q = loreSearch.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (entry) =>
-        entry.name.toLowerCase().includes(q) ||
-        entry.content.toLowerCase().includes(q) ||
-        entry.keys.some((k) => k.toLowerCase().includes(q))
-    );
-  }, [activeChar, loreSearch]);
 
   const activeModelSummary = useMemo(() => {
     const localModel = models.find((m) => m.id === settings.activeLocalModelId);
@@ -1062,11 +1056,6 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   };
 
   const handleSelectFromUnifiedGallery = async (item: GeneratedImageItem) => {
-    if (galleryPickerMode === 'ai_draft') {
-      setAiDraftAvatar(item.dataUrl);
-      setNotice('통합 갤러리 이미지를 생성 초안 아바타로 선택했습니다.');
-      return;
-    }
     if (!activeChar) return;
     const targetCharId = activeChar.id;
     if (galleryPickerMode === 'asset') {
@@ -1124,20 +1113,6 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       setNotice(`"${cardToExport.name}.charx" (에셋·정규식 포함) 카드를 저장했습니다.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '.charx 내보내기에 실패했습니다.');
-    }
-  };
-
-  const handleSendToRisuAI = async () => {
-    if (!activeChar || !onSendToRisuAI) return;
-    setErrorMsg(null);
-    try {
-      await onSendToRisuAI(activeChar);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'RisuAI로 캐릭터 카드를 전달하는 데 실패했습니다.'
-      );
     }
   };
 
@@ -2034,160 +2009,357 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     }
   };
 
-  const handleGenerateFullCharacter = async () => {
-    const concept = aiConcept.trim() || aiRequest.trim();
-    if (!concept) {
-      setErrorMsg('생성할 캐릭터 컨셉이나 키워드를 입력해 주세요.');
-      return;
+  const cloneCardForUndo = (card: CharacterCard): CharacterCard => ({
+    ...card,
+    tags: [...card.tags],
+    alternateGreetings: [...card.alternateGreetings],
+    lorebook: card.lorebook.map((l) => ({
+      ...l,
+      keys: [...l.keys],
+      aliases: l.aliases ? [...l.aliases] : undefined,
+      secondaryKeys: l.secondaryKeys ? [...l.secondaryKeys] : undefined,
+    })),
+    visualOutfits: card.visualOutfits
+      ? card.visualOutfits.map((o) => ({ ...o }))
+      : undefined,
+  });
+
+  const cloneWorldviewForUndo = (wv: GroupWorldview): GroupWorldview => ({
+    ...wv,
+    lorebook: wv.lorebook.map((l) => ({
+      ...l,
+      keys: [...l.keys],
+      aliases: l.aliases ? [...l.aliases] : undefined,
+      secondaryKeys: l.secondaryKeys ? [...l.secondaryKeys] : undefined,
+    })),
+  });
+
+  const mergeLoreProposalIntoList = (
+    existingList: LorebookEntry[],
+    proposals: CopilotLoreProposal[],
+    idPrefix: string
+  ): LorebookEntry[] => {
+    const next = existingList.map((e) => ({ ...e }));
+    for (const [idx, p] of proposals.entries()) {
+      const targetIdx =
+        p.action === 'update'
+          ? next.findIndex(
+              (e) =>
+                (p.targetEntryId && e.id === p.targetEntryId) ||
+                e.name.trim().toLowerCase() === p.name.trim().toLowerCase()
+            )
+          : -1;
+      if (targetIdx >= 0) {
+        const cur = next[targetIdx];
+        next[targetIdx] = {
+          ...cur,
+          name: p.name || cur.name,
+          category: p.category || cur.category,
+          keys: p.keys.length > 0 ? p.keys : cur.keys,
+          aliases: p.aliases.length > 0 ? p.aliases : cur.aliases,
+          content: p.content || cur.content,
+          alwaysActive: p.alwaysActive,
+          constant: p.alwaysActive,
+        };
+      } else {
+        next.push({
+          id: `${idPrefix}-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+          name: p.name,
+          category: p.category,
+          keys: p.keys,
+          aliases: p.aliases,
+          secondaryKeys: [],
+          content: p.content,
+          enabled: true,
+          alwaysActive: p.alwaysActive,
+          constant: p.alwaysActive,
+          insertionOrder: (next.length + 1) * 10,
+        });
+      }
     }
-    const sys = [
-      '당신은 RisuAI · SillyTavern 캐릭터 카드 및 로어북 전문 작가입니다.',
-      '사용자의 컨셉을 바탕으로 입체적이고 디테일이 살아 있는 캐릭터 카드와 로어북 초안을 반드시 유효한 JSON 객체 하나로만 출력하세요.',
-      DETAILED_PROFILE_WRITING_RULES,
-      STRICT_JSON_OBJECT_OUTPUT_RULE,
-      '스키마는 다음 키를 포함하세요:',
-      '{"name":"이름","subtitle":"한 줄 소개","personality":"겉태도·내면동기·약점·감정패턴·말투·호칭 요약","description":"[외형 디테일]\\n...\\n[성격 및 내면]\\n...\\n[말투 및 행동 습관]\\n...\\n[배경 스토리 및 현재 목표]\\n...\\n[관계 및 세계관 접점]\\n...","scenario":"현재 시간·장소·사건 맥락과 당면 목표","firstMessage":"{{user}}에게 건네는 생생한 첫 대사 및 지문","alternateGreetings":["대체 첫 상황 1"],"mesExample":"{{user}}: ...\\n{{char}}: ...","tags":["태그1","태그2"],"visualAppearance":"clean English Base tags only","visualOutfits":[{"name":"기본 의상","prompt":"clean English outfit tags"}],"lorebook":[{"name":"항목 제목","keys":["키워드1","키워드2"],"content":"세계관/장소/인물 설정 본문","alwaysActive":false}]}',
-    ].join('\n\n');
-
-    const ragRes = runScopedRag({
-      caller: 'ai-builder-full',
-      query: concept,
-      targetWorldviewId: activeWorldview?.id,
-      includeWorldview: true,
-      topK: 5,
-      allowEmptyQueryFallback: true,
-    });
-
-    const userMsg = [
-      `[캐릭터 컨셉 및 요청사항] ${concept}`,
-      `[문체/언어] ${aiTone}`,
-      `[생성할 로어북 항목 수] ${aiLoreCount}개`,
-      ragRes.promptContextBlock
-        ? `<workshop_rag_context>\n${ragRes.promptContextBlock}\n</workshop_rag_context>`
-        : '',
-      '대사와 지문에는 {{char}}, {{user}} 매크로를 자연스럽게 활용해 주세요.',
-      '반드시 ``` 코드블록이나 서문·후문 없이 { 로 시작해 } 로 끝나는 단일 JSON 객체만 출력하세요. 문자열 내부 큰따옴표는 \\", 줄바꿈은 \\n으로 이스케이프하세요.',
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    await runAiTask(
-      'full-char',
-      sys,
-      userMsg,
-      (raw) => {
-        const parsed = normalizeGeneratedCharacterDraft(
-          parseLlmJsonSafe<unknown>(raw, { debugLabel: 'full-char' }),
-          true
-        );
-        setAiDraft(parsed);
-        setNotice(`"${parsed.name || '새 캐릭터'}" 상세 초안을 생성했습니다. 아래에서 검토 후 적용하세요.`);
-      },
-      { minOutputTokens: 8192, jsonMode: true }
-    );
+    return next;
   };
 
-  const applyAiDraftToCard = (mode: 'new' | 'overwrite') => {
-    if (!aiDraft) return;
-    if (mode === 'overwrite' && activeChar) saveUndoSnapshot(activeChar);
-    const base = mode === 'new' || !activeChar ? createBlankCharacter() : activeChar;
-    const nextLore: LorebookEntry[] = Array.isArray(aiDraft.lorebook)
-      ? aiDraft.lorebook
-          .filter((l) => l && (l.content || l.name))
-          .map((l, idx) => ({
-            id: `lore-ai-${Date.now()}-${idx}`,
-            name: (l.name || `로어북 ${idx + 1}`).trim(),
-            keys: Array.isArray(l.keys)
-              ? l.keys.map((k) => String(k).trim()).filter(Boolean)
-              : [],
-            secondaryKeys: [],
-            content: String(l.content || '').trim(),
-            enabled: true,
-            alwaysActive: Boolean(l.alwaysActive),
-            constant: Boolean(l.alwaysActive),
-            insertionOrder: (idx + 1) * 10,
-          }))
-      : base.lorebook;
+  const handleUndoCopilotApply = () => {
+    if (!copilotUndo) return;
+    if (copilotUndo.createdCharId) {
+      onDeleteCharacter(copilotUndo.createdCharId);
+    } else if (copilotUndo.targetCharBefore) {
+      onUpdateCharacter(copilotUndo.targetCharBefore);
+    }
+    if (copilotUndo.createdWorldviewId) {
+      onDeleteWorldview(copilotUndo.createdWorldviewId);
+    } else if (copilotUndo.targetWorldviewBefore) {
+      onUpdateWorldview(copilotUndo.targetWorldviewBefore);
+    }
+    setNotice(`"${copilotUndo.label}" 적용을 취소하고 직전 상태로 되돌렸습니다.`);
+    setCopilotUndo(null);
+    setErrorMsg(null);
+  };
 
-    const cleanedDraftBase = sanitizeBaseVisualTags(aiDraft.visualAppearance);
-    const hasDraftOutfits =
-      Array.isArray(aiDraft.visualOutfits) &&
-      aiDraft.visualOutfits.some((o) => o && (o.name?.trim() || o.prompt?.trim()));
-    const shouldReplaceOutfits =
-      mode === 'new' ||
-      (mode === 'overwrite' && hasDraftOutfits) ||
-      !(base.visualOutfits && base.visualOutfits.length > 0);
+  const applyCopilotCharacterPatch = (
+    proposal: WorkshopCopilotProposal,
+    modeOverride?: 'update' | 'create',
+    skipUndoSave = false
+  ): { nextChars: CharacterCard[]; createdOrUpdated: CharacterCard | null } => {
+    const patch = proposal.character;
+    if (!patch) return { nextChars: charactersRef.current, createdOrUpdated: null };
+    const effectiveMode = modeOverride || patch.mode;
+    const isCreate = effectiveMode === 'create' || !activeChar;
+    const base = isCreate ? createBlankCharacter() : activeChar!;
+
+    if (!skipUndoSave) {
+      setCopilotUndo({
+        label: '캐릭터 변경안',
+        targetCharBefore: !isCreate && activeChar ? cloneCardForUndo(activeChar) : undefined,
+        createdCharId: isCreate ? base.id : undefined,
+      });
+    }
+
+    const cleanedVis = sanitizeBaseVisualTags(patch.visualAppearance);
     const nextOutfits =
-      shouldReplaceOutfits && Array.isArray(aiDraft.visualOutfits)
-        ? aiDraft.visualOutfits
-            .filter((o) => o && (o.name?.trim() || o.prompt?.trim()))
-            .slice(0, 3)
-            .map((o, idx) => ({
-              id: `outfit-ai-${Date.now()}-${idx}`,
-              name: String(o.name || `기본 의상 ${idx + 1}`).trim(),
-              prompt: sanitizeBaseVisualTags(o.prompt) || String(o.prompt || '').trim(),
-            }))
+      Array.isArray(patch.visualOutfits) && patch.visualOutfits.length > 0
+        ? patch.visualOutfits.slice(0, 3).map((o, idx) => ({
+            id: `outfit-cop-${Date.now()}-${idx}`,
+            name: o.name || `의상 ${idx + 1}`,
+            prompt: sanitizeBaseVisualTags(o.prompt) || o.prompt,
+          }))
         : base.visualOutfits;
 
-    const strOr = (v: unknown, fallback: string) =>
-      typeof v === 'string' ? v.trim() : fallback.trim();
+    const charLoreProposals = (proposal.lorebooks || []).filter(
+      (l) => l.target === 'character'
+    );
 
     const built: CharacterCard = {
       ...base,
-      avatar: aiDraftAvatar || base.avatar,
-      name: strOr(aiDraft.name, '') || base.name || '새 캐릭터',
-      subtitle: strOr(aiDraft.subtitle, base.subtitle),
-      personality: strOr(aiDraft.personality, base.personality),
-      description: strOr(aiDraft.description, base.description),
-      scenario: strOr(aiDraft.scenario, base.scenario),
-      firstMessage: strOr(aiDraft.firstMessage, base.firstMessage),
-      alternateGreetings: Array.isArray(aiDraft.alternateGreetings)
-        ? aiDraft.alternateGreetings.map((g) => String(g).trim()).filter(Boolean)
-        : base.alternateGreetings,
-      mesExample: strOr(aiDraft.mesExample, base.mesExample),
-      systemPrompt: strOr(aiDraft.systemPrompt, base.systemPrompt),
-      postHistoryInstructions: strOr(
-        aiDraft.postHistoryInstructions,
-        base.postHistoryInstructions
-      ),
-      creatorNotes: strOr(aiDraft.creatorNotes, base.creatorNotes || ''),
-      tags: Array.isArray(aiDraft.tags)
-        ? aiDraft.tags.map((t) => String(t).trim()).filter(Boolean)
-        : base.tags,
-      visualAppearance: cleanedDraftBase || base.visualAppearance,
+      name: patch.name?.trim() || base.name,
+      subtitle: patch.subtitle !== undefined ? patch.subtitle.trim() : base.subtitle,
+      tags: patch.tags && patch.tags.length > 0 ? patch.tags : base.tags,
+      personality: patch.personality?.trim() || base.personality,
+      description: patch.description?.trim() || base.description,
+      scenario: patch.scenario?.trim() || base.scenario,
+      firstMessage: patch.firstMessage?.trim() || base.firstMessage,
+      alternateGreetings:
+        patch.alternateGreetings && patch.alternateGreetings.length > 0
+          ? patch.alternateGreetings
+          : base.alternateGreetings,
+      mesExample: patch.mesExample?.trim() || base.mesExample,
+      systemPrompt: patch.systemPrompt?.trim() || base.systemPrompt,
+      postHistoryInstructions:
+        patch.postHistoryInstructions?.trim() || base.postHistoryInstructions,
+      creatorNotes: patch.creatorNotes?.trim() || base.creatorNotes,
+      visualAppearance: cleanedVis || base.visualAppearance,
       visualOutfits: nextOutfits,
-      activeOutfitId:
-        base.activeOutfitId || (nextOutfits && nextOutfits[0]?.id ? nextOutfits[0].id : base.activeOutfitId),
-      lorebook: mode === 'new' ? nextLore : [...base.lorebook, ...nextLore],
+      worldviewId: base.worldviewId || activeWorldview?.id,
+      lorebook:
+        isCreate && charLoreProposals.length > 0
+          ? mergeLoreProposalIntoList([], charLoreProposals, 'lore-cop')
+          : base.lorebook,
     };
 
-    if (mode === 'new') {
+    if (isCreate) {
       onAddCharacter(built);
       onSelectChar(built.id);
-      setNotice(`"${built.name}"을 새 캐릭터로 추가했습니다.`);
-    } else {
-      onUpdateCharacter(built);
-      setNotice(`"${built.name}"에 AI 초안을 반영했습니다.`);
+      if (!skipUndoSave) setNotice(`"${built.name}" 캐릭터를 새로 추가했습니다.`);
+      const nextChars = [built, ...charactersRef.current];
+      syncUnifiedRagIndex(nextChars, worldviewsRef.current, ltmMemories);
+      return { nextChars, createdOrUpdated: built };
     }
-    if (ragEnabled) {
-      const nextChars =
-        mode === 'new'
-          ? [built, ...characters]
-          : characters.map((c) => (c.id === built.id ? built : c));
-      const nextIdx = buildWorkshopRagIndex(nextChars, worldviews);
-      const syncSummary = runWorkshopGlobalRagSync(nextIdx, built, activeWorldview, true);
-      setLastGlobalRagSync(syncSummary);
-      setRagLogs(getWorkshopRagLogs());
-    }
-    setAiDraftAvatar('');
-    setTab('character');
+
+    onUpdateCharacter(built);
+    if (!skipUndoSave) setNotice(`"${built.name}" 캐릭터에 변경안을 적용했습니다.`);
+    const nextChars = charactersRef.current.map((c) => (c.id === built.id ? built : c));
+    syncUnifiedRagIndex(nextChars, worldviewsRef.current, ltmMemories);
+    return { nextChars, createdOrUpdated: built };
   };
 
-  const handleAiGenerateLoreEntries = async () => {
+  const applyCopilotWorldviewPatch = (
+    proposal: WorkshopCopilotProposal,
+    skipUndoSave = false
+  ): { nextWorlds: GroupWorldview[]; targetWorld: GroupWorldview | null } => {
+    const patch = proposal.worldview;
+    if (!patch) return { nextWorlds: worldviewsRef.current, targetWorld: activeWorldview };
+    const isCreate = patch.mode === 'create' || !activeWorldview;
+    const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+
+    if (isCreate) {
+      const fresh: GroupWorldview = {
+        id: `world-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        name: patch.name?.trim() || `새 세계관 ${worldviewsRef.current.length + 1}`,
+        description: patch.description?.trim() || '',
+        scenario: patch.scenario?.trim() || '',
+        lorebook: [],
+        updatedAt: now,
+      };
+      if (!skipUndoSave) {
+        setCopilotUndo({ label: '세계관 개요', createdWorldviewId: fresh.id });
+      }
+      onAddWorldview(fresh);
+      onSelectWorldview(fresh.id);
+      if (!skipUndoSave) setNotice(`"${fresh.name}" 공유 세계관을 생성했습니다.`);
+      const nextWorlds = [fresh, ...worldviewsRef.current];
+      syncUnifiedRagIndex(charactersRef.current, nextWorlds, ltmMemories);
+      return { nextWorlds, targetWorld: fresh };
+    }
+
+    const cur = activeWorldview!;
+    if (!skipUndoSave) {
+      setCopilotUndo({
+        label: '세계관 개요',
+        targetWorldviewBefore: cloneWorldviewForUndo(cur),
+      });
+    }
+    const updated: GroupWorldview = {
+      ...cur,
+      name: patch.name?.trim() || cur.name,
+      description: patch.description?.trim() || cur.description,
+      scenario: patch.scenario?.trim() || cur.scenario,
+      updatedAt: now,
+    };
+    onUpdateWorldview(updated);
+    if (!skipUndoSave) setNotice(`"${updated.name}" 세계관 개요를 반영했습니다.`);
+    const nextWorlds = worldviewsRef.current.map((w) =>
+      w.id === updated.id ? updated : w
+    );
+    syncUnifiedRagIndex(charactersRef.current, nextWorlds, ltmMemories);
+    return { nextWorlds, targetWorld: updated };
+  };
+
+  const applyCopilotLoreProposal = (lore: CopilotLoreProposal) => {
+    if (lore.target === 'worldview' && activeWorldview) {
+      setCopilotUndo({
+        label: `공유 로어 "${lore.name}"`,
+        targetWorldviewBefore: cloneWorldviewForUndo(activeWorldview),
+      });
+      const updated: GroupWorldview = {
+        ...activeWorldview,
+        lorebook: mergeLoreProposalIntoList(
+          activeWorldview.lorebook,
+          [lore],
+          'wlore-cop'
+        ),
+        updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+      };
+      onUpdateWorldview(updated);
+      syncUnifiedRagIndex(
+        charactersRef.current,
+        worldviewsRef.current.map((w) => (w.id === updated.id ? updated : w)),
+        ltmMemories
+      );
+      setNotice(`공유 로어북 "${lore.name}" 항목을 반영했습니다.`);
+      return;
+    }
+
     if (!activeChar) return;
-    const topic = aiLoreTopic.trim() || aiRequest.trim();
+    setCopilotUndo({
+      label: `로어 "${lore.name}"`,
+      targetCharBefore: cloneCardForUndo(activeChar),
+    });
+    const updatedChar: CharacterCard = {
+      ...activeChar,
+      lorebook: mergeLoreProposalIntoList(activeChar.lorebook, [lore], 'lore-cop'),
+    };
+    onUpdateCharacter(updatedChar);
+    syncUnifiedRagIndex(
+      charactersRef.current.map((c) => (c.id === updatedChar.id ? updatedChar : c)),
+      worldviewsRef.current,
+      ltmMemories
+    );
+    setNotice(`캐릭터 로어북 "${lore.name}" 항목을 반영했습니다.`);
+  };
+
+  const applyCopilotFullProposal = (
+    proposal: WorkshopCopilotProposal,
+    modeOverride?: 'update' | 'create'
+  ) => {
+    const isCreateChar =
+      modeOverride === 'create' || proposal.character?.mode === 'create' || !activeChar;
+    const isCreateWorld = proposal.worldview?.mode === 'create' || !activeWorldview;
+
+    const snapshot: CopilotUndoSnapshot = {
+      label: proposal.summary || '상담 제안 전체',
+      ...(proposal.character && !isCreateChar && activeChar
+        ? { targetCharBefore: cloneCardForUndo(activeChar) }
+        : {}),
+      ...(proposal.worldview && !isCreateWorld && activeWorldview
+        ? { targetWorldviewBefore: cloneWorldviewForUndo(activeWorldview) }
+        : {}),
+    };
+
+    let nextChars = charactersRef.current;
+    let targetChar: CharacterCard | null = activeChar || null;
+    if (proposal.character) {
+      const res = applyCopilotCharacterPatch(proposal, modeOverride, true);
+      nextChars = res.nextChars;
+      targetChar = res.createdOrUpdated;
+      if (isCreateChar && targetChar) {
+        snapshot.createdCharId = targetChar.id;
+      }
+    }
+
+    let nextWorlds = worldviewsRef.current;
+    let targetWorld: GroupWorldview | null = activeWorldview;
+    if (proposal.worldview) {
+      const res = applyCopilotWorldviewPatch(proposal, true);
+      nextWorlds = res.nextWorlds;
+      targetWorld = res.targetWorld;
+      if (isCreateWorld && targetWorld) {
+        snapshot.createdWorldviewId = targetWorld.id;
+      }
+    }
+
+    const charLores = (proposal.lorebooks || []).filter(
+      (l) => l.target === 'character'
+    );
+    const worldLores = (proposal.lorebooks || []).filter(
+      (l) => l.target === 'worldview'
+    );
+
+    if (charLores.length > 0 && targetChar && !isCreateChar) {
+      if (!snapshot.targetCharBefore) {
+        snapshot.targetCharBefore = cloneCardForUndo(targetChar);
+      }
+      const updatedChar: CharacterCard = {
+        ...targetChar,
+        lorebook: mergeLoreProposalIntoList(targetChar.lorebook, charLores, 'lore-cop'),
+      };
+      onUpdateCharacter(updatedChar);
+      nextChars = nextChars.map((c) => (c.id === updatedChar.id ? updatedChar : c));
+    }
+
+    if (worldLores.length > 0 && targetWorld) {
+      if (!isCreateWorld && !snapshot.targetWorldviewBefore) {
+        snapshot.targetWorldviewBefore = cloneWorldviewForUndo(targetWorld);
+      }
+      const updatedWorld: GroupWorldview = {
+        ...targetWorld,
+        lorebook: mergeLoreProposalIntoList(
+          targetWorld.lorebook,
+          worldLores,
+          'wlore-cop'
+        ),
+        updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+      };
+      onUpdateWorldview(updatedWorld);
+      nextWorlds = nextWorlds.map((w) =>
+        w.id === updatedWorld.id ? updatedWorld : w
+      );
+    }
+
+    setCopilotUndo(snapshot);
+    syncUnifiedRagIndex(nextChars, nextWorlds, ltmMemories);
+    setNotice(`"${proposal.summary}" 전체 제안을 적용하고 통합 RAG를 갱신했습니다.`);
+  };
+
+  const handleAiGenerateLoreEntries = async (
+    topicOverride?: string,
+    countOverride?: number
+  ) => {
+    if (!activeChar) return;
+    const topic = (topicOverride ?? aiLoreTopic).trim() || aiRequest.trim();
+    const count = countOverride ?? aiLoreBatchCount;
     if (!topic) {
-      setErrorMsg('생성할 로어북 주제(지역, 세력, 인물, 규칙 등)를 입력해 주세요.');
+      setErrorMsg('생성할 로어북 주제(인물, 장소, 세력, 규칙 등)를 입력해 주세요.');
       return;
     }
     const sys = [
@@ -2217,7 +2389,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         ? `<workshop_rag_context>\n${ragRes.promptContextBlock}\n</workshop_rag_context>`
         : '',
       `[추가할 로어북 주제/요청사항] ${topic}`,
-      `[항목 수] ${aiLoreBatchCount}개`,
+      `[항목 수] ${count}개`,
       '기존 로어북과 겹치지 않으면서 대화에서 키워드로 잘 발동되도록 작성해 주세요.',
     ]
       .filter(Boolean)
@@ -2646,9 +2818,9 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         className="hidden"
       />
 
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-3 pb-[max(2rem,var(--safe-bottom))] space-y-4">
-        {/* Compact 1-2 Line Top Bar */}
-        <section className="kora-surface rounded-3xl p-3 space-y-2.5">
+      <div className="max-w-5xl mx-auto px-3 sm:px-6 pt-3 pb-[max(5rem,var(--safe-bottom))] space-y-4">
+        {/* Compact Top Context Bar */}
+        <section className="kora-surface rounded-3xl p-3 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={activeChar.id}
@@ -2694,66 +2866,44 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             </div>
           </div>
 
-          {(notice || errorMsg || aiBusyKey || undoSnapshot) && (
-            <div className="flex items-center justify-between gap-2 px-1 pt-0.5 flex-wrap">
-              <div className="min-w-0 flex-1">
-                {aiBusyKey && (
-                  <p className="text-xs text-[var(--kora-accent-text)] flex items-center gap-1.5">
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-                    <span className="truncate">
-                      {aiStatusText || 'AI가 내용을 작성하고 있습니다...'}
-                    </span>
-                  </p>
-                )}
-                {!aiBusyKey && notice && (
-                  <p className="text-xs text-emerald-500 dark:text-emerald-400">{notice}</p>
-                )}
-                {!aiBusyKey && errorMsg && (
-                  <p className="text-xs text-rose-500 dark:text-rose-400">{errorMsg}</p>
-                )}
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {!aiBusyKey && undoSnapshot && undoSnapshot.id === activeChar.id && (
-                  <button
-                    type="button"
-                    onClick={handleUndoLastAiChange}
-                    className="kora-btn-glass h-8 px-3 rounded-full text-slate-700 dark:text-[#E3E3E3] text-xs font-semibold flex items-center justify-center gap-1 shrink-0"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    되돌리기
-                  </button>
-                )}
-                {aiBusyKey && (
-                  <button
-                    type="button"
-                    onClick={handleCancelAi}
-                    className="h-8 px-3 rounded-full bg-rose-500/15 text-rose-400 text-xs font-semibold flex items-center justify-center gap-1 shrink-0"
-                  >
-                    <Square className="w-3 h-3" />
-                    중단
-                  </button>
-                )}
-              </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[11px] text-slate-500 dark:text-[#9AA0A6] truncate">
+                {activeChar.worldviewId
+                  ? `연결된 세계관: ${worldviews.find((w) => w.id === activeChar.worldviewId)?.name || '알 수 없음'}`
+                  : '연결된 공유 세계관 없음'}
+              </span>
             </div>
-          )}
+            <RagContextBadge
+              result={lastWorkshopRagResult}
+              ragEnabled={ragEnabled}
+              label="통합 RAG"
+              compact
+              onToggleRag={handleToggleGlobalRag}
+              onOpenLogs={() => {
+                setManageMenuOpen(true);
+                setRagDebugOpen(true);
+              }}
+            />
+          </div>
         </section>
 
-        {/* Material 3 Section Tab Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 border-b border-slate-200/70 dark:border-white/[0.08] w-full">
+        {/* Material 3 Single-Row Tab Strip */}
+        <div className="grid grid-cols-4 border-b border-slate-200/70 dark:border-white/[0.08] w-full">
           {(
             [
-              { id: 'character', label: '캐릭터 편집', icon: Wand2 },
+              { id: 'copilot', label: 'AI 상담', icon: Sparkles },
+              { id: 'character', label: '캐릭터', icon: Wand2 },
               {
                 id: 'lorebook',
                 label: `로어북 (${activeChar.lorebook.length})`,
                 icon: BookOpen,
               },
               {
-                id: 'group_world',
-                label: `그룹 세계관 (${worldviews.length})`,
+                id: 'worldview',
+                label: `세계관 (${worldviews.length})`,
                 icon: Globe2,
               },
-              { id: 'ai_builder', label: 'AI 전체 생성', icon: Sparkles },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -2763,25 +2913,59 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`relative min-h-[42px] px-3 text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                className={`relative min-h-[42px] px-1.5 sm:px-3 text-[11px] sm:text-sm font-semibold flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap transition-colors ${
                   selected
                     ? 'text-[var(--kora-accent-text)]'
                     : 'text-slate-500 dark:text-[#9AA0A6] hover:text-slate-800 dark:hover:text-[#E3E3E3]'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{item.label}</span>
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{item.label}</span>
                 {selected && (
                   <motion.span
                     layoutId="workshop-tab-pill"
                     transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                    className="absolute bottom-0 left-3 right-3 h-[3px] rounded-t-full bg-[var(--kora-accent)]"
+                    className="absolute bottom-0 left-2 right-2 h-[3px] rounded-t-full bg-[var(--kora-accent)]"
                   />
                 )}
               </button>
             );
           })}
         </div>
+
+        {/* TAB 0: Conversational AI Workshop Copilot */}
+        {tab === 'copilot' && (
+          <WorkshopCopilotTab
+            characters={characters}
+            activeChar={activeChar}
+            worldviews={worldviews}
+            activeWorldview={activeWorldview}
+            ltmMemories={ltmMemories}
+            settings={settings}
+            activePreset={activePreset}
+            usePresetForAi={usePresetForAi}
+            models={models}
+            ragEnabled={ragEnabled}
+            hasLlmReady={hasLlmReady}
+            activeModelSummary={activeModelSummary}
+            onApplyFullProposal={applyCopilotFullProposal}
+            onApplyCharacterPatch={(prop, modeOverride) =>
+              applyCopilotCharacterPatch(prop, modeOverride)
+            }
+            onApplyWorldviewPatch={(prop) => applyCopilotWorldviewPatch(prop)}
+            onApplyLoreProposal={applyCopilotLoreProposal}
+            onNotify={(msg) => {
+              setErrorMsg(null);
+              setNotice(msg);
+            }}
+            onError={(msg) => {
+              setNotice(null);
+              setErrorMsg(msg);
+            }}
+            onOpenModels={onOpenModels}
+            onOpenSettings={onOpenSettings}
+          />
+        )}
 
         {/* TAB 1: Direct Character Editing + Top Whole-Card AI Bar + Per-Field AI Edit & Regenerate */}
         {tab === 'character' && (
@@ -2816,7 +3000,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   rows={2}
                   value={aiRequest}
                   onChange={(e) => setAiRequest(e.target.value)}
-                  placeholder="예: 말투를 더 차갑고 츤데레하게 수정해줘 / 현대 판타지 학원물로 배경 변경 / 첫 메시지를 비 오는 밤 골목 만남으로 바꿔줘..."
+                  placeholder="예: 말투를 더 차분하고 신중하게 다듬어 줘 / 배경 설정을 현대 도시의 기록관으로 변경 / 첫 메시지를 빗소리 들리는 실내 장면으로 바꿔 줘..."
                   className="kora-input w-full rounded-xl p-3 pr-14 text-xs sm:text-sm text-slate-900 dark:text-white leading-relaxed"
                 />
                 {aiRequest.trim() && (
@@ -2949,7 +3133,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                       type="text"
                       value={activeChar.subtitle}
                       onChange={(e) => updateCharField({ subtitle: e.target.value })}
-                      placeholder="예: 왕립 도서관의 까칠한 사서"
+                      placeholder="예: 오래된 기록관의 차분한 안내자"
                       className="kora-input w-full h-11 px-3 rounded-xl text-sm text-slate-900 dark:text-white"
                     />
                   </div>
@@ -2984,12 +3168,78 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     <CommaTokenInput
                       values={activeChar.tags}
                       onCommit={(tags) => updateCharField({ tags })}
-                      placeholder="판타지, 일상, 한국어"
+                      placeholder="일상, 미스터리, 한국어"
                       className="kora-input w-full h-11 px-3 rounded-xl text-sm text-slate-900 dark:text-white"
                     />
                   </div>
                 </div>
               </div>
+            </section>
+
+            {/* Character <-> Shared Worldview Link */}
+            <section className="kora-surface rounded-3xl p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Globe2 className="w-4 h-4 text-teal-400 shrink-0" />
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-bold text-slate-900 dark:text-[#E3E3E3]">
+                      연결된 공유 세계관
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-[#9AA0A6]">
+                      연결된 세계관의 개요와 공유 로어북이 1:1 채팅 및 공방 RAG에 자동 연동됩니다.
+                    </p>
+                  </div>
+                </div>
+                {activeChar.worldviewId && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectWorldview(activeChar.worldviewId!);
+                        setTab('worldview');
+                      }}
+                      className="kora-btn-tonal h-8 px-3 rounded-full text-[11px] font-semibold"
+                    >
+                      세계관 편집
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateCharField({ worldviewId: undefined })}
+                      className="kora-btn-glass h-8 px-3 rounded-full text-[11px] text-slate-600 dark:text-[#C4C7C5]"
+                    >
+                      연결 해제
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <select
+                value={activeChar.worldviewId || ''}
+                onChange={(e) =>
+                  updateCharField({ worldviewId: e.target.value || undefined })
+                }
+                aria-label="캐릭터에 연결할 공유 세계관 선택"
+                className="kora-input w-full h-10 px-3 rounded-2xl text-xs font-semibold"
+              >
+                <option value="">연결된 공유 세계관 없음</option>
+                {worldviews.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name} (공유 로어북 {w.lorebook.length}개)
+                  </option>
+                ))}
+              </select>
+
+              {(() => {
+                const linkedWv = activeChar.worldviewId
+                  ? worldviews.find((w) => w.id === activeChar.worldviewId)
+                  : null;
+                if (!linkedWv) return null;
+                return (
+                  <p className="text-[11px] text-slate-600 dark:text-[#C4C7C5] bg-[var(--kora-surface-2)] rounded-2xl px-3 py-2 line-clamp-2 leading-relaxed">
+                    {linkedWv.description || linkedWv.scenario || '세계관 설명이 아직 비어 있습니다.'}
+                  </p>
+                );
+              })()}
             </section>
 
             {/* Editable Sections — every field has AI 수정 + 재생성 */}
@@ -3373,7 +3623,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     type="text"
                     value={userVisualExtra}
                     onChange={(e) => setUserVisualExtra(e.target.value)}
-                    placeholder="추가 키워드 / RAG 쿼리 (예: 초사이어인)"
+                    placeholder="추가 키워드 / RAG 쿼리 (예: 야간 조명, 외투)"
                     className="kora-input h-9 px-2.5 rounded-lg text-xs text-slate-900 dark:text-white"
                   />
                 </div>
@@ -3654,451 +3904,35 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           </div>
         )}
 
-        {/* TAB 2: Lorebook Direct + AI Editor */}
+        {/* TAB 2: Lorebook Accordion + Category Filter + AI Editor */}
         {tab === 'lorebook' && (
-          <div className="space-y-4">
-            {/* AI Quick Lorebook Generator */}
-            <section className="kora-surface rounded-2xl p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                  AI로 로어북 항목 추가
-                </h2>
-                <select
-                  value={aiLoreBatchCount}
-                  onChange={(e) => setAiLoreBatchCount(Number(e.target.value))}
-                  aria-label="생성할 로어북 개수"
-                  className="kora-input h-8 px-2.5 rounded-lg text-xs text-slate-800 dark:text-slate-100"
-                >
-                  <option value={1}>1개 생성</option>
-                  <option value={3}>3개 생성</option>
-                  <option value={5}>5개 생성</option>
-                </select>
-              </div>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="text"
-                  value={aiLoreTopic}
-                  onChange={(e) => setAiLoreTopic(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !aiBusyKey) {
-                      e.preventDefault();
-                      void handleAiGenerateLoreEntries();
-                    }
-                  }}
-                  placeholder="예: 마법 아카데미 3대 세력, 주요 장소, 주변 NPC..."
-                  className="kora-input flex-1 min-w-0 h-11 px-3 rounded-xl text-sm text-slate-900 dark:text-white"
-                />
-                <button
-                  type="button"
-                  disabled={Boolean(aiBusyKey)}
-                  onClick={() => void handleAiGenerateLoreEntries()}
-                  className="kora-btn-primary h-11 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  AI 로어북 생성
-                </button>
-              </div>
-            </section>
-
-            {/* Lorebook Toolbar */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="relative flex-1 min-w-0">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={loreSearch}
-                  onChange={(e) => setLoreSearch(e.target.value)}
-                  placeholder="로어북 제목 · 키워드 · 내용 검색..."
-                  className="kora-input w-full h-10 pl-9 pr-3 rounded-xl text-xs text-slate-900 dark:text-white"
-                />
-              </div>
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <button
-                  type="button"
-                  onClick={handleAddLoreEntry}
-                  className="kora-btn-primary min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  직접 추가
-                </button>
-                <button
-                  type="button"
-                  onClick={() => loreImportRef.current?.click()}
-                  className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-                >
-                  <Upload className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                  JSON 열기
-                </button>
-                <button
-                  type="button"
-                  disabled={activeChar.lorebook.length === 0}
-                  onClick={() =>
-                    void exportLorebookJson(activeChar.lorebook, activeChar.name).catch((err) =>
-                      setErrorMsg(
-                        `로어북 내보내기 실패: ${err instanceof Error ? err.message : String(err)}`
-                      )
-                    )
-                  }
-                  className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-40 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-                >
-                  <Download className="w-3.5 h-3.5 text-[#3B9EFF]" />
-                  내보내기
-                </button>
-              </div>
-            </div>
-
-            {/* Lorebook Entries List */}
-            {filteredLorebook.length === 0 ? (
-              <div className="kora-surface rounded-2xl border-dashed p-8 text-center space-y-2">
-                <BookOpen className="w-7 h-7 mx-auto text-slate-400" />
-                <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                  {activeChar.lorebook.length === 0
-                    ? '로어북 항목이 아직 없습니다'
-                    : '검색 결과가 없습니다'}
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  위에서 직접 추가하거나 AI로 세계관 로어북을 자동 생성해 보세요.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {filteredLorebook.map((entry) => (
-                  <article
-                    key={entry.id}
-                    className={`kora-surface rounded-2xl p-4 space-y-3 transition-opacity ${
-                      entry.enabled ? '' : 'opacity-65'
-                    }`}
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                      <input
-                        type="text"
-                        value={entry.name}
-                        onChange={(e) =>
-                          updateLoreEntry(entry.id, { name: e.target.value })
-                        }
-                        placeholder="항목 이름"
-                        className="kora-input flex-1 min-w-0 h-10 px-3 rounded-xl text-sm font-semibold text-slate-900 dark:text-white"
-                      />
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <label className="kora-glass-tile h-9 px-2.5 rounded-lg text-xs flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                          <input
-                            type="checkbox"
-                            checked={entry.enabled}
-                            onChange={(e) =>
-                              updateLoreEntry(entry.id, { enabled: e.target.checked })
-                            }
-                            className="accent-[#3B9EFF]"
-                          />
-                          활성
-                        </label>
-                        <label className="kora-glass-tile h-9 px-2.5 rounded-lg text-xs flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(entry.alwaysActive || entry.constant)}
-                            onChange={(e) =>
-                              updateLoreEntry(entry.id, {
-                                alwaysActive: e.target.checked,
-                                constant: e.target.checked,
-                              })
-                            }
-                            className="accent-[#3B9EFF]"
-                          />
-                          항상 포함
-                        </label>
-                        <button
-                          type="button"
-                          disabled={Boolean(aiBusyKey)}
-                          onClick={() => void handleAiLoreEntryAction(entry, 'edit')}
-                          className="h-9 px-2.5 rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 text-xs font-semibold flex items-center justify-center gap-1 disabled:opacity-45 whitespace-nowrap shrink-0 transition-colors"
-                          title="요청사항에 맞춰 현재 로어북 본문을 수정"
-                        >
-                          <Wand2
-                            className={`w-3 h-3 ${aiBusyKey === `lore-${entry.id}-edit` ? 'animate-spin' : ''}`}
-                          />
-                          AI 수정
-                        </button>
-                        <button
-                          type="button"
-                          disabled={Boolean(aiBusyKey)}
-                          onClick={() => void handleAiLoreEntryAction(entry, 'regenerate')}
-                          className="kora-btn-glass h-9 px-2.5 rounded-lg text-slate-700 dark:text-slate-200 hover:text-[#3B9EFF] text-xs font-medium flex items-center justify-center gap-1 disabled:opacity-45 whitespace-nowrap shrink-0 transition-colors"
-                          title="이 로어북 항목 본문을 새로 생성"
-                        >
-                          <RefreshCw
-                            className={`w-3 h-3 ${aiBusyKey === `lore-${entry.id}-regenerate` ? 'animate-spin' : ''}`}
-                          />
-                          재생성
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDuplicateLoreEntry(entry)}
-                          className="kora-btn-glass h-9 w-9 rounded-lg text-slate-500 hover:text-[#3B9EFF] flex items-center justify-center shrink-0"
-                          title="항목 복제"
-                          aria-label="항목 복제"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteLoreEntry(entry.id)}
-                          className="kora-btn-glass h-9 w-9 rounded-lg text-slate-400 hover:text-rose-500 flex items-center justify-center shrink-0"
-                          title="항목 삭제"
-                          aria-label="항목 삭제"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                      <div className="sm:col-span-3 space-y-1">
-                        <label className="block text-[11px] text-slate-500 dark:text-slate-400">
-                          발동 키워드 (쉼표 구분)
-                        </label>
-                        <CommaTokenInput
-                          values={entry.keys}
-                          onCommit={(keys) => updateLoreEntry(entry.id, { keys })}
-                          placeholder="예: 왕립 도서관, 아카이브, 금지 구역"
-                          className="kora-input w-full h-9 px-3 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="block text-[11px] text-slate-500 dark:text-slate-400">
-                          삽입 순서
-                        </label>
-                        <input
-                          type="number"
-                          value={entry.insertionOrder}
-                          onChange={(e) =>
-                            updateLoreEntry(entry.id, {
-                              insertionOrder: Number(e.target.value) || 0,
-                            })
-                          }
-                          className="kora-input w-full h-9 px-3 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100"
-                        />
-                      </div>
-                    </div>
-
-                    <textarea
-                      rows={4}
-                      value={entry.content}
-                      onChange={(e) =>
-                        updateLoreEntry(entry.id, { content: e.target.value })
-                      }
-                      placeholder="키워드가 대화에 등장할 때 AI 컨텍스트에 주입될 설정 내용을 입력하세요."
-                      className="kora-input w-full rounded-xl p-3 text-sm text-slate-900 dark:text-slate-100 leading-relaxed"
-                    />
-                  </article>
-                ))}
-              </div>
-            )}
-          </div>
+          <WorkshopLorebookList
+            entries={activeChar.lorebook}
+            searchQuery={loreSearch}
+            onSearchChange={setLoreSearch}
+            onAddEntry={handleAddLoreEntry}
+            onUpdateEntry={updateLoreEntry}
+            onDuplicateEntry={handleDuplicateLoreEntry}
+            onDeleteEntry={handleDeleteLoreEntry}
+            onImportJson={() => loreImportRef.current?.click()}
+            onExportJson={() =>
+              void exportLorebookJson(activeChar.lorebook, activeChar.name).catch((err) =>
+                setErrorMsg(
+                  `로어북 내보내기 실패: ${err instanceof Error ? err.message : String(err)}`
+                )
+              )
+            }
+            onAiBatchGenerate={(topic, count) =>
+              handleAiGenerateLoreEntries(topic, count)
+            }
+            onAiEntryAction={handleAiLoreEntryAction}
+            aiBusyKey={aiBusyKey}
+            aiTopicPlaceholder="예: 주요 인물, 배경 장소, 소속 세력, 핵심 규칙..."
+          />
         )}
 
-        {/* TAB 3: Full AI Character + Lorebook Generator */}
-        {tab === 'ai_builder' && (
-          <div className="space-y-4">
-            <section className="kora-surface rounded-2xl p-4 space-y-4">
-              <div className="space-y-1">
-                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                  AI 캐릭터 · 로어북 일괄 생성
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  컨셉만 입력하면 프로필·시나리오·첫 메시지·로어북을 한 번에 생성합니다.
-                </p>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  캐릭터 · 세계관 컨셉
-                </label>
-                <textarea
-                  rows={4}
-                  value={aiConcept}
-                  onChange={(e) => setAiConcept(e.target.value)}
-                  placeholder="예: 비 오는 밤에만 열리는 심야 골동품 가게의 주인. 겉으로는 무심하고 차갑지만 손님의 사연을 잘 들어주는 신비로운 인물. 현대 판타지 분위기."
-                  className="kora-input w-full rounded-xl p-3 text-sm text-slate-900 dark:text-white leading-relaxed"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    문체 · 언어
-                  </label>
-                  <input
-                    type="text"
-                    value={aiTone}
-                    onChange={(e) => setAiTone(e.target.value)}
-                    placeholder="자연스러운 한국어 소설체"
-                    className="kora-input w-full h-11 px-3 rounded-xl text-sm text-slate-900 dark:text-white"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    함께 생성할 로어북 항목 수
-                  </label>
-                  <select
-                    value={aiLoreCount}
-                    onChange={(e) => setAiLoreCount(Number(e.target.value))}
-                    className="kora-input w-full h-11 px-3 rounded-xl text-sm text-slate-900 dark:text-white"
-                  >
-                    <option value={0}>로어북 없이 캐릭터만</option>
-                    <option value={2}>2개</option>
-                    <option value={3}>3개 (권장)</option>
-                    <option value={5}>5개</option>
-                  </select>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                disabled={Boolean(aiBusyKey)}
-                onClick={() => void handleGenerateFullCharacter()}
-                className="kora-btn-primary w-full h-12 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
-              >
-                <Sparkles className="w-4 h-4" />
-                {aiBusyKey === 'full-char'
-                  ? 'AI 초안 생성 중...'
-                  : 'AI로 캐릭터 + 로어북 초안 생성'}
-              </button>
-            </section>
-
-            {/* Generated Draft Preview & Apply */}
-            {aiDraft && (
-              <section className="kora-surface rounded-2xl ring-1 ring-[#3B9EFF]/40 p-4 space-y-3.5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/[0.08]">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => setGalleryPickerMode('ai_draft')}
-                      className="kora-glass-tile w-14 h-14 rounded-xl overflow-hidden flex items-center justify-center shrink-0 hover:border-[#3B9EFF]/60 transition-colors"
-                      title="통합 갤러리에서 이미지 선택"
-                    >
-                      {aiDraftAvatar ? (
-                        <img
-                          src={aiDraftAvatar}
-                          alt="초안 아바타"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <Images className="w-5 h-5 text-[#3B9EFF]" />
-                      )}
-                    </button>
-                    <div className="min-w-0">
-                      <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
-                        {aiDraft.name || '생성된 캐릭터'}
-                      </h3>
-                      {aiDraft.subtitle && (
-                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                          {aiDraft.subtitle}
-                        </p>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setGalleryPickerMode('ai_draft')}
-                        className="mt-1 text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline flex items-center justify-center gap-1"
-                      >
-                        <Images className="w-3 h-3" />
-                        {aiDraftAvatar ? '통합 갤러리 이미지 변경' : '통합 갤러리에서 아바타 선택'}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => applyAiDraftToCard('new')}
-                      className="kora-btn-primary min-h-[40px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0"
-                    >
-                      새 캐릭터로 추가
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => applyAiDraftToCard('overwrite')}
-                      className="kora-btn-glass min-h-[40px] px-3.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
-                    >
-                      현재 캐릭터에 덮어쓰기
-                    </button>
-                  </div>
-                </div>
-
-                {aiDraft.visualAppearance && sanitizeBaseVisualTags(aiDraft.visualAppearance) && (
-                  <div className="space-y-1">
-                    <span className="text-[11px] font-semibold text-pink-600 dark:text-pink-300">
-                      고정 외형 (Base · 이미지 전용)
-                    </span>
-                    <p className="text-[11px] font-mono text-slate-700 dark:text-slate-200 bg-pink-500/5 border border-pink-500/20 rounded-xl px-2.5 py-1.5 break-words">
-                      {sanitizeBaseVisualTags(aiDraft.visualAppearance)}
-                    </p>
-                  </div>
-                )}
-                {aiDraft.personality && (
-                  <div className="space-y-1">
-                    <span className="text-[11px] font-semibold text-slate-500">성격</span>
-                    <p className="text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
-                      {aiDraft.personality}
-                    </p>
-                  </div>
-                )}
-                {aiDraft.description && (
-                  <div className="space-y-1">
-                    <span className="text-[11px] font-semibold text-slate-500">상세 설정</span>
-                    <p className="text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
-                      {aiDraft.description}
-                    </p>
-                  </div>
-                )}
-                {aiDraft.scenario && (
-                  <div className="space-y-1">
-                    <span className="text-[11px] font-semibold text-slate-500">시나리오</span>
-                    <p className="text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
-                      {aiDraft.scenario}
-                    </p>
-                  </div>
-                )}
-                {aiDraft.firstMessage && (
-                  <div className="space-y-1">
-                    <span className="text-[11px] font-semibold text-slate-500">첫 메시지</span>
-                    <p className="kora-glass-tile text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed rounded-xl p-3">
-                      {aiDraft.firstMessage}
-                    </p>
-                  </div>
-                )}
-                {Array.isArray(aiDraft.lorebook) && aiDraft.lorebook.length > 0 && (
-                  <div className="space-y-2">
-                    <span className="text-[11px] font-semibold text-slate-500">
-                      생성된 로어북 ({aiDraft.lorebook.length}개)
-                    </span>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {aiDraft.lorebook.map((item, idx) => (
-                        <div
-                          key={idx}
-                          className="kora-glass-tile rounded-xl p-3 space-y-1"
-                        >
-                          <p className="text-xs font-bold text-slate-900 dark:text-white">
-                            {item.name || `항목 ${idx + 1}`}
-                          </p>
-                          {Array.isArray(item.keys) && item.keys.length > 0 && (
-                            <p className="text-[11px] font-mono text-[#3B9EFF] truncate">
-                              {item.keys.join(', ')}
-                            </p>
-                          )}
-                          <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-3 leading-relaxed">
-                            {item.content}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </section>
-            )}
-          </div>
-        )}
-
-        {/* TAB 4: Group Chat Shared Worldview & Lorebook Studio */}
-        {tab === 'group_world' && (
+        {/* TAB 3: Shared Worldview & Linked Characters & Shared Lorebook */}
+        {tab === 'worldview' && (
           <div className="space-y-4">
             <input
               ref={worldLoreImportRef}
@@ -4108,19 +3942,19 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             />
 
             {/* Worldview Selector & Quick Actions */}
-            <section className="kora-surface rounded-2xl p-4 space-y-3">
+            <section className="kora-surface rounded-3xl p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <Globe2 className="w-4 h-4 text-[#14B8A6] shrink-0" />
-                  <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                    그룹 채팅 공유 세계관
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-[#E3E3E3]">
+                    공유 세계관
                   </h2>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={handleCreateNewWorldview}
-                    className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    className="kora-btn-glass min-h-[36px] px-3 rounded-full text-xs font-semibold text-slate-700 dark:text-[#E3E3E3] flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     <Plus className="w-3.5 h-3.5 text-[#14B8A6]" />
                     새 세계관
@@ -4128,7 +3962,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   <button
                     type="button"
                     onClick={onOpenGroupChat}
-                    className="kora-btn-primary min-h-[36px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    className="kora-btn-primary min-h-[36px] px-3.5 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     <Users className="w-3.5 h-3.5" />
                     그룹 채팅 열기
@@ -4140,8 +3974,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 <select
                   value={activeWorldview?.id || ''}
                   onChange={(e) => onSelectWorldview(e.target.value)}
-                  aria-label="편집할 그룹 세계관 선택"
-                  className="kora-input flex-1 min-w-0 min-h-[42px] px-3 rounded-xl text-sm font-semibold text-slate-900 dark:text-white"
+                  aria-label="편집할 공유 세계관 선택"
+                  className="kora-input flex-1 min-w-0 min-h-[42px] px-3 rounded-2xl text-sm font-semibold text-slate-900 dark:text-[#E3E3E3]"
                 >
                   {worldviews.map((w) => (
                     <option key={w.id} value={w.id}>
@@ -4156,7 +3990,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                       onDeleteWorldview(activeWorldview.id);
                       setNotice(`"${activeWorldview.name}" 세계관을 삭제했습니다.`);
                     }}
-                    className="kora-btn-glass min-h-[42px] min-w-[42px] rounded-xl text-rose-500 flex items-center justify-center shrink-0"
+                    className="kora-btn-glass min-h-[42px] min-w-[42px] rounded-2xl text-rose-500 flex items-center justify-center shrink-0"
                     aria-label="현재 세계관 삭제"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -4168,56 +4002,88 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 <div className="space-y-3 pt-1">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <label className="block space-y-1">
-                      <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      <span className="text-xs font-semibold text-slate-600 dark:text-[#C4C7C5]">
                         세계관 이름
                       </span>
                       <input
                         type="text"
                         value={activeWorldview.name}
                         onChange={(e) => updateWorldviewField({ name: e.target.value })}
-                        placeholder="예: 네오 서울 아카데미, 별빛 여관"
-                        className="kora-input w-full min-h-[42px] px-3 rounded-xl text-sm text-slate-900 dark:text-white"
+                        placeholder="예: 낡은 등대 마을, 심야 라운지"
+                        className="kora-input w-full min-h-[42px] px-3 rounded-2xl text-sm text-slate-900 dark:text-[#E3E3E3]"
                       />
                     </label>
                     <label className="block space-y-1">
-                      <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      <span className="text-xs font-semibold text-slate-600 dark:text-[#C4C7C5]">
                         기본 그룹 시나리오
                       </span>
                       <input
                         type="text"
                         value={activeWorldview.scenario}
                         onChange={(e) => updateWorldviewField({ scenario: e.target.value })}
-                        placeholder="캐릭터들이 함께 모이는 상황·분위기"
-                        className="kora-input w-full min-h-[42px] px-3 rounded-xl text-sm text-slate-900 dark:text-white"
+                        placeholder="인물들이 함께 모이는 상황·분위기"
+                        className="kora-input w-full min-h-[42px] px-3 rounded-2xl text-sm text-slate-900 dark:text-[#E3E3E3]"
                       />
                     </label>
                   </div>
 
                   <label className="block space-y-1">
-                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                      공통 세계관 설명 (그룹 채팅 모든 캐릭터에 자동 공유)
+                    <span className="text-xs font-semibold text-slate-600 dark:text-[#C4C7C5]">
+                      공통 세계관 설명 (연결된 캐릭터·그룹 채팅에 자동 공유)
                     </span>
                     <textarea
                       value={activeWorldview.description}
                       onChange={(e) => updateWorldviewField({ description: e.target.value })}
                       rows={3}
-                      placeholder="시대 배경, 장소, 공통 규칙, 세력 관계 등 모든 참가 캐릭터가 알아야 할 핵심 설정을 적어 주세요."
-                      className="kora-input w-full p-3 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-white leading-relaxed"
+                      placeholder="시대 배경, 장소, 공통 규칙, 세력 관계 등 모든 참가 인물이 알아야 할 핵심 설정을 적어 주세요."
+                      className="kora-input w-full p-3 rounded-2xl text-xs sm:text-sm text-slate-900 dark:text-[#E3E3E3] leading-relaxed"
                     />
                   </label>
+
+                  {/* Linked Characters Toggle Strip */}
+                  <div className="space-y-1.5 pt-1">
+                    <span className="text-xs font-semibold text-slate-600 dark:text-[#C4C7C5] block">
+                      이 세계관에 연결된 캐릭터 (탭하여 연결 · 해제)
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {characters.map((c) => {
+                        const linked = c.worldviewId === activeWorldview.id;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() =>
+                              updateCharField(
+                                { worldviewId: linked ? undefined : activeWorldview.id },
+                                c.id
+                              )
+                            }
+                            className={`h-8 px-3 rounded-full text-xs font-semibold flex items-center gap-1 transition-colors ${
+                              linked
+                                ? 'kora-btn-tonal'
+                                : 'bg-[var(--kora-surface-2)] text-slate-600 dark:text-[#9AA0A6]'
+                            }`}
+                          >
+                            {linked && <Check className="w-3 h-3" />}
+                            <span>{c.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
               )}
             </section>
 
             {/* AI Worldview & Shared Lorebook Generator */}
             {activeWorldview && (
-              <section className="kora-surface rounded-2xl p-4 space-y-3">
+              <section className="kora-surface rounded-3xl p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                  <h3 className="text-xs font-bold text-slate-800 dark:text-[#E3E3E3] flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-[#14B8A6]" />
                     AI 세계관 · 공유 로어북 생성
                   </h3>
-                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-[#9AA0A6]">
                     {activeModelSummary}
                   </span>
                 </div>
@@ -4226,14 +4092,14 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     type="text"
                     value={worldAiTopic}
                     onChange={(e) => setWorldAiTopic(e.target.value)}
-                    placeholder="예: 마법과 사이버펑크가 공존하는 심야 탐정 사무소, 각자 비밀을 가진 용병단"
-                    className="kora-input flex-1 min-w-0 min-h-[42px] px-3 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-white"
+                    placeholder="예: 각자 사연을 지닌 인물들이 드나드는 항구 도시의 야간 쉼터"
+                    className="kora-input flex-1 min-w-0 min-h-[42px] px-3 rounded-2xl text-xs sm:text-sm text-slate-900 dark:text-[#E3E3E3]"
                   />
                   <select
                     value={worldAiLoreCount}
                     onChange={(e) => setWorldAiLoreCount(Number(e.target.value))}
                     aria-label="생성할 공유 로어북 수"
-                    className="kora-input min-h-[42px] px-2.5 rounded-xl text-xs text-slate-800 dark:text-slate-100"
+                    className="kora-input min-h-[42px] px-2.5 rounded-2xl text-xs"
                   >
                     {[2, 3, 4, 5, 6].map((n) => (
                       <option key={n} value={n}>
@@ -4247,7 +4113,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     type="button"
                     disabled={Boolean(aiBusyKey)}
                     onClick={() => void handleGenerateWorldviewWithAi('full')}
-                    className="kora-btn-primary min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    className="kora-btn-primary min-h-[38px] px-3.5 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     세계관 + 로어북 전체 생성
@@ -4256,7 +4122,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     type="button"
                     disabled={Boolean(aiBusyKey)}
                     onClick={() => void handleGenerateWorldviewWithAi('lore_only')}
-                    className="kora-btn-glass min-h-[38px] px-3.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    className="kora-btn-glass min-h-[38px] px-3.5 rounded-full text-xs font-semibold text-slate-700 dark:text-[#E3E3E3] flex items-center justify-center gap-1.5 disabled:opacity-50"
                   >
                     <BookOpen className="w-3.5 h-3.5 text-[#14B8A6]" />
                     공유 로어북만 추가 생성
@@ -4265,147 +4131,112 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
               </section>
             )}
 
-            {/* Shared Lorebook Entries */}
+            {/* Shared Lorebook Entries Accordion */}
             {activeWorldview && (
-              <section className="kora-surface rounded-2xl p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <BookOpen className="w-4 h-4 text-[#14B8A6]" />
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                      공유 로어북 ({activeWorldview.lorebook.length})
-                    </h3>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => worldLoreImportRef.current?.click()}
-                      className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      가져오기
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void exportLorebookJson(
-                          activeWorldview.lorebook,
-                          activeWorldview.name || 'group-world'
-                        ).catch((err) =>
-                          setErrorMsg(
-                            `세계관 로어북 내보내기 실패: ${err instanceof Error ? err.message : String(err)}`
-                          )
-                        )
-                      }
-                      className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      JSON 내보내기
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleAddWorldLoreEntry}
-                      className="kora-btn-primary min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      항목 추가
-                    </button>
-                  </div>
-                </div>
-
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={worldLoreSearch}
-                    onChange={(e) => setWorldLoreSearch(e.target.value)}
-                    placeholder="공유 로어북 제목·키워드·내용 검색..."
-                    className="kora-input w-full min-h-[38px] pl-8 pr-3 rounded-xl text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
-
-                {filteredWorldLorebook.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-300/70 dark:border-white/10 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                    등록된 공유 로어북 항목이 없습니다. 항목을 추가하거나 AI로 생성해 보세요.
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {filteredWorldLorebook.map((entry) => (
-                      <div
-                        key={entry.id}
-                        className="kora-glass-tile rounded-xl p-3.5 space-y-2.5"
-                      >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <input
-                            type="text"
-                            value={entry.name}
-                            onChange={(e) =>
-                              handleUpdateWorldLoreEntry(entry.id, { name: e.target.value })
-                            }
-                            placeholder="로어북 항목 이름"
-                            className="kora-input flex-1 min-w-[160px] min-h-[36px] px-2.5 rounded-lg text-xs font-semibold text-slate-900 dark:text-white"
-                          />
-                          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none px-1.5">
-                            <input
-                              type="checkbox"
-                              checked={entry.enabled}
-                              onChange={(e) =>
-                                handleUpdateWorldLoreEntry(entry.id, {
-                                  enabled: e.target.checked,
-                                })
-                              }
-                              className="accent-[#14B8A6]"
-                            />
-                            활성
-                          </label>
-                          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none px-1.5">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(entry.alwaysActive || entry.constant)}
-                              onChange={(e) =>
-                                handleUpdateWorldLoreEntry(entry.id, {
-                                  alwaysActive: e.target.checked,
-                                  constant: e.target.checked,
-                                })
-                              }
-                              className="accent-[#14B8A6]"
-                            />
-                            항상 활성화
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteWorldLoreEntry(entry.id)}
-                            className="min-h-[34px] min-w-[34px] rounded-lg text-rose-500 hover:bg-rose-500/10 flex items-center justify-center"
-                            aria-label="로어북 항목 삭제"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-
-                        <CommaTokenInput
-                          values={entry.keys}
-                          onCommit={(keys) => handleUpdateWorldLoreEntry(entry.id, { keys })}
-                          placeholder="트리거 키워드 (쉼표로 구분: 예: 마법탑, 기사단, 아카데미)"
-                          className="kora-input w-full min-h-[36px] px-2.5 rounded-lg text-xs font-mono text-slate-700 dark:text-slate-200"
-                        />
-
-                        <textarea
-                          value={entry.content}
-                          onChange={(e) =>
-                            handleUpdateWorldLoreEntry(entry.id, { content: e.target.value })
-                          }
-                          rows={3}
-                          placeholder="그룹 채팅에서 키워드가 등장하거나 항상 활성화일 때 모든 캐릭터에게 주입되는 세계관 설정"
-                          className="kora-input w-full p-2.5 rounded-lg text-xs text-slate-800 dark:text-slate-100 leading-relaxed"
-                        />
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
+              <WorkshopLorebookList
+                entries={activeWorldview.lorebook}
+                searchQuery={worldLoreSearch}
+                onSearchChange={setWorldLoreSearch}
+                onAddEntry={handleAddWorldLoreEntry}
+                onUpdateEntry={handleUpdateWorldLoreEntry}
+                onDuplicateEntry={handleDuplicateWorldLoreEntry}
+                onDeleteEntry={handleDeleteWorldLoreEntry}
+                onImportJson={() => worldLoreImportRef.current?.click()}
+                onExportJson={() =>
+                  void exportLorebookJson(
+                    activeWorldview.lorebook,
+                    activeWorldview.name || 'shared-world'
+                  ).catch((err) =>
+                    setErrorMsg(
+                      `세계관 로어북 내보내기 실패: ${err instanceof Error ? err.message : String(err)}`
+                    )
+                  )
+                }
+                onAiBatchGenerate={(topic, count) =>
+                  handleGenerateWorldviewWithAi('lore_only', topic, count)
+                }
+                aiBusyKey={aiBusyKey}
+                emptyDescription="등록된 공유 로어북 항목이 없습니다. 항목을 추가하거나 AI로 생성해 보세요."
+                contentPlaceholder="연결된 캐릭터 대화 및 그룹 채팅에서 키워드가 등장하거나 항상 포함일 때 주입되는 공유 설정"
+                searchPlaceholder="공유 로어북 제목 · 키워드 · 별칭 · 내용 검색..."
+                aiTopicPlaceholder="예: 주요 거점, 공동 규약, 지역 역사, 주요 세력..."
+              />
             )}
           </div>
         )}
       </div>
+
+      {/* Floating Status / Notice / Error / Undo Toast */}
+      {(notice || errorMsg || aiBusyKey || copilotUndo || (undoSnapshot && undoSnapshot.id === activeChar.id)) && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-[max(1rem,var(--safe-bottom))] z-40 flex justify-center px-4">
+          <div className="pointer-events-auto kora-sheet max-w-xl w-full rounded-2xl px-4 py-2.5 flex items-center justify-between gap-2.5">
+            <div className="min-w-0 flex-1">
+              {aiBusyKey ? (
+                <p className="text-xs text-[var(--kora-accent-text)] flex items-center gap-2">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span className="truncate">
+                    {aiStatusText || 'AI가 내용을 작성하고 있습니다...'}
+                  </span>
+                </p>
+              ) : errorMsg ? (
+                <p className="text-xs text-rose-500 dark:text-rose-400 break-words">
+                  {errorMsg}
+                </p>
+              ) : (
+                <p className="text-xs text-emerald-600 dark:text-emerald-400 break-words">
+                  {notice || '변경 전 상태로 되돌릴 수 있습니다.'}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {!aiBusyKey && copilotUndo && (
+                <button
+                  type="button"
+                  onClick={handleUndoCopilotApply}
+                  className="kora-btn-tonal h-8 px-3 rounded-full text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  적용 취소
+                </button>
+              )}
+              {!aiBusyKey && !copilotUndo && undoSnapshot && undoSnapshot.id === activeChar.id && (
+                <button
+                  type="button"
+                  onClick={handleUndoLastAiChange}
+                  className="kora-btn-tonal h-8 px-3 rounded-full text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  되돌리기
+                </button>
+              )}
+              {aiBusyKey ? (
+                <button
+                  type="button"
+                  onClick={handleCancelAi}
+                  className="h-8 px-3 rounded-full bg-rose-500/15 text-rose-400 text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Square className="w-3 h-3" />
+                  중단
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNotice(null);
+                    setErrorMsg(null);
+                    setCopilotUndo(null);
+                    setUndoSnapshot(null);
+                  }}
+                  className="h-7 w-7 rounded-full hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center text-slate-400"
+                  aria-label="알림 닫기"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <UnifiedGalleryPickerModal
         isOpen={galleryPickerMode !== null}
@@ -4417,11 +4248,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             : '통합 갤러리에서 캐릭터 아바타 선택'
         }
         currentImageUrl={
-          galleryPickerMode === 'ai_draft'
-            ? aiDraftAvatar
-            : galleryPickerMode === 'avatar'
-              ? activeChar.avatar
-              : undefined
+          galleryPickerMode === 'avatar' ? activeChar.avatar : undefined
         }
       />
 
@@ -4510,20 +4337,6 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     JSON 내보내기
                   </button>
                 </div>
-
-                {onSendToRisuAI && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setManageMenuOpen(false);
-                      void handleSendToRisuAI();
-                    }}
-                    className="kora-btn-tonal w-full h-10 px-3 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                    RisuAI로 보내기
-                  </button>
-                )}
               </div>
 
               {/* Card Full Translation */}
@@ -4693,7 +4506,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                               activeWorldview?.name ||
                               '',
                             targetCharacterId:
-                              tab === 'group_world' || tab === 'ai_builder'
+                              tab === 'worldview' || tab === 'copilot'
                                 ? undefined
                                 : activeChar.id,
                             targetWorldviewId: activeWorldview?.id,

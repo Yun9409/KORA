@@ -46,7 +46,6 @@ import {
   saveTokensToDevice,
 } from './utils/tokenVault';
 import type { PendingRisuCardImport } from './components/RisuFullMiniApp';
-import { buildCharacterCardCharxBlob } from './utils/cardExport';
 import {
   deleteCharAssetsFromIdb,
   loadAllCharAssetsFromIdb,
@@ -2203,7 +2202,7 @@ export default function App() {
                 models={models}
                 settings={settings}
                 onOpenWorldviewEditor={() => {
-                  setWorkshopInitialTab('group_world');
+                  setWorkshopInitialTab('worldview');
                   navigateToTab('workshop');
                 }}
                 onOpenWorkshop={() => {
@@ -2356,43 +2355,6 @@ export default function App() {
                       ],
                     };
                   });
-                }}
-                onSendToRisuAI={async (card) => {
-                  try {
-                    let targetCard = card;
-                    if (targetCard.assets.length === 0) {
-                      const storedMedia = await loadSingleCharAssetsFromIdb(targetCard.id);
-                      if (storedMedia && storedMedia.assets.length > 0) {
-                        targetCard = {
-                          ...targetCard,
-                          avatar: storedMedia.avatar || targetCard.avatar,
-                          assets: storedMedia.assets,
-                        };
-                      }
-                    }
-                    const blob = await buildCharacterCardCharxBlob(targetCard);
-                    const bytes = new Uint8Array(await blob.arrayBuffer());
-                    const safeName =
-                      (card.name || 'character')
-                        .trim()
-                        .replace(/[\\/:*?"<>|]+/g, '_')
-                        .replace(/\s+/g, '_')
-                        .slice(0, 48) || 'character';
-                    setPendingRisuCardImport({
-                      fileName: `${safeName}.charx`,
-                      bytes,
-                      mimeType: 'application/zip',
-                      nonce: Date.now(),
-                    });
-                    setRisuVisited(true);
-                    navigateToTab('risu');
-                  } catch (err) {
-                    throw new Error(
-                      err instanceof Error
-                        ? `RisuAI 전달용 .charx 변환 실패: ${err.message}`
-                        : 'RisuAI 전달용 .charx 변환에 실패했습니다.'
-                    );
-                  }
                 }}
                 onOpenChat={() => navigateToTab('chat')}
                 onOpenGroupChat={() => navigateToTab('group')}
