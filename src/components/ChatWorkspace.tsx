@@ -781,12 +781,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     ).length;
   }, [activeChar, ltmMemories]);
 
-  const compileSystemPromptForHistory = (
+  const compilePromptBundleForHistory = (
     historySource: ChatMessage[],
     queryText: string,
     explicitUnifiedRag?: UnifiedRagResult | null
-  ) => {
-    if (!activeChar) return '';
+  ): { staticSystemPrompt: string; dynamicTurnContext: string } => {
+    if (!activeChar) {
+      return { staticSystemPrompt: '', dynamicTurnContext: '' };
+    }
     const cbsVars: Record<string, string> = {
       ...(activeChar.risuVars || {}),
       ...(activeSession?.scriptState || {}),
@@ -867,21 +869,30 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           )
         : [];
 
-    const loreParts = [
-      ...(resolvedUnified?.loreHits || []).map((h) => {
-        const tag =
-          h.chunk.sourceType === 'world_overview' || h.chunk.sourceType === 'world_lore'
-            ? `세계관:${h.chunk.worldviewName || '공유'}`
-            : h.tier === 3 && h.hopFromTitle
-              ? `연관:${h.hopFromTitle}→${h.chunk.title}`
-              : '로어북';
-        return `[${tag}: ${h.chunk.title}]\n${evalPromptCbs(h.chunk.content)}`;
-      }),
+    const formatLoreHit = (h: NonNullable<UnifiedRagResult['loreHits']>[number]) => {
+      const tag =
+        h.chunk.sourceType === 'world_overview' || h.chunk.sourceType === 'world_lore'
+          ? `세계관:${h.chunk.worldviewName || '공유'}`
+          : h.tier === 3 && h.hopFromTitle
+            ? `연관:${h.hopFromTitle}→${h.chunk.title}`
+            : '로어북';
+      return `[${tag}: ${h.chunk.title}]\n${evalPromptCbs(h.chunk.content)}`;
+    };
+
+    const allUnifiedLoreHits = resolvedUnified?.loreHits || [];
+    const staticLoreParts = allUnifiedLoreHits
+      .filter((h) => Boolean(h.chunk.alwaysInclude))
+      .map(formatLoreHit);
+    const dynamicLoreParts = [
+      ...allUnifiedLoreHits
+        .filter((h) => !h.chunk.alwaysInclude)
+        .map(formatLoreHit),
       ...fallbackOlderMemories.map(
         (h) => `[장기기억: ${h.title}]\n${evalPromptCbs(h.content)}`
       ),
     ];
-    const loreSection = loreParts.join('\n\n');
+    const staticLoreSection = staticLoreParts.join('\n\n');
+    const dynamicLoreSection = dynamicLoreParts.join('\n\n');
 
     const resolvedLtmNodes = (resolvedUnified?.ltmHits || [])
       .map((h) => (h.chunk.ltmNodeId ? ltmById.get(h.chunk.ltmNodeId) : undefined))
@@ -917,9 +928,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       settings.activeLlmRuntime === 'llama_native' ||
       settings.activeLlmRuntime === 'litert_native';
 
-    // Keep static character/preset/style prefix blocks FIRST and dynamic per-turn RAG/LTM blocks LAST
-    // so both llama.cpp (--cache-reuse) and LiteRT-LM maximize KV prefix reuse across turns.
-    const blocks = [
+    // Keep static character/preset/always-active lore prefix intact so llama.cpp (cache_prompt:true)
+    // and LiteRT-LM (cached conversation) reuse KV cache across turns without full re-prefill.
+    const staticBlocks = [
       presetMainBlock,
       evalPromptCbs(activeChar.systemPrompt),
       blocksIncludePersona ? '' : personaBlock,
@@ -945,11 +956,36 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       activeSession?.memorySummary?.trim()
         ? `[장기기억 · 이전 대화 요약]\n${evalPromptCbs(activeSession.memorySummary)}`
         : '',
-      ltmPromptBlock,
-      loreSection ? `[활성 로어북 · RAG 컨텍스트]\n${loreSection}` : '',
+      staticLoreSection ? `[핵심 고정 설정 · 로어북]\n${staticLoreSection}` : '',
     ].filter(Boolean);
 
-    return blocks.join('\n\n');
+    const dynamicBlocks = [
+      ltmPromptBlock,
+      dynamicLoreSection ? `[활성 로어북 · RAG 컨텍스트]\n${dynamicLoreSection}` : '',
+    ].filter(Boolean);
+
+    return {
+      staticSystemPrompt: staticBlocks.join('\n\n'),
+      dynamicTurnContext:
+        dynamicBlocks.length > 0
+          ? `<turn_context>\n${dynamicBlocks.join('\n\n')}\n</turn_context>`
+          : '',
+    };
+  };
+
+  const compileSystemPromptForHistory = (
+    historySource: ChatMessage[],
+    queryText: string,
+    explicitUnifiedRag?: UnifiedRagResult | null
+  ) => {
+    const bundle = compilePromptBundleForHistory(
+      historySource,
+      queryText,
+      explicitUnifiedRag
+    );
+    return [bundle.staticSystemPrompt, bundle.dynamicTurnContext]
+      .filter(Boolean)
+      .join('\n\n');
   };
 
   const compiledSystemPrompt = useMemo(
@@ -1507,7 +1543,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         [...historyToSend].reverse().find((m) => m.role === 'user')?.content || '';
       const turnRagResult = runSoloUnifiedRag(historyToSend, lastQueryForRun, false);
       setLastTurnRagResult(turnRagResult);
-      const systemPromptForRun = compileSystemPromptForHistory(
+      const promptBundleForRun = compilePromptBundleForHistory(
         historyToSend,
         lastQueryForRun,
         turnRagResult
@@ -1517,6 +1553,32 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         (m) => Boolean(m.images && m.images.length > 0)
       );
       const effectiveChatSettings = applyPresetSampling(settings, activePreset);
+      const isLocalRuntimeForRun =
+        effectiveChatSettings.activeLlmRuntime === 'llama_native' ||
+        effectiveChatSettings.activeLlmRuntime === 'litert_native';
+      let systemPromptForRun = [
+        promptBundleForRun.staticSystemPrompt,
+        promptBundleForRun.dynamicTurnContext,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      if (isLocalRuntimeForRun && promptBundleForRun.dynamicTurnContext) {
+        let lastUserApiIdx = -1;
+        for (let i = apiMessages.length - 1; i >= 0; i--) {
+          if (apiMessages[i].role === 'user') {
+            lastUserApiIdx = i;
+            break;
+          }
+        }
+        if (lastUserApiIdx >= 0) {
+          systemPromptForRun = promptBundleForRun.staticSystemPrompt;
+          apiMessages[lastUserApiIdx] = {
+            ...apiMessages[lastUserApiIdx],
+            content: `${promptBundleForRun.dynamicTurnContext}\n\n${apiMessages[lastUserApiIdx].content}`,
+          };
+        }
+      }
       const localRes = await runWithLocalLlmLifecycle(
         effectiveChatSettings,
         models,

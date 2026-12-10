@@ -355,7 +355,7 @@ export interface RpgMakerNativeGame {
 }
 
 export interface KoraOnDevicePlugin {
-  getEngineStatus(): Promise<OnDeviceEngineStatus>;
+  getEngineStatus(options?: { light?: boolean }): Promise<OnDeviceEngineStatus>;
   getHardwareMetrics(): Promise<DeviceHardwareMetrics>;
   cleanupDeviceMemory(): Promise<CleanupMemoryResult>;
   openSystemMemoryCleaner(): Promise<{ ok: boolean; target?: string }>;

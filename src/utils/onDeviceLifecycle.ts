@@ -663,7 +663,7 @@ export async function unloadAllLocalLlm(options?: {
       // Fallback for older APKs before native reinstall
     }
     try {
-      const status = await KoraOnDevice.getEngineStatus();
+      const status = await KoraOnDevice.getEngineStatus({ light: true });
       if (status.llamaRunning) {
         await KoraOnDevice.stopLlamaServer().catch(() => {});
       }
@@ -789,7 +789,7 @@ export async function ensureLocalLlmLoaded(
       isLiteRt
     );
 
-    const status = await KoraOnDevice.getEngineStatus();
+    const status = await KoraOnDevice.getEngineStatus({ light: true });
     setLocalLlmAuthToken(status?.localApiToken, parsePortFromBaseUrl(status?.llamaBaseUrl));
     syncActiveLiteRtRuntimeFromStatus(status);
     syncActiveLlamaRuntimeFromStatus(status);

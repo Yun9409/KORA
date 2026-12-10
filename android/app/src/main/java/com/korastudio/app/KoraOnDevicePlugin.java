@@ -282,6 +282,14 @@ public class KoraOnDevicePlugin extends Plugin {
     private String cachedLiteRtSamplerKey = null;
     private List<String> cachedLiteRtTranscript = null;
     private String cachedLiteRtLastAltAssistantFp = null;
+    private String cachedLiteRtLastAltUserFp = null;
+    private static final java.util.regex.Pattern LITERT_TURN_CONTEXT_RE =
+        java.util.regex.Pattern.compile("(?s)^\\s*<turn_context>.*?</turn_context>\\s*");
+    private volatile Class<?> cachedLiteRtCallbackCls = null;
+    private volatile Class<?> cachedLiteRtConvCls = null;
+    private volatile Method cachedLiteRtSendAsyncStr = null;
+    private volatile Method cachedLiteRtSendAsyncMsg = null;
+    private volatile Method cachedLiteRtSendAsyncContents = null;
     private volatile ServerSocket liteRtHttpServer = null;
     private volatile int liteRtHttpPort = 8080;
 
@@ -1440,33 +1448,29 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @PluginMethod
     public void getEngineStatus(PluginCall call) {
-        IO_EXECUTOR.execute(() -> {
+        final boolean light = safeBool(call, "light", false);
+        Runnable resolveStatus = () -> {
             try {
-                File llamaBin = getNativeBinary("libllama_server.so");
-
-                double freeGB = 0;
-                double totalGB = 0;
-                try {
-                    StatFs stat = new StatFs(Environment.getExternalStorageDirectory().getPath());
-                    long blockSize = stat.getBlockSizeLong();
-                    freeGB = Math.round(((stat.getAvailableBlocksLong() * blockSize) / (1024.0 * 1024.0 * 1024.0)) * 100.0) / 100.0;
-                    totalGB = Math.round(((stat.getBlockCountLong() * blockSize) / (1024.0 * 1024.0 * 1024.0)) * 100.0) / 100.0;
-                } catch (Exception ignored) {
-                    // Fallback to 0
-                }
-
-                MemoryStats mem = readRealMemoryStats();
-
                 boolean llamaAlive = llamaProcess != null && llamaProcess.isAlive();
                 boolean liteRtReady = liteRtEngine != null;
 
                 JSObject ret = new JSObject();
-                ret.put("hasLlamaBinary", llamaBin.exists() && llamaBin.canExecute());
+                if (!light) {
+                    File llamaBin = getNativeBinary("libllama_server.so");
+                    ret.put("hasLlamaBinary", llamaBin.exists() && llamaBin.canExecute());
+                    ret.put("llamaBinaryPath", llamaBin.getAbsolutePath());
+                    ret.put("nativeLibDir", getContext().getApplicationInfo().nativeLibraryDir);
+                    ret.put("hasAllFilesAccess", hasAllFilesAccess());
+                    ret.put("hasNightmareEmbedded", isNightmareEmbeddedAvailable());
+                    ret.put("llamaLogTail", getLlamaLogTail());
+                } else {
+                    ret.put("hasLlamaBinary", llamaAlive);
+                    ret.put("llamaBinaryPath", "");
+                    ret.put("nativeLibDir", "");
+                    ret.put("hasAllFilesAccess", true);
+                    ret.put("llamaLogTail", "");
+                }
                 ret.put("hasLiteRtEngine", true);
-                ret.put("hasNightmareEmbedded", isNightmareEmbeddedAvailable());
-                ret.put("llamaBinaryPath", llamaBin.getAbsolutePath());
-                ret.put("nativeLibDir", getContext().getApplicationInfo().nativeLibraryDir);
-                ret.put("hasAllFilesAccess", hasAllFilesAccess());
                 ret.put("llamaRunning", llamaAlive);
                 ret.put("llamaLoadedModel", llamaAlive ? llamaLoadedModel : "");
                 ret.put("llamaLoadedPath", llamaAlive ? llamaLoadedPath : "");
@@ -1479,7 +1483,6 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("llamaThreadsBatch", llamaAlive ? llamaEffectiveThreadsBatch : 0);
                 ret.put("llamaBatchSize", llamaAlive ? llamaEffectiveBatchSize : 0);
                 ret.put("llamaUbatchSize", llamaAlive ? llamaEffectiveUbatchSize : 0);
-                ret.put("llamaLogTail", getLlamaLogTail());
                 ret.put("llamaBaseUrl", "http://127.0.0.1:" + llamaPort + "/v1");
                 ret.put("liteRtLoaded", liteRtReady);
                 ret.put("liteRtLoadedModel", liteRtReady ? liteRtLoadedModel : "");
@@ -1492,14 +1495,39 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("liteRtHasVision", liteRtReady && liteRtHasVision);
                 ret.put("liteRtSpeculative", liteRtReady && liteRtSpeculativeEnabled);
                 ret.put("localApiToken", getOrCreateLocalLlmApiToken());
-                ret.put("freeStorageGB", freeGB);
-                ret.put("totalStorageGB", totalGB);
-                populateHardwareMetrics(ret, mem);
+
+                if (!light) {
+                    double freeGB = 0;
+                    double totalGB = 0;
+                    try {
+                        StatFs stat = new StatFs(Environment.getExternalStorageDirectory().getPath());
+                        long blockSize = stat.getBlockSizeLong();
+                        freeGB = Math.round(((stat.getAvailableBlocksLong() * blockSize) / (1024.0 * 1024.0 * 1024.0)) * 100.0) / 100.0;
+                        totalGB = Math.round(((stat.getBlockCountLong() * blockSize) / (1024.0 * 1024.0 * 1024.0)) * 100.0) / 100.0;
+                    } catch (Exception ignored) {
+                        // Fallback to 0
+                    }
+                    MemoryStats mem = readRealMemoryStats();
+                    ret.put("freeStorageGB", freeGB);
+                    ret.put("totalStorageGB", totalGB);
+                    populateHardwareMetrics(ret, mem);
+                } else {
+                    ret.put("freeStorageGB", 0);
+                    ret.put("totalStorageGB", 0);
+                    ret.put("freeRamGB", 0);
+                    ret.put("totalRamGB", 0);
+                    ret.put("cpuCores", Math.max(2, Runtime.getRuntime().availableProcessors()));
+                }
                 call.resolve(ret);
             } catch (Exception e) {
                 call.reject("엔진 상태 조회 실패: " + e.getMessage());
             }
-        });
+        };
+        if (light) {
+            resolveStatus.run();
+        } else {
+            IO_EXECUTOR.execute(resolveStatus);
+        }
     }
 
     private boolean hasHexagonSupport(String nativeDir) {
@@ -2903,7 +2931,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 return null;
             }
-            Thread.sleep(150);
+            Thread.sleep(60);
         }
 
         stopLlamaInternal();
@@ -3142,7 +3170,7 @@ public class KoraOnDevicePlugin extends Plugin {
         try {
             JSONObject cBody = new JSONObject();
             cBody.put("prompt", smokePrompt);
-            cBody.put("n_predict", 12);
+            cBody.put("n_predict", 6);
             cBody.put("temperature", 0);
             cBody.put("top_k", 1);
             cBody.put("seed", 42);
@@ -3151,7 +3179,7 @@ public class KoraOnDevicePlugin extends Plugin {
             JSONObject oBody = new JSONObject();
             oBody.put("model", "local");
             oBody.put("prompt", smokePrompt);
-            oBody.put("max_tokens", 12);
+            oBody.put("max_tokens", 6);
             oBody.put("temperature", 0);
             oBody.put("top_k", 1);
             oBody.put("seed", 42);
@@ -3770,6 +3798,7 @@ public class KoraOnDevicePlugin extends Plugin {
         cachedLiteRtSamplerKey = null;
         cachedLiteRtTranscript = null;
         cachedLiteRtLastAltAssistantFp = null;
+        cachedLiteRtLastAltUserFp = null;
         if (cached != null && cached != activeLiteRtConversation) {
             try {
                 cached.close();
@@ -3800,6 +3829,51 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
         return sb.toString();
+    }
+
+    /**
+     * Computes a message fingerprint from raw JSON (role + text + raw image strings)
+     * without Base64-decoding historical images so LiteRT-LM cache checks stay zero-decode fast.
+     */
+    private static String buildLiteRtRawMessageFingerprint(String role, String content, JSONObject obj) {
+        String safeRole = role != null ? role.trim().toLowerCase(Locale.ROOT) : "user";
+        String safeContent = content != null ? content : "";
+        StringBuilder sb = new StringBuilder(96);
+        sb.append(safeRole).append(':').append(safeContent.length()).append(':');
+        sb.append(sha256HexBytes(safeContent.getBytes(StandardCharsets.UTF_8)));
+        if (obj != null && "user".equals(safeRole)) {
+            JSONArray imagesArr = obj.optJSONArray("images");
+            if (imagesArr != null && imagesArr.length() > 0) {
+                sb.append(":rimg=").append(imagesArr.length());
+                for (int i = 0; i < imagesArr.length(); i++) {
+                    String s = imagesArr.optString(i, "");
+                    if (!s.isEmpty()) {
+                        sb.append(':').append(s.length()).append(':').append(sha256HexBytes(s.getBytes(StandardCharsets.UTF_8)));
+                    }
+                }
+            }
+            Object rawContent = obj.opt("content");
+            if (rawContent instanceof JSONArray) {
+                JSONArray parts = (JSONArray) rawContent;
+                for (int i = 0; i < parts.length(); i++) {
+                    JSONObject part = parts.optJSONObject(i);
+                    if (part != null && "image_url".equals(part.optString("type"))) {
+                        JSONObject imgObj = part.optJSONObject("image_url");
+                        String url = imgObj != null ? imgObj.optString("url", "") : part.optString("image_url", "");
+                        if (!url.isEmpty()) {
+                            sb.append(":uimg=").append(url.length()).append(':').append(sha256HexBytes(url.getBytes(StandardCharsets.UTF_8)));
+                        }
+                    }
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String stripLiteRtTurnContext(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        if (!raw.contains("<turn_context>")) return raw;
+        return LITERT_TURN_CONTEXT_RE.matcher(raw).replaceFirst("").trim();
     }
 
     @PluginMethod
@@ -4703,51 +4777,50 @@ public class KoraOnDevicePlugin extends Plugin {
 
         if (requestId != null && !requestId.isEmpty()) {
             try {
-                Class<?> cbCls = Class.forName("com.google.ai.edge.litertlm.MessageCallback");
+                Class<?> cbCls = cachedLiteRtCallbackCls;
+                if (cbCls == null) {
+                    cbCls = Class.forName("com.google.ai.edge.litertlm.MessageCallback");
+                    cachedLiteRtCallbackCls = cbCls;
+                }
+                Class<?> convCls = conv.getClass();
+                if (cachedLiteRtConvCls != convCls) {
+                    Method foundStr = null;
+                    Method foundMsg = null;
+                    Method foundContents = null;
+                    for (Method m : convCls.getMethods()) {
+                        if (!"sendMessageAsync".equals(m.getName())) continue;
+                        Class<?>[] pts = m.getParameterTypes();
+                        if (pts.length != 2 || !pts[1].isAssignableFrom(cbCls)) continue;
+                        if (foundStr == null && pts[0].isAssignableFrom(String.class)) {
+                            foundStr = m;
+                        } else if (foundMsg == null && pts[0].isAssignableFrom(Message.class)) {
+                            foundMsg = m;
+                        } else if (foundContents == null && Contents.class.isAssignableFrom(pts[0])) {
+                            foundContents = m;
+                        }
+                    }
+                    cachedLiteRtSendAsyncStr = foundStr;
+                    cachedLiteRtSendAsyncMsg = foundMsg;
+                    cachedLiteRtSendAsyncContents = foundContents;
+                    cachedLiteRtConvCls = convCls;
+                }
                 Method asyncMethod = null;
                 Object payloadArg = fallbackText;
                 if (contentsPayload != null) {
-                    // Prefer Message.user(Contents) overload first on litertlm 0.19+, then Contents.of(...)
-                    for (Method m : conv.getClass().getMethods()) {
-                        if (!"sendMessageAsync".equals(m.getName())) continue;
-                        Class<?>[] pts = m.getParameterTypes();
-                        if (pts.length == 2 && pts[1].isAssignableFrom(cbCls) && pts[0].isAssignableFrom(messagePayload.getClass())) {
-                            asyncMethod = m;
-                            payloadArg = messagePayload;
-                            break;
-                        }
-                    }
-                    if (asyncMethod == null) {
-                        for (Method m : conv.getClass().getMethods()) {
-                            if (!"sendMessageAsync".equals(m.getName())) continue;
-                            Class<?>[] pts = m.getParameterTypes();
-                            if (pts.length == 2 && pts[1].isAssignableFrom(cbCls) && pts[0].isAssignableFrom(contentsPayload.getClass())) {
-                                asyncMethod = m;
-                                payloadArg = contentsPayload;
-                                break;
-                            }
-                        }
+                    if (cachedLiteRtSendAsyncMsg != null) {
+                        asyncMethod = cachedLiteRtSendAsyncMsg;
+                        payloadArg = messagePayload;
+                    } else if (cachedLiteRtSendAsyncContents != null) {
+                        asyncMethod = cachedLiteRtSendAsyncContents;
+                        payloadArg = contentsPayload;
                     }
                 } else {
-                    for (Method m : conv.getClass().getMethods()) {
-                        if (!"sendMessageAsync".equals(m.getName())) continue;
-                        Class<?>[] pts = m.getParameterTypes();
-                        if (pts.length == 2 && pts[1].isAssignableFrom(cbCls) && pts[0].isAssignableFrom(String.class)) {
-                            asyncMethod = m;
-                            payloadArg = fallbackText;
-                            break;
-                        }
-                    }
-                    if (asyncMethod == null) {
-                        for (Method m : conv.getClass().getMethods()) {
-                            if (!"sendMessageAsync".equals(m.getName())) continue;
-                            Class<?>[] pts = m.getParameterTypes();
-                            if (pts.length == 2 && pts[1].isAssignableFrom(cbCls) && pts[0].isAssignableFrom(messagePayload.getClass())) {
-                                asyncMethod = m;
-                                payloadArg = messagePayload;
-                                break;
-                            }
-                        }
+                    if (cachedLiteRtSendAsyncStr != null) {
+                        asyncMethod = cachedLiteRtSendAsyncStr;
+                        payloadArg = fallbackText;
+                    } else if (cachedLiteRtSendAsyncMsg != null) {
+                        asyncMethod = cachedLiteRtSendAsyncMsg;
+                        payloadArg = messagePayload;
                     }
                 }
                 if (asyncMethod != null) {
@@ -4887,27 +4960,28 @@ public class KoraOnDevicePlugin extends Plugin {
         int seed,
         String requestId
     ) throws Exception {
-        List<Message> initialMessages = new ArrayList<>();
-        List<String> incomingPrefixFingerprints = new ArrayList<>();
-        String lastUserText = "";
-        List<byte[]> lastUserImages = new ArrayList<>();
         int count = rawList != null ? rawList.length() : 0;
+        List<String> incomingPrefixFingerprints = new ArrayList<>(count);
+        String lastUserText = "";
+        JSONObject lastUserObj = null;
 
         int lastUserIdx = -1;
         for (int i = count - 1; i >= 0; i--) {
             JSONObject obj = rawList.optJSONObject(i);
             if (obj != null && "user".equalsIgnoreCase(obj.optString("role", ""))) {
                 lastUserIdx = i;
+                lastUserObj = obj;
                 Object rawContent = obj.opt("content");
                 lastUserText = extractOpenAiMessageText(rawContent).trim();
                 if (lastUserText.isEmpty() && !(rawContent instanceof JSONArray)) {
                     lastUserText = obj.optString("content", "").trim();
                 }
-                lastUserImages = extractMessageImages(obj);
                 break;
             }
         }
 
+        // Pass 1 (lightweight): fingerprint history without decoding Base64 images or allocating SDK Message objects
+        List<Integer> historyIndices = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             if (i == lastUserIdx) continue;
             JSONObject obj = rawList.optJSONObject(i);
@@ -4918,23 +4992,18 @@ public class KoraOnDevicePlugin extends Plugin {
             if (content.isEmpty() && !(rawContent instanceof JSONArray)) {
                 content = obj.optString("content", "").trim();
             }
-            List<byte[]> msgImages = "user".equals(role) ? extractMessageImages(obj) : Collections.emptyList();
-            if (content.isEmpty() && msgImages.isEmpty()) continue;
-
-            if ("assistant".equals(role) || "model".equals(role)) {
-                initialMessages.add(Message.Companion.model(content));
-                incomingPrefixFingerprints.add(buildLiteRtMessageFingerprint("assistant", content, Collections.emptyList()));
-            } else if ("system".equals(role)) {
-                initialMessages.add(Message.Companion.system(content));
-                incomingPrefixFingerprints.add(buildLiteRtMessageFingerprint("system", content, Collections.emptyList()));
-            } else {
-                initialMessages.add(buildLiteRtUserMessage(content, msgImages));
-                incomingPrefixFingerprints.add(buildLiteRtMessageFingerprint("user", content, msgImages));
-            }
+            boolean hasImg = "user".equals(role) && (
+                (obj.optJSONArray("images") != null && obj.optJSONArray("images").length() > 0)
+                || (rawContent instanceof JSONArray)
+            );
+            if (content.isEmpty() && !hasImg) continue;
+            historyIndices.add(i);
+            incomingPrefixFingerprints.add(buildLiteRtRawMessageFingerprint(role, content, obj));
         }
 
         if (lastUserText.isEmpty()) {
-            lastUserText = lastUserImages.isEmpty() ? "계속 이어서 대답해 주세요." : "첨부된 이미지를 설명해 주세요.";
+            boolean lastHasImg = lastUserObj != null && !extractMessageImages(lastUserObj).isEmpty();
+            lastUserText = lastHasImg ? "첨부된 이미지를 설명해 주세요." : "계속 이어서 대답해 주세요.";
         }
 
         String trimmedSys = systemInstruction != null ? systemInstruction.trim() : "";
@@ -4955,13 +5024,19 @@ public class KoraOnDevicePlugin extends Plugin {
             }
             if (alive) {
                 boolean matches = true;
-                for (int i = 0; i < incomingPrefixFingerprints.size(); i++) {
+                int fpCount = incomingPrefixFingerprints.size();
+                for (int i = 0; i < fpCount; i++) {
                     String inFp = incomingPrefixFingerprints.get(i);
                     String cachedFp = cachedLiteRtTranscript.get(i);
                     if (!inFp.equals(cachedFp)) {
-                        if (i == incomingPrefixFingerprints.size() - 1
+                        if (i == fpCount - 1
                             && cachedLiteRtLastAltAssistantFp != null
                             && inFp.equals(cachedLiteRtLastAltAssistantFp)) {
+                            continue;
+                        }
+                        if ((i == fpCount - 2 || i == fpCount - 1)
+                            && cachedLiteRtLastAltUserFp != null
+                            && inFp.equals(cachedLiteRtLastAltUserFp)) {
                             continue;
                         }
                         matches = false;
@@ -4971,7 +5046,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (matches && liteRtLoadedMaxTokens > 0) {
                     try {
                         int usedTokens = cachedLiteRtConversation.getTokenCount();
-                        int estIncoming = Math.max(16, (lastUserText.length() / 3) + (lastUserImages.isEmpty() ? 0 : 256));
+                        int estIncoming = Math.max(16, (lastUserText.length() / 3));
                         if (usedTokens + estIncoming >= liteRtLoadedMaxTokens - 384) {
                             matches = false;
                         }
@@ -4983,13 +5058,39 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
 
-        String lastUserFp = buildLiteRtMessageFingerprint("user", lastUserText, lastUserImages);
+        // Only decode last user's images after cache check; rebuild full history Messages only on cache miss
+        List<byte[]> lastUserImages = lastUserObj != null ? extractMessageImages(lastUserObj) : Collections.emptyList();
+        String rawUserFp = buildLiteRtRawMessageFingerprint("user", lastUserText, lastUserObj);
+        String strippedUser = stripLiteRtTurnContext(lastUserText);
+        String cleanUserFp = (!strippedUser.isEmpty() && !strippedUser.equals(lastUserText))
+            ? buildLiteRtRawMessageFingerprint("user", strippedUser, lastUserObj)
+            : rawUserFp;
         String replyText;
         Conversation targetConv;
         if (canReuse) {
             targetConv = cachedLiteRtConversation;
         } else {
             closeCachedLiteRtConversationLocked();
+            List<Message> initialMessages = new ArrayList<>(historyIndices.size());
+            for (int idx : historyIndices) {
+                JSONObject obj = rawList.optJSONObject(idx);
+                if (obj == null) continue;
+                String role = obj.optString("role", "user").toLowerCase(Locale.ROOT);
+                Object rawContent = obj.opt("content");
+                String content = extractOpenAiMessageText(rawContent).trim();
+                if (content.isEmpty() && !(rawContent instanceof JSONArray)) {
+                    content = obj.optString("content", "").trim();
+                }
+                List<byte[]> msgImages = "user".equals(role) ? extractMessageImages(obj) : Collections.emptyList();
+                if (content.isEmpty() && msgImages.isEmpty()) continue;
+                if ("assistant".equals(role) || "model".equals(role)) {
+                    initialMessages.add(Message.Companion.model(content));
+                } else if ("system".equals(role)) {
+                    initialMessages.add(Message.Companion.system(content));
+                } else {
+                    initialMessages.add(buildLiteRtUserMessage(content, msgImages));
+                }
+            }
             Contents sysContents = !trimmedSys.isEmpty() ? Contents.Companion.of(trimmedSys) : null;
             int resolvedSeed = seed >= 0 ? seed : (int) (System.currentTimeMillis() & 0x7fffffff);
             SamplerConfig sampler = new SamplerConfig(topK, topP, temperature, resolvedSeed);
@@ -5014,18 +5115,20 @@ public class KoraOnDevicePlugin extends Plugin {
             }
             List<String> nextTranscript = new ArrayList<>(incomingPrefixFingerprints.size() + 2);
             nextTranscript.addAll(incomingPrefixFingerprints);
-            nextTranscript.add(lastUserFp);
-            nextTranscript.add(buildLiteRtMessageFingerprint("assistant", replyText, Collections.emptyList()));
+            nextTranscript.add(cleanUserFp);
+            nextTranscript.add(buildLiteRtRawMessageFingerprint("assistant", replyText, null));
             String strippedReply = stripLiteRtThinkingTags(replyText);
-            String altFp = !strippedReply.equals(replyText)
-                ? buildLiteRtMessageFingerprint("assistant", strippedReply, Collections.emptyList())
+            String altAssistantFp = !strippedReply.equals(replyText)
+                ? buildLiteRtRawMessageFingerprint("assistant", strippedReply, null)
                 : null;
+            String altUserFp = !cleanUserFp.equals(rawUserFp) ? rawUserFp : null;
             cachedLiteRtConversation = targetConv;
             cachedLiteRtEngineRef = eng;
             cachedLiteRtSystemPrompt = trimmedSys;
             cachedLiteRtSamplerKey = samplerKey;
             cachedLiteRtTranscript = nextTranscript;
-            cachedLiteRtLastAltAssistantFp = altFp;
+            cachedLiteRtLastAltAssistantFp = altAssistantFp;
+            cachedLiteRtLastAltUserFp = altUserFp;
             return replyText;
         } catch (Throwable t) {
             activeLiteRtConversation = null;
@@ -11975,6 +12078,51 @@ public class KoraOnDevicePlugin extends Plugin {
             sb.append(String.format(Locale.ROOT, "%02x", all[i] & 0xFF));
         }
         return sb.toString();
+    }
+
+    /**
+     * Computes a message fingerprint from raw JSON (role + text + raw image strings)
+     * without Base64-decoding historical images so LiteRT-LM cache checks stay zero-decode fast.
+     */
+    private static String buildLiteRtRawMessageFingerprint(String role, String content, JSONObject obj) {
+        String safeRole = role != null ? role.trim().toLowerCase(Locale.ROOT) : "user";
+        String safeContent = content != null ? content : "";
+        StringBuilder sb = new StringBuilder(96);
+        sb.append(safeRole).append(':').append(safeContent.length()).append(':');
+        sb.append(sha256HexBytes(safeContent.getBytes(StandardCharsets.UTF_8)));
+        if (obj != null && "user".equals(safeRole)) {
+            JSONArray imagesArr = obj.optJSONArray("images");
+            if (imagesArr != null && imagesArr.length() > 0) {
+                sb.append(":rimg=").append(imagesArr.length());
+                for (int i = 0; i < imagesArr.length(); i++) {
+                    String s = imagesArr.optString(i, "");
+                    if (!s.isEmpty()) {
+                        sb.append(':').append(s.length()).append(':').append(sha256HexBytes(s.getBytes(StandardCharsets.UTF_8)));
+                    }
+                }
+            }
+            Object rawContent = obj.opt("content");
+            if (rawContent instanceof JSONArray) {
+                JSONArray parts = (JSONArray) rawContent;
+                for (int i = 0; i < parts.length(); i++) {
+                    JSONObject part = parts.optJSONObject(i);
+                    if (part != null && "image_url".equals(part.optString("type"))) {
+                        JSONObject imgObj = part.optJSONObject("image_url");
+                        String url = imgObj != null ? imgObj.optString("url", "") : part.optString("image_url", "");
+                        if (!url.isEmpty()) {
+                            sb.append(":uimg=").append(url.length()).append(':').append(sha256HexBytes(url.getBytes(StandardCharsets.UTF_8)));
+                        }
+                    }
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String stripLiteRtTurnContext(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        if (!raw.contains("<turn_context>")) return raw;
+        return LITERT_TURN_CONTEXT_RE.matcher(raw).replaceFirst("").trim();
     }
 
     private static String escapeBatValue(String value) {

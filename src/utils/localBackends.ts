@@ -824,17 +824,29 @@ function stripThinkingIfDisabled(raw: string, keepThinking: boolean): string {
   return raw.replace(/<(think|thought)>[\s\S]*?<\/\1>\s*/gi, '').trim();
 }
 
-const CJK_CHAR_RE =
-  /[\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/g;
-
 /**
- * Estimates BPE token count for mixed Korean/Japanese/Chinese + ASCII/English text.
+ * Estimates BPE token count for mixed Korean/Japanese/Chinese + ASCII/English text
+ * using a zero-allocation charCode scan.
  */
 export function estimateTextTokens(text: string): number {
   if (!text) return 0;
-  const cjkMatches = text.match(CJK_CHAR_RE);
-  const cjkCount = cjkMatches ? cjkMatches.length : 0;
-  const otherCount = text.length - cjkCount;
+  let cjkCount = 0;
+  const len = text.length;
+  for (let i = 0; i < len; i++) {
+    const code = text.charCodeAt(i);
+    if (
+      (code >= 0xac00 && code <= 0xd7af) ||
+      (code >= 0x4e00 && code <= 0x9fff) ||
+      (code >= 0x3400 && code <= 0x4dbf) ||
+      (code >= 0x3040 && code <= 0x30ff) ||
+      (code >= 0x3130 && code <= 0x318f) ||
+      (code >= 0x1100 && code <= 0x11ff) ||
+      (code >= 0xf900 && code <= 0xfaff)
+    ) {
+      cjkCount++;
+    }
+  }
+  const otherCount = len - cjkCount;
   return Math.max(1, Math.ceil(cjkCount * 0.78 + otherCount * 0.28));
 }
 
