@@ -33,6 +33,12 @@ interface ModelHubPanelProps {
 
 type HubSubTab = 'curated' | 'huggingface';
 
+const processedCompletedDownloadKeys = new Set<string>();
+
+function buildCompletedDownloadKey(st: NativeDownloadStatus): string {
+  return `${st.downloadId || ''}|${(st.targetPath || st.fileName || '').trim().toLowerCase()}`;
+}
+
 export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   settings,
   models,
@@ -60,7 +66,12 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   const modelsRef = useRef(models);
   modelsRef.current = models;
 
-  const registerDownloadedFile = (item: HubDownloadItem, filePath: string, sizeBytes: number) => {
+  const registerDownloadedFile = (
+    item: HubDownloadItem,
+    filePath: string,
+    sizeBytes: number,
+    options?: { skipExistingMmprojOverride?: boolean }
+  ) => {
     const normalizedPath = (filePath || '').trim().toLowerCase();
     const lower = item.fileName.toLowerCase();
     const existing = modelsRef.current.find(
@@ -69,7 +80,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
         m.fileName.trim().toLowerCase() === lower
     );
     if (existing) {
-      if (isMmprojModelFile(item.fileName)) {
+      if (isMmprojModelFile(item.fileName) && !options?.skipExistingMmprojOverride) {
         onUpdateSettings({ llamaMmprojModelId: existing.id });
       }
       return;
@@ -134,6 +145,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
         if (!st.active) {
           stopDownloadPoll();
           if (st.status === 'completed') {
+            processedCompletedDownloadKeys.add(buildCompletedDownloadKey(st));
             registerDownloadedFile(item, st.targetPath, st.totalBytes || st.downloadedBytes);
             setHubNotice(`다운로드 및 자동 등록 완료: ${st.fileName} (${st.targetPath})`);
             setActiveDlItem(null);
@@ -183,12 +195,17 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
               setActiveDlItem(resumedItem);
               startDownloadPoll(resumedItem);
             } else if (st.targetPath) {
-              registerDownloadedFile(
-                resumedItem,
-                st.targetPath,
-                st.totalBytes || st.downloadedBytes
-              );
-              setHubNotice(`다운로드 및 자동 등록 완료: ${st.fileName} (${st.targetPath})`);
+              const dlKey = buildCompletedDownloadKey(st);
+              if (!processedCompletedDownloadKeys.has(dlKey)) {
+                processedCompletedDownloadKeys.add(dlKey);
+                registerDownloadedFile(
+                  resumedItem,
+                  st.targetPath,
+                  st.totalBytes || st.downloadedBytes,
+                  { skipExistingMmprojOverride: true }
+                );
+                setHubNotice(`다운로드 및 자동 등록 완료: ${st.fileName} (${st.targetPath})`);
+              }
             }
           }
         })

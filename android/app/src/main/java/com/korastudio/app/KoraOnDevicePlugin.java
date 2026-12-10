@@ -4870,7 +4870,7 @@ public class KoraOnDevicePlugin extends Plugin {
             updateMessage = "최신 웹 코어 매니페스트 확인 중...";
 
             try {
-                String manifestJson = downloadTextWithRedirects(manifestUrl, 20000);
+                String manifestJson = downloadTextWithRedirects(manifestUrl, 20000, true);
                 JSONObject manifest = new JSONObject(manifestJson);
                 JSONObject wb = manifest.optJSONObject("webBundle");
                 String remoteSha = wb != null ? wb.optString("sha", "").trim() : manifest.optString("sha", "").trim();
@@ -9358,15 +9358,7 @@ public class KoraOnDevicePlugin extends Plugin {
         for (Charset cs : charsets) {
             if (cs == null) continue;
             boolean ok = true;
-            final int MAX_GAME_ZIP_ENTRIES = 100_000;
-        final long MAX_GAME_ZIP_BYTES = 16L * 1024L * 1024L * 1024L;
-        int extractedEntries = 0;
-        long totalExtractedBytes = 0L;
-
-        for (Zip64CdEntry e : parsedEntries) {
-            if (++extractedEntries > MAX_GAME_ZIP_ENTRIES) {
-                throw new IOException("ZIP 엔트리 수가 허용 상한을 초과했습니다.");
-            }
+            for (Zip64CdEntry e : parsedEntries) {
                 if (e.utf8Flag || e.unicodePath != null) continue;
                 if (!canDecodeStrictly(e.rawName, cs)) {
                     ok = false;
@@ -12583,14 +12575,18 @@ public class KoraOnDevicePlugin extends Plugin {
         Activity act = getActivity();
         boolean preserveAcrossConfigChange = (act != null && !act.isFinishing());
         if (!preserveAcrossConfigChange) {
-            Process proc = llamaProcess;
-            if (proc != null) {
-                try {
-                    proc.destroyForcibly();
-                } catch (Throwable ignored) {
+            final Process proc = llamaProcess;
+            Thread cleanupThread = new Thread(() -> {
+                if (proc != null) {
+                    try {
+                        proc.destroyForcibly();
+                    } catch (Throwable ignored) {
+                    }
                 }
-            }
-            ensureAllLocalEnginesUnloadedInternal("handleOnDestroy", false);
+                ensureAllLocalEnginesUnloadedInternal("handleOnDestroy", false);
+            }, "kora-destroy-cleanup");
+            cleanupThread.setDaemon(true);
+            cleanupThread.start();
         }
         super.handleOnDestroy();
     }

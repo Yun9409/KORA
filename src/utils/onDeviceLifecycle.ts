@@ -687,6 +687,7 @@ export async function reloadLocalLlmWithLifecycle(
           maxTokens: settings.contextSize,
           threads: settings.nThreads,
         });
+        setLocalLlmAuthToken(res?.localApiToken, 8080);
         lastLoadedSignature = buildLocalLlmLoadSignature(
           targetModel.filePath!,
           settings,
@@ -705,6 +706,7 @@ export async function reloadLocalLlmWithLifecycle(
           mmprojPath: resolvedMmproj,
         })
       );
+      setLocalLlmAuthToken(res?.localApiToken, res?.port);
       lastLoadedSignature = buildLocalLlmLoadSignature(
         targetModel.filePath!,
         settings,

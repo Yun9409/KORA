@@ -2254,7 +2254,13 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         const latestChar =
           charactersRef.current.find((c) => c.id === activeChar.id) || activeChar;
         saveUndoSnapshot(latestChar);
-        updateLoreEntry(entry.id, { content: stripThinkAndFences(raw) });
+        const nextContent = stripThinkAndFences(raw);
+        updateCharById(latestChar.id, (cur) => ({
+          ...cur,
+          lorebook: cur.lorebook.map((item) =>
+            item.id === entry.id ? { ...item, content: nextContent } : item
+          ),
+        }));
         setNotice(
           `"${entry.name}" 로어북 내용을 ${mode === 'edit' ? 'AI 수정' : '재생성'}했습니다.`
         );
@@ -2648,7 +2654,13 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => exportCharacterCardJson(activeChar)}
+                  onClick={() =>
+                    void exportCharacterCardJson(activeChar).catch((err) =>
+                      setErrorMsg(
+                        `JSON 내보내기 실패: ${err instanceof Error ? err.message : String(err)}`
+                      )
+                    )
+                  }
                   className="kora-btn-glass h-10 px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -3942,7 +3954,11 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   type="button"
                   disabled={activeChar.lorebook.length === 0}
                   onClick={() =>
-                    exportLorebookJson(activeChar.lorebook, activeChar.name)
+                    void exportLorebookJson(activeChar.lorebook, activeChar.name).catch((err) =>
+                      setErrorMsg(
+                        `로어북 내보내기 실패: ${err instanceof Error ? err.message : String(err)}`
+                      )
+                    )
                   }
                   className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-40 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                 >
@@ -4491,9 +4507,13 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        exportLorebookJson(
+                        void exportLorebookJson(
                           activeWorldview.lorebook,
                           activeWorldview.name || 'group-world'
+                        ).catch((err) =>
+                          setErrorMsg(
+                            `세계관 로어북 내보내기 실패: ${err instanceof Error ? err.message : String(err)}`
+                          )
                         )
                       }
                       className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"

@@ -674,6 +674,12 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     return () => {
       trAbortRef.current?.abort();
       screenAbortRef.current?.abort();
+      cheatTrAbortRef.current?.abort();
+      cheatTrAbortRef.current = null;
+      if (autoHideTimerRef.current !== null) {
+        window.clearTimeout(autoHideTimerRef.current);
+        autoHideTimerRef.current = null;
+      }
       if (webSessionRef.current) {
         webSessionRef.current.revoke();
         webSessionRef.current = null;

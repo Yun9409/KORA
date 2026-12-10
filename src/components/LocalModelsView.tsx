@@ -295,12 +295,17 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       const res = await KoraOnDevice.scanLocalModels();
       let added = 0;
       let validFound = 0;
-      const seenScanKeys = new Set<string>();
+      const seenScanPaths = new Set<string>();
+      const seenScanNames = new Set<string>();
       for (const f of res.files || []) {
         if (!isSupportedLocalLlmFile(f.name)) continue;
-        const dedupKey = (f.path || f.name).trim().toLowerCase();
-        if (seenScanKeys.has(dedupKey)) continue;
-        seenScanKeys.add(dedupKey);
+        const normPath = (f.path || '').trim().toLowerCase();
+        const normName = f.name.trim().toLowerCase();
+        if ((normPath && seenScanPaths.has(normPath)) || seenScanNames.has(normName)) {
+          continue;
+        }
+        if (normPath) seenScanPaths.add(normPath);
+        seenScanNames.add(normName);
         validFound++;
         if (registerLocalFile(f.name, f.path, f.sizeBytes, f.category)) {
           added++;

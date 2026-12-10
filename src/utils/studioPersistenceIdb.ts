@@ -219,6 +219,7 @@ export async function idbDeleteValue(key: string): Promise<void> {
       tx.onerror = () => resolve();
     });
   } catch {
+    cachedDbSync = null;
     dbPromise = null;
   }
 }
@@ -302,7 +303,13 @@ export function flushAllPendingPersistedWrites(): void {
       } catch {
         cachedDbSync = null;
         dbPromise = null;
-        requeueEntries();
+        void openStudioDb()
+          .then((db) => {
+            commitEntries(db);
+          })
+          .catch(() => {
+            requeueEntries();
+          });
       }
     } else {
       void openStudioDb()

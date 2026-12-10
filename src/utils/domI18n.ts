@@ -1598,6 +1598,13 @@ function processTextRun(run: Text[], lang: AppLanguage): void {
 
   if (!HAS_HANGUL_RE.test(joinedSource)) {
     for (const node of run) {
+      const lastApplied = lastAppliedTextMap.get(node);
+      if (lastApplied !== undefined && node.nodeValue === lastApplied) {
+        const savedOriginal = originalTextMap.get(node);
+        if (savedOriginal !== undefined) {
+          node.nodeValue = savedOriginal;
+        }
+      }
       originalTextMap.set(node, node.nodeValue ?? '');
       lastAppliedTextMap.delete(node);
     }

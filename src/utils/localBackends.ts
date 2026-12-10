@@ -572,6 +572,20 @@ async function resolveLoopbackToken(endpointUrl: string, token?: string): Promis
   return undefined;
 }
 
+export function getWebProxyAuthHeaders(): Record<string, string> {
+  try {
+    const envObj = (
+      import.meta as ImportMeta & { env?: Record<string, string | undefined> }
+    ).env;
+    const lsToken =
+      typeof localStorage !== 'undefined' ? localStorage.getItem('kora_server_token') : '';
+    const token = (envObj?.VITE_KORA_SERVER_TOKEN || lsToken || '').trim();
+    return token ? { 'x-kora-token': token } : {};
+  } catch {
+    return {};
+  }
+}
+
 function buildDirectRemoteHeaders(
   endpointUrl: string,
   token?: string,
@@ -638,7 +652,10 @@ export async function testLocalLlmConnection(
         '/api/llm/models',
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...getWebProxyAuthHeaders(),
+          },
           body: JSON.stringify({
             modelsUrl,
             token: sanitizeBearerToken(accessToken),
@@ -1779,7 +1796,10 @@ export async function sendLocalLlmChat(
       '/api/llm/chat',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getWebProxyAuthHeaders(),
+        },
         body: JSON.stringify({
           completionsUrl,
           token: sanitizeBearerToken(settings.llmAccessToken),
@@ -1849,12 +1869,14 @@ export async function sendVisionLlmPrompt(
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          void KoraOnDevice.cancelLiteRtChat().catch(() => {});
           reject(createAbortError());
         };
         const timer = window.setTimeout(() => {
           if (settled) return;
           settled = true;
           signal?.removeEventListener('abort', onAbort);
+          void KoraOnDevice.cancelLiteRtChat().catch(() => {});
           reject(new Error('LiteRT-LM 비전 추론 시간이 초과되었습니다 (90초).'));
         }, 90000);
         if (signal) {
@@ -1997,7 +2019,10 @@ export async function sendVisionLlmPrompt(
     '/api/llm/chat',
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...getWebProxyAuthHeaders(),
+      },
       body: JSON.stringify({
         completionsUrl,
         token: sanitizeBearerToken(settings.llmAccessToken),

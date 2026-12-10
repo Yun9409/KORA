@@ -561,6 +561,7 @@ if (saveDbLoopRegex.test(globalApi)) {
   globalApi = globalApi.replace(
     saveDbLoopRegex,
     `let koraWakeSave: (() => void) | null = null;
+    let koraSavingNow = false;
     let koraFlushWaiters: Array<() => void> = [];
     const koraResolveFlushWaiters = () => {
         const list = koraFlushWaiters;
@@ -594,12 +595,12 @@ if (saveDbLoopRegex.test(globalApi)) {
                 hadPending = true;
             }
         } catch {}
-        if (!hadPending) {
+        if (!hadPending && !koraSavingNow) {
             koraResolveFlushWaiters();
             return Promise.resolve(false);
         }
         return new Promise<boolean>((resolve) => {
-            const timer = setTimeout(() => resolve(true), 1200);
+            const timer = setTimeout(() => resolve(true), 2500);
             koraFlushWaiters.push(() => {
                 clearTimeout(timer);
                 resolve(true);
@@ -609,11 +610,18 @@ if (saveDbLoopRegex.test(globalApi)) {
     };
     while (true) {
         try {
+            if (koraSavingNow) {
+                koraSavingNow = false;
+                if (!changed) {
+                    koraResolveFlushWaiters();
+                }
+            }
             if (!changed) {
                 koraResolveFlushWaiters();
                 await koraSleepOrWake(250);
                 continue;
-            }`
+            }
+            koraSavingNow = true;`
   );
   patchCount++;
 }

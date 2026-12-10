@@ -445,11 +445,14 @@
     var headers = normalizeHeaders(opts.headers);
     var signal = opts.signal;
 
-    if (signal && signal.aborted) {
-      var abortErr = new Error('Request aborted');
-      abortErr.name = 'AbortError';
-      throw abortErr;
-    }
+    var throwIfAborted = function (sig) {
+      if (sig && sig.aborted) {
+        var e = new Error('Request aborted');
+        e.name = 'AbortError';
+        throw e;
+      }
+    };
+    throwIfAborted(signal);
 
     var body = (method === 'GET' || method === 'HEAD')
       ? undefined
@@ -474,6 +477,13 @@
         }
       } catch (e) {
         releaseLocalEndpoint = null;
+      }
+      if (signal && signal.aborted) {
+        if (releaseLocalEndpoint) {
+          try { releaseLocalEndpoint(); } catch (e) {}
+          releaseLocalEndpoint = null;
+        }
+        throwIfAborted(signal);
       }
       if (nativeAndroid) {
         try {
@@ -514,6 +524,7 @@
     };
 
     try {
+      throwIfAborted(signal);
       // On Android APK, prefer unpatched WebView fetch for loopback & streaming requests so
       // AbortSignal actually closes the socket and SSE streams flow token-by-token in real time.
       // If a remote CORS-restricted endpoint rejects WebView fetch, transparently fall back to CapacitorHttp.
@@ -556,6 +567,7 @@
         fetchInit.signal = signal;
       }
 
+      throwIfAborted(signal);
       var res;
       if (nativeAndroid && signal) {
         res = await new Promise(function (resolve, reject) {

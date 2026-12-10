@@ -59,6 +59,19 @@ function rateLimitBuiltInAi(
   const now = Date.now();
   const windowMs = 60_000;
   const maxReqs = 30;
+  if (aiRouteHits.size >= 128) {
+    for (const [k, v] of aiRouteHits.entries()) {
+      if (now >= v.resetAt) {
+        aiRouteHits.delete(k);
+      }
+    }
+    if (aiRouteHits.size >= 512) {
+      const oldestKey = aiRouteHits.keys().next().value;
+      if (oldestKey !== undefined) {
+        aiRouteHits.delete(oldestKey);
+      }
+    }
+  }
   const entry = aiRouteHits.get(key);
   if (!entry || now >= entry.resetAt) {
     aiRouteHits.set(key, { count: 1, resetAt: now + windowMs });
@@ -521,15 +534,41 @@ async function fetchValidatedHttpsWithRedirects(
       response.status === 308
     ) {
       const location = response.headers.get('location');
+      await response.body?.cancel().catch(() => undefined);
       if (!location) {
         throw new Error(`리다이렉트 위치가 비어 있습니다 (HTTP ${response.status}).`);
       }
       const nextRaw = new URL(location, currentUrl).toString();
       const nextUrl = await validatePublicHttpsUrlWithDns(nextRaw);
+      const prevMethod = (currentInit.method || 'GET').toUpperCase();
+      const shouldSwitchToGet =
+        response.status === 303 ||
+        ((response.status === 301 || response.status === 302) && prevMethod === 'POST');
+      let nextHeaders = currentInit.headers;
       if (nextUrl.origin !== currentUrl.origin) {
+        nextHeaders = stripSensitiveHeadersForCrossOrigin(nextHeaders);
+      }
+      if (shouldSwitchToGet) {
+        const cleanHeaders: Record<string, string> = {};
+        if (nextHeaders && !Array.isArray(nextHeaders) && !(nextHeaders instanceof Headers)) {
+          for (const [hk, hv] of Object.entries(nextHeaders)) {
+            const lowerHk = hk.toLowerCase();
+            if (lowerHk !== 'content-type' && lowerHk !== 'content-length') {
+              cleanHeaders[hk] = String(hv);
+            }
+          }
+        }
+        const { body: _droppedBody, ...restInit } = currentInit;
+        void _droppedBody;
+        currentInit = {
+          ...restInit,
+          method: 'GET',
+          headers: cleanHeaders,
+        };
+      } else if (nextUrl.origin !== currentUrl.origin) {
         currentInit = {
           ...currentInit,
-          headers: stripSensitiveHeadersForCrossOrigin(currentInit.headers),
+          headers: nextHeaders,
         };
       }
       currentUrl = nextUrl;
@@ -643,6 +682,7 @@ async function readResponseBytesBounded(response: globalThis.Response, maxBytes:
   if (clHeader) {
     const clNum = Number(clHeader);
     if (Number.isFinite(clNum) && clNum > maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
       throw new Error(`응답 크기가 제한(${Math.round(maxBytes / (1024 * 1024))}MB)을 초과했습니다.`);
     }
   }

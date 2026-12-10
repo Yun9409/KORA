@@ -43,6 +43,9 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
   const [brokenIds, setBrokenIds] = useState<Set<string>>(() => new Set());
   const mountedRef = useRef(true);
 
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -54,15 +57,15 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
     setLoading(true);
     try {
       const list = await loadGalleryImagesFromIdb();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || !isOpenRef.current) return;
       setImages(list);
       const synced = await syncUnifiedGalleryFromNative(list, { drainAll: true });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || !isOpenRef.current) return;
       setImages(synced.items);
     } catch {
       // Ignore sync errors gracefully
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && isOpenRef.current) {
         setLoading(false);
       }
     }

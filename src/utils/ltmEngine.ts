@@ -93,6 +93,7 @@ function nowCompact(): string {
 
 function clampImportance(n: unknown): 1 | 2 | 3 | 4 | 5 {
   const num = Math.round(Number(n));
+  if (!Number.isFinite(num)) return 3;
   if (num <= 1) return 1;
   if (num === 2) return 2;
   if (num === 3) return 3;

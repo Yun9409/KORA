@@ -12,6 +12,7 @@ import {
   deriveChatCompletionsUrl,
   deriveModelsUrl,
   getNativeWebViewFetch,
+  getWebProxyAuthHeaders,
   isLocalOrLanUrl,
   isLoopbackHttpUrl,
   isPlainHttpNetworkFailure,
@@ -600,15 +601,46 @@ export async function resolveRemoteOrJsonCall(options: {
       if (effectiveUrl.toLowerCase().startsWith('http://') && !isPrivateOrLocalCleartextAllowed(effectiveUrl)) {
         throw new Error('공개 인터넷 주소는 HTTPS(https://)만 허용됩니다. 사설 LAN/Tailscale 주소만 HTTP 연결이 가능합니다.');
       }
-      const nativeRes = await CapacitorHttp.request({
-        url: effectiveUrl,
-        method: 'POST',
-        headers,
-        data: payload,
-        responseType: 'arraybuffer',
-        connectTimeout: Math.min(timeoutMs, 60000),
-        readTimeout: timeoutMs,
-      });
+      const nativeRes = await new Promise<Awaited<ReturnType<typeof CapacitorHttp.request>>>(
+        (resolve, reject) => {
+          let settled = false;
+          const onAbort = () => {
+            if (settled) return;
+            settled = true;
+            reject(createAbortError());
+          };
+          if (signal) {
+            if (signal.aborted) {
+              settled = true;
+              reject(createAbortError());
+              return;
+            }
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
+          CapacitorHttp.request({
+            url: effectiveUrl,
+            method: 'POST',
+            headers,
+            data: payload,
+            responseType: 'arraybuffer',
+            connectTimeout: Math.min(timeoutMs, 60000),
+            readTimeout: timeoutMs,
+          }).then(
+            (res) => {
+              if (signal) signal.removeEventListener('abort', onAbort);
+              if (settled) return;
+              settled = true;
+              resolve(res);
+            },
+            (err) => {
+              if (signal) signal.removeEventListener('abort', onAbort);
+              if (settled) return;
+              settled = true;
+              reject(err);
+            }
+          );
+        }
+      );
       if (signal?.aborted) throw createAbortError();
       const ct =
         (nativeRes.headers &&
@@ -691,7 +723,10 @@ export async function resolveRemoteOrJsonCall(options: {
     '/api/image/proxy',
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...getWebProxyAuthHeaders(),
+      },
       body: JSON.stringify({
         targetUrl,
         method,

@@ -1662,9 +1662,15 @@ export default function App() {
     }
 
     if (card.assets.length > 0) {
-      setCharacters((prev) =>
-        prev.map((c) => (c.id === card.id ? card : c))
-      );
+      if (activeCharIdRef.current === card.id) {
+        setCharacters((prev) =>
+          prev.map((c) => (c.id === card.id ? card : c))
+        );
+      } else {
+        setCharacters((prev) =>
+          prev.map((c) => (c.id === card.id ? { ...card, assets: [] } : c))
+        );
+      }
       void loadSingleCharAssetsFromIdb(card.id).then((existing) => {
         const existingAssets = existing?.assets || [];
         const seen = new Set(

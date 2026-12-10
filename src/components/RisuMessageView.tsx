@@ -42,7 +42,10 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = ({
   // Extract sanitized <style> blocks from card backgroundHTML and neutralize viewport-filling `100vh` rules
   const cardStyles = useMemo(() => {
     if (!backgroundHTML?.trim()) return '';
-    const sanitizedBg = sanitizeRisuHtml(backgroundHTML);
+    const sanitizedBg = sanitizeRisuHtml(backgroundHTML).replace(
+      /<\s*template\b[^>]*>[\s\S]*?<\s*\/\s*template\s*>/gi,
+      ''
+    );
     const styleMatches = sanitizedBg.match(/<style\b[^>]*>[\s\S]*?<\/style>/gi);
     if (!styleMatches) return '';
     return styleMatches

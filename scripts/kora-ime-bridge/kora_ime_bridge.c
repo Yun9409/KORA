@@ -1506,7 +1506,7 @@ static BOOL process_cheat_command(const WCHAR *imeDir) {
             snprintf(msg, sizeof(msg), "주소 또는 새 값이 올바르지 않습니다");
         } else {
             uint64_t raw = values_to_raw(d, iv, hf, vt);
-            HANDLE hProc = OpenProcess(PROCESS_VM_WRITE | PROCESS_VM_OPERATION, FALSE, pid);
+            HANDLE hProc = OpenProcess(PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_INFORMATION, FALSE, pid);
             if (!hProc) {
                 ok = FALSE;
                 snprintf(msg, sizeof(msg), "프로세스 쓰기 권한 열기 실패");
@@ -1530,7 +1530,7 @@ static BOOL process_cheat_command(const WCHAR *imeDir) {
             ok = FALSE;
             snprintf(msg, sizeof(msg), "변경할 대상 또는 숫자가 올바르지 않습니다");
         } else {
-            HANDLE hProc = OpenProcess(PROCESS_VM_WRITE | PROCESS_VM_OPERATION, FALSE, pid);
+            HANDLE hProc = OpenProcess(PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_INFORMATION, FALSE, pid);
             if (!hProc) {
                 ok = FALSE;
                 snprintf(msg, sizeof(msg), "프로세스 쓰기 권한 열기 실패");
@@ -1590,7 +1590,7 @@ static BOOL process_cheat_command(const WCHAR *imeDir) {
                 g_freezes[idx].valType = vt;
                 g_freezes[idx].rawVal = raw;
                 g_freezes[idx].active = 1;
-                HANDLE hProc = OpenProcess(PROCESS_VM_WRITE | PROCESS_VM_OPERATION, FALSE, pid);
+                HANDLE hProc = OpenProcess(PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_INFORMATION, FALSE, pid);
                 if (hProc) {
                     write_typed_value(hProc, addr, vt, raw);
                     CloseHandle(hProc);

@@ -624,7 +624,7 @@ function resolveLeafMacro(innerRaw: string, ctx: Required<Pick<CbsEvalContext, '
     case 'tempvar':
     case 'gettempvar': {
       const k = rest.trim();
-      if (ctx.tempVars && k in ctx.tempVars) return ctx.tempVars[k];
+      if (ctx.tempVars && hasOwnKey(ctx.tempVars, k)) return ctx.tempVars[k];
       return lookupVar(ctx.vars, k);
     }
     case 'equal':
@@ -1123,6 +1123,7 @@ export function sanitizeRisuHtml(html: string): string {
         'link',
         'meta',
         'foreignobject',
+        'template',
       ]);
       const urlAttrs = new Set(['href', 'src', 'poster', 'action', 'xlink:href', 'formaction']);
 
@@ -1172,11 +1173,11 @@ export function sanitizeRisuHtml(html: string): string {
 
   let clean = html;
   clean = clean.replace(
-    /<\s*(script|noscript|iframe|object|embed|applet|form|base|link|meta|foreignobject)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
+    /<\s*(script|noscript|iframe|object|embed|applet|form|base|link|meta|foreignobject|template)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
     ''
   );
   clean = clean.replace(
-    /<\s*(script|iframe|object|embed|applet|base|link|meta|foreignobject)\b[^>]*\/?>/gi,
+    /<\s*(script|iframe|object|embed|applet|base|link|meta|foreignobject|template)\b[^>]*\/?>/gi,
     ''
   );
   clean = clean.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_, css: string) => {

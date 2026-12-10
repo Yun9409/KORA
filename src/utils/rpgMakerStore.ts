@@ -2165,6 +2165,9 @@ export async function translateRpgMakerBatchLabels(params: {
       const res = await runChunkWith(effectiveSettings, chunk);
       rawText = (res.text || '').trim();
     } catch (err) {
+      if (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        throw err;
+      }
       if (
         effectiveSettings.activeLlmRuntime === 'api' &&
         params.fallbackToLocalOnRefusal !== false
