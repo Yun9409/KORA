@@ -128,7 +128,7 @@ interface EngineSettingsViewProps {
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onExportBackup: () => void | Promise<void>;
   onImportBackup: (jsonText: string) => void;
-  onClearHistory: () => void;
+  onClearHistory: (targets?: { solo?: boolean; group?: boolean; ltm?: boolean }) => void;
   onClearSavedTokens: () => void;
   onOpenChat: () => void;
   onOpenImageStudio: () => void;
@@ -304,7 +304,15 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [testingImageApi, setTestingImageApi] = useState(false);
   const [imageApiNotice, setImageApiNotice] = useState<string | null>(null);
   const [imageApiError, setImageApiError] = useState<string | null>(null);
-  const [fetchedImageModels, setFetchedImageModels] = useState<string[]>([]);
+  const [fetchedImageModelsByBackend, setFetchedImageModelsByBackend] = useState<
+    Record<string, string[]>
+  >({});
+  const [fetchedSamplersByBackend, setFetchedSamplersByBackend] = useState<
+    Record<string, string[]>
+  >({});
+  const [fetchedSchedulersByBackend, setFetchedSchedulersByBackend] = useState<
+    Record<string, string[]>
+  >({});
   const [fetchedNightmareFlows, setFetchedNightmareFlows] = useState<string[]>([]);
   const [reloadingLocal, setReloadingLocal] = useState(false);
   const [apiNotice, setApiNotice] = useState<string | null>(null);
@@ -330,6 +338,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [updateProgressPct, setUpdateProgressPct] = useState<number | null>(null);
   const [updateSummary, setUpdateSummary] = useState<ComponentUpdateSummary | null>(null);
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const [clearSoloHistory, setClearSoloHistory] = useState(true);
+  const [clearGroupHistory, setClearGroupHistory] = useState(false);
+  const [clearLtmHistory, setClearLtmHistory] = useState(false);
   const [comfyWfNameDraft, setComfyWfNameDraft] = useState('');
   const [comfyWfMsg, setComfyWfMsg] = useState<string | null>(null);
   const comfyWfFileRef = useRef<HTMLInputElement | null>(null);
@@ -1037,7 +1048,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 )}
               </div>
 
-              {updatingComponents && updateProgressPct !== null && (
+              {(updatingComponents || installingApk) && updateProgressPct !== null && (
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                     <span className="truncate">{updateStepText || '다운로드 중...'}</span>
@@ -1055,9 +1066,19 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               )}
 
               {updateSummary?.notice && (
-                <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
+                <div
+                  className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                    updateSummary.rows.some((r) => r.state === 'error')
+                      ? 'bg-rose-500/10 border-rose-500/25 text-rose-700 dark:text-rose-300'
+                      : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                  }`}
+                >
                   <div className="flex items-center gap-2 min-w-0">
-                    <Check className="w-4 h-4 shrink-0" />
+                    {updateSummary.rows.some((r) => r.state === 'error') ? (
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <Check className="w-4 h-4 shrink-0" />
+                    )}
                     <span className="break-words">{updateSummary.notice}</span>
                   </div>
                   <span className="text-[11px] opacity-75 font-mono tabular-nums shrink-0">
@@ -3105,6 +3126,29 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     <label className="block text-[11px] text-slate-600 dark:text-slate-300">
                       Nightmare 모델 지정 (선택 · txt2img용)
                     </label>
+                    {(fetchedImageModelsByBackend.nightmare || []).length > 0 && (
+                      <select
+                        value={
+                          (fetchedImageModelsByBackend.nightmare || []).includes(settings.nightmareModelName)
+                            ? settings.nightmareModelName
+                            : '__custom__'
+                        }
+                        onChange={(e) => {
+                          if (e.target.value !== '__custom__') {
+                            onUpdateSettings({ nightmareModelName: e.target.value });
+                          }
+                        }}
+                        className={numInputClass}
+                        aria-label="Nightmare 모델 목록 선택"
+                      >
+                        <option value="__custom__">직접 입력 ({settings.nightmareModelName || '현재 모델'})</option>
+                        {(fetchedImageModelsByBackend.nightmare || []).map((id) => (
+                          <option key={id} value={id}>
+                            {id}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                     <input
                       type="text"
                       value={settings.nightmareModelName}
@@ -3136,7 +3180,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 <select
                   value={
                     LATEST_OPENROUTER_IMAGE_MODELS.some((m) => m.id === settings.openRouterImageModel) ||
-                    fetchedImageModels.includes(settings.openRouterImageModel)
+                    (fetchedImageModelsByBackend.openrouter || []).includes(settings.openRouterImageModel)
                       ? settings.openRouterImageModel
                       : '__custom__'
                   }
@@ -3153,7 +3197,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       {m.label}
                     </option>
                   ))}
-                  {fetchedImageModels
+                  {(fetchedImageModelsByBackend.openrouter || [])
                     .filter((id) => !LATEST_OPENROUTER_IMAGE_MODELS.some((m) => m.id === id))
                     .map((id) => (
                       <option key={id} value={id}>
@@ -3227,6 +3271,31 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   spellCheck={false}
                   className={numInputClass}
                 />
+                {(fetchedImageModelsByBackend.forge || []).length > 0 && (
+                  <select
+                    value={
+                      (fetchedImageModelsByBackend.forge || []).includes(settings.forgeModelName)
+                        ? settings.forgeModelName
+                        : '__custom__'
+                    }
+                    onChange={(e) => {
+                      if (e.target.value !== '__custom__') {
+                        onUpdateSettings({ forgeModelName: e.target.value });
+                      }
+                    }}
+                    className={numInputClass}
+                    aria-label="Forge 체크포인트 선택"
+                  >
+                    <option value="__custom__">
+                      직접 입력 ({settings.forgeModelName || '현재 로드된 모델'})
+                    </option>
+                    {(fetchedImageModelsByBackend.forge || []).map((id) => (
+                      <option key={id} value={id}>
+                        {id}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <input
                   type="text"
                   value={settings.forgeModelName}
@@ -3259,6 +3328,38 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   placeholder="ComfyUI 인증 키 (선택)"
                   autoComplete="off"
                   spellCheck={false}
+                  className={numInputClass}
+                />
+                {(fetchedImageModelsByBackend.comfyui || []).length > 0 && (
+                  <select
+                    value={
+                      (fetchedImageModelsByBackend.comfyui || []).includes(settings.comfyModelName)
+                        ? settings.comfyModelName
+                        : '__custom__'
+                    }
+                    onChange={(e) => {
+                      if (e.target.value !== '__custom__') {
+                        onUpdateSettings({ comfyModelName: e.target.value });
+                      }
+                    }}
+                    className={numInputClass}
+                    aria-label="ComfyUI 모델 선택"
+                  >
+                    <option value="__custom__">
+                      직접 입력 ({settings.comfyModelName || '워크플로우 기본 모델'})
+                    </option>
+                    {(fetchedImageModelsByBackend.comfyui || []).map((id) => (
+                      <option key={id} value={id}>
+                        {id}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <input
+                  type="text"
+                  value={settings.comfyModelName}
+                  onChange={(e) => onUpdateSettings({ comfyModelName: e.target.value })}
+                  placeholder="ComfyUI 체크포인트 / UNET 모델명 (선택)"
                   className={numInputClass}
                 />
               </div>
@@ -3762,6 +3863,90 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     />
                   </div>
                 </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">
+                      샘플러 (Sampler)
+                    </label>
+                    {(() => {
+                      const samplerOpts =
+                        fetchedSamplersByBackend[settings.imageBackend]?.length
+                          ? fetchedSamplersByBackend[settings.imageBackend]
+                          : ['euler', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_sde', 'uni_pc', 'ddim'];
+                      return (
+                        <div className="space-y-1">
+                          <select
+                            value={samplerOpts.includes(settings.imgSampler) ? settings.imgSampler : '__custom__'}
+                            onChange={(e) => {
+                              if (e.target.value !== '__custom__') {
+                                onUpdateSettings({ imgSampler: e.target.value });
+                              }
+                            }}
+                            className={numInputClass}
+                            aria-label="이미지 샘플러 선택"
+                          >
+                            {samplerOpts.map((s) => (
+                              <option key={s} value={s}>
+                                {s}
+                              </option>
+                            ))}
+                            <option value="__custom__">
+                              직접 입력 ({settings.imgSampler || '미지정'})
+                            </option>
+                          </select>
+                          <input
+                            type="text"
+                            value={settings.imgSampler}
+                            onChange={(e) => onUpdateSettings({ imgSampler: e.target.value })}
+                            placeholder="euler / Euler a"
+                            className={numInputClass}
+                          />
+                        </div>
+                      );
+                    })()}
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">
+                      스케줄러 (Scheduler)
+                    </label>
+                    {(() => {
+                      const schedulerOpts =
+                        fetchedSchedulersByBackend[settings.imageBackend]?.length
+                          ? fetchedSchedulersByBackend[settings.imageBackend]
+                          : ['normal', 'karras', 'exponential', 'sgm_uniform', 'simple', 'beta'];
+                      return (
+                        <div className="space-y-1">
+                          <select
+                            value={schedulerOpts.includes(settings.imgScheduler) ? settings.imgScheduler : '__custom__'}
+                            onChange={(e) => {
+                              if (e.target.value !== '__custom__') {
+                                onUpdateSettings({ imgScheduler: e.target.value });
+                              }
+                            }}
+                            className={numInputClass}
+                            aria-label="이미지 스케줄러 선택"
+                          >
+                            {schedulerOpts.map((sc) => (
+                              <option key={sc} value={sc}>
+                                {sc}
+                              </option>
+                            ))}
+                            <option value="__custom__">
+                              직접 입력 ({settings.imgScheduler || '미지정'})
+                            </option>
+                          </select>
+                          <input
+                            type="text"
+                            value={settings.imgScheduler}
+                            onChange={(e) => onUpdateSettings({ imgScheduler: e.target.value })}
+                            placeholder="normal / karras"
+                            className={numInputClass}
+                          />
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
                 <div className="space-y-1">
                   <label className="block text-[11px] text-slate-600 dark:text-slate-300">
                     기본 Negative 프롬프트 (비우거나 워크플로우 원본 유지 ON 시 미덮어쓰기)
@@ -4024,7 +4209,22 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 try {
                   const res = await testImageBackendConnection(settings);
                   if (res.models && res.models.length > 0) {
-                    setFetchedImageModels(res.models);
+                    setFetchedImageModelsByBackend((prev) => ({
+                      ...prev,
+                      [settings.imageBackend]: res.models!,
+                    }));
+                  }
+                  if (res.samplers && res.samplers.length > 0) {
+                    setFetchedSamplersByBackend((prev) => ({
+                      ...prev,
+                      [settings.imageBackend]: res.samplers!,
+                    }));
+                  }
+                  if (res.schedulers && res.schedulers.length > 0) {
+                    setFetchedSchedulersByBackend((prev) => ({
+                      ...prev,
+                      [settings.imageBackend]: res.schedulers!,
+                    }));
                   }
                   if (res.flows && res.flows.length > 0) {
                     setFetchedNightmareFlows(res.flows);
@@ -5564,29 +5764,72 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2.5 border-t border-slate-200/60 dark:border-white/[0.08]">
               {confirmClearHistory ? (
-                <div className="w-full min-h-[44px] px-2.5 rounded-xl border border-rose-500/50 bg-rose-500/12 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-rose-600 dark:text-rose-300 truncate">
-                    모든 대화 삭제?
-                  </span>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConfirmClearHistory(false);
-                        onClearHistory();
-                        setBackupNotice('모든 캐릭터의 대화 기록을 초기화했습니다.');
-                      }}
-                      className="h-8 px-2.5 rounded-lg bg-rose-500 text-white text-[11px] font-semibold"
-                    >
-                      확인
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmClearHistory(false)}
-                      className="h-8 px-2 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-600 dark:text-slate-300 text-[11px] font-medium"
-                    >
-                      취소
-                    </button>
+                <div className="w-full p-2.5 rounded-xl border border-rose-500/50 bg-rose-500/12 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-rose-600 dark:text-rose-300 truncate">
+                      초기화 대상 선택
+                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={!clearSoloHistory && !clearGroupHistory && !clearLtmHistory}
+                        onClick={() => {
+                          setConfirmClearHistory(false);
+                          onClearHistory({
+                            solo: clearSoloHistory,
+                            group: clearGroupHistory,
+                            ltm: clearLtmHistory,
+                          });
+                          const clearedParts = [
+                            clearSoloHistory ? '1:1 채팅' : '',
+                            clearGroupHistory ? '그룹 채팅' : '',
+                            clearLtmHistory ? '장기기억(LTM)' : '',
+                          ].filter(Boolean);
+                          setBackupNotice(
+                            `${clearedParts.join(', ')} 기록을 초기화했습니다.`
+                          );
+                        }}
+                        className="h-7 px-2.5 rounded-lg bg-rose-500 text-white text-[11px] font-semibold disabled:opacity-40"
+                      >
+                        확인
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearHistory(false)}
+                        className="h-7 px-2 rounded-lg bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-600 dark:text-slate-300 text-[11px] font-medium"
+                      >
+                        취소
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-700 dark:text-slate-200">
+                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={clearSoloHistory}
+                        onChange={(e) => setClearSoloHistory(e.target.checked)}
+                        className="accent-rose-500"
+                      />
+                      1:1 채팅
+                    </label>
+                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={clearGroupHistory}
+                        onChange={(e) => setClearGroupHistory(e.target.checked)}
+                        className="accent-rose-500"
+                      />
+                      그룹 채팅
+                    </label>
+                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={clearLtmHistory}
+                        onChange={(e) => setClearLtmHistory(e.target.checked)}
+                        className="accent-rose-500"
+                      />
+                      장기기억(LTM)
+                    </label>
                   </div>
                 </div>
               ) : (

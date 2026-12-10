@@ -392,6 +392,45 @@ function extractPngGenerationMetadata(
   }
 }
 
+function hasPngCharacterCardChunk(dataUrl?: string): boolean {
+  if (!dataUrl || typeof dataUrl !== 'string') return false;
+  const match = /^data:image\/png;base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
+  if (!match) return false;
+  try {
+    const bin = atob(match[1].replace(/\s+/g, ''));
+    if (bin.length < 24) return false;
+    const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    for (let i = 0; i < sig.length; i += 1) {
+      if (bin.charCodeAt(i) !== sig[i]) return false;
+    }
+    let offset = 8;
+    while (offset + 12 <= bin.length) {
+      const length =
+        ((bin.charCodeAt(offset) << 24) |
+          (bin.charCodeAt(offset + 1) << 16) |
+          (bin.charCodeAt(offset + 2) << 8) |
+          bin.charCodeAt(offset + 3)) >>>
+        0;
+      const type = bin.slice(offset + 4, offset + 8);
+      const dataStart = offset + 8;
+      const dataEnd = dataStart + length;
+      if (dataEnd + 4 > bin.length) break;
+      if (type === 'IEND') break;
+      if ((type === 'tEXt' || type === 'iTXt' || type === 'zTXt') && length > 0) {
+        const nullIdx = bin.indexOf('\0', dataStart);
+        if (nullIdx > dataStart && nullIdx < dataEnd) {
+          const kw = bin.slice(dataStart, nullIdx).trim().toLowerCase();
+          if (kw === 'chara' || kw === 'ccv3') return true;
+        }
+      }
+      offset = dataEnd + 4;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 function resolveRemixMetadata(item: GeneratedImageItem | null): ResolvedRemixMetadata {
   if (!item || isVideoGalleryItem(item)) {
     return { hasPrompt: false, prompt: '', negativePrompt: '' };
@@ -538,6 +577,12 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   const [assetNameInput, setAssetNameInput] = useState('');
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+
+  useEffect(() => {
+    if (!confirmClearAll) return;
+    const id = window.setTimeout(() => setConfirmClearAll(false), 5000);
+    return () => window.clearTimeout(id);
+  }, [confirmClearAll]);
 
   // One-click remix state
   const [remixing, setRemixing] = useState(false);
@@ -810,6 +855,15 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   const selectedItem = selectedIndex >= 0 ? filteredItems[selectedIndex] : null;
   const selectedRemixMeta = useMemo(
     () => resolveRemixMetadata(selectedItem),
+    [selectedItem],
+  );
+  const selectedHasCharCardChunk = useMemo(
+    () =>
+      selectedItem &&
+      !isVideoGalleryItem(selectedItem) &&
+      selectedItem.dataUrl.startsWith('data:image/png')
+        ? hasPngCharacterCardChunk(selectedItem.dataUrl)
+        : false,
     [selectedItem],
   );
   const activeBackendLabel = BACKEND_LABEL_MAP[settings.imageBackend] || settings.imageBackend;
@@ -2066,32 +2120,34 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                       <UserCheck className="w-3.5 h-3.5" />
                       프로필 이미지로 적용
                     </button>
-                    {onImportCharacterCard &&
-                      selectedItem.dataUrl.startsWith('data:image/png') && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              const blob = await fetch(selectedItem.dataUrl).then((r) => r.blob());
-                              const file = new File(
-                                [blob],
-                                selectedItem.fileName || 'card.png',
-                                { type: 'image/png' }
-                              );
-                              const card = await parseCharacterFile(file);
-                              onImportCharacterCard(card);
-                              setSelectedId(null);
-                              showToast(`"${card.name}" 캐릭터 카드를 가져왔습니다.`);
-                            } catch {
-                              showToast('이 PNG에는 캐릭터 카드(ccv3/chara) 데이터가 없습니다.');
-                            }
-                          }}
-                          className="w-full h-9 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-300 border border-amber-500/35 font-semibold flex items-center justify-center gap-1.5"
-                        >
-                          <Sparkles className="w-3.5 h-3.5" />
-                          PNG 캐릭터 카드로 가져오기
-                        </button>
-                      )}
+                  </div>
+                )}
+
+                {onImportCharacterCard && selectedHasCharCardChunk && (
+                  <div className="pt-2 border-t border-slate-200/60 dark:border-white/[0.08]">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const blob = await fetch(selectedItem.dataUrl).then((r) => r.blob());
+                          const file = new File(
+                            [blob],
+                            selectedItem.fileName || 'card.png',
+                            { type: 'image/png' }
+                          );
+                          const card = await parseCharacterFile(file);
+                          onImportCharacterCard(card);
+                          setSelectedId(null);
+                          showToast(`"${card.name}" 캐릭터 카드를 가져왔습니다.`);
+                        } catch {
+                          showToast('이 PNG에서 캐릭터 카드(ccv3/chara) 데이터를 파싱하지 못했습니다.');
+                        }
+                      }}
+                      className="w-full h-9 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-300 border border-amber-500/35 font-semibold flex items-center justify-center gap-1.5"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      PNG 캐릭터 카드로 가져오기
+                    </button>
                   </div>
                 )}
               </div>

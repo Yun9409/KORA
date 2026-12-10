@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
@@ -43,8 +43,14 @@ import {
   type LlmChatMessage,
 } from '../utils/localBackends';
 import {
+  abortBackgroundLlm,
+  getLocalEngineActivitySnapshot,
+  registerBackgroundLlmController,
   runWithLocalLlmLifecycle,
   scheduleLocalLlmIdleUnload,
+  subscribeLocalEngineActivity,
+  unregisterBackgroundLlmController,
+  type LocalEngineActivitySnapshot,
 } from '../utils/onDeviceLifecycle';
 import { appLanguageToTargetName } from '../utils/i18n';
 import { useOverlayBackHandler } from '../utils/backNavigation';
@@ -71,6 +77,10 @@ interface GroupChatViewProps {
   onSelectGroup: (id: string) => void;
   onAddGroup: (session: GroupChatSession) => void;
   onUpdateGroup: (session: GroupChatSession) => void;
+  onPatchGroup?: (
+    groupId: string,
+    updater: (prev: GroupChatSession) => GroupChatSession
+  ) => void;
   onDeleteGroup: (id: string) => void;
   ltmMemories: LtmMemoryNode[];
   ltmSettings: LtmSettings;
@@ -108,6 +118,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   onSelectGroup,
   onAddGroup,
   onUpdateGroup,
+  onPatchGroup,
   onDeleteGroup,
   ltmMemories,
   ltmSettings,
@@ -131,6 +142,23 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   );
   const groupSessionsRef = useRef(groupSessions);
   groupSessionsRef.current = groupSessions;
+
+  const patchGroup = useCallback(
+    (
+      groupId: string,
+      updater: (prev: GroupChatSession) => GroupChatSession,
+      fallbackSnapshot: GroupChatSession
+    ) => {
+      if (onPatchGroup) {
+        onPatchGroup(groupId, updater);
+        return;
+      }
+      const base =
+        groupSessionsRef.current.find((g) => g.id === groupId) || fallbackSnapshot;
+      onUpdateGroup(updater(base));
+    },
+    [onPatchGroup, onUpdateGroup]
+  );
   const activePreset = useMemo(
     () => resolveActivePreset(presets, activePresetId),
     [presets, activePresetId]
@@ -155,6 +183,13 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [ltmBusy, setLtmBusy] = useState(false);
   const [ltmNotice, setLtmNotice] = useState<string | null>(null);
+  const [engineActivity, setEngineActivity] = useState<LocalEngineActivitySnapshot>(() =>
+    getLocalEngineActivitySnapshot()
+  );
+
+  useEffect(() => {
+    return subscribeLocalEngineActivity(setEngineActivity);
+  }, []);
 
   useEffect(() => {
     if (!isSending) {
@@ -460,38 +495,58 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     ltmBusyRef.current = true;
     setLtmBusy(true);
     setLtmNotice(null);
+    const ltmController = new AbortController();
+    if (!forceAllRecent) {
+      registerBackgroundLlmController(ltmController);
+    }
     try {
-      const node = await runWithLocalLlmLifecycle(settings, models, () =>
-        summarizeTurnsToLtmNode({
-          turns,
-          scope: 'group',
-          sessionId: groupSnapshot.id,
-          sessionName: groupSnapshot.name,
-          turnRange: [turnStart, turnEnd],
-          participants: [...participantMap.values()],
-          userName,
-          settings,
-          activePreset,
-        })
+      const node = await runWithLocalLlmLifecycle(
+        settings,
+        models,
+        () =>
+          summarizeTurnsToLtmNode({
+            turns,
+            scope: 'group',
+            sessionId: groupSnapshot.id,
+            sessionName: groupSnapshot.name,
+            turnRange: [turnStart, turnEnd],
+            participants: [...participantMap.values()],
+            userName,
+            settings,
+            activePreset,
+            signal: ltmController.signal,
+          }),
+        { activityKind: 'ltm', activityLabel: 'LTM 요약 중…' }
       );
+      if (ltmController.signal.aborted) return;
       onAddLtmMemory(node);
-      const latestGroup =
-        groupSessionsRef.current.find((g) => g.id === groupSnapshot.id) ||
-        groupSnapshot;
-      onUpdateGroup({
-        ...latestGroup,
-        ltmLastSummarizedCount: Math.max(
-          latestGroup.ltmLastSummarizedCount || 0,
-          turnEnd
-        ),
-        updatedAt: nowStamp(),
-      });
+      patchGroup(
+        groupSnapshot.id,
+        (prev) => ({
+          ...prev,
+          ltmLastSummarizedCount: Math.max(
+            prev.ltmLastSummarizedCount || 0,
+            turnEnd
+          ),
+          updatedAt: nowStamp(),
+        }),
+        groupSnapshot
+      );
       setLtmNotice(`별자리 기억 저장됨: "${node.title}" (상호작용 ${node.interactions.length}건)`);
     } catch (err) {
+      if (
+        !forceAllRecent &&
+        ((err instanceof Error && err.name === 'AbortError') || ltmController.signal.aborted)
+      ) {
+        return;
+      }
       setErrorMsg(
         err instanceof Error ? err.message : '그룹 장기기억 요약 중 오류가 발생했습니다.'
       );
     } finally {
+      if (!forceAllRecent) {
+        unregisterBackgroundLlmController(ltmController);
+      }
       ltmBusyRef.current = false;
       setLtmBusy(false);
     }
@@ -754,6 +809,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       return;
     }
 
+    abortBackgroundLlm();
     sendingLockRef.current = true;
     setErrorMsg(null);
     setIsSending(true);
@@ -761,9 +817,9 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     abortRef.current = controller;
 
     const targetGroupId = baseGroup.id;
-    let currentGroup = baseGroup;
+    let workingGroup = baseGroup;
     const groupMaxHistory = settings.contextMaxHistoryMessages ?? 20;
-    const recentActive = currentGroup.messages.filter((m) => !m.disabled);
+    const recentActive = workingGroup.messages.filter((m) => !m.disabled);
     const recentWindow = groupMaxHistory > 0 ? recentActive.slice(-groupMaxHistory) : recentActive;
     const hasVisionInput = recentWindow.some((m) => Boolean(m.attachedImage));
     try {
@@ -775,14 +831,30 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
           setStatusMsg(null);
 
           let lastSpeakerId: string | undefined =
-            currentGroup.messages[currentGroup.messages.length - 1]?.speakerCharId;
+            workingGroup.messages[workingGroup.messages.length - 1]?.speakerCharId;
 
           const totalSteps = forcedSpeakerId ? 1 : Math.min(replyCount, members.length);
 
           for (let step = 0; step < totalSteps; step++) {
             if (controller.signal.aborted) break;
-            const liveGroup =
-              groupSessionsRef.current.find((g) => g.id === targetGroupId) || currentGroup;
+            const refGroup = groupSessionsRef.current.find((g) => g.id === targetGroupId);
+            const workingIds = new Set(workingGroup.messages.map((m) => m.id));
+            const refHasAllWorking =
+              Boolean(refGroup) &&
+              workingGroup.messages.every((m) =>
+                refGroup!.messages.some((rm) => rm.id === m.id)
+              );
+            const liveGroup: GroupChatSession = refGroup
+              ? {
+                  ...refGroup,
+                  messages: refHasAllWorking
+                    ? refGroup.messages
+                    : [
+                        ...workingGroup.messages,
+                        ...refGroup.messages.filter((m) => !workingIds.has(m.id)),
+                      ],
+                }
+              : workingGroup;
             const liveMembers = liveGroup.memberCharIds
               .map((id) => charById.get(id))
               .filter((c): c is CharacterCard => Boolean(c));
@@ -795,14 +867,31 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             const replyMsg = await generateCharacterReply(liveGroup, speaker, controller);
             if (controller.signal.aborted) break;
 
-            const refreshed =
-              groupSessionsRef.current.find((g) => g.id === targetGroupId) || liveGroup;
-            currentGroup = {
-              ...refreshed,
-              messages: [...refreshed.messages, replyMsg],
-              updatedAt: nowStamp(),
+            const updatedStamp = nowStamp();
+            workingGroup = {
+              ...liveGroup,
+              messages: [...liveGroup.messages, replyMsg],
+              updatedAt: updatedStamp,
             };
-            onUpdateGroup(currentGroup);
+            patchGroup(
+              targetGroupId,
+              (prev) => {
+                const prevIds = new Set(prev.messages.map((m) => m.id));
+                const missingPrefix = liveGroup.messages.filter((m) => !prevIds.has(m.id));
+                const base =
+                  missingPrefix.length > 0
+                    ? [...prev.messages, ...missingPrefix]
+                    : prev.messages;
+                return {
+                  ...prev,
+                  messages: base.some((m) => m.id === replyMsg.id)
+                    ? base
+                    : [...base, replyMsg],
+                  updatedAt: updatedStamp,
+                };
+              },
+              workingGroup
+            );
             lastSpeakerId = speaker.id;
           }
         },
@@ -811,8 +900,14 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
       // Check automatic 3~5 turn LTM crystallization (non-blocking after reply finishes)
       if (ltmSettings.enabled && ltmSettings.autoSummarize && !controller.signal.aborted) {
-        const latestForLtm =
-          groupSessionsRef.current.find((g) => g.id === targetGroupId) || currentGroup;
+        const refForLtm = groupSessionsRef.current.find((g) => g.id === targetGroupId);
+        const latestForLtm: GroupChatSession = {
+          ...workingGroup,
+          ltmLastSummarizedCount: Math.max(
+            workingGroup.ltmLastSummarizedCount || 0,
+            refForLtm?.ltmLastSummarizedCount || 0
+          ),
+        };
         const countNow = latestForLtm.messages.filter(
           (m) => m.role !== 'system' && !m.disabled
         ).length;
@@ -858,6 +953,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
   const handleSendUserMessage = async () => {
     if (!activeGroup || (!inputText.trim() && !pendingImage) || sendingLockRef.current || isSending) return;
+    abortBackgroundLlm();
     const rawText = inputText.trim();
     const firstMember = activeMembers[0];
     const rxScripts = [
@@ -883,7 +979,17 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       messages: [...activeGroup.messages, userMsg],
       updatedAt: nowStamp(),
     };
-    onUpdateGroup(updated);
+    patchGroup(
+      activeGroup.id,
+      (prev) => ({
+        ...prev,
+        messages: prev.messages.some((m) => m.id === userMsg.id)
+          ? prev.messages
+          : [...prev.messages, userMsg],
+        updatedAt: updated.updatedAt,
+      }),
+      updated
+    );
 
     if (activeGroup.turnMode !== 'manual') {
       await runCharacterTurns(updated, undefined, Math.max(1, activeGroup.autoChainReplies || 1));
@@ -1357,26 +1463,36 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             </div>
           )}
 
-          {(ltmNotice || errorMsg) && (
+          {(ltmNotice || errorMsg || (engineActivity.busy && engineActivity.label)) && (
             <div className="flex items-center justify-between gap-2 text-xs pt-1">
-              {ltmNotice && (
-                <p className="text-indigo-600 dark:text-indigo-300 font-medium truncate">
-                  {ltmNotice}
-                </p>
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                {engineActivity.busy && engineActivity.label && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-sky-500/12 border border-sky-500/25 text-sky-700 dark:text-sky-300 text-[11px] font-medium">
+                    <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
+                    {engineActivity.label}
+                  </span>
+                )}
+                {ltmNotice && (
+                  <p className="text-indigo-600 dark:text-indigo-300 font-medium truncate">
+                    {ltmNotice}
+                  </p>
+                )}
+                {errorMsg && (
+                  <p className="text-rose-600 dark:text-rose-400 font-medium">{errorMsg}</p>
+                )}
+              </div>
+              {(ltmNotice || errorMsg) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLtmNotice(null);
+                    setErrorMsg(null);
+                  }}
+                  className="text-slate-400 hover:text-slate-700 dark:hover:text-white shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               )}
-              {errorMsg && (
-                <p className="text-rose-600 dark:text-rose-400 font-medium">{errorMsg}</p>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setLtmNotice(null);
-                  setErrorMsg(null);
-                }}
-                className="text-slate-400 hover:text-slate-700 dark:hover:text-white shrink-0"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
             </div>
           )}
         </section>

@@ -83,6 +83,7 @@ import {
   resolveActivePreset,
 } from '../utils/presetUtils';
 import {
+  exportCharacterCardCharx,
   exportCharacterCardJson,
   exportCharacterCardPng,
   exportLorebookJson,
@@ -135,6 +136,7 @@ interface CharacterWorkshopViewProps {
   settings: EngineSettings;
   initialTab?: WorkshopTab;
   onSyncFirstMessage?: (charId: string, firstMessage: string) => void;
+  onSendToRisuAI?: (card: CharacterCard) => void | Promise<void>;
   onOpenChat: () => void;
   onOpenGroupChat: () => void;
   onOpenSettings: () => void;
@@ -458,6 +460,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   settings,
   initialTab,
   onSyncFirstMessage,
+  onSendToRisuAI,
   onOpenChat,
   onOpenGroupChat,
   onOpenSettings,
@@ -965,6 +968,17 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       setNotice(`"${activeChar.name}.png" 카드를 저장했습니다.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'PNG 내보내기에 실패했습니다.');
+    }
+  };
+
+  const handleExportCharx = async () => {
+    if (!activeChar) return;
+    setErrorMsg(null);
+    try {
+      await exportCharacterCardCharx(activeChar);
+      setNotice(`"${activeChar.name}.charx" (에셋·정규식 포함) 카드를 저장했습니다.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '.charx 내보내기에 실패했습니다.');
     }
   };
 
@@ -2470,7 +2484,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             </div>
 
             <div className="space-y-2 w-full">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
                 <button
                   type="button"
                   onClick={() => cardImportRef.current?.click()}
@@ -2489,12 +2503,32 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => void handleExportCharx()}
+                  className="kora-btn-glass h-10 px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  title="에셋·정규식·V3 확장을 포함한 .charx 패키지 내보내기"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  .charx
+                </button>
+                <button
+                  type="button"
                   onClick={() => exportCharacterCardJson(activeChar)}
                   className="kora-btn-glass h-10 px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                   JSON
                 </button>
+                {onSendToRisuAI && (
+                  <button
+                    type="button"
+                    onClick={() => void onSendToRisuAI(activeChar)}
+                    className="kora-btn-glass h-10 px-3 rounded-xl border-indigo-500/35 text-indigo-600 dark:text-indigo-300 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    title="현재 캐릭터 카드를 RisuAI 미니앱으로 바로 전달"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    RisuAI 전달
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onOpenChat}

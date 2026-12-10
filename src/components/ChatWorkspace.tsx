@@ -84,13 +84,16 @@ import {
 } from '../utils/imageGalleryIdb';
 import {
   abortBackgroundLlm,
+  getLocalEngineActivitySnapshot,
   isMmprojModelFile,
   registerBackgroundLlmController,
   runWithImageBackendLifecycle,
   runWithLocalLlmLifecycle,
   scheduleLocalLlmIdleUnload,
+  subscribeLocalEngineActivity,
   unloadAllLocalLlm,
   unregisterBackgroundLlmController,
+  type LocalEngineActivitySnapshot,
 } from '../utils/onDeviceLifecycle';
 import {
   detectMaxFirstMsgIndex,
@@ -431,6 +434,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingMsgDraft, setEditingMsgDraft] = useState('');
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [engineActivity, setEngineActivity] = useState<LocalEngineActivitySnapshot>(() =>
+    getLocalEngineActivitySnapshot()
+  );
+
+  useEffect(() => {
+    return subscribeLocalEngineActivity(setEngineActivity);
+  }, []);
 
   // Abort in-flight completions, scene generation, and summarization on unmount
   useEffect(() => {
@@ -1574,27 +1584,31 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           speakerKind: m.role === 'user' ? 'user' : 'char',
           content: m.content,
         }));
-        void runWithLocalLlmLifecycle(effectiveChatSettings, models, () =>
-          summarizeTurnsToLtmNode({
-            settings: effectiveChatSettings,
-            activePreset,
-            scope: 'solo',
-            sessionId: sessionIdSnap,
-            sessionName: `${effectiveCharName} · ${sessionNameSnap}`,
-            primaryCharId: activeChar.id,
-            turnRange: [ltmTurnStart, turnEndSnap],
-            turns,
-            participants: [
-              { id: 'user', name: effectiveUserName, kind: 'user' },
-              {
-                id: activeChar.id,
-                name: effectiveCharName,
-                kind: 'char',
-              },
-            ],
-            userName: effectiveUserName,
-            signal: ltmAbortCtrl.signal,
-          })
+        void runWithLocalLlmLifecycle(
+          effectiveChatSettings,
+          models,
+          () =>
+            summarizeTurnsToLtmNode({
+              settings: effectiveChatSettings,
+              activePreset,
+              scope: 'solo',
+              sessionId: sessionIdSnap,
+              sessionName: `${effectiveCharName} · ${sessionNameSnap}`,
+              primaryCharId: activeChar.id,
+              turnRange: [ltmTurnStart, turnEndSnap],
+              turns,
+              participants: [
+                { id: 'user', name: effectiveUserName, kind: 'user' },
+                {
+                  id: activeChar.id,
+                  name: effectiveCharName,
+                  kind: 'char',
+                },
+              ],
+              userName: effectiveUserName,
+              signal: ltmAbortCtrl.signal,
+            }),
+          { activityKind: 'ltm', activityLabel: 'LTM 요약 중…' }
         )
           .then((node) => {
             if (ltmAbortCtrl.signal.aborted) return;
@@ -1657,13 +1671,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       setTimeout(() => setImportNotice(null), 3000);
       return;
     }
+    const targetCharId = activeChar.id;
+    const targetSessionId = activeSession.id;
+    const targetSessionName = activeSession.name;
     const prevCount = Math.max(
       activeSession.ltmLastSummarizedCount ?? 0,
-      ltmSummarizedCountRef.current[activeSession.id] ?? 0,
+      ltmSummarizedCountRef.current[targetSessionId] ?? 0,
       Math.max(
         0,
         ...ltmMemories
-          .filter((n) => n.sessionId === activeSession.id)
+          .filter((n) => n.sessionId === targetSessionId)
           .map((n) => n.turnRange[1])
       )
     );
@@ -1673,11 +1690,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         ? prevCount
         : Math.max(0, dialogMsgs.length - interval);
     const chunk = dialogMsgs.slice(sliceStart);
+    const controller = new AbortController();
+    summarizeAbortRef.current?.abort();
+    summarizeAbortRef.current = controller;
     ltmBusyRef.current = true;
     setLtmSummarizing(true);
     try {
       const turns: LtmTurnInput[] = chunk.map((m) => ({
-        speakerId: m.role === 'user' ? 'user' : activeChar.id,
+        speakerId: m.role === 'user' ? 'user' : targetCharId,
         speakerName: m.role === 'user' ? effectiveUserName : effectiveCharName,
         speakerKind: m.role === 'user' ? 'user' : 'char',
         content: m.content,
@@ -1691,29 +1711,55 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             settings: manualSettings,
             activePreset,
             scope: 'solo',
-            sessionId: activeSession.id,
-            sessionName: `${effectiveCharName} · ${activeSession.name}`,
-            primaryCharId: activeChar.id,
+            sessionId: targetSessionId,
+            sessionName: `${effectiveCharName} · ${targetSessionName}`,
+            primaryCharId: targetCharId,
             turnRange: [sliceStart + 1, dialogMsgs.length],
             turns,
             participants: [
               { id: 'user', name: effectiveUserName, kind: 'user' },
               {
-                id: activeChar.id,
+                id: targetCharId,
                 name: effectiveCharName,
                 kind: 'char',
               },
             ],
             userName: effectiveUserName,
+            signal: controller.signal,
           }),
-        { onStatus: (msg) => setImportNotice(msg) }
+        {
+          onStatus: (msg) => setImportNotice(msg),
+          activityKind: 'ltm',
+          activityLabel: 'LTM 요약 중…',
+        }
       );
-      ltmSummarizedCountRef.current[activeSession.id] = dialogMsgs.length;
-      updateActiveSession({ ltmLastSummarizedCount: dialogMsgs.length });
+      if (controller.signal.aborted) return;
+      ltmSummarizedCountRef.current[targetSessionId] = Math.max(
+        ltmSummarizedCountRef.current[targetSessionId] ?? 0,
+        dialogMsgs.length
+      );
+      patchTargetSession(targetCharId, targetSessionId, (sess) => ({
+        ...sess,
+        ltmLastSummarizedCount: Math.max(
+          sess.ltmLastSummarizedCount ?? 0,
+          dialogMsgs.length
+        ),
+        updatedAt: nowTimeStamp(),
+      }));
       onAddLtmMemory(node);
       setImportNotice(`장기기억 별자리 노드를 생성했습니다: "${node.title}"`);
       setTimeout(() => setImportNotice(null), 3500);
+    } catch (err) {
+      if ((err instanceof Error && err.name === 'AbortError') || controller.signal.aborted) {
+        return;
+      }
+      setChatError(
+        err instanceof Error ? err.message : '장기기억 요약 생성에 실패했습니다.'
+      );
     } finally {
+      if (summarizeAbortRef.current === controller) {
+        summarizeAbortRef.current = null;
+      }
       ltmBusyRef.current = false;
       setLtmSummarizing(false);
     }
@@ -1967,6 +2013,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         {
           onStatus: (msg) => setSceneGenStatus(`${activeToolLabel} · ${msg}`),
           signal: controller.signal,
+          activityLabel: `${activeToolLabel} 생성 중…`,
         }
       );
 
@@ -2718,6 +2765,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 닫기
               </button>
             </div>
+          </div>
+        )}
+
+        {engineActivity.busy && engineActivity.label && (
+          <div className="mx-4 mt-2 px-3 py-1.5 rounded-xl bg-sky-500/10 border border-sky-500/25 text-[11px] text-sky-700 dark:text-sky-300 flex items-center gap-2">
+            <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+            <span className="truncate font-medium">로컬 엔진 점유: {engineActivity.label}</span>
           </div>
         )}
 

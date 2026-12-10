@@ -3575,7 +3575,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         liteRtSpeculativeEnabled = loadedSpeculative;
 
                         // Expose OpenAI-compatible local endpoint at 127.0.0.1:8080/v1 so embedded official RisuAI can use LiteRT-LM directly!
-                        startLiteRtHttpBridge(8080);
+                        boolean httpBridgeOk = startLiteRtHttpBridge(8080);
 
                         JSObject ret = new JSObject();
                         ret.put("ok", true);
@@ -3586,7 +3586,11 @@ public class KoraOnDevicePlugin extends Plugin {
                         ret.put("requestedMaxTokens", requestedTokens);
                         ret.put("hasVision", loadedHasVision);
                         ret.put("speculativeDecoding", loadedSpeculative);
-                        ret.put("baseUrl", "http://127.0.0.1:" + liteRtHttpPort + "/v1");
+                        ret.put("httpBridgeActive", httpBridgeOk);
+                        ret.put("baseUrl", httpBridgeOk ? ("http://127.0.0.1:" + liteRtHttpPort + "/v1") : "");
+                        if (!httpBridgeOk) {
+                            ret.put("httpBridgeError", "LiteRT 로컬 HTTP 브릿지(포트 8080) 바인딩에 실패했습니다.");
+                        }
                         if (gpuError != null) {
                             ret.put("fallbackNote", gpuError);
                         }
@@ -3663,7 +3667,7 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
-    private void startLiteRtHttpBridge(int port) {
+    private boolean startLiteRtHttpBridge(int port) {
         stopLiteRtHttpBridge();
         ServerSocket server = null;
         for (int attempt = 0; attempt < 5; attempt++) {
@@ -3694,7 +3698,7 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
         if (server == null || !server.isBound() || server.isClosed()) {
-            return;
+            return false;
         }
         final ServerSocket boundServer = server;
         liteRtHttpServer = boundServer;
@@ -3719,6 +3723,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             }
         });
+        return true;
     }
 
     private byte[] readChunkedBody(InputStream in, int maxBytes) throws IOException {
@@ -4304,8 +4309,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 JSONObject obj = rawList.optJSONObject(i);
                 if (obj != null && "user".equalsIgnoreCase(obj.optString("role", ""))) {
                     lastUserIdx = i;
-                    lastUserText = extractOpenAiMessageText(obj.opt("content")).trim();
-                    if (lastUserText.isEmpty()) {
+                    Object rawContent = obj.opt("content");
+                    lastUserText = extractOpenAiMessageText(rawContent).trim();
+                    if (lastUserText.isEmpty() && !(rawContent instanceof JSONArray)) {
                         lastUserText = obj.optString("content", "").trim();
                     }
                     lastUserImages = extractMessageImages(obj);
@@ -4319,8 +4325,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 JSONObject obj = rawList.optJSONObject(i);
                 if (obj == null) continue;
                 String role = obj.optString("role", "user").toLowerCase(Locale.ROOT);
-                String content = extractOpenAiMessageText(obj.opt("content")).trim();
-                if (content.isEmpty()) {
+                Object rawContent = obj.opt("content");
+                String content = extractOpenAiMessageText(rawContent).trim();
+                if (content.isEmpty() && !(rawContent instanceof JSONArray)) {
                     content = obj.optString("content", "").trim();
                 }
                 List<byte[]> msgImages = "user".equals(role) ? extractMessageImages(obj) : Collections.emptyList();
@@ -4399,8 +4406,9 @@ public class KoraOnDevicePlugin extends Plugin {
                         JSONObject obj = rawList.optJSONObject(i);
                         if (obj != null && "user".equalsIgnoreCase(obj.optString("role", ""))) {
                             lastUserIdx = i;
-                            lastUserText = extractOpenAiMessageText(obj.opt("content")).trim();
-                            if (lastUserText.isEmpty()) {
+                            Object rawContent = obj.opt("content");
+                            lastUserText = extractOpenAiMessageText(rawContent).trim();
+                            if (lastUserText.isEmpty() && !(rawContent instanceof JSONArray)) {
                                 lastUserText = obj.optString("content", "").trim();
                             }
                             lastUserImages = extractMessageImages(obj);
@@ -4414,8 +4422,9 @@ public class KoraOnDevicePlugin extends Plugin {
                         JSONObject obj = rawList.optJSONObject(i);
                         if (obj == null) continue;
                         String role = obj.optString("role", "user").toLowerCase(Locale.ROOT);
-                        String content = extractOpenAiMessageText(obj.opt("content")).trim();
-                        if (content.isEmpty()) {
+                        Object rawContent = obj.opt("content");
+                        String content = extractOpenAiMessageText(rawContent).trim();
+                        if (content.isEmpty() && !(rawContent instanceof JSONArray)) {
                             content = obj.optString("content", "").trim();
                         }
                         List<byte[]> msgImages = "user".equals(role) ? extractMessageImages(obj) : Collections.emptyList();

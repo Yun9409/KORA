@@ -1,3 +1,4 @@
+import { strToU8, zipSync } from 'fflate';
 import type { CharacterCard, LorebookEntry } from '../types/studio';
 import { downloadBlobCrossPlatform } from './nativeFileDownload';
 
@@ -115,6 +116,113 @@ export function exportCharacterCardJson(card: CharacterCard): void {
     type: 'application/json',
   });
   triggerBlobDownload(blob, `${safeFileSlug(card.name, 'character')}.json`);
+}
+
+function decodeDataUrlToBytes(
+  dataUrl?: string
+): { bytes: Uint8Array; ext: string } | null {
+  if (!dataUrl || typeof dataUrl !== 'string') return null;
+  const match = /^data:([^;]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
+  if (!match) return null;
+  const mime = match[1].toLowerCase();
+  const rawSubtype = mime.split('/')[1] || 'png';
+  const ext = rawSubtype.replace('jpeg', 'jpg').replace(/\+xml$/, '') || 'png';
+  try {
+    const bin = atob(match[2].replace(/\s+/g, ''));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return { bytes, ext };
+  } catch {
+    return null;
+  }
+}
+
+export async function buildCharacterCardCharxBlob(
+  card: CharacterCard
+): Promise<Blob> {
+  const v2 = buildCharacterCardV2Payload(card);
+  const zipEntries: Record<string, Uint8Array> = {};
+  const charxAssets: Array<{
+    type: string;
+    uri: string;
+    name: string;
+    ext: string;
+  }> = [];
+  const risuAdditionalAssets: Array<[string, string, string]> = [];
+
+  const avatarDecoded = decodeDataUrlToBytes(card.avatar);
+  if (avatarDecoded) {
+    const relPath = `assets/icon/main.${avatarDecoded.ext}`;
+    zipEntries[relPath] = avatarDecoded.bytes;
+    charxAssets.push({
+      type: 'icon',
+      uri: `embeded://${relPath}`,
+      name: 'main',
+      ext: avatarDecoded.ext,
+    });
+  }
+
+  const usedAssetNames = new Set<string>();
+  for (let i = 0; i < (card.assets || []).length; i += 1) {
+    const asset = card.assets[i];
+    const decoded = decodeDataUrlToBytes(asset?.dataUrl);
+    if (!decoded) continue;
+    const ext = (asset.ext || decoded.ext || 'png').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'png';
+    const baseName = safeFileSlug(asset.name || `asset_${i + 1}`, `asset_${i + 1}`);
+    let uniqueSlug = baseName;
+    let suffix = 1;
+    while (usedAssetNames.has(`${uniqueSlug}.${ext}`)) {
+      uniqueSlug = `${baseName}_${suffix++}`;
+    }
+    usedAssetNames.add(`${uniqueSlug}.${ext}`);
+    const relPath = `assets/other/${uniqueSlug}.${ext}`;
+    zipEntries[relPath] = decoded.bytes;
+    const uri = `embeded://${relPath}`;
+    charxAssets.push({
+      type: asset.type?.startsWith('image/') ? 'x-risu-asset' : 'other',
+      uri,
+      name: asset.name || uniqueSlug,
+      ext,
+    });
+    risuAdditionalAssets.push([asset.name || uniqueSlug, uri, ext]);
+  }
+
+  const cardJson = {
+    spec: 'chara_card_v3',
+    spec_version: '3.0',
+    data: {
+      ...v2.data,
+      assets: charxAssets,
+      extensions: {
+        ...v2.data.extensions,
+        risuai: {
+          ...v2.data.extensions.risuai,
+          ...(risuAdditionalAssets.length > 0
+            ? { additionalAssets: risuAdditionalAssets }
+            : {}),
+        },
+      },
+    },
+  };
+
+  zipEntries['card.json'] = strToU8(JSON.stringify(cardJson, null, 2));
+  const zipped = zipSync(zipEntries, { level: 0 });
+  const copy = new Uint8Array(zipped.byteLength);
+  copy.set(zipped);
+  return new Blob([copy.buffer], { type: 'application/zip' });
+}
+
+export async function exportCharacterCardCharx(
+  card: CharacterCard
+): Promise<void> {
+  const blob = await buildCharacterCardCharxBlob(card);
+  await downloadBlobCrossPlatform(
+    blob,
+    `${safeFileSlug(card.name, 'character')}.charx`,
+    'KoraStudio'
+  );
 }
 
 function utf8ToBase64(text: string): string {

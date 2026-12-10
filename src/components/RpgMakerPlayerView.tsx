@@ -1017,7 +1017,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   useOverlayBackHandler(saveDrawerOpen, () => setSaveDrawerOpen(false));
   useOverlayBackHandler(manualPathOpen, () => setManualPathOpen(false));
   useOverlayBackHandler(
-    Boolean(activeGame) && !cheatOpen && !saveDrawerOpen && screenBoxes.length === 0,
+    Boolean(activeGame) && !cheatOpen && !saveDrawerOpen && screenBoxes.length === 0 && !screenNotice,
     handleExitGame
   );
 

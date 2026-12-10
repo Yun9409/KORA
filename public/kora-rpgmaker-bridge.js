@@ -1148,6 +1148,11 @@
   })();
 
   var SAVE_PREFIX = 'kora_rm_' + GAME_ID + ':';
+  var _rawLsGet = typeof Storage !== 'undefined' ? Storage.prototype.getItem : null;
+  var _rawLsSet = typeof Storage !== 'undefined' ? Storage.prototype.setItem : null;
+  var _rawLsKey = typeof Storage !== 'undefined' ? Storage.prototype.key : null;
+  var _rawLsLenDesc = typeof Storage !== 'undefined' ? Object.getOwnPropertyDescriptor(Storage.prototype, 'length') : null;
+  var _rawLsLenGet = _rawLsLenDesc && typeof _rawLsLenDesc.get === 'function' ? _rawLsLenDesc.get : null;
 
   // 0B. Per-game localStorage isolation for non-MV/MZ Web/WASM games (before game scripts run)
   (function installGenericStorageIsolation() {
@@ -1176,19 +1181,19 @@
       }
 
       Storage.prototype.getItem = function (k) {
-        if (this === ls && typeof k === 'string' && k.indexOf(SAVE_PREFIX) !== 0 && k.indexOf('kora_rm_') !== 0) {
+        if (this === ls && typeof k === 'string' && k.indexOf(SAVE_PREFIX) !== 0 && k.indexOf('kora_rm_') !== 0 && k.indexOf('kora_vfs_') !== 0) {
           return origGet.call(this, SAVE_PREFIX + k);
         }
         return origGet.call(this, k);
       };
       Storage.prototype.setItem = function (k, v) {
-        if (this === ls && typeof k === 'string' && k.indexOf(SAVE_PREFIX) !== 0 && k.indexOf('kora_rm_') !== 0) {
+        if (this === ls && typeof k === 'string' && k.indexOf(SAVE_PREFIX) !== 0 && k.indexOf('kora_rm_') !== 0 && k.indexOf('kora_vfs_') !== 0) {
           return origSet.call(this, SAVE_PREFIX + k, v);
         }
         return origSet.call(this, k, v);
       };
       Storage.prototype.removeItem = function (k) {
-        if (this === ls && typeof k === 'string' && k.indexOf(SAVE_PREFIX) !== 0 && k.indexOf('kora_rm_') !== 0) {
+        if (this === ls && typeof k === 'string' && k.indexOf(SAVE_PREFIX) !== 0 && k.indexOf('kora_rm_') !== 0 && k.indexOf('kora_vfs_') !== 0) {
           return origRemove.call(this, SAVE_PREFIX + k);
         }
         return origRemove.call(this, k);
@@ -1212,10 +1217,11 @@
         if (origClear) return origClear.call(this);
       };
       try {
-        Object.defineProperty(ls, 'length', {
+        Object.defineProperty(Storage.prototype, 'length', {
           configurable: true,
           get: function () {
-            return getScopedRawKeys().length;
+            if (this === ls) return getScopedRawKeys().length;
+            return origLenGet ? origLenGet.call(this) : 0;
           },
         });
       } catch (_) {}
@@ -3517,10 +3523,12 @@
     var vfsPrefix = 'kora_vfs_' + GAME_ID + ':';
     var lsEntries = {};
     try {
-      for (var i = 0; i < window.localStorage.length; i++) {
-        var k = window.localStorage.key(i);
+      var ls = window.localStorage;
+      var totalLen = _rawLsLenGet ? _rawLsLenGet.call(ls) : ls.length;
+      for (var i = 0; i < totalLen; i++) {
+        var k = _rawLsKey ? _rawLsKey.call(ls, i) : ls.key(i);
         if (k && (k.indexOf(SAVE_PREFIX) === 0 || k.indexOf(vfsPrefix) === 0)) {
-          lsEntries[k] = window.localStorage.getItem(k);
+          lsEntries[k] = _rawLsGet ? _rawLsGet.call(ls, k) : ls.getItem(k);
         }
       }
     } catch (_) {}
@@ -3561,7 +3569,11 @@
             : k.indexOf('kora_rm_') === 0
               ? SAVE_PREFIX + k.slice(k.indexOf(':') + 1)
               : SAVE_PREFIX + k;
-          window.localStorage.setItem(normalizedKey, val);
+          if (_rawLsSet) {
+            _rawLsSet.call(window.localStorage, normalizedKey, val);
+          } else {
+            window.localStorage.setItem(normalizedKey, val);
+          }
           count++;
         }
       }

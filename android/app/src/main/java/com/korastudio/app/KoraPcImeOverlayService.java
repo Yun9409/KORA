@@ -1358,7 +1358,7 @@ public class KoraPcImeOverlayService extends Service {
         final String scanType = CHEAT_TYPES[cheatTypeIndex];
         final File targetDir = imeDir != null ? imeDir : resolveDefaultImeDir();
 
-        IO_EXECUTOR.execute(() -> {
+        CHEAT_EXECUTOR.execute(() -> {
             try {
                 if (!targetDir.exists()) {
                     //noinspection ResultOfMethodCallIgnored

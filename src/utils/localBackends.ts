@@ -912,7 +912,7 @@ export async function sendLocalLlmChat(
       Math.max(30, Math.min(600, Math.round(settings.requestTimeoutSec ?? 180))) * 1000;
     const allowLiteRtStream = settings.streamEnabled !== false;
     const liteRtStops = settings.stopStrings
-      .split(',')
+      .split('\n')
       .map((s) => s.trim())
       .filter(Boolean);
 
@@ -950,14 +950,19 @@ export async function sendLocalLlmChat(
           reject(new Error(`LiteRT-LM 응답 시간 초과 (${Math.round(liteRtTimeoutMs / 1000)}초)`));
         }, liteRtTimeoutMs);
 
-        const liteRtMsgs =
-          settings.systemRoleMode === 'merge_user' && fit.systemInstruction.trim()
-            ? fit.messages.map((m, idx) =>
-                idx === 0 && m.role === 'user'
-                  ? { ...m, content: `[System Instructions]\n${fit.systemInstruction.trim()}\n\n${m.content}` }
-                  : m
-              )
-            : fit.messages;
+        const sysTrimmed = fit.systemInstruction.trim();
+        let liteRtMsgs = fit.messages;
+        if (settings.systemRoleMode === 'merge_user' && sysTrimmed) {
+          const sysPrefix = `[System Instructions]\n${sysTrimmed}`;
+          const firstUserIdx = fit.messages.findIndex((m) => m.role === 'user');
+          if (firstUserIdx >= 0) {
+            liteRtMsgs = fit.messages.map((m, idx) =>
+              idx === firstUserIdx ? { ...m, content: `${sysPrefix}\n\n${m.content}` } : m
+            );
+          } else {
+            liteRtMsgs = [{ role: 'user', content: sysPrefix }, ...fit.messages];
+          }
+        }
         const liteRtSys =
           settings.systemRoleMode === 'merge_user' ? '' : fit.systemInstruction;
 
@@ -1350,6 +1355,14 @@ export async function sendLocalLlmChat(
               ...buildJsonModeFallbackBody(body, firstErrBody),
               stream: true,
             }),
+            signal: streamController.signal,
+          });
+        } else if (!isLocal && (res.status === 400 || res.status === 422)) {
+          resetIdleTimer(initialTimeoutMs);
+          res = await streamFetch(streamUrl, {
+            method: 'POST',
+            headers: { ...headers, Accept: 'text/event-stream, application/json' },
+            body: JSON.stringify({ ...buildMinimalOpenAiBody(), stream: true }),
             signal: streamController.signal,
           });
         }

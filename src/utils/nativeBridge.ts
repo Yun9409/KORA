@@ -177,6 +177,8 @@ export interface LoadLiteRtResult {
   requestedMaxTokens?: number;
   hasVision?: boolean;
   speculativeDecoding?: boolean;
+  httpBridgeActive?: boolean;
+  httpBridgeError?: string;
   fallbackNote?: string;
 }
 

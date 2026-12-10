@@ -9,20 +9,99 @@ import {
 
 // ==================== Idle Auto-Unload State ====================
 
+export interface LocalEngineActivitySnapshot {
+  busy: boolean;
+  kind: 'idle' | 'llm' | 'ltm' | 'image';
+  label: string;
+  activeLlmRequests: number;
+  activeImageRequests: number;
+  backgroundLlmCount: number;
+}
+
+interface LocalActivityEntry {
+  id: number;
+  kind: 'llm' | 'ltm' | 'image';
+  label: string;
+}
+
 let activeLlmRequests = 0;
 let activeImageRequests = 0;
 let idleUnloadTimer: number | null = null;
 let lastIdleUnloadSec = 60;
 let lastLoadedSignature = '';
 let visibilityHookInstalled = false;
+let nextActivityId = 1;
+const activeActivityEntries: LocalActivityEntry[] = [];
+const activityListeners = new Set<(snap: LocalEngineActivitySnapshot) => void>();
 const backgroundLlmControllers = new Set<AbortController>();
+
+export function getLocalEngineActivitySnapshot(): LocalEngineActivitySnapshot {
+  const latest = activeActivityEntries[activeActivityEntries.length - 1];
+  const busy = activeLlmRequests > 0 || activeImageRequests > 0;
+  return {
+    busy,
+    kind: latest ? latest.kind : activeImageRequests > 0 ? 'image' : activeLlmRequests > 0 ? 'llm' : 'idle',
+    label: latest
+      ? latest.label
+      : activeImageRequests > 0
+        ? 'Nightmare 생성 중…'
+        : activeLlmRequests > 0
+          ? '로컬 LLM 실행 중…'
+          : '',
+    activeLlmRequests,
+    activeImageRequests,
+    backgroundLlmCount: backgroundLlmControllers.size,
+  };
+}
+
+function emitLocalEngineActivity(): void {
+  const snap = getLocalEngineActivitySnapshot();
+  for (const fn of Array.from(activityListeners)) {
+    try {
+      fn(snap);
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+}
+
+export function subscribeLocalEngineActivity(
+  listener: (snap: LocalEngineActivitySnapshot) => void
+): () => void {
+  activityListeners.add(listener);
+  try {
+    listener(getLocalEngineActivitySnapshot());
+  } catch {
+    // Ignore initial emit error
+  }
+  return () => {
+    activityListeners.delete(listener);
+  };
+}
+
+function pushLocalActivity(kind: 'llm' | 'ltm' | 'image', label: string): number {
+  const id = nextActivityId++;
+  activeActivityEntries.push({ id, kind, label });
+  emitLocalEngineActivity();
+  return id;
+}
+
+function popLocalActivity(id: number): void {
+  const idx = activeActivityEntries.findIndex((e) => e.id === id);
+  if (idx !== -1) {
+    activeActivityEntries.splice(idx, 1);
+  }
+  emitLocalEngineActivity();
+}
 
 export function registerBackgroundLlmController(ctrl: AbortController): void {
   backgroundLlmControllers.add(ctrl);
+  emitLocalEngineActivity();
 }
 
 export function unregisterBackgroundLlmController(ctrl: AbortController): void {
   backgroundLlmControllers.delete(ctrl);
+  emitLocalEngineActivity();
 }
 
 export function abortBackgroundLlm(): number {
@@ -34,6 +113,7 @@ export function abortBackgroundLlm(): number {
     }
     backgroundLlmControllers.delete(ctrl);
   }
+  if (aborted > 0) emitLocalEngineActivity();
   return aborted;
 }
 
@@ -487,6 +567,8 @@ export async function runWithLocalLlmLifecycle<T>(
     onStatus?: (msg: string) => void;
     requireVision?: boolean;
     explicitMmprojModelId?: string;
+    activityKind?: 'llm' | 'ltm';
+    activityLabel?: string;
   }
 ): Promise<T> {
   const isLocal =
@@ -501,6 +583,11 @@ export async function runWithLocalLlmLifecycle<T>(
   ensureVisibilityUnloadHook();
   cancelLocalLlmIdleUnload();
   activeLlmRequests += 1;
+  const kind = options?.activityKind || 'llm';
+  const label =
+    options?.activityLabel ||
+    (kind === 'ltm' ? 'LTM 요약 중…' : '로컬 LLM 실행 중…');
+  const activityId = pushLocalActivity(kind, label);
 
   try {
     await ensureLocalLlmLoaded(settings, models, options?.onStatus, {
@@ -510,6 +597,7 @@ export async function runWithLocalLlmLifecycle<T>(
     return await task();
   } finally {
     activeLlmRequests = Math.max(0, activeLlmRequests - 1);
+    popLocalActivity(activityId);
     if (activeLlmRequests === 0) {
       const idleSec =
         typeof settings.llmIdleUnloadSec === 'number'
@@ -554,9 +642,14 @@ export async function reloadLocalLlmWithLifecycle(
   ensureVisibilityUnloadHook();
   cancelLocalLlmIdleUnload();
   activeLlmRequests += 1;
+  const activityId = pushLocalActivity('llm', '로컬 LLM 재로드 중…');
 
   try {
     return await withLocalEngineLock(async () => {
+      if (activeImageRequests > 0) {
+        throw new Error('현재 로컬 이미지 생성(Nightmare)이 진행 중입니다. 이미지 생성이 끝난 뒤 다시 시도해 주세요.');
+      }
+      lastLoadedSignature = '';
       dispatchEngineMemoryTrim();
       try {
         await KoraOnDevice.unloadAllLocalEngines({ excludeNightmare: false });
@@ -577,6 +670,13 @@ export async function reloadLocalLlmWithLifecycle(
           maxTokens: settings.contextSize,
           threads: settings.nThreads,
         });
+        lastLoadedSignature = buildLocalLlmLoadSignature(
+          targetModel.filePath!,
+          settings,
+          true,
+          undefined,
+          false
+        );
         return { engine: 'litert' as const, res };
       }
 
@@ -588,10 +688,18 @@ export async function reloadLocalLlmWithLifecycle(
           mmprojPath: resolvedMmproj,
         })
       );
+      lastLoadedSignature = buildLocalLlmLoadSignature(
+        targetModel.filePath!,
+        settings,
+        false,
+        resolvedMmproj,
+        false
+      );
       return { engine: 'llama' as const, res };
     });
   } finally {
     activeLlmRequests = Math.max(0, activeLlmRequests - 1);
+    popLocalActivity(activityId);
     if (activeLlmRequests === 0) {
       const idleSec =
         typeof settings.llmIdleUnloadSec === 'number' ? settings.llmIdleUnloadSec : 60;
@@ -652,28 +760,35 @@ export async function runWithImageBackendLifecycle<T>(
   options?: {
     onStatus?: (msg: string) => void;
     signal?: AbortSignal;
+    activityLabel?: string;
   }
 ): Promise<T> {
   const localNightmare = isOnDeviceLocalImageBackend(settings);
-  if (localNightmare) {
-    if (activeLlmRequests > 0) {
-      throw new Error('현재 로컬 LLM 추론이 진행 중입니다. 응답이 끝난 뒤 Nightmare 이미지 생성을 실행해 주세요.');
-    }
-    activeImageRequests += 1;
-    options?.onStatus?.('Nightmare 실행 전 로컬 LLM 메모리 해제 중...');
-    await unloadAllLocalLlm({ includeNightmare: false });
-    if (options?.signal?.aborted) {
-      activeImageRequests = Math.max(0, activeImageRequests - 1);
-      const err = new Error('이미지 생성이 취소되었습니다.');
-      err.name = 'AbortError';
-      throw err;
-    }
-  }
+  let acquiredImageSlot = false;
+  let activityId = -1;
   try {
+    if (localNightmare) {
+      if (activeLlmRequests > 0) {
+        throw new Error('현재 로컬 LLM 추론이 진행 중입니다. 응답이 끝난 뒤 Nightmare 이미지 생성을 실행해 주세요.');
+      }
+      activeImageRequests += 1;
+      acquiredImageSlot = true;
+      activityId = pushLocalActivity('image', options?.activityLabel || 'Nightmare 생성 중…');
+      options?.onStatus?.('Nightmare 실행 전 로컬 LLM 메모리 해제 중...');
+      await unloadAllLocalLlm({ includeNightmare: false });
+      if (options?.signal?.aborted) {
+        const err = new Error('이미지 생성이 취소되었습니다.');
+        err.name = 'AbortError';
+        throw err;
+      }
+    }
     return await task();
   } finally {
-    if (localNightmare) {
+    if (acquiredImageSlot) {
       activeImageRequests = Math.max(0, activeImageRequests - 1);
+    }
+    if (activityId !== -1) {
+      popLocalActivity(activityId);
     }
   }
 }

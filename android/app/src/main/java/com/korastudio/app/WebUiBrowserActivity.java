@@ -430,6 +430,10 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         tagInjectBtn.setOnClickListener(v -> showKoreanTagPickerDialog());
         aiBar.addView(tagInjectBtn);
 
+        TextView pasteBtn = makeChipButton("붙여넣기", "#E2E8F0", "#1E293B");
+        pasteBtn.setOnClickListener(v -> pasteClipboardIntoFocusedInput());
+        aiBar.addView(pasteBtn);
+
         scalePresetBtn = makeChipButton("비율: 맞춤", "#7DD3FC", "#10283A");
         scalePresetBtn.setOnClickListener(v -> {
             desktopMode = true;
@@ -692,7 +696,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     urlInput.setText(url);
                 }
                 applyDesktopViewportJs();
-                injectAiOutputDownloaderHook();
+                if (isTrustedWebUiUrl(url)) {
+                    injectAiOutputDownloaderHook();
+                }
                 scheduleSplashWatchdog();
             }
 
@@ -1004,13 +1010,11 @@ public class WebUiBrowserActivity extends AppCompatActivity {
      * 3. Unfiltered diagnostic capture (console.error, window.onerror, unhandledrejection, failed fetch, WebSocket errors).
      */
     private String buildSecureContextPolyfillJs(boolean includeClipboard) {
-        String nonceLiteral = JSONObject.quote(bridgeNonce);
         String clipShim = includeClipboard
             ? ("try{" +
                "  if(typeof navigator!=='undefined'&&!navigator.clipboard){" +
                "    var clipFallback={" +
-               "      writeText:function(t){try{if(window.KoraGallery&&window.KoraGallery.copyText)window.KoraGallery.copyText(String(t||''));}catch(e){}return Promise.resolve();}," +
-               "      readText:function(){try{if(window.KoraGallery&&window.KoraGallery.readClipboardText)return Promise.resolve(String(window.KoraGallery.readClipboardText(" + nonceLiteral + ")||''));}catch(e){}return Promise.resolve('');}" +
+               "      writeText:function(t){try{if(window.KoraGallery&&window.KoraGallery.copyText)window.KoraGallery.copyText(String(t||''));}catch(e){}return Promise.resolve();}" +
                "    };" +
                "    try{Object.defineProperty(navigator,'clipboard',{value:clipFallback,configurable:true});}catch(e){navigator.clipboard=clipFallback;}" +
                "  }" +
@@ -1732,16 +1736,16 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     private class KoraOutputDownloaderBridge {
         @JavascriptInterface
         public void onOutputUrlDetected(String fileUrl, String suggestedFileName, String prompt, String pageUrl, boolean manual, String nonce) {
-            if (!bridgeNonce.equals(nonce)) return;
-            if (!manual && (!autoDownloadEnabled || !isTrustedWebUiUrl(currentPageUrl))) return;
+            if (!bridgeNonce.equals(nonce) || !isTrustedWebUiUrl(currentPageUrl)) return;
+            if (!manual && !autoDownloadEnabled) return;
             if (fileUrl == null || fileUrl.trim().isEmpty() || !isActivityAlive()) return;
             downloadOriginalImageUrl(fileUrl.trim(), suggestedFileName, prompt, pageUrl, manual);
         }
 
         @JavascriptInterface
         public void onOutputDataDownloaded(String dataUrl, String suggestedFileName, String prompt, String pageUrl, boolean manual, String nonce) {
-            if (!bridgeNonce.equals(nonce)) return;
-            if (!manual && (!autoDownloadEnabled || !isTrustedWebUiUrl(currentPageUrl))) return;
+            if (!bridgeNonce.equals(nonce) || !isTrustedWebUiUrl(currentPageUrl)) return;
+            if (!manual && !autoDownloadEnabled) return;
             if (dataUrl == null || !isActivityAlive()) return;
             if (!dataUrl.startsWith("data:image/") && !dataUrl.startsWith("data:video/")) return;
             runOnIoExecutor(() -> persistOriginalOutputDataUrl(dataUrl, suggestedFileName, prompt, pageUrl, manual));
@@ -1749,12 +1753,14 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void onStatusMessage(String message) {
+            if (!isTrustedWebUiUrl(currentPageUrl)) return;
             if (message == null || message.trim().isEmpty()) return;
             showSafeToast(message);
         }
 
         @JavascriptInterface
         public void onPageError(String message) {
+            if (!isTrustedWebUiUrl(currentPageUrl)) return;
             recordPageError(message, false);
         }
 
@@ -1771,21 +1777,50 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 }
             });
         }
+    }
 
-        @JavascriptInterface
-        public String readClipboardText(String nonce) {
-            if (!bridgeNonce.equals(nonce) || !isTrustedWebUiUrl(currentPageUrl)) {
-                return "";
+    private void pasteClipboardIntoFocusedInput() {
+        if (webView == null || !isActivityAlive()) return;
+        String clipText = "";
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                if (cs != null) clipText = cs.toString();
             }
-            try {
-                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
-                    CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(WebUiBrowserActivity.this);
-                    return cs != null ? cs.toString() : "";
+        } catch (Exception ignored) {
+        }
+        if (clipText.isEmpty()) {
+            showSafeToast("클립보드가 비어 있습니다.");
+            return;
+        }
+        String quoted = JSONObject.quote(clipText);
+        String js =
+            "(function(txt){" +
+            "  var el=document.activeElement;" +
+            "  if(!el)return 'no_focus';" +
+            "  var tag=(el.tagName||'').toUpperCase();" +
+            "  if(tag==='TEXTAREA'||(tag==='INPUT'&&!/^(button|submit|checkbox|radio|file|image|reset)$/i.test(el.type||'text'))){" +
+            "    var s=typeof el.selectionStart==='number'?el.selectionStart:el.value.length;" +
+            "    var e=typeof el.selectionEnd==='number'?el.selectionEnd:el.value.length;" +
+            "    el.value=el.value.slice(0,s)+txt+el.value.slice(e);" +
+            "    if(typeof el.setSelectionRange==='function'){try{el.setSelectionRange(s+txt.length,s+txt.length);}catch(err){}}" +
+            "    el.dispatchEvent(new Event('input',{bubbles:true}));" +
+            "    el.dispatchEvent(new Event('change',{bubbles:true}));" +
+            "    return 'ok';" +
+            "  }" +
+            "  if(el.isContentEditable){" +
+            "    try{document.execCommand('insertText',false,txt);return 'ok';}catch(err){}" +
+            "  }" +
+            "  return 'no_focus';" +
+            "})(" + quoted + ")";
+        try {
+            webView.evaluateJavascript(js, res -> {
+                if (res != null && res.contains("no_focus")) {
+                    showSafeToast("입력창을 먼저 터치한 뒤 붙여넣기 해 주세요.");
                 }
-            } catch (Exception ignored) {
-            }
-            return "";
+            });
+        } catch (Throwable ignored) {
         }
     }
 
@@ -1806,7 +1841,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
      * 3. Never uses lossy screen-capture or canvas re-encoding.
      */
     private void injectAiOutputDownloaderHook() {
-        if (webView == null || !isActivityAlive()) return;
+        if (webView == null || !isActivityAlive() || !isTrustedWebUiUrl(currentPageUrl)) return;
         String nonceLiteral = JSONObject.quote(bridgeNonce);
         String js =
             "(function(){" +

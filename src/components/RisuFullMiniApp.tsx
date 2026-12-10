@@ -4,11 +4,20 @@ import type { EngineSettings } from '../types/studio';
 import { isNativeAndroidApp, KoraOnDevice } from '../utils/nativeBridge';
 import { registerGlobalFlushHook } from '../utils/studioPersistenceIdb';
 
+export interface PendingRisuCardImport {
+  fileName: string;
+  bytes: Uint8Array;
+  mimeType: string;
+  nonce: number;
+}
+
 interface RisuFullMiniAppProps {
   isActive?: boolean;
   settings: EngineSettings;
   onUpdateSettings?: (patch: Partial<EngineSettings>) => void;
   onOpenLiteChat: () => void;
+  pendingCardImport?: PendingRisuCardImport | null;
+  onConsumePendingCardImport?: () => void;
 }
 
 interface RisuMeta {
@@ -26,9 +35,12 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
   isActive = true,
   settings,
   onOpenLiteChat,
+  pendingCardImport,
+  onConsumePendingCardImport,
 }) => {
   const isNative = isNativeAndroidApp();
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const iframeLoadedRef = useRef(false);
   const prevActiveRef = useRef<boolean>(isActive);
   const prevLanguageRef = useRef<string | undefined>(settings.language);
   const checkingUpdateRef = useRef(false);
@@ -97,6 +109,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
     }
     reloadTimerRef.current = window.setTimeout(() => {
       reloadTimerRef.current = null;
+      iframeLoadedRef.current = false;
       setReloadNonce((n) => n + 1);
     }, 320);
   }, [flushRisuIframe]);
@@ -113,6 +126,42 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
   useEffect(() => {
     return registerGlobalFlushHook(flushRisuIframe);
   }, [flushRisuIframe]);
+
+  const deliverPendingCardImport = useCallback(() => {
+    if (!isActive || !pendingCardImport || !iframeLoadedRef.current) return;
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage(
+        {
+          type: 'kora:import-card',
+          fileName: pendingCardImport.fileName,
+          bytes: pendingCardImport.bytes,
+          mimeType: pendingCardImport.mimeType,
+        },
+        window.location.origin
+      );
+      onConsumePendingCardImport?.();
+    } catch {
+      // Ignore cross-frame timing errors
+    }
+  }, [isActive, onConsumePendingCardImport, pendingCardImport]);
+
+  useEffect(() => {
+    if (bundleStatus === 'ready') {
+      deliverPendingCardImport();
+    }
+  }, [bundleStatus, deliverPendingCardImport]);
+
+  const handleIframeLoad = useCallback(() => {
+    iframeLoadedRef.current = true;
+    syncRisuLanguage();
+    if (pendingCardImport) {
+      window.setTimeout(() => {
+        deliverPendingCardImport();
+      }, 250);
+    }
+  }, [deliverPendingCardImport, pendingCardImport, syncRisuLanguage]);
 
   useEffect(() => {
     const wasActive = prevActiveRef.current;
@@ -302,7 +351,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
         ref={iframeRef}
         key={reloadNonce}
         src={`/risu/index.html?v=${reloadNonce}`}
-        onLoad={syncRisuLanguage}
+        onLoad={handleIframeLoad}
         title="RisuAI"
         allow="clipboard-read; clipboard-write; microphone"
         className="flex-1 w-full h-full border-0 bg-[#1c1c1e]"

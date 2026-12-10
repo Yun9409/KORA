@@ -638,6 +638,44 @@
         flushRisuDbNow();
       } else if (ev.data && ev.data.type === 'kora:set-language') {
         applyRisuLanguage(ev.data.language);
+      } else if (ev.data && ev.data.type === 'kora:import-card' && ev.data.bytes) {
+        try {
+          var cardBytes =
+            ev.data.bytes instanceof Uint8Array
+              ? ev.data.bytes
+              : new Uint8Array(ev.data.bytes);
+          var cardFile = new File(
+            [cardBytes],
+            String(ev.data.fileName || 'character.charx'),
+            { type: String(ev.data.mimeType || 'application/zip') }
+          );
+          var tries = 0;
+          var dispatchCardDrop = function () {
+            var appRoot = document.getElementById('app');
+            var target =
+              document.querySelector('main') ||
+              (appRoot && appRoot.firstElementChild) ||
+              document.body;
+            if ((!appRoot || appRoot.children.length === 0) && tries < 20) {
+              tries += 1;
+              setTimeout(dispatchCardDrop, 200);
+              return;
+            }
+            var dt = new DataTransfer();
+            dt.items.add(cardFile);
+            ['dragenter', 'dragover', 'drop'].forEach(function (evtName) {
+              try {
+                var evt = new DragEvent(evtName, {
+                  bubbles: true,
+                  cancelable: true,
+                  dataTransfer: dt,
+                });
+                target.dispatchEvent(evt);
+              } catch (e2) {}
+            });
+          };
+          dispatchCardDrop();
+        } catch (e) {}
       }
     });
     window.addEventListener('pagehide', flushRisuDbNow);

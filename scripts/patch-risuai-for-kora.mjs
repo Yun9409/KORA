@@ -414,6 +414,11 @@ const blobCacheReplacement = `else {
                     for (const k of Object.keys(map)) {
                         try { URL.revokeObjectURL(map[k]); } catch {}
                         delete map[k];
+                        const fcIdx = fileCache.origin.indexOf(k);
+                        if (fcIdx !== -1) {
+                            fileCache.origin.splice(fcIdx, 1);
+                            fileCache.res.splice(fcIdx, 1);
+                        }
                     }
                     koraBlobOrder.length = 0;
                 });
@@ -456,14 +461,21 @@ const blobCacheReplacement = `else {
                     const blobUrl = URL.createObjectURL(new Blob([bytes as any], { type: mime }));
                     koraBlobMap[loc] = blobUrl;
                     koraBlobOrder.push(loc);
+                    fileCache.res[ind] = 'done';
                     while (koraBlobOrder.length > 200) {
                         const evictedKey = koraBlobOrder.shift();
                         if (evictedKey && koraBlobMap[evictedKey]) {
                             try { URL.revokeObjectURL(koraBlobMap[evictedKey]); } catch {}
                             delete koraBlobMap[evictedKey];
                         }
+                        if (evictedKey) {
+                            const evIdx = fileCache.origin.indexOf(evictedKey);
+                            if (evIdx !== -1) {
+                                fileCache.origin.splice(evIdx, 1);
+                                fileCache.res.splice(evIdx, 1);
+                            }
+                        }
                     }
-                    fileCache.res[ind] = 'done';
                     return blobUrl;
                 } catch (err) {
                     fileCache.res[ind] = 'done';

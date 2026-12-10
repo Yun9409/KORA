@@ -44,6 +44,8 @@ import {
   loadTokensSyncFallback,
   saveTokensToDevice,
 } from './utils/tokenVault';
+import type { PendingRisuCardImport } from './components/RisuFullMiniApp';
+import { buildCharacterCardCharxBlob } from './utils/cardExport';
 import {
   deleteCharAssetsFromIdb,
   loadAllCharAssetsFromIdb,
@@ -289,6 +291,8 @@ export default function App() {
   const [cartridges, setCartridges] = useState<KoraCartridge[]>(() => loadCartridges());
   const [storageHydrated, setStorageHydrated] = useState(false);
   const [risuVisited, setRisuVisited] = useState(false);
+  const [pendingRisuCardImport, setPendingRisuCardImport] =
+    useState<PendingRisuCardImport | null>(null);
   const [immersiveGameActive, setImmersiveGameActive] = useState(false);
 
   const tabStackRef = useRef<AppTab[]>(['home']);
@@ -1300,7 +1304,7 @@ export default function App() {
     setCartridges((prev) => {
       const exists = prev.some((c) => c.id === pack.id);
       if (exists) {
-        return prev.map((c) => (c.id === pack.id ? { ...pack, mounted: true } : c));
+        return prev.map((c) => (c.id === pack.id ? { ...pack, mounted: c.mounted } : c));
       }
       return [...prev, { ...pack, mounted: true }];
     });
@@ -1846,6 +1850,8 @@ export default function App() {
               settings={settings}
               onUpdateSettings={updateSettings}
               onOpenLiteChat={() => navigateToTab('chat')}
+              pendingCardImport={pendingRisuCardImport}
+              onConsumePendingCardImport={() => setPendingRisuCardImport(null)}
             />
           </div>
         )}
@@ -1954,6 +1960,11 @@ export default function App() {
                 onUpdateGroup={(session) =>
                   setGroupSessions((prev) =>
                     prev.map((g) => (g.id === session.id ? session : g))
+                  )
+                }
+                onPatchGroup={(groupId, updater) =>
+                  setGroupSessions((prev) =>
+                    prev.map((g) => (g.id === groupId ? updater(g) : g))
                   )
                 }
                 onDeleteGroup={(id) => {
@@ -2127,6 +2138,24 @@ export default function App() {
                     };
                   });
                 }}
+                onSendToRisuAI={async (card) => {
+                  const blob = await buildCharacterCardCharxBlob(card);
+                  const bytes = new Uint8Array(await blob.arrayBuffer());
+                  const safeName =
+                    (card.name || 'character')
+                      .trim()
+                      .replace(/[\\/:*?"<>|]+/g, '_')
+                      .replace(/\s+/g, '_')
+                      .slice(0, 48) || 'character';
+                  setPendingRisuCardImport({
+                    fileName: `${safeName}.charx`,
+                    bytes,
+                    mimeType: 'application/zip',
+                    nonce: Date.now(),
+                  });
+                  setRisuVisited(true);
+                  navigateToTab('risu');
+                }}
                 onOpenChat={() => navigateToTab('chat')}
                 onOpenGroupChat={() => navigateToTab('group')}
                 onOpenSettings={() => navigateToTab('settings')}
@@ -2218,14 +2247,26 @@ export default function App() {
                 onUpdateSettings={updateSettings}
                 onExportBackup={handleExportBackup}
                 onImportBackup={handleImportBackup}
-                onClearHistory={() => {
-                  const reset = buildInitialSessionsMap(characters);
-                  setSessionsByChar(reset);
-                  const nextActive: Record<string, string> = {};
-                  for (const [cid, list] of Object.entries(reset)) {
-                    if (list[0]) nextActive[cid] = list[0].id;
+                onClearHistory={(targets) => {
+                  const clearSolo = targets ? Boolean(targets.solo) : true;
+                  const clearGroup = Boolean(targets?.group);
+                  const clearLtm = Boolean(targets?.ltm);
+                  if (clearSolo) {
+                    const reset = buildInitialSessionsMap(characters);
+                    setSessionsByChar(reset);
+                    const nextActive: Record<string, string> = {};
+                    for (const [cid, list] of Object.entries(reset)) {
+                      if (list[0]) nextActive[cid] = list[0].id;
+                    }
+                    setActiveSessionByChar(nextActive);
                   }
-                  setActiveSessionByChar(nextActive);
+                  if (clearGroup) {
+                    setGroupSessions([]);
+                    setActiveGroupId('');
+                  }
+                  if (clearLtm) {
+                    setLtmMemories([]);
+                  }
                 }}
                 onClearSavedTokens={() => {
                   void clearTokensFromDevice();
