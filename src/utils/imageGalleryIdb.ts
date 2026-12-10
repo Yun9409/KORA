@@ -685,20 +685,22 @@ export async function syncUnifiedGalleryFromNative(
             if (img.queueKey) ackedQueueKeys.push(img.queueKey);
             continue;
           }
-          await saveGalleryImageToIdb(item);
-          registerSeenKeys(item);
-          if (img.queueKey) ackedQueueKeys.push(img.queueKey);
-          allNewItems.push(item);
+          try {
+            await saveGalleryImageToIdb(item);
+            registerSeenKeys(item);
+            if (img.queueKey) ackedQueueKeys.push(img.queueKey);
+            allNewItems.push(item);
+          } catch {
+            // Skip failed item without acking its queueKey so it isn't deleted prematurely
+          }
         }
         if (allNewItems.length > 0) {
           emitSnapshot();
         }
-      } catch (err) {
-        if (ackedQueueKeys.length > 0) {
-          await KoraOnDevice.ackCapturedWebUiImages({ keys: ackedQueueKeys }).catch(() => {});
-          ackedQueueKeys.length = 0;
+      } catch {
+        if (allNewItems.length > 0) {
+          emitSnapshot();
         }
-        throw err;
       } finally {
         if (ackedQueueKeys.length > 0) {
           await KoraOnDevice.ackCapturedWebUiImages({ keys: ackedQueueKeys }).catch(() => {});

@@ -440,15 +440,36 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     []
   );
 
+  const allowSameOriginSandbox = useMemo(() => {
+    if (!runnerSrc) return false;
+    if (runnerSrc.startsWith('blob:')) return true;
+    if (activeGame?.source !== 'native') return false;
+    try {
+      const parsed = new URL(runnerSrc, window.location.href);
+      const host = parsed.hostname.toLowerCase();
+      return (
+        (host === '127.0.0.1' || host === 'localhost') &&
+        parsed.pathname.startsWith('/rpgmaker/')
+      );
+    } catch {
+      return false;
+    }
+  }, [activeGame?.source, runnerSrc]);
+
   const expectedGameOrigin = useMemo(() => {
     if (!runnerSrc) return '';
-    if (runnerSrc.startsWith('blob:')) return 'null';
+    if (!allowSameOriginSandbox) return 'null';
+    if (runnerSrc.startsWith('blob:')) {
+      return typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : '';
+    }
     try {
       return new URL(runnerSrc, window.location.href).origin;
     } catch {
       return '';
     }
-  }, [runnerSrc]);
+  }, [allowSameOriginSandbox, runnerSrc]);
 
   const expectedGameOriginRef = useRef(expectedGameOrigin);
   expectedGameOriginRef.current = expectedGameOrigin;
@@ -2028,7 +2049,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             src={runnerSrc}
             title={activeGame.title}
             sandbox={
-              activeGame.source === 'native' && /^https?:\/\/127\.0\.0\.1\//i.test(runnerSrc)
+              allowSameOriginSandbox
                 ? 'allow-scripts allow-same-origin allow-forms allow-pointer-lock allow-modals'
                 : 'allow-scripts allow-forms allow-pointer-lock allow-modals'
             }

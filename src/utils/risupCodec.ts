@@ -322,6 +322,14 @@ function toUint8Array(v: unknown): Uint8Array | null {
 }
 
 const MAX_RISUP_DECOMP_BYTES = 16 * 1024 * 1024;
+const RISUP_STREAM_SLICE_BYTES = 1024;
+
+class RisupDecompLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RisupDecompLimitError';
+  }
+}
 
 function runBoundedStream(
   createStream: (onData: (chunk: Uint8Array) => void) => { push: (data: Uint8Array, final?: boolean) => void },
@@ -329,17 +337,20 @@ function runBoundedStream(
 ): Uint8Array {
   const chunks: Uint8Array[] = [];
   let total = 0;
-  let overflowErr: Error | null = null;
   const stream = createStream((chunk) => {
     total += chunk.length;
     if (total > MAX_RISUP_DECOMP_BYTES) {
-      overflowErr = new Error('프리셋 압축 해제 크기가 허용 한도를 초과했습니다.');
-      return;
+      throw new RisupDecompLimitError('프리셋 압축 해제 크기가 허용 한도를 초과했습니다.');
     }
     chunks.push(chunk);
   });
-  stream.push(bytes, true);
-  if (overflowErr) throw overflowErr;
+  for (let off = 0; off < bytes.length; off += RISUP_STREAM_SLICE_BYTES) {
+    const end = Math.min(off + RISUP_STREAM_SLICE_BYTES, bytes.length);
+    stream.push(bytes.subarray(off, end), end >= bytes.length);
+  }
+  if (bytes.length === 0) {
+    stream.push(bytes, true);
+  }
   const out = new Uint8Array(total);
   let off = 0;
   for (const c of chunks) {
@@ -364,7 +375,10 @@ function tryDecompress(bytes: Uint8Array): Uint8Array[] {
         candidates.push(out);
         break;
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof RisupDecompLimitError) {
+        throw err;
+      }
       // Try next decompression format
     }
   }

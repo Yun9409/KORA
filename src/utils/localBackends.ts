@@ -1,5 +1,6 @@
 import type { EngineSettings } from '../types/studio';
 import {
+  getLocalLlmAuthPort,
   getLocalLlmAuthToken,
   isNativeAndroidApp,
   KoraOnDevice,
@@ -100,11 +101,53 @@ export function normalizeUrl(url: string): string {
   }
 }
 
+export function isPrivateOrLocalCleartextAllowed(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    const h = parsed.hostname.toLowerCase();
+    if (
+      h === 'localhost' ||
+      h === '127.0.0.1' ||
+      h === '::1' ||
+      h === '[::1]' ||
+      h === '0.0.0.0' ||
+      h.endsWith('.local') ||
+      h.endsWith('.lan') ||
+      h.endsWith('.home') ||
+      h.endsWith('.home.arpa') ||
+      h.endsWith('.internal') ||
+      h.endsWith('.ts.net')
+    ) {
+      return true;
+    }
+    const parts = h.split('.');
+    if (parts.length === 4) {
+      const a = Number(parts[0]);
+      const b = Number(parts[1]);
+      const c = Number(parts[2]);
+      const d = Number(parts[3]);
+      if (
+        [a, b, c, d].some((n) => !Number.isInteger(n) || n < 0 || n > 255)
+      ) {
+        return false;
+      }
+      if (a === 10 || a === 127) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function canDowngradeToHttp(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:') return false;
-    return isLocalOrLanUrl(rawUrl);
+    return isPrivateOrLocalCleartextAllowed(rawUrl);
   } catch {
     return false;
   }
@@ -169,6 +212,18 @@ export function isLoopbackHttpUrl(rawUrl: string): boolean {
     const parsed = new URL(rawUrl);
     const h = parsed.hostname.toLowerCase();
     return h === '127.0.0.1' || h === 'localhost';
+  } catch {
+    return false;
+  }
+}
+
+export function isKoraLocalLlmLoopbackUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    const h = parsed.hostname.toLowerCase();
+    if (h !== '127.0.0.1' && h !== 'localhost') return false;
+    const expectedPort = String(getLocalLlmAuthPort() || 8080);
+    return parsed.port === expectedPort;
   } catch {
     return false;
   }
@@ -332,6 +387,9 @@ async function safeFetchOnce(
   }
 
   if (isNativeAndroidApp()) {
+    if (url.toLowerCase().startsWith('http://') && !isPrivateOrLocalCleartextAllowed(url)) {
+      throw new Error('공개 인터넷 주소는 HTTPS(https://)만 허용됩니다. 사설 LAN/Tailscale 주소만 HTTP 연결이 가능합니다.');
+    }
     // For local on-device loopback servers (llama-server / LiteRT bridge / Nightmare), use WebView's
     // unpatched fetch with a real AbortController so cancellation/timeout actually closes the TCP socket
     // and frees llama.cpp's `--parallel 1` slot immediately!
@@ -484,13 +542,28 @@ async function resolveLoopbackToken(endpointUrl: string, token?: string): Promis
   const clean = sanitizeBearerToken(token);
   if (clean) return clean;
   if (isNativeAndroidApp() && isLoopbackHttpUrl(endpointUrl)) {
-    const cached = getLocalLlmAuthToken();
-    if (cached) return cached;
+    if (isKoraLocalLlmLoopbackUrl(endpointUrl)) {
+      const cached = getLocalLlmAuthToken();
+      if (cached) return cached;
+    }
     try {
+      const parsedEndpoint = new URL(endpointUrl);
+      if (parsedEndpoint.port === '8820') return undefined;
       const st = await KoraOnDevice.getEngineStatus();
+      let llmPort: number | undefined;
+      if (st?.llamaBaseUrl) {
+        try {
+          const p = Number(new URL(st.llamaBaseUrl).port);
+          if (Number.isFinite(p) && p > 0) llmPort = p;
+        } catch {
+          // ignore
+        }
+      }
       if (st?.localApiToken) {
-        setLocalLlmAuthToken(st.localApiToken);
-        return st.localApiToken;
+        setLocalLlmAuthToken(st.localApiToken, llmPort);
+        if (isKoraLocalLlmLoopbackUrl(endpointUrl)) {
+          return st.localApiToken;
+        }
       }
     } catch {
       // ignore
@@ -509,7 +582,7 @@ function buildDirectRemoteHeaders(
     'Content-Type': 'application/json',
   };
   const fallbackLocalToken =
-    isNativeAndroidApp() && isLoopbackHttpUrl(endpointUrl) ? getLocalLlmAuthToken() : '';
+    isNativeAndroidApp() && isKoraLocalLlmLoopbackUrl(endpointUrl) ? getLocalLlmAuthToken() : '';
   const cleanToken = sanitizeBearerToken(token) || fallbackLocalToken;
   if (cleanToken) {
     headers.Authorization = `Bearer ${cleanToken}`;

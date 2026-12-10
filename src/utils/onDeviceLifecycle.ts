@@ -8,6 +8,16 @@ import {
   type StartLlamaResult,
 } from './nativeBridge';
 
+function parsePortFromBaseUrl(rawUrl?: string): number | undefined {
+  if (!rawUrl) return undefined;
+  try {
+    const p = Number(new URL(rawUrl).port);
+    return Number.isFinite(p) && p > 0 ? p : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // ==================== Idle Auto-Unload State ====================
 
 export interface LocalEngineActivitySnapshot {
@@ -483,7 +493,7 @@ export async function ensureLocalLlmLoaded(
     );
 
     const status = await KoraOnDevice.getEngineStatus();
-    setLocalLlmAuthToken(status?.localApiToken);
+    setLocalLlmAuthToken(status?.localApiToken, parsePortFromBaseUrl(status?.llamaBaseUrl));
     if (
       isLiteRt &&
       status.liteRtLoaded &&
@@ -543,14 +553,14 @@ export async function ensureLocalLlmLoaded(
         threads: settings.nThreads,
         enableVision: wantLiteRtVision,
       });
-      setLocalLlmAuthToken(liteRes?.localApiToken);
+      setLocalLlmAuthToken(liteRes?.localApiToken, 8080);
     } else {
       const startRes = await KoraOnDevice.startLlamaServer(
         buildStartLlamaParams(target.filePath, settings, {
           mmprojPath: desiredMmprojPath,
         })
       );
-      setLocalLlmAuthToken(startRes?.localApiToken);
+      setLocalLlmAuthToken(startRes?.localApiToken, startRes?.port);
       if (startRes.memoryRescueMode) {
         onStatus?.('대용량 모델 RAM 최적화(CPU mmap) 모드로 로드되었습니다.');
       }

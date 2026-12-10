@@ -1,24 +1,40 @@
-import { unzipSync, inflateSync, unzlibSync, Unzlib, Inflate, strFromU8 } from 'fflate';
+import { Unzip, UnzipInflate, UnzipPassThrough, Unzlib, Inflate, strFromU8 } from 'fflate';
 
 const MAX_ZIP_ENTRIES = 2500;
 const MAX_ZIP_TOTAL_BYTES = 200 * 1024 * 1024;
 const MAX_PNG_TEXT_DECOMP_BYTES = 16 * 1024 * 1024;
+const STREAM_INPUT_SLICE_BYTES = 1024;
+
+class DecompressionLimitError extends Error {
+  readonly isDecompLimit = true;
+  constructor(message: string) {
+    super(message);
+    this.name = 'DecompressionLimitError';
+  }
+}
+
+function isDecompLimitError(err: unknown): boolean {
+  return err instanceof DecompressionLimitError || Boolean((err as { isDecompLimit?: boolean } | null)?.isDecompLimit);
+}
 
 function boundedUnzlib(data: Uint8Array, maxBytes = MAX_PNG_TEXT_DECOMP_BYTES): Uint8Array {
   const chunks: Uint8Array[] = [];
   let total = 0;
-  let err: Error | null = null;
   const dec = new Unzlib((chunk, final) => {
     void final;
     total += chunk.length;
     if (total > maxBytes) {
-      err = new Error('압축 해제 크기가 허용 한도를 초과했습니다.');
-      return;
+      throw new DecompressionLimitError('압축 해제 크기가 허용 한도를 초과했습니다.');
     }
     chunks.push(chunk);
   });
-  dec.push(data, true);
-  if (err) throw err;
+  for (let off = 0; off < data.length; off += STREAM_INPUT_SLICE_BYTES) {
+    const end = Math.min(off + STREAM_INPUT_SLICE_BYTES, data.length);
+    dec.push(data.subarray(off, end), end >= data.length);
+  }
+  if (data.length === 0) {
+    dec.push(data, true);
+  }
   const out = new Uint8Array(total);
   let off = 0;
   for (const c of chunks) {
@@ -31,18 +47,21 @@ function boundedUnzlib(data: Uint8Array, maxBytes = MAX_PNG_TEXT_DECOMP_BYTES): 
 function boundedInflate(data: Uint8Array, maxBytes: number): Uint8Array {
   const chunks: Uint8Array[] = [];
   let total = 0;
-  let err: Error | null = null;
   const dec = new Inflate((chunk, final) => {
     void final;
     total += chunk.length;
     if (total > maxBytes) {
-      err = new Error('ZIP 항목 압축 해제 크기가 허용 한도를 초과했습니다.');
-      return;
+      throw new DecompressionLimitError('ZIP 항목 압축 해제 크기가 허용 한도를 초과했습니다.');
     }
     chunks.push(chunk);
   });
-  dec.push(data, true);
-  if (err) throw err;
+  for (let off = 0; off < data.length; off += STREAM_INPUT_SLICE_BYTES) {
+    const end = Math.min(off + STREAM_INPUT_SLICE_BYTES, data.length);
+    dec.push(data.subarray(off, end), end >= data.length);
+  }
+  if (data.length === 0) {
+    dec.push(data, true);
+  }
   const out = new Uint8Array(total);
   let off = 0;
   for (const c of chunks) {
@@ -53,27 +72,49 @@ function boundedInflate(data: Uint8Array, maxBytes: number): Uint8Array {
 }
 
 function boundedUnzipSync(bytes: Uint8Array): Record<string, Uint8Array> {
+  const files: Record<string, Uint8Array> = {};
   let entryCount = 0;
-  let totalSize = 0;
-  const files = unzipSync(bytes, {
-    filter: (info) => {
-      entryCount += 1;
-      if (entryCount > MAX_ZIP_ENTRIES) {
-        throw new Error('ZIP 아카이브 항목 수가 허용 한도를 초과했습니다.');
-      }
-      totalSize += Math.max(0, info.originalSize || 0);
-      if (totalSize > MAX_ZIP_TOTAL_BYTES) {
-        throw new Error('ZIP 아카이브 전체 압축 해제 크기가 허용 한도를 초과했습니다.');
-      }
-      return true;
-    },
-  });
-  let actualTotal = 0;
-  for (const buf of Object.values(files)) {
-    actualTotal += buf.byteLength;
-    if (actualTotal > MAX_ZIP_TOTAL_BYTES) {
-      throw new Error('ZIP 아카이브 전체 압축 해제 크기가 허용 한도를 초과했습니다.');
+  let totalBytes = 0;
+  const unzipper = new Unzip((file) => {
+    entryCount += 1;
+    if (entryCount > MAX_ZIP_ENTRIES) {
+      throw new DecompressionLimitError('ZIP 아카이브 항목 수가 허용 한도를 초과했습니다.');
     }
+    if (typeof file.originalSize === 'number' && totalBytes + file.originalSize > MAX_ZIP_TOTAL_BYTES) {
+      throw new DecompressionLimitError('ZIP 아카이브 전체 압축 해제 크기가 허용 한도를 초과했습니다.');
+    }
+    const entryChunks: Uint8Array[] = [];
+    let entryLen = 0;
+    file.ondata = (err, chunk, final) => {
+      if (err) throw err;
+      if (chunk && chunk.length > 0) {
+        totalBytes += chunk.length;
+        if (totalBytes > MAX_ZIP_TOTAL_BYTES) {
+          throw new DecompressionLimitError('ZIP 아카이브 전체 압축 해제 크기가 허용 한도를 초과했습니다.');
+        }
+        entryChunks.push(chunk);
+        entryLen += chunk.length;
+      }
+      if (final) {
+        const merged = new Uint8Array(entryLen);
+        let pos = 0;
+        for (const c of entryChunks) {
+          merged.set(c, pos);
+          pos += c.length;
+        }
+        files[file.name] = merged;
+      }
+    };
+    file.start();
+  });
+  unzipper.register(UnzipPassThrough);
+  unzipper.register(UnzipInflate);
+  for (let off = 0; off < bytes.length; off += STREAM_INPUT_SLICE_BYTES) {
+    const end = Math.min(off + STREAM_INPUT_SLICE_BYTES, bytes.length);
+    unzipper.push(bytes.subarray(off, end), end >= bytes.length);
+  }
+  if (bytes.length === 0) {
+    unzipper.push(bytes, true);
   }
   return files;
 }
@@ -228,6 +269,8 @@ function scanZipLocalHeaders(bytes: Uint8Array): Record<string, Uint8Array> {
   const result: Record<string, Uint8Array> = {};
   const decoder = new TextDecoder('utf-8');
   let pos = findZipLocalHeaderOffset(bytes, 0);
+  let totalEntries = 0;
+  let cumulativeBytes = 0;
 
   while (pos >= 0 && pos + 30 <= bytes.length) {
     const flags = readUint16LE(bytes, pos + 6);
@@ -283,25 +326,35 @@ function scanZipLocalHeaders(bytes: Uint8Array): Record<string, Uint8Array> {
     }
 
     if (entryName && !entryName.endsWith('/')) {
-      if (Object.keys(result).length >= MAX_ZIP_ENTRIES) {
-        throw new Error('ZIP 아카이브 항목 수가 허용 한도를 초과했습니다.');
+      totalEntries += 1;
+      if (totalEntries > MAX_ZIP_ENTRIES) {
+        throw new DecompressionLimitError('ZIP 아카이브 항목 수가 허용 한도를 초과했습니다.');
       }
       const payload = bytes.subarray(dataStart, sliceEnd);
+      const remainingBytes = Math.max(0, MAX_ZIP_TOTAL_BYTES - cumulativeBytes);
       try {
         if (method === 0) {
-          if (payload.byteLength > MAX_ZIP_TOTAL_BYTES) {
-            throw new Error('ZIP 항목 크기가 허용 한도를 초과했습니다.');
+          if (payload.byteLength > remainingBytes) {
+            throw new DecompressionLimitError('ZIP 아카이브 전체 압축 해제 크기가 허용 한도를 초과했습니다.');
           }
-          result[entryName] = new Uint8Array(payload);
+          const copy = new Uint8Array(payload);
+          cumulativeBytes += copy.byteLength;
+          result[entryName] = copy;
         } else if (method === 8) {
-          result[entryName] = boundedInflate(payload, MAX_ZIP_TOTAL_BYTES);
+          const inflated = boundedInflate(payload, remainingBytes);
+          cumulativeBytes += inflated.byteLength;
+          result[entryName] = inflated;
         }
-      } catch {
+      } catch (err) {
+        if (isDecompLimitError(err)) throw err;
         // If boundary included trailing descriptor bytes, try trimming 12 bytes (descriptor without sig)
         if (method === 8 && payload.length > 12) {
           try {
-            result[entryName] = boundedInflate(payload.subarray(0, payload.length - 12), MAX_ZIP_TOTAL_BYTES);
-          } catch {
+            const inflated = boundedInflate(payload.subarray(0, payload.length - 12), remainingBytes);
+            cumulativeBytes += inflated.byteLength;
+            result[entryName] = inflated;
+          } catch (err2) {
+            if (isDecompLimitError(err2)) throw err2;
             // Skip unreadable entry rather than aborting entire card load
           }
         }
@@ -351,7 +404,8 @@ async function extractZipResilient(bytes: Uint8Array, minStartOffset = 0): Promi
   if (pkOffset === 0) {
     try {
       return { files: boundedUnzipSync(bytes), polyglotCoverDataUrl };
-    } catch {
+    } catch (err) {
+      if (isDecompLimitError(err)) throw err;
       // Fall through to local header scanner
     }
   }
@@ -363,7 +417,8 @@ async function extractZipResilient(bytes: Uint8Array, minStartOffset = 0): Promi
         files: boundedUnzipSync(bytes.subarray(pkOffset)),
         polyglotCoverDataUrl,
       };
-    } catch {
+    } catch (err) {
+      if (isDecompLimitError(err)) throw err;
       // Central directory offsets may reference byte 0 instead of pkOffset; fall through!
     }
   }

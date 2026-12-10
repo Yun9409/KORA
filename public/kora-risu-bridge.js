@@ -287,6 +287,17 @@
     }
   }
 
+  function getLoopbackPort(urlStr) {
+    try {
+      var parsed = new URL(urlStr, window.location.origin);
+      var h = (parsed.hostname || '').toLowerCase();
+      if (h !== '127.0.0.1' && h !== 'localhost') return '';
+      return parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+    } catch (e) {
+      return '';
+    }
+  }
+
   function isLikelyStreamingRequest(headers, body) {
     try {
       var keys = Object.keys(headers || {});
@@ -466,14 +477,27 @@
       }
       if (nativeAndroid) {
         try {
+          var targetPort = getLoopbackPort(targetUrl);
           var hasAuth = Object.keys(headers).some(function (k) {
             return String(k).toLowerCase() === 'authorization' && String(headers[k] || '').trim().length > 0;
           });
-          if (!hasAuth) {
+          if (
+            !hasAuth &&
+            targetPort &&
+            targetPort !== '8820' &&
+            targetPort !== '8188' &&
+            targetPort !== '7860' &&
+            targetPort !== '11434'
+          ) {
             var plug = getKoraNativePlugin();
             if (plug && typeof plug.getEngineStatus === 'function') {
               var st = await plug.getEngineStatus();
-              if (st && st.localApiToken) {
+              var llmPort = '8080';
+              if (st && st.llamaBaseUrl) {
+                var bp = getLoopbackPort(String(st.llamaBaseUrl));
+                if (bp) llmPort = bp;
+              }
+              if (st && st.localApiToken && targetPort === llmPort) {
                 headers['Authorization'] = 'Bearer ' + String(st.localApiToken);
               }
             }
@@ -648,6 +672,9 @@
     return Promise.resolve(false);
   }
 
+  var activeCardDropTimer = null;
+  var lastProcessedCardImportId = null;
+
   try {
     window.addEventListener('message', function (ev) {
       if (!ev || ev.origin !== window.location.origin || ev.source !== window.parent) return;
@@ -665,6 +692,12 @@
         applyRisuLanguage(ev.data.language);
       } else if (ev.data && ev.data.type === 'kora:import-card' && ev.data.bytes) {
         try {
+          var importId = ev.data.importId ? String(ev.data.importId) : '';
+          if (importId && importId === lastProcessedCardImportId) return;
+          if (activeCardDropTimer !== null) {
+            clearTimeout(activeCardDropTimer);
+            activeCardDropTimer = null;
+          }
           var cardBytes =
             ev.data.bytes instanceof Uint8Array
               ? ev.data.bytes
@@ -676,6 +709,7 @@
           );
           var tries = 0;
           var dispatchCardDrop = function () {
+            activeCardDropTimer = null;
             var appRoot = document.getElementById('app');
             var mainTarget = document.querySelector('main');
             var bodyText = (document.body && document.body.innerText) ? document.body.innerText : '';
@@ -687,11 +721,12 @@
                 bodyText.indexOf('Checking Drive Sync') !== -1);
             if ((!mainTarget || stillLoading || !appRoot || appRoot.children.length === 0) && tries < 60) {
               tries += 1;
-              setTimeout(dispatchCardDrop, 200);
+              activeCardDropTimer = setTimeout(dispatchCardDrop, 200);
               return;
             }
             var target = mainTarget || (appRoot && appRoot.firstElementChild) || document.body;
             if (!target) return;
+            if (importId) lastProcessedCardImportId = importId;
             var dt = new DataTransfer();
             dt.items.add(cardFile);
             var dispatchedDrop = false;
@@ -709,7 +744,7 @@
             try {
               if (dispatchedDrop && window.parent && window.parent !== window) {
                 window.parent.postMessage(
-                  { type: 'kora:import-card-ack', ok: true, fileName: cardFile.name },
+                  { type: 'kora:import-card-ack', ok: true, fileName: cardFile.name, importId: importId },
                   window.location.origin
                 );
               }

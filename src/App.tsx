@@ -931,21 +931,27 @@ export default function App() {
   // Persist or wipe tokens whenever they change
   useEffect(() => {
     if (!storageHydrated || !vaultReady) return;
-    if (settings.rememberTokens) {
-      void saveTokensToDevice({
-        llmAccessToken: settings.llmAccessToken,
-        nightmareAccessToken: settings.nightmareAccessToken,
-        imageAccessToken: settings.imageAccessToken,
-        novelAiAccessToken: settings.novelAiAccessToken,
-        forgeAccessToken: settings.forgeAccessToken,
-        comfyAccessToken: settings.comfyAccessToken,
-        customImageAccessToken: settings.customImageAccessToken,
-        hfToken: settings.hfToken,
-        civitaiToken: settings.civitaiToken,
-      });
-    } else {
+    if (!settings.rememberTokens) {
       void clearTokensFromDevice();
+      return;
     }
+    const payload = {
+      llmAccessToken: settings.llmAccessToken,
+      nightmareAccessToken: settings.nightmareAccessToken,
+      imageAccessToken: settings.imageAccessToken,
+      novelAiAccessToken: settings.novelAiAccessToken,
+      forgeAccessToken: settings.forgeAccessToken,
+      comfyAccessToken: settings.comfyAccessToken,
+      customImageAccessToken: settings.customImageAccessToken,
+      hfToken: settings.hfToken,
+      civitaiToken: settings.civitaiToken,
+    };
+    const timer = window.setTimeout(() => {
+      void saveTokensToDevice(payload);
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [
     storageHydrated,
     vaultReady,

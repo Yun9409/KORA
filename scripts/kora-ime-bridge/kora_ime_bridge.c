@@ -1755,10 +1755,21 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     (void)hPrevInstance;
     (void)nCmdShow;
 
+    HANDLE hStopEvent = CreateEventW(NULL, TRUE, FALSE, L"Local\\KoraStudioImeBridgeStopV1");
     HANDLE hMutex = CreateMutexW(NULL, TRUE, L"Local\\KoraStudioImeBridgeV1");
     if (hMutex != NULL && GetLastError() == ERROR_ALREADY_EXISTS) {
-        CloseHandle(hMutex);
-        return 0;
+        if (hStopEvent) {
+            SetEvent(hStopEvent);
+        }
+        DWORD wr = WaitForSingleObject(hMutex, 3000);
+        if (wr != WAIT_OBJECT_0 && wr != WAIT_ABANDONED) {
+            CloseHandle(hMutex);
+            if (hStopEvent) CloseHandle(hStopEvent);
+            return 0;
+        }
+    }
+    if (hStopEvent) {
+        ResetEvent(hStopEvent);
     }
 
     g_selfPid = GetCurrentProcessId();
@@ -1783,6 +1794,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     int noWindowSeconds = 0;
 
     for (;;) {
+        if (hStopEvent && WaitForSingleObject(hStopEvent, 0) == WAIT_OBJECT_0) {
+            break;
+        }
         BOOL didWork = FALSE;
         if (process_next_ime_message(imeDir, scratchBuf)) {
             didWork = TRUE;
@@ -1832,6 +1846,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     if (hMutex) {
         ReleaseMutex(hMutex);
         CloseHandle(hMutex);
+    }
+    if (hStopEvent) {
+        CloseHandle(hStopEvent);
     }
     return 0;
 }

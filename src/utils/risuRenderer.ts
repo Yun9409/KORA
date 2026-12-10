@@ -345,20 +345,6 @@ function evalWhenCondition(
     if (t0 === 'not' && tokens.length >= 2) {
       return !evalAtom(tokens.slice(1));
     }
-    // `var::<name>` — true if variable is truthy (non-empty and not '0' / 'false' / 'null')
-    if (t0 === 'var' && tokens.length >= 2) {
-      const v = lookupVar(vars, tokens.slice(1).join('::'));
-      if (v === '' || v === '0' || v.toLowerCase() === 'false' || v === 'null' || v === 'undefined') {
-        return false;
-      }
-      return true;
-    }
-    // `toggle::<name>` — true if toggle == '1' / 'true'
-    if (t0 === 'toggle' && tokens.length >= 2) {
-      const v = lookupVar(vars, tokens.slice(1).join('::'));
-      return cbsValuesMatch(v || '0', '1') || v.toLowerCase() === 'true';
-    }
-
     const t1 = (tokens[1] || '').toLowerCase();
     // Recursive 4-token `#when` comparison / negation (e.g. `not::var::x`, `A::not::is::B`, `var::x::is::1`, `toggle::k::is::1`)
     if (tokens.length >= 4 && (t0 === 'var' || t0 === 'toggle')) {
@@ -373,6 +359,19 @@ function evalWhenCondition(
         if (op2 === '>=') return Number(lhs) >= Number(rhs);
         if (op2 === '<=') return Number(lhs) <= Number(rhs);
       }
+    }
+    // `var::<name>` — true if variable is truthy (non-empty and not '0' / 'false' / 'null')
+    if (t0 === 'var' && tokens.length >= 2) {
+      const v = lookupVar(vars, tokens.slice(1).join('::'));
+      if (v === '' || v === '0' || v.toLowerCase() === 'false' || v === 'null' || v === 'undefined') {
+        return false;
+      }
+      return true;
+    }
+    // `toggle::<name>` — true if toggle == '1' / 'true'
+    if (t0 === 'toggle' && tokens.length >= 2) {
+      const v = lookupVar(vars, tokens.slice(1).join('::'));
+      return cbsValuesMatch(v || '0', '1') || v.toLowerCase() === 'true';
     }
     if (tokens.length >= 4 && t1 === 'not') {
       const op2 = (tokens[2] || '').toLowerCase();

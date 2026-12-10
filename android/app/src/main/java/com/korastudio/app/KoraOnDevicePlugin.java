@@ -11967,8 +11967,7 @@ public class KoraOnDevicePlugin extends Plugin {
             if (!imeDir.exists()) imeDir.mkdirs();
             ensureNoMediaFile(imeDir, false);
 
-            // Clean up any stale queued payloads or old cheat/heartbeat files from earlier sessions
-            long nowMs = System.currentTimeMillis();
+            // Clean up any queued payloads or old cheat/heartbeat files before starting a new bridge session
             File[] existing = imeDir.listFiles();
             if (existing != null) {
                 for (File f : existing) {
@@ -11976,7 +11975,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     String name = f.getName();
                     boolean isStaleMsg = name.startsWith("msg_") && (name.endsWith(".bin") || name.endsWith(".tmp"));
                     boolean isStaleIpc = name.startsWith("cheat_cmd.") || name.startsWith("cheat_res.") || name.startsWith("bridge_status.");
-                    if ((isStaleMsg || isStaleIpc) && (nowMs - f.lastModified() > 5000L)) {
+                    if (isStaleMsg || isStaleIpc) {
                         //noinspection ResultOfMethodCallIgnored
                         f.delete();
                     }

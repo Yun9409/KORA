@@ -112,10 +112,17 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
   }, [settings.language]);
 
   const reloadTimerRef = useRef<number | null>(null);
+  const cardImportTimerRef = useRef<number | null>(null);
+  const lastSentCardKeyRef = useRef<string | null>(null);
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
   useEffect(() => {
     return () => {
       if (reloadTimerRef.current !== null) {
         window.clearTimeout(reloadTimerRef.current);
+      }
+      if (cardImportTimerRef.current !== null) {
+        window.clearTimeout(cardImportTimerRef.current);
       }
     };
   }, []);
@@ -159,23 +166,40 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
   onConsumePendingCardImportRef.current = onConsumePendingCardImport;
 
   const deliverPendingCardImport = useCallback(() => {
-    if (!isActive || !pendingCardImport || !iframeLoadedRef.current) return;
+    const current = pendingCardImportRef.current;
+    if (!isActiveRef.current || !current || !iframeLoadedRef.current) return;
+    const importKey =
+      typeof current.nonce === 'number'
+        ? String(current.nonce)
+        : `${current.fileName}:${current.bytes.byteLength}`;
+    if (lastSentCardKeyRef.current === importKey) return;
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
+    if (cardImportTimerRef.current !== null) {
+      window.clearTimeout(cardImportTimerRef.current);
+      cardImportTimerRef.current = null;
+    }
     try {
+      lastSentCardKeyRef.current = importKey;
       win.postMessage(
         {
           type: 'kora:import-card',
-          fileName: pendingCardImport.fileName,
-          bytes: pendingCardImport.bytes,
-          mimeType: pendingCardImport.mimeType,
+          importId: importKey,
+          fileName: current.fileName,
+          bytes: current.bytes,
+          mimeType: current.mimeType,
         },
         window.location.origin
       );
     } catch {
+      lastSentCardKeyRef.current = null;
       // Ignore cross-frame timing errors
     }
-  }, [isActive, pendingCardImport]);
+  }, []);
+
+  useEffect(() => {
+    lastSentCardKeyRef.current = null;
+  }, [pendingCardImport, reloadNonce]);
 
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
@@ -188,10 +212,15 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
       ) {
         return;
       }
-      const data = ev.data as { type?: string; ok?: boolean; requestId?: string } | undefined;
+      const data = ev.data as { type?: string; ok?: boolean; requestId?: string; importId?: string } | undefined;
       if (data?.type === 'kora:risu-ready') {
         deliverPendingCardImport();
       } else if (data?.type === 'kora:import-card-ack' && data.ok) {
+        if (cardImportTimerRef.current !== null) {
+          window.clearTimeout(cardImportTimerRef.current);
+          cardImportTimerRef.current = null;
+        }
+        lastSentCardKeyRef.current = null;
         if (pendingCardImportRef.current) {
           onConsumePendingCardImportRef.current?.();
         }
@@ -211,17 +240,23 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
     if (bundleStatus === 'ready') {
       deliverPendingCardImport();
     }
-  }, [bundleStatus, deliverPendingCardImport]);
+  }, [bundleStatus, deliverPendingCardImport, pendingCardImport, isActive]);
 
   const handleIframeLoad = useCallback(() => {
     iframeLoadedRef.current = true;
+    lastSentCardKeyRef.current = null;
     syncRisuLanguage();
-    if (pendingCardImport) {
-      window.setTimeout(() => {
+    if (cardImportTimerRef.current !== null) {
+      window.clearTimeout(cardImportTimerRef.current);
+      cardImportTimerRef.current = null;
+    }
+    if (pendingCardImportRef.current) {
+      cardImportTimerRef.current = window.setTimeout(() => {
+        cardImportTimerRef.current = null;
         deliverPendingCardImport();
       }, 400);
     }
-  }, [deliverPendingCardImport, pendingCardImport, syncRisuLanguage]);
+  }, [deliverPendingCardImport, syncRisuLanguage]);
 
   useEffect(() => {
     const wasActive = prevActiveRef.current;

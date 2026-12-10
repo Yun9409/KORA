@@ -639,18 +639,38 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 Uri uri = request != null ? request.getUrl() : null;
                 if (uri == null) return false;
                 String scheme = uri.getScheme();
-                return !("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme));
+                if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
+                    return true;
+                }
+                if (isBlockedPublicCleartext(uri.toString())) {
+                    showSafeToast("공개 인터넷 HTTP 주소는 보안상 차단됩니다. HTTPS를 사용해 주세요.");
+                    return true;
+                }
+                return false;
             }
 
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                if (request == null || !request.isForMainFrame()) return null;
-                if (!"GET".equalsIgnoreCase(request.getMethod())) return null;
+                if (request == null) return null;
                 Uri uri = request.getUrl();
                 if (uri == null) return null;
                 String scheme = uri.getScheme();
                 if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) return null;
                 String urlStr = uri.toString();
+                if (isBlockedPublicCleartext(urlStr)) {
+                    Map<String, String> blockedHeaders = new HashMap<>();
+                    blockedHeaders.put("Cache-Control", "no-store");
+                    return new WebResourceResponse(
+                        "text/plain",
+                        "UTF-8",
+                        403,
+                        "Cleartext Blocked",
+                        blockedHeaders,
+                        new ByteArrayInputStream("Public HTTP blocked".getBytes(StandardCharsets.UTF_8))
+                    );
+                }
+                if (!request.isForMainFrame()) return null;
+                if (!"GET".equalsIgnoreCase(request.getMethod())) return null;
                 // NEVER intercept public HTTPS sites (Google AI Studio, OpenRouter, OpenAI, Anthropic, NovelAI, Cloudflare):
                 // bare HttpURLConnection strips browser TLS/cookies/CSP headers and breaks modern web portals.
                 // Only patch HTML for insecure HTTP or private/LAN/custom-port WebUI servers that need polyfills.
@@ -913,17 +933,21 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                             Uri u = Uri.parse(rawUrl);
                             String scheme = u.getScheme();
                             if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
-                                String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.ROOT) : "";
-                                if (host.equals("accounts.google.com") || host.endsWith(".accounts.google.com")) {
-                                    try {
-                                        Intent ext = new Intent(Intent.ACTION_VIEW, u);
-                                        ext.addCategory(Intent.CATEGORY_BROWSABLE);
-                                        startActivity(ext);
-                                    } catch (Throwable ignored) {
-                                        if (webView != null) webView.loadUrl(rawUrl);
+                                if (isBlockedPublicCleartext(rawUrl)) {
+                                    showSafeToast("공개 인터넷 HTTP 주소는 보안상 차단됩니다. HTTPS를 사용해 주세요.");
+                                } else {
+                                    String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.ROOT) : "";
+                                    if (host.equals("accounts.google.com") || host.endsWith(".accounts.google.com")) {
+                                        try {
+                                            Intent ext = new Intent(Intent.ACTION_VIEW, u);
+                                            ext.addCategory(Intent.CATEGORY_BROWSABLE);
+                                            startActivity(ext);
+                                        } catch (Throwable ignored) {
+                                            if (webView != null) webView.loadUrl(rawUrl);
+                                        }
+                                    } else if (webView != null) {
+                                        webView.loadUrl(rawUrl);
                                     }
-                                } else if (webView != null) {
-                                    webView.loadUrl(rawUrl);
                                 }
                             }
                             v.stopLoading();
@@ -1199,7 +1223,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         "})();";
 
     private WebResourceResponse fetchAndPatchMainHtml(String urlStr, Map<String, String> reqHeaders) {
-        if (!isTrustedWebUiUrl(urlStr)) {
+        if (!isTrustedWebUiUrl(urlStr) || isBlockedPublicCleartext(urlStr)) {
             return null;
         }
         HttpURLConnection conn = null;
@@ -1483,6 +1507,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 h.endsWith(".local") ||
                 h.endsWith(".lan") ||
                 h.endsWith(".home") ||
+                h.endsWith(".home.arpa") ||
                 h.endsWith(".internal") ||
                 h.endsWith(".ts.net")) {
                 return true;
@@ -1503,6 +1528,16 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 if (a == 100 && b >= 64 && b <= 127) return true;
             }
             return false;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean isBlockedPublicCleartext(String urlStr) {
+        if (urlStr == null || urlStr.trim().isEmpty()) return false;
+        try {
+            Uri u = Uri.parse(urlStr);
+            return "http".equalsIgnoreCase(u.getScheme()) && !isPrivateOrLanHost(urlStr);
         } catch (Exception e) {
             return false;
         }
@@ -2117,6 +2152,12 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             return;
         }
         if (!manual && !isAllowedAutoSaveUrl(fileUrl)) {
+            return;
+        }
+        if (isBlockedPublicCleartext(fileUrl)) {
+            if (manual) {
+                showSafeToast("공개 인터넷 HTTP 다운로드는 보안상 차단됩니다.");
+            }
             return;
         }
         String tempCookies = null;
@@ -3066,6 +3107,11 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
     private void loadNormalizedUrl(String raw) {
         String normalized = normalizeUrl(raw);
+        if (isBlockedPublicCleartext(normalized)) {
+            showSafeToast("공개 인터넷 HTTP 주소는 보안상 차단됩니다. HTTPS를 사용해 주세요.");
+            showErrorBanner("공개 인터넷 주소는 https:// 만 허용됩니다 (사설 LAN/Tailscale IP는 http:// 허용).");
+            return;
+        }
         if (urlInput != null) urlInput.setText(normalized);
         if (webView != null && !normalized.isEmpty()) {
             webView.loadUrl(normalized);

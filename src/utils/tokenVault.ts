@@ -122,55 +122,68 @@ export function loadTokensSyncFallback(): Partial<StoredTokens> | null {
   return readFallbackStorage();
 }
 
-export async function saveTokensToDevice(tokens: StoredTokens): Promise<void> {
-  if (typeof indexedDB === 'undefined') {
-    writeFallbackStorage(tokens);
-    return;
-  }
-  let storedInIdb = false;
-  try {
-    const db = await openKeystoreDb();
-    const json = JSON.stringify(tokens);
-    let storedEncrypted = false;
+let vaultOpQueue: Promise<void> = Promise.resolve();
 
+function enqueueVaultOp<T>(fn: () => Promise<T>): Promise<T> {
+  const next = vaultOpQueue.then(fn, fn);
+  vaultOpQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+export async function saveTokensToDevice(tokens: StoredTokens): Promise<void> {
+  return enqueueVaultOp(async () => {
+    if (typeof indexedDB === 'undefined') {
+      writeFallbackStorage(tokens);
+      return;
+    }
+    let storedInIdb = false;
     try {
-      const key = await getOrCreateDeviceKey(db);
-      if (key && crypto.subtle) {
-        const iv = crypto.getRandomValues(new Uint8Array(12));
-        const encoded = new TextEncoder().encode(json);
-        const cipherBuf = await crypto.subtle.encrypt(
-          { name: 'AES-GCM', iv },
-          key,
-          encoded
-        );
+      const db = await openKeystoreDb();
+      const json = JSON.stringify(tokens);
+      let storedEncrypted = false;
+
+      try {
+        const key = await getOrCreateDeviceKey(db);
+        if (key && crypto.subtle) {
+          const iv = crypto.getRandomValues(new Uint8Array(12));
+          const encoded = new TextEncoder().encode(json);
+          const cipherBuf = await crypto.subtle.encrypt(
+            { name: 'AES-GCM', iv },
+            key,
+            encoded
+          );
+          await idbPut(db, STORE_VAULT, VAULT_RECORD_ID, {
+            enc: true,
+            iv: Array.from(iv),
+            ct: Array.from(new Uint8Array(cipherBuf)),
+          });
+          storedEncrypted = true;
+          storedInIdb = true;
+        }
+      } catch {
+        storedEncrypted = false;
+      }
+
+      if (!storedEncrypted) {
         await idbPut(db, STORE_VAULT, VAULT_RECORD_ID, {
-          enc: true,
-          iv: Array.from(iv),
-          ct: Array.from(new Uint8Array(cipherBuf)),
+          enc: false,
+          raw: json,
         });
-        storedEncrypted = true;
         storedInIdb = true;
       }
+      db.close();
     } catch {
-      storedEncrypted = false;
+      storedInIdb = false;
     }
-
-    if (!storedEncrypted) {
-      await idbPut(db, STORE_VAULT, VAULT_RECORD_ID, {
-        enc: false,
-        raw: json,
-      });
-      storedInIdb = true;
+    if (storedInIdb) {
+      clearFallbackStorage();
+    } else {
+      writeFallbackStorage(tokens);
     }
-    db.close();
-  } catch {
-    storedInIdb = false;
-  }
-  if (storedInIdb) {
-    clearFallbackStorage();
-  } else {
-    writeFallbackStorage(tokens);
-  }
+  });
 }
 
 function sanitizeLoadedTokenRecord(
@@ -196,64 +209,68 @@ function sanitizeLoadedTokenRecord(
 }
 
 export async function loadTokensFromDevice(): Promise<Partial<StoredTokens> | null> {
-  const fallback = readFallbackStorage();
-  if (typeof indexedDB === 'undefined') return fallback;
-  try {
-    const db = await openKeystoreDb();
-    const record = await idbGet<{
-      enc?: boolean;
-      iv?: number[];
-      ct?: number[];
-      raw?: string;
-    }>(db, STORE_VAULT, VAULT_RECORD_ID);
+  return enqueueVaultOp(async () => {
+    const fallback = readFallbackStorage();
+    if (typeof indexedDB === 'undefined') return fallback;
+    try {
+      const db = await openKeystoreDb();
+      const record = await idbGet<{
+        enc?: boolean;
+        iv?: number[];
+        ct?: number[];
+        raw?: string;
+      }>(db, STORE_VAULT, VAULT_RECORD_ID);
 
-    if (!record) {
+      if (!record) {
+        db.close();
+        return fallback;
+      }
+
+      if (record.enc && record.iv && record.ct && crypto?.subtle) {
+        try {
+          const key = await idbGet<CryptoKey>(db, STORE_KEYS, MASTER_KEY_ID);
+          if (key) {
+            const plainBuf = await crypto.subtle.decrypt(
+              { name: 'AES-GCM', iv: new Uint8Array(record.iv) },
+              key,
+              new Uint8Array(record.ct)
+            );
+            db.close();
+            const text = new TextDecoder().decode(plainBuf);
+            const parsed = JSON.parse(text) as Partial<StoredTokens>;
+            clearFallbackStorage();
+            return sanitizeLoadedTokenRecord(parsed);
+          }
+        } catch {
+          // Fall through to fallback
+        }
+      }
+
+      if (!record.enc && typeof record.raw === 'string') {
+        db.close();
+        const parsed = JSON.parse(record.raw) as Partial<StoredTokens>;
+        clearFallbackStorage();
+        return sanitizeLoadedTokenRecord(parsed);
+      }
+
       db.close();
       return fallback;
+    } catch {
+      return fallback;
     }
-
-    if (record.enc && record.iv && record.ct && crypto?.subtle) {
-      try {
-        const key = await idbGet<CryptoKey>(db, STORE_KEYS, MASTER_KEY_ID);
-        if (key) {
-          const plainBuf = await crypto.subtle.decrypt(
-            { name: 'AES-GCM', iv: new Uint8Array(record.iv) },
-            key,
-            new Uint8Array(record.ct)
-          );
-          db.close();
-          const text = new TextDecoder().decode(plainBuf);
-          const parsed = JSON.parse(text) as Partial<StoredTokens>;
-          clearFallbackStorage();
-          return sanitizeLoadedTokenRecord(parsed);
-        }
-      } catch {
-        // Fall through to fallback
-      }
-    }
-
-    if (!record.enc && typeof record.raw === 'string') {
-      db.close();
-      const parsed = JSON.parse(record.raw) as Partial<StoredTokens>;
-      clearFallbackStorage();
-      return sanitizeLoadedTokenRecord(parsed);
-    }
-
-    db.close();
-    return fallback;
-  } catch {
-    return fallback;
-  }
+  });
 }
 
 export async function clearTokensFromDevice(): Promise<void> {
-  clearFallbackStorage();
-  if (typeof indexedDB === 'undefined') return;
-  try {
-    const db = await openKeystoreDb();
-    await idbDelete(db, STORE_VAULT, VAULT_RECORD_ID);
-    db.close();
-  } catch {
-    // Ignore
-  }
+  return enqueueVaultOp(async () => {
+    clearFallbackStorage();
+    if (typeof indexedDB === 'undefined') return;
+    try {
+      const db = await openKeystoreDb();
+      await idbDelete(db, STORE_VAULT, VAULT_RECORD_ID);
+      db.close();
+    } catch {
+      // Ignore
+    }
+  });
 }

@@ -203,12 +203,19 @@ export interface ChatLiteRtResult {
 }
 
 let cachedLocalLlmAuthToken = '';
-export function setLocalLlmAuthToken(token?: string): void {
+let cachedLocalLlmPort = 8080;
+export function setLocalLlmAuthToken(token?: string, port?: number): void {
   const clean = (token || '').trim();
   if (clean) cachedLocalLlmAuthToken = clean;
+  if (typeof port === 'number' && Number.isFinite(port) && port > 0) {
+    cachedLocalLlmPort = Math.trunc(port);
+  }
 }
 export function getLocalLlmAuthToken(): string {
   return cachedLocalLlmAuthToken;
+}
+export function getLocalLlmAuthPort(): number {
+  return cachedLocalLlmPort;
 }
 
 export interface RisuOtaStatus {

@@ -1,4 +1,4 @@
-import { strFromU8, unzipSync } from 'fflate';
+import { strFromU8, Unzip, UnzipInflate, UnzipPassThrough } from 'fflate';
 import type {
   CartridgeIconKey,
   KoraCartridge,
@@ -524,27 +524,52 @@ export async function importCartridgeFile(file: File): Promise<ImportedPackResul
 
   if (lowerName.endsWith('.zip')) {
     const bytes = new Uint8Array(await file.arrayBuffer());
+    const MAX_CART_ENTRIES = 1000;
+    const MAX_CART_BYTES = 100 * 1024 * 1024;
+    const SLICE_BYTES = 1024;
+    const entries: Record<string, Uint8Array> = {};
     let entryCount = 0;
     let totalBytes = 0;
-    const entries = unzipSync(bytes, {
-      filter: (info) => {
-        entryCount += 1;
-        if (entryCount > 1000) {
-          throw new Error('카트리지 ZIP 항목 수가 허용 한도(1000개)를 초과했습니다.');
-        }
-        totalBytes += Math.max(0, info.originalSize || 0);
-        if (totalBytes > 100 * 1024 * 1024) {
-          throw new Error('카트리지 ZIP 압축 해제 크기가 허용 한도(100MB)를 초과했습니다.');
-        }
-        return true;
-      },
-    });
-    let actualTotal = 0;
-    for (const buf of Object.values(entries)) {
-      actualTotal += buf.byteLength;
-      if (actualTotal > 100 * 1024 * 1024) {
+    const unzipper = new Unzip((zf) => {
+      entryCount += 1;
+      if (entryCount > MAX_CART_ENTRIES) {
+        throw new Error('카트리지 ZIP 항목 수가 허용 한도(1000개)를 초과했습니다.');
+      }
+      if (typeof zf.originalSize === 'number' && totalBytes + zf.originalSize > MAX_CART_BYTES) {
         throw new Error('카트리지 ZIP 압축 해제 크기가 허용 한도(100MB)를 초과했습니다.');
       }
+      const chunks: Uint8Array[] = [];
+      let len = 0;
+      zf.ondata = (err, chunk, final) => {
+        if (err) throw err;
+        if (chunk && chunk.length > 0) {
+          totalBytes += chunk.length;
+          if (totalBytes > MAX_CART_BYTES) {
+            throw new Error('카트리지 ZIP 압축 해제 크기가 허용 한도(100MB)를 초과했습니다.');
+          }
+          chunks.push(chunk);
+          len += chunk.length;
+        }
+        if (final) {
+          const merged = new Uint8Array(len);
+          let pos = 0;
+          for (const c of chunks) {
+            merged.set(c, pos);
+            pos += c.length;
+          }
+          entries[zf.name] = merged;
+        }
+      };
+      zf.start();
+    });
+    unzipper.register(UnzipPassThrough);
+    unzipper.register(UnzipInflate);
+    for (let off = 0; off < bytes.length; off += SLICE_BYTES) {
+      const end = Math.min(off + SLICE_BYTES, bytes.length);
+      unzipper.push(bytes.subarray(off, end), end >= bytes.length);
+    }
+    if (bytes.length === 0) {
+      unzipper.push(bytes, true);
     }
     const fileKeys = Object.keys(entries).filter((k) => !k.endsWith('/') && !k.startsWith('__MACOSX/'));
     if (fileKeys.length === 0) {

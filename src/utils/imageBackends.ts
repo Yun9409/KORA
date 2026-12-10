@@ -16,6 +16,7 @@ import {
   isLoopbackHttpUrl,
   isPlainHttpNetworkFailure,
   isPlainHttpToHttpsPortResponse,
+  isPrivateOrLocalCleartextAllowed,
   isTlsProtocolMismatchError,
   normalizeUrl,
   parseExtraHeadersJson,
@@ -377,6 +378,9 @@ async function imageFetchOnce(
   const hasTimeout = typeof timeoutMs === 'number' && timeoutMs > 0;
 
   if (isNativeAndroidApp()) {
+    if (url.toLowerCase().startsWith('http://') && !isPrivateOrLocalCleartextAllowed(url)) {
+      throw new Error('공개 인터넷 주소는 HTTPS(https://)만 허용됩니다. 사설 LAN/Tailscale 주소만 HTTP 연결이 가능합니다.');
+    }
     // Use real WebView fetch with AbortController for loopback Nightmare/local endpoints so cancel closes the socket
     const webViewFetch = isLoopbackHttpUrl(url) ? getNativeWebViewFetch() : null;
     if (webViewFetch) {
@@ -593,6 +597,9 @@ export async function resolveRemoteOrJsonCall(options: {
     if (isNativeAndroidApp() && expectBinary && method === 'POST' && !isLoopbackHttpUrl(targetUrl)) {
       if (signal?.aborted) throw createAbortError();
       const effectiveUrl = resolveEffectiveHttpUrl(targetUrl);
+      if (effectiveUrl.toLowerCase().startsWith('http://') && !isPrivateOrLocalCleartextAllowed(effectiveUrl)) {
+        throw new Error('공개 인터넷 주소는 HTTPS(https://)만 허용됩니다. 사설 LAN/Tailscale 주소만 HTTP 연결이 가능합니다.');
+      }
       const nativeRes = await CapacitorHttp.request({
         url: effectiveUrl,
         method: 'POST',
@@ -1733,9 +1740,10 @@ function injectParamsIntoComfyApiGraph(
     const escapedPrompt = JSON.stringify(options.prompt).slice(1, -1);
     const escapedNeg = trimmedNeg ? JSON.stringify(trimmedNeg).slice(1, -1) : '';
     textToParse = rawWorkflowJson.replace(
-      /"?\{\{(positive|prompt|negative_prompt|negative|seed|width|height|steps|cfg)\}\}"?/g,
-      (full, key: string) => {
-        const quoted = full.startsWith('"') && full.endsWith('"');
+      /"\{\{(positive|prompt|negative_prompt|negative|seed|width|height|steps|cfg)\}\}"|\{\{(positive|prompt|negative_prompt|negative|seed|width|height|steps|cfg)\}\}/g,
+      (full, quotedKey?: string, bareKey?: string) => {
+        const key = quotedKey || bareKey || '';
+        const quoted = Boolean(quotedKey);
         switch (key) {
           case 'positive':
           case 'prompt':
