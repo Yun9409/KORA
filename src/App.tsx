@@ -46,9 +46,12 @@ import {
 } from './utils/tokenVault';
 import {
   deleteCharAssetsFromIdb,
+  loadAllCharAssetsFromIdb,
   loadCharAvatarsOnlyFromIdb,
   loadSingleCharAssetsFromIdb,
   saveCharAssetsToIdb,
+  updateCharAvatarInIdb,
+  upsertCharAssetInIdb,
 } from './utils/assetStore';
 
 const RisuFullMiniApp = lazy(() =>
@@ -289,6 +292,7 @@ export default function App() {
 
   const tabStackRef = useRef<AppTab[]>(['home']);
   const activeTabRef = useRef<AppTab>('home');
+  const hydratedAssetCharIdRef = useRef<string | null>(null);
   const dropletNavTimerRef = useRef<number | null>(null);
   const dropletClearTimerRef = useRef<number | null>(null);
   activeTabRef.current = activeTab;
@@ -997,11 +1001,11 @@ export default function App() {
     if (!storageHydrated || !activeCharId) return;
     const needsAssets = activeTab === 'chat' || activeTab === 'workshop';
     if (!needsAssets) {
+      hydratedAssetCharIdRef.current = null;
       setCharacters((prev) => {
         if (!prev.some((c) => c.assets.length > 0)) return prev;
         return prev.map((c) => {
           if (c.assets.length > 0) {
-            void saveCharAssetsToIdb(c.id, c.assets, c.avatar);
             return { ...c, assets: [] };
           }
           return c;
@@ -1011,8 +1015,12 @@ export default function App() {
     }
 
     let active = true;
+    if (hydratedAssetCharIdRef.current !== activeCharId) {
+      hydratedAssetCharIdRef.current = null;
+    }
     void loadSingleCharAssetsFromIdb(activeCharId).then((media) => {
       if (!active) return;
+      hydratedAssetCharIdRef.current = activeCharId;
       setCharacters((prev) => {
         let changed = false;
         const next = prev.map((c) => {
@@ -1024,7 +1032,6 @@ export default function App() {
             return c;
           }
           if (c.assets.length > 0) {
-            void saveCharAssetsToIdb(c.id, c.assets, c.avatar);
             changed = true;
             return { ...c, assets: [] };
           }
@@ -1062,6 +1069,7 @@ export default function App() {
       }
       setCharacters((prev) => {
         const keepId = activeTab === 'chat' || activeTab === 'workshop' ? activeCharId : '';
+        if (!keepId) hydratedAssetCharIdRef.current = null;
         return prev.some((c) => c.id !== keepId && c.assets.length > 0)
           ? prev.map((c) => (c.id !== keepId && c.assets.length > 0 ? { ...c, assets: [] } : c))
           : prev;
@@ -1328,7 +1336,7 @@ export default function App() {
     }));
   };
 
-  const handleExportBackup = () => {
+  const handleExportBackup = async () => {
     const safeSettings: EngineSettings = {
       ...settings,
       llmAccessToken: '',
@@ -1341,12 +1349,22 @@ export default function App() {
       hfToken: '',
       civitaiToken: '',
     };
+    const allStoredAssets = await loadAllCharAssetsFromIdb().catch(() => ({} as Record<string, { avatar: string; assets: CharacterCard['assets'] }>));
+    const exportCharacters = characters.map((c) => {
+      const stored = allStoredAssets[c.id];
+      if (!stored) return c;
+      return {
+        ...c,
+        avatar: c.avatar || stored.avatar,
+        assets: c.assets.length > 0 ? c.assets : stored.assets,
+      };
+    });
     const blob = new Blob(
       [
         JSON.stringify(
           {
             exportedAt: new Date().toISOString(),
-            characters,
+            characters: exportCharacters,
             presets,
             activePresetId,
             personas,
@@ -1374,7 +1392,7 @@ export default function App() {
     a.href = url;
     a.download = `kora-studio-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
   };
 
   const handleImportBackup = (jsonText: string) => {
@@ -1471,6 +1489,43 @@ export default function App() {
       // Ignore malformed JSON silently
     }
   };
+
+  const handlePatchSession = useCallback(
+    (
+      charId: string,
+      sessionId: string,
+      updater: (session: ChatSession) => ChatSession
+    ) => {
+      setSessionsByChar((prev) => {
+        const list = prev[charId];
+        if (!list || list.length === 0) return prev;
+        let changed = false;
+        const nextList = list.map((s) => {
+          if (s.id !== sessionId) return s;
+          changed = true;
+          return updater(s);
+        });
+        return changed ? { ...prev, [charId]: nextList } : prev;
+      });
+    },
+    []
+  );
+
+  const persistCharacterUpdate = useCallback((card: CharacterCard) => {
+    setCharacters((prev) =>
+      prev.map((c) => (c.id === card.id ? card : c))
+    );
+    const isHydrated = hydratedAssetCharIdRef.current === card.id;
+    if (isHydrated || card.assets.length > 0) {
+      if (card.assets.length === 0 && !card.avatar) {
+        void deleteCharAssetsFromIdb(card.id);
+      } else {
+        void saveCharAssetsToIdb(card.id, card.assets, card.avatar);
+      }
+    } else {
+      void updateCharAvatarInIdb(card.id, card.avatar);
+    }
+  }, []);
 
   const totalMessages = Object.values(sessionsByChar).reduce(
     (sum, sessions) =>
@@ -1777,14 +1832,7 @@ export default function App() {
                 activeCharId={activeCharId}
                 onSelectChar={setActiveCharId}
                 onAddCharacter={handleAddCharacter}
-                onUpdateCharacter={(card) => {
-                  setCharacters((prev) =>
-                    prev.map((c) => (c.id === card.id ? card : c))
-                  );
-                  if (card.assets.length > 0 || card.avatar.length > 50_000) {
-                    void saveCharAssetsToIdb(card.id, card.assets, card.avatar);
-                  }
-                }}
+                onUpdateCharacter={persistCharacterUpdate}
                 onDeleteCharacter={(id) => {
                   void deleteCharAssetsFromIdb(id);
                   setCharacters((prev) => {
@@ -1821,6 +1869,7 @@ export default function App() {
                     }));
                   }
                 }}
+                onPatchSession={handlePatchSession}
                 personas={personas}
                 activePersonaId={activePersonaId}
                 onSelectPersona={setActivePersonaId}
@@ -1951,36 +2000,36 @@ export default function App() {
                 activeCharId={activeCharId}
                 onSetCharacterAvatar={(charId, dataUrl) => {
                   setCharacters((prev) =>
-                    prev.map((c) => {
-                      if (c.id !== charId) return c;
-                      const updated = { ...c, avatar: dataUrl };
-                      void saveCharAssetsToIdb(c.id, updated.assets, updated.avatar);
-                      return updated;
-                    })
+                    prev.map((c) => (c.id === charId ? { ...c, avatar: dataUrl } : c))
                   );
+                  void updateCharAvatarInIdb(charId, dataUrl);
                 }}
                 onAddCharacterAsset={(charId, assetName, dataUrl) => {
+                  const mimeMatch = dataUrl.match(/^data:(image\/[a-z0-9.+-]+);/i);
+                  const mimeType = mimeMatch?.[1]?.toLowerCase() || 'image/png';
+                  const ext = mimeType.split('/')[1]?.replace('jpeg', 'jpg').replace('+xml', '') || 'png';
+                  const newAsset = {
+                    name: assetName,
+                    type: mimeType,
+                    ext,
+                    dataUrl,
+                  };
                   setCharacters((prev) =>
                     prev.map((c) => {
                       if (c.id !== charId) return c;
-                      const newAsset = {
-                        id: `asset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                        name: assetName,
-                        type: 'emotion' as const,
-                        ext: 'png',
-                        dataUrl,
-                      };
+                      if (hydratedAssetCharIdRef.current !== charId && c.assets.length === 0) {
+                        return c;
+                      }
                       const nextAssets = [
                         ...c.assets.filter(
                           (a) => a.name.toLowerCase() !== assetName.toLowerCase()
                         ),
                         newAsset,
                       ];
-                      const updated = { ...c, assets: nextAssets };
-                      void saveCharAssetsToIdb(c.id, updated.assets, updated.avatar);
-                      return updated;
+                      return { ...c, assets: nextAssets };
                     })
                   );
+                  void upsertCharAssetInIdb(charId, newAsset);
                 }}
                 onOpenWebUi={() => navigateToTab('webui')}
                 onSetWallpaper={(dataUrl) => handleChangeWallpaper(dataUrl)}
@@ -2001,14 +2050,7 @@ export default function App() {
                 activeCharId={activeCharId}
                 onSelectChar={setActiveCharId}
                 onAddCharacter={handleAddCharacter}
-                onUpdateCharacter={(card) => {
-                  setCharacters((prev) =>
-                    prev.map((c) => (c.id === card.id ? card : c))
-                  );
-                  if (card.assets.length > 0 || card.avatar.length > 50_000) {
-                    void saveCharAssetsToIdb(card.id, card.assets, card.avatar);
-                  }
-                }}
+                onUpdateCharacter={persistCharacterUpdate}
                 onDeleteCharacter={(id) => {
                   void deleteCharAssetsFromIdb(id);
                   setCharacters((prev) => {

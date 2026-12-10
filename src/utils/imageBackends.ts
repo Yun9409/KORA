@@ -232,20 +232,13 @@ export function getEffectiveImageToken(
         sanitizeBearerToken(settings.llmAccessToken)
       );
     case 'novelai':
-      return (
-        sanitizeBearerToken(settings.novelAiAccessToken) ||
-        sanitizeBearerToken(settings.imageAccessToken)
-      );
+      return sanitizeBearerToken(settings.novelAiAccessToken);
     case 'forge':
       return sanitizeBearerToken(settings.forgeAccessToken);
     case 'comfyui':
       return sanitizeBearerToken(settings.comfyAccessToken);
     case 'custom_api':
-      return (
-        sanitizeBearerToken(settings.customImageAccessToken) ||
-        sanitizeBearerToken(settings.imageAccessToken) ||
-        sanitizeBearerToken(settings.llmAccessToken)
-      );
+      return sanitizeBearerToken(settings.customImageAccessToken);
     default:
       return '';
   }
@@ -2987,12 +2980,28 @@ export async function testImageBackendConnection(
           models: LATEST_NOVELAI_MODELS.map((m) => m.id),
         };
       }
-      return {
-        ok: true,
-        latencyMs: Math.round(performance.now() - start),
-        message: `NovelAI 토큰 확인됨 (${token.slice(0, 6)}... · V5 / V4.5 사용 가능)`,
-        models: LATEST_NOVELAI_MODELS.map((m) => m.id),
-      };
+      try {
+        await resolveRemoteOrJsonCall({
+          targetUrl: 'https://api.novelai.net/user/subscription',
+          method: 'GET',
+          token,
+          timeoutMs: 12000,
+        });
+        return {
+          ok: true,
+          latencyMs: Math.round(performance.now() - start),
+          message: `NovelAI 계정 연결 확인 완료 (${token.slice(0, 6)}... · V5 / V4.5 사용 가능)`,
+          models: LATEST_NOVELAI_MODELS.map((m) => m.id),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'NovelAI 인증 확인에 실패했습니다.';
+        return {
+          ok: false,
+          latencyMs: Math.round(performance.now() - start),
+          message: `NovelAI 연결 실패: ${msg}`,
+          models: LATEST_NOVELAI_MODELS.map((m) => m.id),
+        };
+      }
     }
 
     if (backend === 'forge') {
@@ -3277,6 +3286,7 @@ export async function buildScenePromptFromChat(
     selectedOutfitName?: string;
     selectedOutfitPrompt?: string;
     recentDialogue: string;
+    signal?: AbortSignal;
   }
 ): Promise<string> {
   const cleanDialogue = options.recentDialogue
@@ -3326,15 +3336,26 @@ export async function buildScenePromptFromChat(
         .filter(Boolean)
         .join('\n\n');
 
-      const res = await sendLocalLlmChat(settings, sysPrompt, [
-        { role: 'user', content: userMsg },
-      ]);
+      const res = await sendLocalLlmChat(
+        settings,
+        sysPrompt,
+        [{ role: 'user', content: userMsg }],
+        options.signal
+      );
+      if (options.signal?.aborted) {
+        const abortErr = new Error('장면 이미지 생성이 취소되었습니다.');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
       const cleaned = res.text
         .replace(/<think>[\s\S]*?<\/think>/gi, '')
         .replace(/^["'`]+|["'`]+$/g, '')
         .trim();
       if (cleaned) return cleaned;
-    } catch {
+    } catch (err) {
+      if ((err instanceof Error && err.name === 'AbortError') || options.signal?.aborted) {
+        throw err;
+      }
       // Fall back smoothly if LLM is busy or unreachable
     }
   }

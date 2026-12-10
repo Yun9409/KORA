@@ -2286,9 +2286,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           ref={webFolderInputRef}
           type="file"
           multiple
-          // @ts-expect-error webkitdirectory is supported across Chromium/Safari/Firefox
-          webkitdirectory=""
-          directory=""
+          {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
           className="hidden"
           onChange={handleWebFolderSelected}
         />

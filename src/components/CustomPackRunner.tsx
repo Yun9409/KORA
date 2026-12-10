@@ -104,11 +104,12 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
         return;
       }
       if (data.type === 'kora:chat' && source && Array.isArray(data.messages)) {
+        const msgs = data.messages;
         try {
           const reply = await runWithLocalLlmLifecycle(
             settings,
             models,
-            () => sendLocalLlmChat(settings, data.system || '', data.messages)
+            () => sendLocalLlmChat(settings, data.system || '', msgs)
           );
           source.postMessage(
             {

@@ -122,6 +122,11 @@ interface ChatWorkspaceProps {
     nextSessions: ChatSession[],
     nextActiveId?: string
   ) => void;
+  onPatchSession?: (
+    charId: string,
+    sessionId: string,
+    updater: (session: ChatSession) => ChatSession
+  ) => void;
   personas: UserPersona[];
   activePersonaId: string;
   onSelectPersona: (id: string) => void;
@@ -177,6 +182,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   activeSessionByChar,
   onSelectSession,
   onUpdateSessions,
+  onPatchSession,
   personas,
   activePersonaId,
   onSelectPersona,
@@ -271,6 +277,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       ? charSessions.map((s) => (s.id === activeSession.id ? updated : s))
       : [updated];
     onUpdateSessions(activeChar.id, nextList, updated.id);
+  };
+
+  const patchTargetSession = (
+    charId: string,
+    sessionId: string,
+    updater: (session: ChatSession) => ChatSession
+  ) => {
+    if (onPatchSession) {
+      onPatchSession(charId, sessionId, updater);
+      return;
+    }
+    const list = sessionsByChar[charId] || [];
+    const nextList = list.map((s) => (s.id === sessionId ? updater(s) : s));
+    onUpdateSessions(charId, nextList);
   };
 
   const updateMessagesInActiveSession = (
@@ -401,9 +421,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [editingMsgDraft, setEditingMsgDraft] = useState('');
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
-  // Automatically unload resident local LLM when leaving the Chat workspace to free RAM
+  // Abort in-flight completions, scene generation, and summarization on unmount
   useEffect(() => {
     return () => {
+      generationRunIdRef.current += 1;
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+      summarizeAbortRef.current?.abort();
+      summarizeAbortRef.current = null;
       sceneAbortRef.current?.abort();
       void unloadAllLocalLlm();
     };
@@ -428,6 +455,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const sendingLockRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const summarizeAbortRef = useRef<AbortController | null>(null);
   const generationRunIdRef = useRef(0);
   const messageFeedRef = useRef<HTMLDivElement>(null);
   const shouldAutoScrollRef = useRef(true);
@@ -435,6 +463,32 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const streamingThinkingRef = useRef('');
   const pendingHistoryRef = useRef<ChatMessage[] | null>(null);
   const pendingAppendRef = useRef(false);
+  const pendingTargetRef = useRef<{ charId: string; sessionId: string } | null>(null);
+
+  // Abort in-flight generation when switching character or session so output never leaks across chats
+  useEffect(() => {
+    if (abortControllerRef.current) {
+      generationRunIdRef.current += 1;
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    if (summarizeAbortRef.current) {
+      summarizeAbortRef.current.abort();
+      summarizeAbortRef.current = null;
+    }
+    pendingHistoryRef.current = null;
+    pendingAppendRef.current = false;
+    pendingTargetRef.current = null;
+    streamingContentRef.current = '';
+    streamingThinkingRef.current = '';
+    sendingLockRef.current = false;
+    setIsSending(false);
+    setLlmStatusMsg(null);
+    setStreamingContent('');
+    setStreamingThinking('');
+    setStreamingIsThinking(false);
+    setStreamingThinkingOpen(false);
+  }, [activeCharId, activeSession?.id]);
   const charFileInputRef = useRef<HTMLInputElement>(null);
   const presetFileInputRef = useRef<HTMLInputElement>(null);
   const charxFileInputRef = useRef<HTMLInputElement>(null);
@@ -579,6 +633,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         maxContext: settings.contextSize,
       }).trim();
 
+    const activeRawBlockText = (activePreset?.promptBlocks || [])
+      .filter((b) => b.enabled && b.content.trim())
+      .map((b) => b.content)
+      .join('\n');
+
     const evaluatedBlocks = (activePreset?.promptBlocks || [])
       .filter((b) => b.enabled && b.content.trim())
       .map((b) => evalPromptCbs(b.content))
@@ -586,6 +645,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
     const activeToggles = (activePreset?.toggles || [])
       .filter((t) => t.kind !== 'divider' && t.kind !== 'group' && t.kind !== 'caption')
+      .filter((t) => !(evaluatedBlocks.length > 0 && t.promptBlockId))
       .filter((t) => {
         if (t.kind === 'select') return Boolean(t.value && t.value !== '0');
         if (t.kind === 'text' || t.kind === 'number') return Boolean((t.value || '').trim());
@@ -621,14 +681,29 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       personaDesc ? `\n${personaDesc}` : ''
     }`;
 
-    const blocks = [
+    const sysTemplateEvaluated = evalPromptCbs(activePreset?.systemTemplate || '');
+    const blocksJoined = evaluatedBlocks.join('\n\n');
+    const presetMainBlock =
       evaluatedBlocks.length > 0
-        ? evaluatedBlocks.join('\n\n')
-        : evalPromptCbs(activePreset?.systemTemplate || ''),
+        ? sysTemplateEvaluated &&
+          !blocksJoined.includes(sysTemplateEvaluated) &&
+          !(activePreset?.promptBlocks || []).some(
+            (b) => b.content.trim() === (activePreset?.systemTemplate || '').trim()
+          )
+          ? `${sysTemplateEvaluated}\n\n${blocksJoined}`
+          : blocksJoined
+        : sysTemplateEvaluated;
+
+    const blocksIncludePersona = /\{\{(persona|userpersona)\}\}/i.test(activeRawBlockText);
+    const blocksIncludeDescription = /\{\{description\}\}/i.test(activeRawBlockText);
+    const blocksIncludeGlobalNote = /\{\{(globalnote|jailbreak)\}\}/i.test(activeRawBlockText);
+
+    const blocks = [
+      presetMainBlock,
       evalPromptCbs(activeChar.systemPrompt),
-      personaBlock,
+      blocksIncludePersona ? '' : personaBlock,
       `[캐릭터 이름] ${effectiveCharName}`,
-      activeChar.description
+      activeChar.description && !blocksIncludeDescription
         ? `[캐릭터 설명]\n${evalPromptCbs(activeChar.description)}`
         : '',
       activeChar.additionalText?.trim()
@@ -646,11 +721,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       activeChar.responseLang && activeChar.responseLang !== '자동 (원문 유지)'
         ? `[응답 언어] ${activeChar.responseLang}`
         : '',
-      evaluatedBlocks.length === 0 && activeToggles
-        ? `[활성화된 RisuP 설정]\n${activeToggles}`
-        : '',
+      activeToggles ? `[활성화된 RisuP 설정]\n${activeToggles}` : '',
       loreSection ? `[활성 로어북 · RAG 컨텍스트]\n${loreSection}` : '',
-      evalPromptCbs(effectiveGlobalNote),
+      blocksIncludeGlobalNote ? '' : evalPromptCbs(effectiveGlobalNote),
       evalPromptCbs(activeChar.postHistoryInstructions || ''),
       ...buildChatStyleRuleBlocks(settings),
     ].filter(Boolean);
@@ -1004,6 +1077,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const handleSummarizeMemory = async () => {
     if (!activeChar || !activeSession || isSummarizing || messages.length < 2) return;
+    const targetCharId = activeChar.id;
+    const targetSessionId = activeSession.id;
+    const controller = new AbortController();
+    summarizeAbortRef.current?.abort();
+    summarizeAbortRef.current = controller;
     setIsSummarizing(true);
     setChatError(null);
     try {
@@ -1033,19 +1111,31 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     : ''
                 }[최근 대화 기록]\n${transcript}\n\n위 내용을 통합해 최신 장기기억 요약을 작성하세요.`,
               },
-            ]
+            ],
+            controller.signal
           );
         },
         { onStatus: (msg) => setLlmStatusMsg(msg) }
       );
+      if (controller.signal.aborted) return;
       if (res.text.trim()) {
-        updateActiveSession({ memorySummary: res.text.trim() });
+        patchTargetSession(targetCharId, targetSessionId, (sess) => ({
+          ...sess,
+          memorySummary: res.text.trim(),
+          updatedAt: nowTimeStamp(),
+        }));
       }
     } catch (err) {
+      if ((err instanceof Error && err.name === 'AbortError') || controller.signal.aborted) {
+        return;
+      }
       setChatError(
         err instanceof Error ? err.message : '대화 요약 생성에 실패했습니다.'
       );
     } finally {
+      if (summarizeAbortRef.current === controller) {
+        summarizeAbortRef.current = null;
+      }
       setLlmStatusMsg(null);
       setIsSummarizing(false);
     }
@@ -1062,8 +1152,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const partialThinking = streamingThinkingRef.current.trim();
     const historySnap = pendingHistoryRef.current;
     const appendMode = pendingAppendRef.current;
+    const targetSnap = pendingTargetRef.current;
 
-    if ((partialContent || partialThinking) && historySnap && activeChar) {
+    if ((partialContent || partialThinking) && historySnap && targetSnap) {
       const displayContent =
         partialContent || '(생성이 중단되었습니다. 위의 [추론 과정 보기]를 확인해 주세요.)';
       if (appendMode && historySnap.length > 0 && historySnap[historySnap.length - 1].role === 'assistant') {
@@ -1080,7 +1171,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             : lastMsg.thinking,
           modelUsed: settings.llmModelName || lastMsg.modelUsed || '중단됨',
         };
-        updateMessagesInActiveSession(updated);
+        patchTargetSession(targetSnap.charId, targetSnap.sessionId, (sess) => ({
+          ...sess,
+          messages: updated,
+          updatedAt: nowTimeStamp(),
+        }));
       } else {
         const partialId = `msg-${Date.now()}-a`;
         const partialMsg: ChatMessage = {
@@ -1094,7 +1189,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           }),
           modelUsed: settings.llmModelName || '중단됨',
         };
-        updateMessagesInActiveSession([...historySnap, partialMsg]);
+        patchTargetSession(targetSnap.charId, targetSnap.sessionId, (sess) => ({
+          ...sess,
+          messages: [...historySnap, partialMsg],
+          updatedAt: nowTimeStamp(),
+        }));
         if (partialThinking && (!partialContent || settings.autoExpandThinking)) {
           setExpandedThinkingIds((prev) => ({ ...prev, [partialId]: true }));
         }
@@ -1103,6 +1202,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
     pendingHistoryRef.current = null;
     pendingAppendRef.current = false;
+    pendingTargetRef.current = null;
     streamingContentRef.current = '';
     streamingThinkingRef.current = '';
     sendingLockRef.current = false;
@@ -1124,13 +1224,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     historyToSend: ChatMessage[],
     options?: { appendToLastAssistant?: boolean }
   ) => {
-    if (!activeChar || sendingLockRef.current) return;
+    if (!activeChar || !activeSession || sendingLockRef.current) return;
     sendingLockRef.current = true;
+    const targetCharId = activeChar.id;
+    const targetSessionId = activeSession.id;
     const runId = ++generationRunIdRef.current;
     const controller = new AbortController();
     abortControllerRef.current = controller;
     pendingHistoryRef.current = historyToSend;
     pendingAppendRef.current = Boolean(options?.appendToLastAssistant);
+    pendingTargetRef.current = { charId: targetCharId, sessionId: targetSessionId };
     streamingContentRef.current = '';
     streamingThinkingRef.current = '';
     shouldAutoScrollRef.current = true;
@@ -1276,7 +1379,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               : lastMsg.thinking,
             modelUsed: localRes.model,
           };
-          updateMessagesInActiveSession(updated, cleanMutatedVars);
+          patchTargetSession(targetCharId, targetSessionId, (sess) => ({
+            ...sess,
+            messages: updated,
+            scriptState: {
+              ...(sess.scriptState || {}),
+              ...cleanMutatedVars,
+            },
+            updatedAt: nowTimeStamp(),
+          }));
           return;
         }
       }
@@ -1330,11 +1441,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         }
       }
 
-      updateMessagesInActiveSession(
-        nextMessages,
-        cleanMutatedVars,
-        ltmPendingChunk ? { ltmLastSummarizedCount: ltmTurnEnd } : undefined
-      );
+      patchTargetSession(targetCharId, targetSessionId, (sess) => ({
+        ...sess,
+        messages: nextMessages,
+        scriptState: {
+          ...(sess.scriptState || {}),
+          ...cleanMutatedVars,
+        },
+        ...(ltmPendingChunk ? { ltmLastSummarizedCount: ltmTurnEnd } : {}),
+        updatedAt: nowTimeStamp(),
+      }));
 
       if (ltmPendingChunk && activeSession) {
         const sessionIdSnap = activeSession.id;
@@ -1394,6 +1510,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         abortControllerRef.current = null;
         pendingHistoryRef.current = null;
         pendingAppendRef.current = false;
+        pendingTargetRef.current = null;
         streamingContentRef.current = '';
         streamingThinkingRef.current = '';
         sendingLockRef.current = false;
@@ -1632,8 +1749,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           return messages.length - 1;
         })();
 
-    if (targetIdx < 0 || !messages[targetIdx]) return;
+    if (targetIdx < 0 || !messages[targetIdx] || !activeSession) return;
     const targetMsg = messages[targetIdx];
+    const targetCharId = activeChar.id;
+    const targetSessionId = activeSession.id;
 
     const controller = new AbortController();
     sceneAbortRef.current = controller;
@@ -1682,6 +1801,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             selectedOutfitName: activeOutfit?.name,
             selectedOutfitPrompt: activeOutfit?.prompt?.trim() || undefined,
             recentDialogue: recentSlice || targetMsg.content.slice(0, 400),
+            signal: controller.signal,
           }),
         { onStatus: (msg) => setSceneGenStatus(msg) }
       );
@@ -1728,10 +1848,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       if (controller.signal.aborted) return;
 
-      const updatedMsgs = messages.map((m) =>
-        m.id === targetMsg.id ? { ...m, attachedImage: res.dataUrl } : m
-      );
-      updateMessagesInActiveSession(updatedMsgs);
+      patchTargetSession(targetCharId, targetSessionId, (sess) => ({
+        ...sess,
+        messages: sess.messages.map((m) =>
+          m.id === targetMsg.id ? { ...m, attachedImage: res.dataUrl } : m
+        ),
+        updatedAt: nowTimeStamp(),
+      }));
 
       void saveGalleryImageToIdb({
         id: `chat-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1865,10 +1988,26 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         nextVals[changed.key] = changed.enabled ? '1' : '0';
       }
     }
+    let nextBlocks = activePreset.promptBlocks;
+    if (changed && Array.isArray(activePreset.promptBlocks)) {
+      const targetBlockId = changed.promptBlockId;
+      const targetLabel = changed.label;
+      const canMatchByLabel = !activePreset.customToggleSpec;
+      nextBlocks = activePreset.promptBlocks.map((b) => {
+        if (targetBlockId && b.id === targetBlockId) {
+          return { ...b, enabled: Boolean(changed.enabled) };
+        }
+        if (!targetBlockId && canMatchByLabel && b.name === targetLabel) {
+          return { ...b, enabled: Boolean(changed.enabled) };
+        }
+        return b;
+      });
+    }
     onUpdatePreset({
       ...activePreset,
       toggles: nextList,
       toggleValues: nextVals,
+      ...(nextBlocks ? { promptBlocks: nextBlocks } : {}),
     });
   };
 

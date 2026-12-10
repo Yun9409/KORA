@@ -118,7 +118,7 @@ interface EngineSettingsViewProps {
   onUpdatePersona: (persona: UserPersona) => void;
   onDeletePersona: (id: string) => void;
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
-  onExportBackup: () => void;
+  onExportBackup: () => void | Promise<void>;
   onImportBackup: (jsonText: string) => void;
   onClearHistory: () => void;
   onClearSavedTokens: () => void;
@@ -2659,10 +2659,26 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     nextVals[changed.key] = changed.enabled ? '1' : '0';
                   }
                 }
+                let nextBlocks = activePreset.promptBlocks;
+                if (changed && Array.isArray(activePreset.promptBlocks)) {
+                  const targetBlockId = changed.promptBlockId;
+                  const targetLabel = changed.label;
+                  const canMatchByLabel = !activePreset.customToggleSpec;
+                  nextBlocks = activePreset.promptBlocks.map((b) => {
+                    if (targetBlockId && b.id === targetBlockId) {
+                      return { ...b, enabled: Boolean(changed.enabled) };
+                    }
+                    if (!targetBlockId && canMatchByLabel && b.name === targetLabel) {
+                      return { ...b, enabled: Boolean(changed.enabled) };
+                    }
+                    return b;
+                  });
+                }
                 onUpdatePreset({
                   ...activePreset,
                   toggles: nextList,
                   toggleValues: nextVals,
+                  ...(nextBlocks ? { promptBlocks: nextBlocks } : {}),
                 });
               };
               const handleTogglePresetRegex = (scriptId: string) => {
@@ -2807,12 +2823,26 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                         <textarea
                           rows={4}
                           value={activePreset.systemTemplate}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const nextTpl = e.target.value;
+                            const nextBlocks = Array.isArray(activePreset.promptBlocks)
+                              ? (() => {
+                                  let replaced = false;
+                                  return activePreset.promptBlocks.map((b) => {
+                                    if (!replaced && (b.content.trim() === (activePreset.systemTemplate || '').trim() || b.type === 'plain' || b.type === 'main')) {
+                                      replaced = true;
+                                      return { ...b, content: nextTpl };
+                                    }
+                                    return b;
+                                  });
+                                })()
+                              : undefined;
                             onUpdatePreset({
                               ...activePreset,
-                              systemTemplate: e.target.value,
-                            })
-                          }
+                              systemTemplate: nextTpl,
+                              ...(nextBlocks ? { promptBlocks: nextBlocks } : {}),
+                            });
+                          }}
                           placeholder="비워두면 프리셋 내장 프롬프트 블록이나 기본 지침을 사용합니다."
                           className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
                         />

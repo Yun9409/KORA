@@ -255,6 +255,7 @@ export interface PresetToggle {
   group: string;
   enabled: boolean;
   promptSnippet: string;
+  promptBlockId?: string;
   kind?: PresetToggleKind;
   options?: string[];
   value?: string;
@@ -308,7 +309,7 @@ export interface CharacterCard {
   removedQuotes?: boolean;
   hideAllImages?: boolean;
   maxHistoryMessages?: number;
-  responseLang: '한국어' | 'English' | '日本語' | '简体中文' | '자동 (원문 유지)';
+  responseLang: '한국어' | 'English' | '日本語' | '简体中文' | 'Français' | '자동 (원문 유지)';
   auxStatusMode: 'aux' | 'main' | 'off';
 }
 

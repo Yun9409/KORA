@@ -787,7 +787,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                 <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-2">
                   응답 언어 지시문
                 </p>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5">
                   {(
                     [
                       '자동 (원문 유지)',
@@ -795,6 +795,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                       'English',
                       '日本語',
                       '简体中文',
+                      'Français',
                     ] as const
                   ).map((lang) => (
                     <button

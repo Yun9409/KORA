@@ -38,10 +38,11 @@ export async function saveCharAssetsToIdb(
   avatar: string
 ): Promise<void> {
   if (!charId) return;
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openAssetDb();
+    db = await openAssetDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(ASSET_STORE_NAME, 'readwrite');
+      const tx = db!.transaction(ASSET_STORE_NAME, 'readwrite');
       const record: StoredCharMedia = {
         charId,
         avatar,
@@ -52,9 +53,104 @@ export async function saveCharAssetsToIdb(
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-    db.close();
   } catch {
     // Ignore storage errors gracefully if private browsing restricts IDB
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+/**
+ * Updates ONLY a character's avatar in IndexedDB while preserving any existing CharX assets
+ * (safe to call even when the character's assets array is unloaded in RAM).
+ */
+export async function updateCharAvatarInIdb(
+  charId: string,
+  avatar: string
+): Promise<void> {
+  if (!charId) return;
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openAssetDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db!.transaction(ASSET_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(ASSET_STORE_NAME);
+      const getReq = store.get(charId);
+      getReq.onsuccess = () => {
+        const existing = getReq.result as StoredCharMedia | undefined;
+        const existingAssets = Array.isArray(existing?.assets) ? existing.assets : [];
+        if (!avatar && existingAssets.length === 0) {
+          store.delete(charId);
+        } else {
+          store.put({
+            charId,
+            avatar,
+            assets: existingAssets,
+            updatedAt: Date.now(),
+          } satisfies StoredCharMedia);
+        }
+      };
+      getReq.onerror = () => reject(getReq.error);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore storage errors gracefully
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+/**
+ * Inserts or replaces a single CharX asset in IndexedDB while preserving all other existing assets and avatar.
+ */
+export async function upsertCharAssetInIdb(
+  charId: string,
+  asset: CharxAsset
+): Promise<void> {
+  if (!charId || !asset?.name) return;
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openAssetDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db!.transaction(ASSET_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(ASSET_STORE_NAME);
+      const getReq = store.get(charId);
+      getReq.onsuccess = () => {
+        const existing = getReq.result as StoredCharMedia | undefined;
+        const existingAssets = Array.isArray(existing?.assets) ? existing.assets : [];
+        const targetKey = asset.name.toLowerCase();
+        const nextAssets = [
+          ...existingAssets.filter((a) => (a.name || '').toLowerCase() !== targetKey),
+          asset,
+        ];
+        store.put({
+          charId,
+          avatar: existing?.avatar || '',
+          assets: nextAssets,
+          updatedAt: Date.now(),
+        } satisfies StoredCharMedia);
+      };
+      getReq.onerror = () => reject(getReq.error);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore storage errors gracefully
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore
+    }
   }
 }
 
@@ -65,15 +161,15 @@ export async function loadAllCharAssetsFromIdb(): Promise<
   Record<string, { avatar: string; assets: CharxAsset[] }>
 > {
   const result: Record<string, { avatar: string; assets: CharxAsset[] }> = {};
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openAssetDb();
+    db = await openAssetDb();
     const records = await new Promise<StoredCharMedia[]>((resolve, reject) => {
-      const tx = db.transaction(ASSET_STORE_NAME, 'readonly');
+      const tx = db!.transaction(ASSET_STORE_NAME, 'readonly');
       const req = tx.objectStore(ASSET_STORE_NAME).getAll();
       req.onsuccess = () => resolve((req.result as StoredCharMedia[]) || []);
       req.onerror = () => reject(req.error);
     });
-    db.close();
     for (const rec of records) {
       result[rec.charId] = {
         avatar: rec.avatar || '',
@@ -82,6 +178,12 @@ export async function loadAllCharAssetsFromIdb(): Promise<
     }
   } catch {
     // Return empty map if IDB unavailable
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore
+    }
   }
   return result;
 }
@@ -94,10 +196,11 @@ export async function loadCharAvatarsOnlyFromIdb(): Promise<
   Record<string, { avatar: string; assetCount: number }>
 > {
   const result: Record<string, { avatar: string; assetCount: number }> = {};
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openAssetDb();
+    db = await openAssetDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(ASSET_STORE_NAME, 'readonly');
+      const tx = db!.transaction(ASSET_STORE_NAME, 'readonly');
       const req = tx.objectStore(ASSET_STORE_NAME).openCursor();
       req.onsuccess = () => {
         const cursor = req.result;
@@ -116,9 +219,14 @@ export async function loadCharAvatarsOnlyFromIdb(): Promise<
       };
       req.onerror = () => reject(req.error);
     });
-    db.close();
   } catch {
     // Return empty map if IDB unavailable
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore
+    }
   }
   return result;
 }
@@ -130,15 +238,15 @@ export async function loadSingleCharAssetsFromIdb(
   charId: string
 ): Promise<{ avatar: string; assets: CharxAsset[] } | null> {
   if (!charId) return null;
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openAssetDb();
+    db = await openAssetDb();
     const rec = await new Promise<StoredCharMedia | undefined>((resolve, reject) => {
-      const tx = db.transaction(ASSET_STORE_NAME, 'readonly');
+      const tx = db!.transaction(ASSET_STORE_NAME, 'readonly');
       const req = tx.objectStore(ASSET_STORE_NAME).get(charId);
       req.onsuccess = () => resolve(req.result as StoredCharMedia | undefined);
       req.onerror = () => reject(req.error);
     });
-    db.close();
     if (!rec) return null;
     return {
       avatar: rec.avatar || '',
@@ -146,6 +254,12 @@ export async function loadSingleCharAssetsFromIdb(
     };
   } catch {
     return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore
+    }
   }
 }
 
@@ -154,16 +268,22 @@ export async function loadSingleCharAssetsFromIdb(
  */
 export async function deleteCharAssetsFromIdb(charId: string): Promise<void> {
   if (!charId) return;
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openAssetDb();
+    db = await openAssetDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(ASSET_STORE_NAME, 'readwrite');
+      const tx = db!.transaction(ASSET_STORE_NAME, 'readwrite');
       tx.objectStore(ASSET_STORE_NAME).delete(charId);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-    db.close();
   } catch {
     // Ignore
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore
+    }
   }
 }

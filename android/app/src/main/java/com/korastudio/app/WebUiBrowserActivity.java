@@ -162,6 +162,8 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     private String comfyUrl = "http://127.0.0.1:8188";
     private String forgeUrl = "http://127.0.0.1:7860";
     private String customUrl = "";
+    private final String bridgeNonce = java.util.UUID.randomUUID().toString();
+    private volatile String currentPageUrl = "";
     private final List<TagPair> koreanTags = new ArrayList<>();
 
     private static final Pattern HEAD_TAG_PATTERN = Pattern.compile("<head[^>]*>", Pattern.CASE_INSENSITIVE);
@@ -627,6 +629,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                currentPageUrl = url != null ? url : "";
                 cancelSplashWatchdog();
                 synchronized (pageErrorLog) {
                     pageErrorLog.clear();
@@ -638,13 +641,16 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 if (url != null && (url.toLowerCase(Locale.ROOT).startsWith("http://")
                         || isPrivateOrLanHost(url)
                         || hasExplicitNonHttpsPort(url))) {
-                    view.evaluateJavascript(BUILD_SECURE_CONTEXT_POLYFILL_JS, null);
+                    view.evaluateJavascript(buildSecureContextPolyfillJs(isTrustedWebUiUrl(url)), null);
                 }
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                if (url != null) {
+                    currentPageUrl = url;
+                }
                 if (url != null && urlInput != null) {
                     urlInput.setText(url);
                 }
@@ -960,7 +966,23 @@ public class WebUiBrowserActivity extends AppCompatActivity {
      *    AbortSignal.{any,timeout}, URL.canParse, RegExp.escape, structuredClone).
      * 3. Unfiltered diagnostic capture (console.error, window.onerror, unhandledrejection, failed fetch, WebSocket errors).
      */
-    private static final String BUILD_SECURE_CONTEXT_POLYFILL_JS =
+    private String buildSecureContextPolyfillJs(boolean includeClipboard) {
+        String nonceLiteral = JSONObject.quote(bridgeNonce);
+        String clipShim = includeClipboard
+            ? ("try{" +
+               "  if(typeof navigator!=='undefined'&&!navigator.clipboard){" +
+               "    var clipFallback={" +
+               "      writeText:function(t){try{if(window.KoraGallery&&window.KoraGallery.copyText)window.KoraGallery.copyText(String(t||''));}catch(e){}return Promise.resolve();}," +
+               "      readText:function(){try{if(window.KoraGallery&&window.KoraGallery.readClipboardText)return Promise.resolve(String(window.KoraGallery.readClipboardText(" + nonceLiteral + ")||''));}catch(e){}return Promise.resolve('');}" +
+               "    };" +
+               "    try{Object.defineProperty(navigator,'clipboard',{value:clipFallback,configurable:true});}catch(e){navigator.clipboard=clipFallback;}" +
+               "  }" +
+               "}catch(e){}")
+            : "";
+        return BUILD_SECURE_CONTEXT_POLYFILL_JS_HEAD + clipShim + BUILD_SECURE_CONTEXT_POLYFILL_JS_TAIL;
+    }
+
+    private static final String BUILD_SECURE_CONTEXT_POLYFILL_JS_HEAD =
         "(function(){" +
         "if(window.__koraPolyfillInstalled)return;" +
         "window.__koraPolyfillInstalled=true;" +
@@ -1017,15 +1039,8 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         "    try{Object.defineProperty(window.crypto,'subtle',{value:subtleFallback,configurable:true});}catch(e){window.crypto.subtle=subtleFallback;}" +
         "  }" +
         "}catch(e){}" +
-        "try{" +
-        "  if(typeof navigator!=='undefined'&&!navigator.clipboard){" +
-        "    var clipFallback={" +
-        "      writeText:function(t){try{if(window.KoraGallery&&window.KoraGallery.copyText)window.KoraGallery.copyText(String(t||''));}catch(e){}return Promise.resolve();}," +
-        "      readText:function(){try{if(window.KoraGallery&&window.KoraGallery.readClipboardText)return Promise.resolve(String(window.KoraGallery.readClipboardText()||''));}catch(e){}return Promise.resolve('');}" +
-        "    };" +
-        "    try{Object.defineProperty(navigator,'clipboard',{value:clipFallback,configurable:true});}catch(e){navigator.clipboard=clipFallback;}" +
-        "  }" +
-        "}catch(e){}" +
+        "";
+    private static final String BUILD_SECURE_CONTEXT_POLYFILL_JS_TAIL =
         "if(typeof Promise.withResolvers!=='function'){Promise.withResolvers=function(){var res,rej;var p=new Promise(function(a,b){res=a;rej=b;});return{promise:p,resolve:res,reject:rej};};}" +
         "if(typeof Object.groupBy!=='function'){Object.groupBy=function(it,fn){var o=Object.create(null);var idx=0;for(var v of it){var k=fn(v,idx++);(o[k]||(o[k]=[])).push(v);}return o;};}" +
         "if(typeof Map.groupBy!=='function'){Map.groupBy=function(it,fn){var m=new Map();var idx=0;for(var v of it){var k=fn(v,idx++);var arr=m.get(k);if(!arr){arr=[];m.set(k,arr);}arr.push(v);}return m;};}" +
@@ -1187,7 +1202,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             if (desktopMode) {
                 html = VIEWPORT_META_PATTERN.matcher(html).replaceAll("");
             }
-            String injectBlock = viewportTag + "<script data-kora-polyfill=\"1\">" + BUILD_SECURE_CONTEXT_POLYFILL_JS + "</script>";
+            String injectBlock = viewportTag + "<script data-kora-polyfill=\"1\">" + buildSecureContextPolyfillJs(isTrustedWebUiUrl(urlStr)) + "</script>";
             String patched;
             Matcher headMatcher = HEAD_TAG_PATTERN.matcher(html);
             if (headMatcher.find()) {
@@ -1384,10 +1399,6 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 h.equals("127.0.0.1") ||
                 h.equals("::1") ||
                 h.equals("0.0.0.0") ||
-                h.startsWith("192.168.") ||
-                h.startsWith("10.") ||
-                h.startsWith("100.") ||
-                h.startsWith("172.") ||
                 h.endsWith(".local") ||
                 h.endsWith(".lan") ||
                 h.endsWith(".home") ||
@@ -1395,11 +1406,45 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 h.endsWith(".ts.net")) {
                 return true;
             }
-            // Bare IPv4 address (e.g. 192.x, 100.x, direct server IP)
-            return h.matches("^\\d{1,3}(\\.\\d{1,3}){3}$");
+            String[] parts = h.split("\\.");
+            if (parts.length == 4) {
+                int a = Integer.parseInt(parts[0]);
+                int b = Integer.parseInt(parts[1]);
+                int c = Integer.parseInt(parts[2]);
+                int d = Integer.parseInt(parts[3]);
+                if (a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) {
+                    return false;
+                }
+                if (a == 10 || a == 127) return true;
+                if (a == 192 && b == 168) return true;
+                if (a == 169 && b == 254) return true;
+                if (a == 172 && b >= 16 && b <= 31) return true;
+                if (a == 100 && b >= 64 && b <= 127) return true;
+            }
+            return false;
         } catch (Exception e) {
             return false;
         }
+    }
+
+    private boolean isTrustedWebUiUrl(String urlStr) {
+        if (urlStr == null || urlStr.trim().isEmpty()) return false;
+        if (isPrivateOrLanHost(urlStr)) return true;
+        try {
+            String host = Uri.parse(urlStr).getHost();
+            if (host == null || host.trim().isEmpty()) return false;
+            String h = host.toLowerCase(Locale.ROOT);
+            String[] configured = new String[] { comfyUrl, forgeUrl, customUrl };
+            for (String cfg : configured) {
+                if (cfg == null || cfg.trim().isEmpty()) continue;
+                String cfgHost = Uri.parse(cfg).getHost();
+                if (cfgHost != null && h.equals(cfgHost.toLowerCase(Locale.ROOT))) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
     }
 
     private boolean hasExplicitNonHttpsPort(String urlStr) {
@@ -1645,13 +1690,17 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
     private class KoraOutputDownloaderBridge {
         @JavascriptInterface
-        public void onOutputUrlDetected(String fileUrl, String suggestedFileName, String prompt, String pageUrl, boolean manual) {
+        public void onOutputUrlDetected(String fileUrl, String suggestedFileName, String prompt, String pageUrl, boolean manual, String nonce) {
+            if (!bridgeNonce.equals(nonce)) return;
+            if (!manual && (!autoDownloadEnabled || !isTrustedWebUiUrl(currentPageUrl))) return;
             if (fileUrl == null || fileUrl.trim().isEmpty() || !isActivityAlive()) return;
             downloadOriginalImageUrl(fileUrl.trim(), suggestedFileName, prompt, pageUrl, manual);
         }
 
         @JavascriptInterface
-        public void onOutputDataDownloaded(String dataUrl, String suggestedFileName, String prompt, String pageUrl, boolean manual) {
+        public void onOutputDataDownloaded(String dataUrl, String suggestedFileName, String prompt, String pageUrl, boolean manual, String nonce) {
+            if (!bridgeNonce.equals(nonce)) return;
+            if (!manual && (!autoDownloadEnabled || !isTrustedWebUiUrl(currentPageUrl))) return;
             if (dataUrl == null || !isActivityAlive()) return;
             if (!dataUrl.startsWith("data:image/") && !dataUrl.startsWith("data:video/")) return;
             runOnIoExecutor(() -> persistOriginalOutputDataUrl(dataUrl, suggestedFileName, prompt, pageUrl, manual));
@@ -1670,6 +1719,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void copyText(String text) {
+            if (!isTrustedWebUiUrl(currentPageUrl)) return;
             runOnUiThread(() -> {
                 try {
                     ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -1682,7 +1732,10 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
-        public String readClipboardText() {
+        public String readClipboardText(String nonce) {
+            if (!bridgeNonce.equals(nonce) || !isTrustedWebUiUrl(currentPageUrl)) {
+                return "";
+            }
             try {
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                 if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
@@ -1713,8 +1766,10 @@ public class WebUiBrowserActivity extends AppCompatActivity {
      */
     private void injectAiOutputDownloaderHook() {
         if (webView == null || !isActivityAlive()) return;
+        String nonceLiteral = JSONObject.quote(bridgeNonce);
         String js =
             "(function(){" +
+            "var __koraNonce=" + nonceLiteral + ";" +
             "window.__koraAutoDownload=" + (autoDownloadEnabled ? "true" : "false") + ";" +
             "if(window.__koraOutputHookInstalled)return;" +
             "window.__koraOutputHookInstalled=true;" +
@@ -1773,7 +1828,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  fetch(blobUrl).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.blob();}).then(function(b){" +
             "    if(!b||b.size<1024)return;" +
             "    var fr=new FileReader();" +
-            "    fr.onloadend=function(){try{if(typeof fr.result==='string'&&(fr.result.indexOf('data:image/')===0||fr.result.indexOf('data:video/')===0)&&window.KoraGallery&&window.KoraGallery.onOutputDataDownloaded){window.KoraGallery.onOutputDataDownloaded(fr.result,fileName||'',getPromptText(),location.href,true);}}catch(e){}};" +
+            "    fr.onloadend=function(){try{if(typeof fr.result==='string'&&(fr.result.indexOf('data:image/')===0||fr.result.indexOf('data:video/')===0)&&window.KoraGallery&&window.KoraGallery.onOutputDataDownloaded){window.KoraGallery.onOutputDataDownloaded(fr.result,fileName||'',getPromptText(),location.href,true,__koraNonce);}}catch(e){}};" +
             "    fr.readAsDataURL(b);" +
             "  }).catch(function(){try{if(window.KoraGallery&&window.KoraGallery.onStatusMessage)window.KoraGallery.onStatusMessage('Blob 결과물 다운로드에 실패했습니다.');}catch(e){}});" +
             "};" +
@@ -1783,9 +1838,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             "  if(!manual&&seenUrls.has(targetSrc))return;" +
             "  seenUrls.add(targetSrc);" +
             "  var fn=fileName||extractFileName(targetSrc);" +
-            "  if(targetSrc.indexOf('data:image/')===0||targetSrc.indexOf('data:video/')===0){try{if(window.KoraGallery&&window.KoraGallery.onOutputDataDownloaded)window.KoraGallery.onOutputDataDownloaded(targetSrc,fn,getPromptText(),location.href,!!manual);}catch(e){}return;}" +
+            "  if(targetSrc.indexOf('data:image/')===0||targetSrc.indexOf('data:video/')===0){try{if(window.KoraGallery&&window.KoraGallery.onOutputDataDownloaded)window.KoraGallery.onOutputDataDownloaded(targetSrc,fn,getPromptText(),location.href,!!manual,__koraNonce);}catch(e){}return;}" +
             "  if(targetSrc.indexOf('blob:')===0){window.__koraDownloadBlobUrl(targetSrc,fn);return;}" +
-            "  try{if(window.KoraGallery&&window.KoraGallery.onOutputUrlDetected)window.KoraGallery.onOutputUrlDetected(targetSrc,fn,getPromptText(),location.href,!!manual);}catch(e){}" +
+            "  try{if(window.KoraGallery&&window.KoraGallery.onOutputUrlDetected)window.KoraGallery.onOutputUrlDetected(targetSrc,fn,getPromptText(),location.href,!!manual,__koraNonce);}catch(e){}" +
             "}" +
             "document.addEventListener('click',function(ev){" +
             "  var a=ev.target&&ev.target.closest?ev.target.closest('a[download],a[href*=\"/view?\"],a[href*=\"/file=\"]'):null;" +

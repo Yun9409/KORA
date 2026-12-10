@@ -370,6 +370,7 @@ export interface KoraOnDevicePlugin {
   downloadAndInstallApkUpdate(options: {
     apkUrl: string;
     fileName?: string;
+    componentName?: string;
   }): Promise<{ ok: boolean; needsInstallPermission?: boolean; apkPath?: string }>;
   getRisuOtaStatus(): Promise<RisuOtaStatus>;
   installRisuOtaFromUrl(options: {

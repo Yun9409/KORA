@@ -102,6 +102,14 @@ type EditableCardField =
 
 type CardTranslateLang = 'auto' | '한국어' | 'English' | '日本語' | '中文' | 'Français';
 
+function normalizeCardResponseLang(lang: string): CharacterCard['responseLang'] {
+  if (lang === '中文' || lang === '简体中文') return '简体中文';
+  if (lang === '한국어' || lang === 'English' || lang === '日本語' || lang === 'Français') {
+    return lang;
+  }
+  return '자동 (원문 유지)';
+}
+
 interface CharacterWorkshopViewProps {
   characters: CharacterCard[];
   activeCharId: string;
@@ -1740,7 +1748,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       const nextCard: CharacterCard = {
         ...activeChar,
         ...translatedCore,
-        responseLang: targetLang,
+        responseLang: normalizeCardResponseLang(targetLang),
         lorebook: loreChunks.length > 0 ? translatedLore : activeChar.lorebook,
       };
       onUpdateCharacter(nextCard);
@@ -2927,6 +2935,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                       <option value="English">English</option>
                       <option value="日本語">日本語</option>
                       <option value="简体中文">简体中文</option>
+                      <option value="Français">Français</option>
                       <option value="자동 (원문 유지)">자동 (원문 유지)</option>
                     </select>
                   </div>

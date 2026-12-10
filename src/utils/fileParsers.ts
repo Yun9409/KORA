@@ -1203,6 +1203,7 @@ export async function parseRisuPresetFile(file: File): Promise<RisuPreset> {
             group: '프롬프트 템플릿',
             enabled: blk.enabled,
             promptSnippet: blk.content,
+            promptBlockId: blk.id,
             kind: 'boolean' as const,
             value: blk.enabled ? '1' : '0',
           }));

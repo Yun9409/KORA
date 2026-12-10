@@ -1159,6 +1159,21 @@
       var origSet = Storage.prototype.setItem;
       var origRemove = Storage.prototype.removeItem;
       var origKey = Storage.prototype.key;
+      var origClear = Storage.prototype.clear;
+      var lengthDesc = Object.getOwnPropertyDescriptor(Storage.prototype, 'length');
+      var origLenGet = lengthDesc && typeof lengthDesc.get === 'function' ? lengthDesc.get : null;
+
+      function getScopedRawKeys() {
+        var keys = [];
+        var total = origLenGet ? origLenGet.call(ls) : 0;
+        for (var i = 0; i < total; i++) {
+          var rawKey = origKey.call(ls, i);
+          if (typeof rawKey === 'string' && rawKey.indexOf(SAVE_PREFIX) === 0) {
+            keys.push(rawKey);
+          }
+        }
+        return keys;
+      }
 
       Storage.prototype.getItem = function (k) {
         if (this === ls && typeof k === 'string' && k.indexOf(SAVE_PREFIX) !== 0 && k.indexOf('kora_rm_') !== 0) {
@@ -1179,8 +1194,31 @@
         return origRemove.call(this, k);
       };
       Storage.prototype.key = function (idx) {
+        if (this === ls) {
+          var scoped = getScopedRawKeys();
+          if (idx < 0 || idx >= scoped.length) return null;
+          return scoped[idx].slice(SAVE_PREFIX.length);
+        }
         return origKey.call(this, idx);
       };
+      Storage.prototype.clear = function () {
+        if (this === ls) {
+          var scoped = getScopedRawKeys();
+          for (var i = 0; i < scoped.length; i++) {
+            origRemove.call(ls, scoped[i]);
+          }
+          return;
+        }
+        if (origClear) return origClear.call(this);
+      };
+      try {
+        Object.defineProperty(ls, 'length', {
+          configurable: true,
+          get: function () {
+            return getScopedRawKeys().length;
+          },
+        });
+      } catch (_) {}
     } catch (_) {
       // ignore if storage prototype is locked
     }

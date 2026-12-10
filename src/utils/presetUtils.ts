@@ -79,10 +79,11 @@ export function buildPresetGuidanceText(
     .map((b) => evalCbs(b.content))
     .filter(Boolean);
 
-  const activeToggles = (preset.toggles || [])
+  const extraToggles = (preset.toggles || [])
     .filter(
       (t) => t.kind !== 'divider' && t.kind !== 'group' && t.kind !== 'caption'
     )
+    .filter((t) => !(evaluatedBlocks.length > 0 && t.promptBlockId))
     .filter((t) => {
       if (t.kind === 'select') return Boolean(t.value && t.value !== '0');
       if (t.kind === 'text' || t.kind === 'number') {
@@ -104,13 +105,20 @@ export function buildPresetGuidanceText(
     })
     .join('\n');
 
-  const parts = [
+  const sysTplEvaluated = evalCbs(preset.systemTemplate || '');
+  const primaryBlockBody = evaluatedBlocks.join('\n\n');
+  const mainSection =
     evaluatedBlocks.length > 0
-      ? evaluatedBlocks.join('\n\n')
-      : evalCbs(preset.systemTemplate || ''),
-    evaluatedBlocks.length === 0 && activeToggles
-      ? `[활성화된 프리셋 설정]\n${activeToggles}`
-      : '',
+      ? sysTplEvaluated &&
+        !primaryBlockBody.includes(sysTplEvaluated) &&
+        !(preset.promptBlocks || []).some((b) => b.content.trim() === (preset.systemTemplate || '').trim())
+        ? `${sysTplEvaluated}\n\n${primaryBlockBody}`
+        : primaryBlockBody
+      : sysTplEvaluated;
+
+  const parts = [
+    mainSection,
+    extraToggles ? `[활성화된 프리셋 설정]\n${extraToggles}` : '',
     evalCbs(preset.postHistory || ''),
   ].filter(Boolean);
 
