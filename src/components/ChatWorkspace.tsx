@@ -549,6 +549,58 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     return map;
   }, [activePreset, activeChar, charxEnabled]);
 
+  const firstMsgGreetingIdx = messages[0]?.greetingIndex ?? 0;
+
+  const processedMessages = useMemo(() => {
+    let prevMsgText = '';
+    let prevCharText = '';
+    let prevUserText = '';
+    return messages.map((msg, idx) => {
+      const isUser = msg.role === 'user';
+      const cleanContent = isUser
+        ? msg.content
+        : extractThinkingAndContent(msg.content).content;
+      const res = processRisuDisplayContent(
+        cleanContent,
+        activeChar,
+        allRegexScripts,
+        effectiveUserName,
+        {
+          messageIndex: idx,
+          lastMessageId: Math.max(0, messages.length - 1),
+          firstMsgIndex: idx === 0 ? (msg.greetingIndex ?? 0) : firstMsgGreetingIdx,
+          role: isUser ? 'user' : 'char',
+          charxEnabled,
+          toggleValues: mergedToggleValues,
+          scriptState: activeSession?.scriptState,
+          personaDesc: activePersona?.description,
+          authorNote: activeSession?.authorNote,
+          lastMessageText: prevMsgText,
+          prevCharChat: prevCharText,
+          prevUserChat: prevUserText,
+        }
+      );
+      prevMsgText = cleanContent;
+      if (isUser) {
+        prevUserText = cleanContent;
+      } else if (msg.role === 'assistant') {
+        prevCharText = cleanContent;
+      }
+      return res;
+    });
+  }, [
+    messages,
+    activeChar,
+    allRegexScripts,
+    effectiveUserName,
+    firstMsgGreetingIdx,
+    charxEnabled,
+    mergedToggleValues,
+    activeSession?.scriptState,
+    activePersona?.description,
+    activeSession?.authorNote,
+  ]);
+
   const ragHits = useMemo(() => {
     if (!activeChar || !charxEnabled) return [];
     return retrieveLocalContext(
@@ -558,8 +610,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       activeChar.loreSettings
     );
   }, [activeChar, charxEnabled, inputText, messages]);
-
-  const firstMsgGreetingIdx = messages[0]?.greetingIndex ?? 0;
 
   const totalGreetingsCount = useMemo(() => {
     if (!activeChar) return 1;
@@ -1351,9 +1401,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         : postProcessed;
 
       // Capture any CBS {{setvar::k::v}} / {{addvar::k::n}} side-effects emitted in the response
+      const prevAssistantBeforeSend = [...historyToSend]
+        .reverse()
+        .find((m) => m.role === 'assistant')?.content;
+      const prevUserBeforeSend = [...historyToSend]
+        .reverse()
+        .find((m) => m.role === 'user')?.content;
       const varProbe: Record<string, string> = {
         ...(activeChar.risuVars || {}),
         ...(activeSession?.scriptState || {}),
+        ...mergedToggleValues,
       };
       evaluateRisuCbs(postProcessed, {
         charName: effectiveCharName,
@@ -1365,6 +1422,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         firstMsgIndex: firstMsgGreetingIdx,
         role: 'char',
         card: activeChar,
+        lastMessageText: historyToSend[historyToSend.length - 1]?.content || '',
+        prevCharChat: prevAssistantBeforeSend || '',
+        prevUserChat: prevUserBeforeSend || '',
       });
       const cleanMutatedVars: Record<string, string> = {};
       for (const [k, v] of Object.entries(varProbe)) {
@@ -2601,26 +2661,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 Boolean(msg.disabled) ||
                 (idx === 0 && Boolean(activeSession?.firstMessageDisabled));
 
-              const cleanContentForDisplay = isUser
-                ? msg.content
-                : extractThinkingAndContent(msg.content).content;
-              const processed = processRisuDisplayContent(
-                cleanContentForDisplay,
-                activeChar,
-                allRegexScripts,
-                effectiveUserName,
-                {
-                  messageIndex: idx,
-                  lastMessageId: Math.max(0, messages.length - 1),
-                  firstMsgIndex:
-                    idx === 0 ? (msg.greetingIndex ?? 0) : firstMsgGreetingIdx,
-                  role: isUser ? 'user' : 'char',
-                  toggleValues: mergedToggleValues,
-                  scriptState: activeSession?.scriptState,
-                  personaDesc: activePersona?.description,
-                  authorNote: activeSession?.authorNote,
-                }
-              );
+              const processed = processedMessages[idx];
 
               const useRisuFrame =
                 !isUser &&
@@ -2798,6 +2839,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             backgroundHTML={processed.backgroundHtml}
                             theme={settings.theme}
                             largePortrait={activeChar?.largePortrait}
+                            chatFontSize={settings.chatFontSize ?? 15}
+                            chatLineHeight={settings.chatLineHeight ?? 1.65}
                             onCardButtonClick={handleCardButtonClick}
                           />
                         ) : (

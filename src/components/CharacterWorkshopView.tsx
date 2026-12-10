@@ -461,6 +461,10 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     () => characters.find((c) => c.id === activeCharId) || characters[0],
     [characters, activeCharId]
   );
+  const charactersRef = useRef(characters);
+  charactersRef.current = characters;
+  const activeCharIdRef = useRef(activeChar?.id || '');
+  activeCharIdRef.current = activeChar?.id || '';
   const activeWorldview = useMemo(
     () => worldviews.find((w) => w.id === activeWorldviewId) || worldviews[0] || null,
     [worldviews, activeWorldviewId]
@@ -796,26 +800,30 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   }, [activeChar, loreSearch]);
 
   const activeModelSummary = useMemo(() => {
+    const localModel = models.find((m) => m.id === settings.activeLocalModelId);
     if (settings.activeLlmRuntime === 'litert_native') {
-      return `LiteRT-LM · ${settings.llmModelName || '로컬 모델'}`;
+      return `LiteRT-LM · ${localModel?.fileName || '로컬 모델 미선택'}`;
     }
     if (settings.activeLlmRuntime === 'llama_native') {
-      return `llama.cpp · ${settings.llmModelName || '로컬 모델'}`;
+      return `llama.cpp · ${localModel?.fileName || '로컬 모델 미선택'}`;
     }
     if (settings.llmBaseUrl.trim()) {
       return settings.llmModelName || settings.llmBaseUrl.replace(/^https?:\/\//, '').split('/')[0];
     }
     return '연결된 모델 없음';
-  }, [settings]);
+  }, [settings, models]);
 
   const hasLlmReady =
-    settings.activeLlmRuntime === 'litert_native' ||
-    settings.activeLlmRuntime === 'llama_native' ||
+    ((settings.activeLlmRuntime === 'litert_native' ||
+      settings.activeLlmRuntime === 'llama_native') &&
+      models.some((m) => m.category === 'llm' && Boolean(m.filePath))) ||
     Boolean(settings.llmBaseUrl.trim());
 
   const updateCharField = (patch: Partial<CharacterCard>) => {
-    if (!activeChar) return;
-    onUpdateCharacter({ ...activeChar, ...patch });
+    const cur =
+      charactersRef.current.find((c) => c.id === activeCharIdRef.current) || activeChar;
+    if (!cur) return;
+    onUpdateCharacter({ ...cur, ...patch });
   };
 
   const handleCreateNewChar = () => {
@@ -1073,6 +1081,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       setErrorMsg('연결된 AI 모델이 없습니다. [설정 → 모델 · API]에서 먼저 연결해 주세요.');
       return;
     }
+    const startCharId = activeCharIdRef.current;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -1094,6 +1103,15 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         }
       );
       if (controller.signal.aborted) return;
+      if (
+        startCharId &&
+        busyKey !== 'ai-new-card' &&
+        busyKey !== 'world-lore' &&
+        activeCharIdRef.current !== startCharId
+      ) {
+        setNotice('캐릭터가 전환되어 이전 AI 작업 결과 반영을 취소했습니다.');
+        return;
+      }
       onResult(text);
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
@@ -1260,6 +1278,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         ...(includeLoreInWholeAi
           ? {
               lorebook: activeChar.lorebook.map((l) => ({
+                id: l.id,
                 name: l.name,
                 keys: l.keys,
                 content: l.content,
@@ -1319,26 +1338,52 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         );
         saveUndoSnapshot(activeChar);
 
+        const prevById = new Map(activeChar.lorebook.map((e) => [e.id, e]));
+        const prevByName = new Map(
+          activeChar.lorebook.map((e) => [e.name.trim().toLowerCase(), e])
+        );
+        const matchedPrevIds = new Set<string>();
         const nextLore: LorebookEntry[] =
           includeLoreInWholeAi && Array.isArray(parsed.lorebook)
-            ? parsed.lorebook
-                .filter((l) => l && (l.name || l.content))
-                .map((l, idx) => {
-                  const prevEntry = activeChar.lorebook[idx];
-                  return {
-                    id: prevEntry?.id || `lore-ai-${Date.now()}-${idx}`,
-                    name: String(l.name || prevEntry?.name || `로어북 ${idx + 1}`).trim(),
-                    keys: Array.isArray(l.keys)
-                      ? l.keys.map((k) => String(k).trim()).filter(Boolean)
-                      : prevEntry?.keys || [],
-                    secondaryKeys: prevEntry?.secondaryKeys || [],
-                    content: String(l.content || '').trim(),
-                    enabled: prevEntry ? prevEntry.enabled : true,
-                    alwaysActive: Boolean(l.alwaysActive),
-                    constant: Boolean(l.alwaysActive),
-                    insertionOrder: prevEntry?.insertionOrder ?? (idx + 1) * 10,
-                  };
-                })
+            ? (() => {
+                const mapped: LorebookEntry[] = parsed.lorebook
+                  .filter((l) => l && (l.name || l.content))
+                  .map((l, idx) => {
+                    const rawObj = l as Record<string, unknown>;
+                    const incomingId =
+                      typeof rawObj.id === 'string' ? rawObj.id.trim() : '';
+                    const incomingName = String(l.name || '').trim();
+                    const prevEntry =
+                      (incomingId ? prevById.get(incomingId) : undefined) ||
+                      (incomingName
+                        ? prevByName.get(incomingName.toLowerCase())
+                        : undefined) ||
+                      (mode === 'edit' ? undefined : activeChar.lorebook[idx]);
+                    if (prevEntry) matchedPrevIds.add(prevEntry.id);
+                    return {
+                      ...(prevEntry || {}),
+                      id: prevEntry?.id || `lore-ai-${Date.now()}-${idx}`,
+                      name: incomingName || prevEntry?.name || `로어북 ${idx + 1}`,
+                      keys: Array.isArray(l.keys)
+                        ? l.keys.map((k) => String(k).trim()).filter(Boolean)
+                        : prevEntry?.keys || [],
+                      secondaryKeys: prevEntry?.secondaryKeys || [],
+                      content: String(l.content || '').trim(),
+                      enabled: prevEntry ? prevEntry.enabled : true,
+                      alwaysActive: Boolean(l.alwaysActive),
+                      constant: Boolean(l.alwaysActive),
+                      insertionOrder: prevEntry?.insertionOrder ?? (idx + 1) * 10,
+                    };
+                  });
+                if (mode === 'edit') {
+                  for (const orig of activeChar.lorebook) {
+                    if (!matchedPrevIds.has(orig.id)) {
+                      mapped.push(orig);
+                    }
+                  }
+                }
+                return mapped;
+              })()
             : activeChar.lorebook;
 
         const pickStr = (incoming: unknown, fallback: string) =>
@@ -1350,13 +1395,18 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
         const cleanedBase = sanitizeBaseVisualTags(parsed.visualAppearance);
         const existingOutfits = activeChar.visualOutfits || [];
+        const hasNewOutfits =
+          Array.isArray(parsed.visualOutfits) &&
+          parsed.visualOutfits.some((o) => o && (o.name?.trim() || o.prompt?.trim()));
+        const shouldReplaceOutfits =
+          existingOutfits.length === 0 || mode === 'edit' || mode === 'regenerate';
         const parsedOutfits =
-          existingOutfits.length === 0 && Array.isArray(parsed.visualOutfits)
+          shouldReplaceOutfits && hasNewOutfits && Array.isArray(parsed.visualOutfits)
             ? parsed.visualOutfits
                 .filter((o) => o && (o.name?.trim() || o.prompt?.trim()))
                 .slice(0, 3)
                 .map((o, idx) => ({
-                  id: `outfit-ai-${Date.now()}-${idx}`,
+                  id: existingOutfits[idx]?.id || `outfit-ai-${Date.now()}-${idx}`,
                   name: String(o.name || `기본 의상 ${idx + 1}`).trim(),
                   prompt: sanitizeBaseVisualTags(o.prompt) || String(o.prompt || '').trim(),
                 }))
@@ -1389,9 +1439,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             typeof parsed.creatorNotes === 'string'
               ? parsed.creatorNotes.trim()
               : activeChar.creatorNotes,
-          visualAppearance: activeChar.visualAppearance?.trim()
-            ? activeChar.visualAppearance
-            : cleanedBase || activeChar.visualAppearance,
+          visualAppearance:
+            cleanedBase || activeChar.visualAppearance,
           visualOutfits: parsedOutfits,
           activeOutfitId:
             activeChar.activeOutfitId ||
@@ -1615,7 +1664,6 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     setNotice(null);
 
     try {
-      saveUndoSnapshot(activeChar);
       const targetLang = resolveTranslationTargetLang(
         translateTargetLang,
         settings.language
@@ -1758,6 +1806,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         responseLang: normalizeCardResponseLang(targetLang),
         lorebook: loreChunks.length > 0 ? translatedLore : activeChar.lorebook,
       };
+      saveUndoSnapshot(activeChar);
       onUpdateCharacter(nextCard);
       setNotice(
         `"${nextCard.name}" 카드${loreChunks.length > 0 ? `와 로어북 ${translatedLore.length}개` : ''}를 ${targetLang}(으)로 번역했습니다. (원본 복원은 되돌리기)`
@@ -1853,8 +1902,13 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       : base.lorebook;
 
     const cleanedDraftBase = sanitizeBaseVisualTags(aiDraft.visualAppearance);
+    const hasDraftOutfits =
+      Array.isArray(aiDraft.visualOutfits) &&
+      aiDraft.visualOutfits.some((o) => o && (o.name?.trim() || o.prompt?.trim()));
     const shouldReplaceOutfits =
-      mode === 'new' || !(base.visualOutfits && base.visualOutfits.length > 0);
+      mode === 'new' ||
+      (mode === 'overwrite' && hasDraftOutfits) ||
+      !(base.visualOutfits && base.visualOutfits.length > 0);
     const nextOutfits =
       shouldReplaceOutfits && Array.isArray(aiDraft.visualOutfits)
         ? aiDraft.visualOutfits
@@ -1883,13 +1937,16 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         ? aiDraft.alternateGreetings.map((g) => String(g).trim()).filter(Boolean)
         : base.alternateGreetings,
       mesExample: strOr(aiDraft.mesExample, base.mesExample),
+      systemPrompt: strOr(aiDraft.systemPrompt, base.systemPrompt),
+      postHistoryInstructions: strOr(
+        aiDraft.postHistoryInstructions,
+        base.postHistoryInstructions
+      ),
+      creatorNotes: strOr(aiDraft.creatorNotes, base.creatorNotes || ''),
       tags: Array.isArray(aiDraft.tags)
         ? aiDraft.tags.map((t) => String(t).trim()).filter(Boolean)
         : base.tags,
-      visualAppearance:
-        mode === 'overwrite' && base.visualAppearance?.trim()
-          ? base.visualAppearance
-          : cleanedDraftBase || base.visualAppearance,
+      visualAppearance: cleanedDraftBase || base.visualAppearance,
       visualOutfits: nextOutfits,
       activeOutfitId:
         base.activeOutfitId || (nextOutfits && nextOutfits[0]?.id ? nextOutfits[0].id : base.activeOutfitId),

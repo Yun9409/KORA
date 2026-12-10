@@ -490,7 +490,9 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         ));
         webContainer.setBackgroundColor(Color.parseColor("#0B0C0F"));
 
-        WebView.setWebContentsDebuggingEnabled(true);
+        boolean isDebuggableApp =
+            (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        WebView.setWebContentsDebuggingEnabled(isDebuggableApp);
         webView = new WebView(this);
         webView.setLayoutParams(new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,

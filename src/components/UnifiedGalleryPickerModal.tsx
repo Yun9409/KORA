@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Images, RefreshCw, Search, X } from 'lucide-react';
 import type { GeneratedImageItem, ImageBackendMode } from '../types/studio';
 import {
@@ -40,18 +40,30 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [brokenIds, setBrokenIds] = useState<Set<string>>(() => new Set());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const fetchGallery = useCallback(async () => {
     setLoading(true);
     try {
       const list = await loadGalleryImagesFromIdb();
+      if (!mountedRef.current) return;
       setImages(list);
-      const synced = await syncUnifiedGalleryFromNative(list);
+      const synced = await syncUnifiedGalleryFromNative(list, { drainAll: true });
+      if (!mountedRef.current) return;
       setImages(synced.items);
     } catch {
       // Ignore sync errors gracefully
     } finally {
-      setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -61,9 +73,13 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
     }
   }, [isOpen, fetchGallery]);
 
+  const imageOnly = useMemo(
+    () => images.filter((item) => !isVideoGalleryItem(item)),
+    [images]
+  );
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const imageOnly = images.filter((item) => !isVideoGalleryItem(item));
     if (!q) return imageOnly;
     return imageOnly.filter((item) => {
       const backendLabel = BACKEND_LABELS[item.backend] || item.backend || '';
@@ -73,7 +89,7 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
         backendLabel.toLowerCase().includes(q)
       );
     });
-  }, [images, query]);
+  }, [imageOnly, query]);
 
   if (!isOpen) return null;
 
@@ -137,7 +153,7 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
             />
           </div>
           <span className="text-xs font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-            {filtered.length} / {images.length}장
+            {filtered.length} / {imageOnly.length}장
           </span>
         </div>
 
@@ -152,12 +168,12 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
             <div className="py-14 px-4 text-center rounded-2xl border border-dashed border-slate-300/70 dark:border-white/10 space-y-2">
               <Images className="w-8 h-8 text-slate-400 mx-auto" />
               <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                {images.length === 0
+                {imageOnly.length === 0
                   ? '통합 갤러리에 저장된 이미지가 아직 없습니다.'
                   : '검색 조건에 맞는 이미지가 없습니다.'}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {images.length === 0
+                {imageOnly.length === 0
                   ? 'Nightmare나 WebUI 브라우저에서 이미지를 생성하면 자동으로 표시됩니다.'
                   : '다른 검색어를 입력하거나 검색어를 지워보세요.'}
               </p>

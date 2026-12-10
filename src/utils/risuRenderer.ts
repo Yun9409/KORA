@@ -138,7 +138,7 @@ function isCbsTruthy(valRaw: string): boolean {
   if (v === '1' || lower === 'true') return true;
   const num = Number(v);
   if (!Number.isNaN(num)) return num !== 0;
-  return false;
+  return true;
 }
 
 function cbsValuesMatch(aRaw: string, bRaw: string): boolean {
@@ -570,6 +570,7 @@ function resolveLeafMacro(innerRaw: string, ctx: Required<Pick<CbsEvalContext, '
       const v = args.slice(1).join('::');
       if (k && lookupVar(ctx.vars, k) === '') {
         ctx.vars[k] = v;
+        if (!k.startsWith('toggle_')) ctx.vars[`toggle_${k}`] = v;
       }
       return '';
     }
@@ -585,7 +586,9 @@ function resolveLeafMacro(innerRaw: string, ctx: Required<Pick<CbsEvalContext, '
       const delta = Number(args[1] || '0');
       const cur = Number(lookupVar(ctx.vars, k) || '0');
       if (k && Number.isFinite(delta)) {
-        ctx.vars[k] = String((Number.isFinite(cur) ? cur : 0) + delta);
+        const nextVal = String((Number.isFinite(cur) ? cur : 0) + delta);
+        ctx.vars[k] = nextVal;
+        if (!k.startsWith('toggle_')) ctx.vars[`toggle_${k}`] = nextVal;
       }
       return '';
     }
@@ -1141,17 +1144,21 @@ export function processRisuDisplayContent(
     lastMessageId?: number;
     firstMsgIndex?: number;
     role?: string;
+    charxEnabled?: boolean;
     toggleValues?: Record<string, string>;
     scriptState?: Record<string, string>;
     personaDesc?: string;
     authorNote?: string;
+    lastMessageText?: string;
+    prevCharChat?: string;
+    prevUserChat?: string;
   }
 ): ProcessedRisuMessage {
   const assets = card?.assets || [];
   const hideAllImages = Boolean(card?.hideAllImages);
   const vars: Record<string, string> = {
     ...(card?.risuVars || {}),
-    ...(card?.moduleToggleValues || {}),
+    ...(extraCtx?.charxEnabled === false ? {} : card?.moduleToggleValues || {}),
     ...(extraCtx?.scriptState || {}),
     ...(extraCtx?.toggleValues || {}),
   };
@@ -1174,6 +1181,9 @@ export function processRisuDisplayContent(
     card,
     personaDesc: extraCtx?.personaDesc,
     authorNote: extraCtx?.authorNote,
+    lastMessageText: extraCtx?.lastMessageText,
+    prevCharChat: extraCtx?.prevCharChat,
+    prevUserChat: extraCtx?.prevUserChat,
     hideAllImages,
   };
 
@@ -1187,7 +1197,10 @@ export function processRisuDisplayContent(
   working = evaluateRisuCbs(working, cbsCtx);
 
   if (card?.removedQuotes) {
-    working = working.replace(/[“”"]/g, '');
+    working = working
+      .split(/(<[^>]*>)/g)
+      .map((part) => (part.startsWith('<') ? part : part.replace(/[“”"]/g, '')))
+      .join('');
   }
 
   // Pass 4: Handle remaining RisuAI bracket directives such as [[Place:office:day]], [[Yunha:sleepy]], [[SFX:드르륵!]]

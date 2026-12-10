@@ -324,6 +324,21 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [updateStepText, setUpdateStepText] = useState<string | null>(null);
   const [updateProgressPct, setUpdateProgressPct] = useState<number | null>(null);
   const [updateSummary, setUpdateSummary] = useState<ComponentUpdateSummary | null>(null);
+  const componentUpdatePollRef = useRef<number | null>(null);
+  const apkInstallPollRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (componentUpdatePollRef.current !== null) {
+        window.clearInterval(componentUpdatePollRef.current);
+        componentUpdatePollRef.current = null;
+      }
+      if (apkInstallPollRef.current !== null) {
+        window.clearInterval(apkInstallPollRef.current);
+        apkInstallPollRef.current = null;
+      }
+    };
+  }, []);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [installedOverview, setInstalledOverview] = useState<string>('버전 정보 확인 대기');
   const [showManifestEditor, setShowManifestEditor] = useState(false);
@@ -671,9 +686,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     setUpdateStepText('구성요소 최신 버전 확인 중...');
     setUpdateProgressPct(null);
 
-    let pollTimer: number | null = null;
+    if (componentUpdatePollRef.current !== null) {
+      window.clearInterval(componentUpdatePollRef.current);
+      componentUpdatePollRef.current = null;
+    }
     if (isNative) {
-      pollTimer = window.setInterval(() => {
+      componentUpdatePollRef.current = window.setInterval(() => {
         void KoraOnDevice.getComponentUpdateProgress()
           .then((p) => {
             if (p.active) {
@@ -709,7 +727,10 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           : '구성요소 자동 업데이트 확인 중 오류가 발생했습니다.'
       );
     } finally {
-      if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (componentUpdatePollRef.current !== null) {
+        window.clearInterval(componentUpdatePollRef.current);
+        componentUpdatePollRef.current = null;
+      }
       setUpdatingComponents(false);
       setUpdateStepText(null);
       setUpdateProgressPct(null);
@@ -720,6 +741,24 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     if (!isNative || installingApk || !updateSummary?.apkUrl) return;
     setInstallingApk(true);
     setUpdateError(null);
+    setUpdateStepText('통합 APK 다운로드 준비 중...');
+    setUpdateProgressPct(0);
+
+    if (apkInstallPollRef.current !== null) {
+      window.clearInterval(apkInstallPollRef.current);
+      apkInstallPollRef.current = null;
+    }
+    apkInstallPollRef.current = window.setInterval(() => {
+      void KoraOnDevice.getComponentUpdateProgress()
+        .then((p) => {
+          if (p.active) {
+            if (p.message) setUpdateStepText(p.message);
+            if (p.percent >= 0) setUpdateProgressPct(p.percent);
+          }
+        })
+        .catch(() => {});
+    }, 400);
+
     try {
       const res = await KoraOnDevice.downloadAndInstallApkUpdate({
         apkUrl: updateSummary.apkUrl,
@@ -733,7 +772,13 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         err instanceof Error ? err.message : '통합 APK 다운로드/설치 실행에 실패했습니다.'
       );
     } finally {
+      if (apkInstallPollRef.current !== null) {
+        window.clearInterval(apkInstallPollRef.current);
+        apkInstallPollRef.current = null;
+      }
       setInstallingApk(false);
+      setUpdateStepText(null);
+      setUpdateProgressPct(null);
     }
   };
 
@@ -1031,7 +1076,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                             ? '신규 APK 준비됨'
                             : row.state === 'upstream_newer'
                               ? '외부 업스트림 참고'
-                              : '확인 대기';
+                              : row.state === 'error'
+                                ? '적용 실패'
+                                : '확인 대기';
                     const stateColor =
                       row.state === 'updated_ota' || row.state === 'up_to_date'
                         ? 'text-emerald-600 dark:text-emerald-400'
@@ -1039,7 +1086,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                           ? 'text-[#3B9EFF]'
                           : row.state === 'upstream_newer'
                             ? 'text-amber-600 dark:text-amber-400'
-                            : 'text-slate-400';
+                            : row.state === 'error'
+                              ? 'text-rose-500 dark:text-rose-400'
+                              : 'text-slate-400';
 
                     return (
                       <div

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ExternalLink, Globe, RefreshCw } from 'lucide-react';
 import type { KoraCartridge } from '../types/cartridge';
 import type { EngineSettings, LocalModel } from '../types/studio';
@@ -28,6 +28,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   onOpenSettingsApp,
 }) => {
   const isNative = isNativeAndroidApp();
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [htmlDoc, setHtmlDoc] = useState<string | null>(null);
   const [loading, setLoading] = useState(pack.kind === 'custom_webapp');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -68,7 +69,17 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   // Lightweight offline Kora Pack Bridge (`window.postMessage`) for local .zip / .kpack.json mini-apps
   useEffect(() => {
     if (pack.kind !== 'custom_webapp') return;
+    const activeControllers = new Set<AbortController>();
+    const safeReply = (target: Window, payload: unknown) => {
+      try {
+        target.postMessage(payload, '*');
+      } catch {
+        // Ignore detached frame errors
+      }
+    };
     const onMessage = async (event: MessageEvent) => {
+      const expectedWin = iframeRef.current?.contentWindow;
+      if (!expectedWin || event.source !== expectedWin) return;
       const data = event.data as
         | {
             type?: string;
@@ -78,7 +89,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
           }
         | undefined;
       if (!data?.type || !data.type.startsWith('kora:')) return;
-      const source = event.source as Window | null;
+      const source = expectedWin;
 
       if (data.type === 'kora:open-models') {
         onOpenModelsApp();
@@ -88,54 +99,55 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
         onOpenSettingsApp();
         return;
       }
-      if (data.type === 'kora:info' && source) {
-        source.postMessage(
-          {
-            type: 'kora:info:result',
-            requestId: data.requestId,
-            theme: resolveEffectiveTheme(settings.theme),
-            themeMode: settings.theme,
-            language: settings.language,
-            runtime: settings.activeLlmRuntime,
-            model: settings.llmModelName,
-          },
-          '*'
-        );
+      if (data.type === 'kora:info') {
+        safeReply(source, {
+          type: 'kora:info:result',
+          requestId: data.requestId,
+          theme: resolveEffectiveTheme(settings.theme),
+          themeMode: settings.theme,
+          language: settings.language,
+          runtime: settings.activeLlmRuntime,
+          model: settings.llmModelName,
+        });
         return;
       }
-      if (data.type === 'kora:chat' && source && Array.isArray(data.messages)) {
+      if (data.type === 'kora:chat' && Array.isArray(data.messages)) {
         const msgs = data.messages;
+        const controller = new AbortController();
+        activeControllers.add(controller);
         try {
-          const reply = await runWithLocalLlmLifecycle(
-            settings,
-            models,
-            () => sendLocalLlmChat(settings, data.system || '', msgs)
+          const reply = await runWithLocalLlmLifecycle(settings, models, () =>
+            sendLocalLlmChat(settings, data.system || '', msgs, controller.signal)
           );
-          source.postMessage(
-            {
-              type: 'kora:chat:result',
-              requestId: data.requestId,
-              ok: true,
-              text: reply.text,
-              model: reply.model,
-            },
-            '*'
-          );
+          if (controller.signal.aborted) return;
+          safeReply(source, {
+            type: 'kora:chat:result',
+            requestId: data.requestId,
+            ok: true,
+            text: reply.text,
+            model: reply.model,
+          });
         } catch (err) {
-          source.postMessage(
-            {
-              type: 'kora:chat:result',
-              requestId: data.requestId,
-              ok: false,
-              error: err instanceof Error ? err.message : '응답 생성 실패',
-            },
-            '*'
-          );
+          if (controller.signal.aborted) return;
+          safeReply(source, {
+            type: 'kora:chat:result',
+            requestId: data.requestId,
+            ok: false,
+            error: err instanceof Error ? err.message : '응답 생성 실패',
+          });
+        } finally {
+          activeControllers.delete(controller);
         }
       }
     };
     window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      for (const c of activeControllers) {
+        c.abort();
+      }
+      activeControllers.clear();
+    };
   }, [pack.kind, settings, models, onOpenModelsApp, onOpenSettingsApp]);
 
   const handleOpenNativeBrowser = async () => {
@@ -212,6 +224,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
 
       {pack.kind === 'custom_webapp' && htmlDoc ? (
         <iframe
+          ref={iframeRef}
           key={`${pack.id}-${reloadNonce}`}
           srcDoc={htmlDoc}
           title={pack.name}

@@ -913,8 +913,9 @@
       var origWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
       navigator.clipboard.writeText = function (text) {
         return origWriteText(text).catch(function (err) {
+          var ta = null;
           try {
-            var ta = document.createElement('textarea');
+            ta = document.createElement('textarea');
             ta.value = String(text == null ? '' : text);
             ta.setAttribute('readonly', '');
             ta.style.position = 'fixed';
@@ -925,9 +926,12 @@
             ta.select();
             ta.setSelectionRange(0, ta.value.length);
             var ok = document.execCommand('copy');
-            ta.remove();
             if (ok) return;
-          } catch (e2) {}
+          } catch (e2) {} finally {
+            if (ta && ta.parentNode) {
+              try { ta.parentNode.removeChild(ta); } catch (e3) {}
+            }
+          }
           throw err;
         });
       };
@@ -953,6 +957,11 @@
         if (!isStillLoadingScreen && mainEl && document.querySelectorAll('button').length > 2) {
           var existing = document.getElementById(recoveryBarId);
           if (existing) existing.remove();
+          clearInterval(bootWatchTimer);
+          return;
+        }
+
+        if (Date.now() - bootStartMs >= 60000 && !document.getElementById(recoveryBarId)) {
           clearInterval(bootWatchTimer);
           return;
         }

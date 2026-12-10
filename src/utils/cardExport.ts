@@ -16,6 +16,8 @@ function buildCharacterCardV2Payload(card: CharacterCard) {
     enabled: entry.enabled !== false,
     position: 'before_char',
     use_regex: Boolean(entry.useRegex),
+    case_sensitive: Boolean(entry.caseSensitive),
+    ...(entry.folder ? { folder: entry.folder } : {}),
     extensions: {
       probability: entry.activationPercent ?? 100,
     },
@@ -26,6 +28,7 @@ function buildCharacterCardV2Payload(card: CharacterCard) {
     spec_version: '2.0',
     data: {
       name: card.name || '새 캐릭터',
+      ...(card.nickname ? { nickname: card.nickname } : {}),
       description: card.description || '',
       personality: card.personality || '',
       scenario: card.scenario || '',
@@ -45,11 +48,22 @@ function buildCharacterCardV2Payload(card: CharacterCard) {
               scan_depth: card.loreSettings?.scanDepth ?? 4,
               token_budget: card.loreSettings?.tokenBudget ?? 1024,
               recursive_scanning: card.loreSettings?.recursiveScanning ?? true,
-              extensions: {},
+              extensions: {
+                full_word_matching: Boolean(card.loreSettings?.fullWordMatching),
+              },
               entries,
             }
           : undefined,
       extensions: {
+        ...(card.depthPrompt?.prompt
+          ? {
+              depth_prompt: {
+                prompt: card.depthPrompt.prompt,
+                depth: card.depthPrompt.depth ?? 4,
+                role: 'system',
+              },
+            }
+          : {}),
         risuai: {
           customScripts: (card.regexScripts || []).map((r) => ({
             comment: r.name,
@@ -57,12 +71,16 @@ function buildCharacterCardV2Payload(card: CharacterCard) {
             in: r.pattern,
             out: r.replacement,
             flag: r.flags || 'g',
-            ableFlag: true,
+            ableFlag: r.enabled,
+            disabled: !r.enabled,
           })),
           backgroundHTML: card.backgroundHTML || '',
           additionalText: card.additionalText || '',
           defaultVariables: card.defaultVariables || '',
           replaceGlobalNote: card.replaceGlobalNote || '',
+          ...(card.customModuleToggle ? { customModuleToggle: card.customModuleToggle } : {}),
+          ...(card.largePortrait ? { largePortrait: true } : {}),
+          ...(card.removedQuotes ? { removedQuotes: true } : {}),
         },
         ...(card.visualAppearance || (card.visualOutfits && card.visualOutfits.length > 0) || card.activeOutfitId
           ? {
@@ -242,8 +260,11 @@ async function renderCardBasePngBytes(card: CharacterCard): Promise<Uint8Array> 
         el.onerror = () => reject(new Error('이미지 로드 실패'));
         el.src = card.avatar;
       });
-      canvas.width = Math.min(1024, Math.max(256, img.naturalWidth || 512));
-      canvas.height = Math.min(1536, Math.max(256, img.naturalHeight || 768));
+      const natW = Math.max(1, img.naturalWidth || 512);
+      const natH = Math.max(1, img.naturalHeight || 768);
+      const scale = Math.min(1, 1024 / natW, 1536 / natH);
+      canvas.width = Math.max(256, Math.round(natW * scale));
+      canvas.height = Math.max(256, Math.round(natH * scale));
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
     } catch {
       // Fallback to clean typographic portrait card
@@ -405,6 +426,12 @@ export function parseLorebookJsonText(rawText: string): LorebookEntry[] {
         item.insertionOrder ?? item.insertion_order ?? item.order ?? (idx + 1) * 10
       );
 
+      const probRaw = Number(
+        item.probability ??
+          item.activationPercent ??
+          (item.extensions as Record<string, unknown> | undefined)?.probability
+      );
+
       return {
         id: `lore-imp-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
         name,
@@ -415,7 +442,12 @@ export function parseLorebookJsonText(rawText: string): LorebookEntry[] {
         alwaysActive,
         constant: alwaysActive,
         selective: Boolean(item.selective),
+        caseSensitive: Boolean(item.caseSensitive ?? item.case_sensitive),
         useRegex: Boolean(item.useRegex ?? item.use_regex),
+        ...(Number.isFinite(probRaw) ? { activationPercent: probRaw } : {}),
+        ...(typeof item.folder === 'string' && item.folder.trim()
+          ? { folder: item.folder.trim() }
+          : {}),
         insertionOrder: Number.isFinite(orderNum) ? orderNum : (idx + 1) * 10,
       };
     })

@@ -309,7 +309,7 @@ export default function App() {
   useEffect(() => {
     if (!isNativeAndroidApp()) return;
     const onNativeResume = () => {
-      void syncUnifiedGalleryFromNative().catch(() => undefined);
+      void syncUnifiedGalleryFromNative(undefined, { drainAll: true }).catch(() => undefined);
       if (!customFontDataUrlRef.current && typeof FontFace !== 'undefined' && document.fonts) {
         const prevFace = loadedSystemFontFaceRef.current;
         const freshFace = new FontFace(

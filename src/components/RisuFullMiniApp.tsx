@@ -47,6 +47,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
       if (!win) return;
       if (typeof win.__koraFlushRisuDb === 'function') {
         win.__koraFlushRisuDb();
+        return;
       }
       win.postMessage({ type: 'kora:flush-risu' }, window.location.origin);
     } catch {
@@ -69,6 +70,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
       if (!win) return;
       if (typeof win.__koraSetRisuLanguage === 'function') {
         win.__koraSetRisuLanguage(lang);
+        return;
       }
       win.postMessage(
         { type: 'kora:set-language', language: lang },
@@ -79,15 +81,34 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
     }
   }, [settings.language]);
 
+  const reloadTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (reloadTimerRef.current !== null) {
+        window.clearTimeout(reloadTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleDelayedReload = useCallback(() => {
+    flushRisuIframe();
+    if (reloadTimerRef.current !== null) {
+      window.clearTimeout(reloadTimerRef.current);
+    }
+    reloadTimerRef.current = window.setTimeout(() => {
+      reloadTimerRef.current = null;
+      setReloadNonce((n) => n + 1);
+    }, 320);
+  }, [flushRisuIframe]);
+
   useEffect(() => {
     const prevLang = prevLanguageRef.current;
     prevLanguageRef.current = settings.language;
     syncRisuLanguage();
     if (prevLang !== undefined && prevLang !== settings.language) {
-      flushRisuIframe();
-      setReloadNonce((n) => n + 1);
+      scheduleDelayedReload();
     }
-  }, [flushRisuIframe, settings.language, syncRisuLanguage]);
+  }, [scheduleDelayedReload, settings.language, syncRisuLanguage]);
 
   useEffect(() => {
     return registerGlobalFlushHook(flushRisuIframe);
@@ -220,8 +241,7 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
   useEffect(() => {
     if (bundleStatus !== 'ready' || !isNative || !settings.risuAutoUpdate) return;
     void checkSilentRisuOta();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bundleStatus, reloadNonce]);
+  }, [bundleStatus, reloadNonce, isNative, settings.risuAutoUpdate, checkSilentRisuOta]);
 
   if (bundleStatus === 'checking') {
     return (
@@ -266,9 +286,8 @@ export const RisuFullMiniApp: React.FC<RisuFullMiniAppProps> = ({
           <button
             type="button"
             onClick={() => {
-              flushRisuIframe();
               setUpdatePendingReload(false);
-              setReloadNonce((n) => n + 1);
+              scheduleDelayedReload();
             }}
             className="kora-btn-primary h-8 px-3 rounded-full text-[11px] font-semibold shadow-lg flex items-center justify-center gap-1.5 whitespace-nowrap"
           >

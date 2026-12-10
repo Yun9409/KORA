@@ -75,6 +75,7 @@ public class KoraPcImeOverlayService extends Service {
     };
 
     private static final ExecutorService IO_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final ExecutorService CHEAT_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final AtomicInteger MSG_SEQ = new AtomicInteger(0);
     private static final AtomicInteger CHEAT_SEQ = new AtomicInteger(1);
 
@@ -222,6 +223,7 @@ public class KoraPcImeOverlayService extends Service {
 
     @Override
     public void onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null);
         removeOverlayQuietly();
         super.onDestroy();
     }

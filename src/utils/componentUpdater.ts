@@ -5,6 +5,7 @@ import {
 } from './nativeBridge';
 import {
   loadActiveKoreanTagDictionaryAsync,
+  parseKoreanTagCsv,
   saveCustomKoreanTagCsv,
 } from '../data/koreanTagCsv';
 
@@ -63,6 +64,7 @@ export type ComponentUpdateState =
   | 'updated_ota'
   | 'apk_ready'
   | 'upstream_newer'
+  | 'error'
   | 'unknown';
 
 export interface ComponentStatusRow {
@@ -212,6 +214,8 @@ export async function inspectInstalledComponents(): Promise<{
   rpgBridgeVersion: string;
   nightmareVersion: string;
   tagCount: number;
+  hasCustomTags: boolean;
+  tagFileName: string;
 }> {
   const isNative = isNativeAndroidApp();
   const [localManifest, risuMeta, installedInfo, nightmareStatus, tagDict, rpgBridgeVersion] =
@@ -236,6 +240,8 @@ export async function inspectInstalledComponents(): Promise<{
     nightmareVersion:
       nightmareStatus?.version || localManifest?.nightmare?.version || '1.6.364',
     tagCount: tagDict.meta.count,
+    hasCustomTags: Boolean(tagDict.meta.isCustom),
+    tagFileName: tagDict.meta.fileName || '',
   };
 }
 
@@ -277,7 +283,10 @@ export async function runOneClickComponentUpdate(options: {
     upNightmare,
   ] = await Promise.all([
     manifestUrl
-      ? fetchJsonSafe<RemoteComponentManifest>(`${manifestUrl}?t=${Date.now()}`, 12000)
+      ? fetchJsonSafe<RemoteComponentManifest>(
+          `${manifestUrl}${manifestUrl.includes('?') ? '&' : '?'}t=${Date.now()}`,
+          12000
+        )
       : Promise.resolve(null),
     fetchUpstreamHead('kwaroran/RisuAI', 'main'),
     fetchUpstreamHead('ggml-org/llama.cpp', 'master'),
@@ -292,6 +301,7 @@ export async function runOneClickComponentUpdate(options: {
   let hasRisuOtaApplied = false;
   let hasWebOtaApplied = false;
   let hasTagsUpdated = false;
+  let webOtaError: string | null = null;
   let needsInstallPermission = false;
   const actionsDone: string[] = [];
 
@@ -362,25 +372,35 @@ export async function runOneClickComponentUpdate(options: {
           appliedWebShort = res.shortSha || res.sha.slice(0, 7);
           actionsDone.push(`Kora 웹 코어 (${appliedWebShort}) OTA 적용`);
         }
-      } catch {
-        // Non-fatal
+      } catch (err) {
+        webOtaError =
+          err instanceof Error ? err.message : 'Kora Studio 웹 OTA 적용에 실패했습니다.';
       }
     }
   }
 
-  // 3. Auto-update Korean Tag CSV dictionary if newer URL is provided in manifest
-  if (autoApplyOta && remoteManifest?.koreanTagCsv?.url) {
+  // 3. Auto-update Korean Tag CSV dictionary if newer URL is provided in manifest (without clobbering user's custom CSV)
+  const isUserCustomTagCsv =
+    installed.hasCustomTags &&
+    Boolean(installed.tagFileName) &&
+    !installed.tagFileName.startsWith('danbooru_ko_');
+  if (autoApplyOta && !isUserCustomTagCsv && remoteManifest?.koreanTagCsv?.url) {
+    const csvCtrl = new AbortController();
+    const csvTimer = window.setTimeout(() => csvCtrl.abort(), 15000);
     try {
       report('한국어 태그 사전 최신 버전 확인 중...');
-      const res = await fetch(remoteManifest.koreanTagCsv.url);
+      const res = await fetch(remoteManifest.koreanTagCsv.url, {
+        signal: csvCtrl.signal,
+      });
       if (res.ok) {
         const text = await res.text();
         if (text.trim().length > 1000) {
-          const saved = saveCustomKoreanTagCsv(
-            text,
-            `danbooru_ko_${remoteManifest.koreanTagCsv.version || 'latest'}.csv`
-          );
-          if (saved.entries.length > installed.tagCount) {
+          const parsedEntries = parseKoreanTagCsv(text);
+          if (parsedEntries.length > installed.tagCount) {
+            const saved = saveCustomKoreanTagCsv(
+              text,
+              `danbooru_ko_${remoteManifest.koreanTagCsv.version || 'latest'}.csv`
+            );
             hasTagsUpdated = true;
             actionsDone.push(`한국어 태그 사전 (${saved.entries.length.toLocaleString()}개) 갱신`);
           }
@@ -388,6 +408,8 @@ export async function runOneClickComponentUpdate(options: {
       }
     } catch {
       // Optional
+    } finally {
+      window.clearTimeout(csvTimer);
     }
   }
 
@@ -444,16 +466,20 @@ export async function runOneClickComponentUpdate(options: {
     latestVersion: appLatestLabel,
     state: hasWebOtaApplied
       ? 'updated_ota'
-      : webShaMatches
-        ? 'up_to_date'
-        : apkUpdateAvailable
-          ? 'apk_ready'
-          : remoteManifest
-            ? 'up_to_date'
-            : 'unknown',
+      : webOtaError
+        ? 'error'
+        : webShaMatches
+          ? 'up_to_date'
+          : apkUpdateAvailable
+            ? 'apk_ready'
+            : remoteManifest
+              ? 'up_to_date'
+              : 'unknown',
     detail: hasWebOtaApplied
       ? '동일 오리진 웹 OTA 적용 완료 (재시작 시 반영 · 데이터 100% 유지)'
-      : webShaMatches
+      : webOtaError
+        ? `웹 OTA 적용 실패: ${webOtaError}`
+        : webShaMatches
         ? installed.installedInfo?.hasWebOtaOverride
           ? '웹 OTA 최신 버전 적용 중 (APK 재설치 불필요)'
           : '최신 내장 버전 사용 중'
@@ -590,7 +616,12 @@ export async function runOneClickComponentUpdate(options: {
     category: 'native',
     currentVersion: `v${curLiteRt}`,
     latestVersion: `v${latestLiteRt}`,
-    state: curLiteRt === latestLiteRt ? 'up_to_date' : 'apk_ready',
+    state:
+      curLiteRt === latestLiteRt
+        ? 'up_to_date'
+        : apkUpdateAvailable
+          ? 'apk_ready'
+          : 'upstream_newer',
     detail: 'Java 25 호환 최신 런타임 (알파·프리릴리스 포함 자동 추적)',
   });
 
@@ -609,7 +640,11 @@ export async function runOneClickComponentUpdate(options: {
 
   const needsReload = hasWebOtaApplied || hasRisuOtaApplied;
   let notice = '';
-  if (actionsDone.length > 0) {
+  if (webOtaError) {
+    notice = actionsDone.length > 0
+      ? `${actionsDone.join(' · ')} 완료 (웹 OTA 오류: ${webOtaError})`
+      : `웹 OTA 적용 실패: ${webOtaError}`;
+  } else if (actionsDone.length > 0) {
     notice = `${actionsDone.join(' · ')} 완료`;
   } else if (apkUpdateAvailable && isNative) {
     notice = `웹·RPG Maker OTA는 최신입니다. 네이티브 변경사항이 포함된 통합 APK (v${remoteVersionName})도 필요 시 설치할 수 있습니다.`;

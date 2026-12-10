@@ -398,8 +398,25 @@ const getFileSrcElseRegex = /else\s*\{\s*let\s+ind\s*=\s*fileCache\.origin\.inde
 
 const blobCacheReplacement = `else {
             const koraBlobMap: Record<string, string> = ((window as any).__koraAssetBlobUrls ||= {});
+            const koraBlobOrder: string[] = ((window as any).__koraAssetBlobOrder ||= []);
             if (koraBlobMap[loc]) {
+                const existingIdx = koraBlobOrder.indexOf(loc);
+                if (existingIdx !== -1) {
+                    koraBlobOrder.splice(existingIdx, 1);
+                    koraBlobOrder.push(loc);
+                }
                 return koraBlobMap[loc];
+            }
+            if (!(window as any).__koraBlobUnloadHooked) {
+                (window as any).__koraBlobUnloadHooked = true;
+                window.addEventListener('pagehide', () => {
+                    const map = (window as any).__koraAssetBlobUrls || {};
+                    for (const k of Object.keys(map)) {
+                        try { URL.revokeObjectURL(map[k]); } catch {}
+                        delete map[k];
+                    }
+                    koraBlobOrder.length = 0;
+                });
             }
             let ind = fileCache.origin.indexOf(loc);
             if (ind === -1) {
@@ -438,6 +455,14 @@ const blobCacheReplacement = `else {
                     }
                     const blobUrl = URL.createObjectURL(new Blob([bytes as any], { type: mime }));
                     koraBlobMap[loc] = blobUrl;
+                    koraBlobOrder.push(loc);
+                    while (koraBlobOrder.length > 200) {
+                        const evictedKey = koraBlobOrder.shift();
+                        if (evictedKey && koraBlobMap[evictedKey]) {
+                            try { URL.revokeObjectURL(koraBlobMap[evictedKey]); } catch {}
+                            delete koraBlobMap[evictedKey];
+                        }
+                    }
                     fileCache.res[ind] = 'done';
                     return blobUrl;
                 } catch (err) {

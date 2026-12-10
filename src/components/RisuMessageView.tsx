@@ -14,6 +14,8 @@ interface RisuMessageViewProps {
   backgroundHTML?: string;
   theme: AppThemeMode;
   largePortrait?: boolean;
+  chatFontSize?: number;
+  chatLineHeight?: number;
   onCardButtonClick?: (ev: RisuCardButtonEvent) => void;
 }
 
@@ -28,6 +30,8 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = ({
   backgroundHTML,
   theme,
   largePortrait = false,
+  chatFontSize = 15,
+  chatLineHeight = 1.65,
   onCardButtonClick,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -77,8 +81,8 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = ({
     background: transparent;
     color: ${textColor};
     font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Noto Sans KR", system-ui, sans-serif;
-    font-size: 15px;
-    line-height: 1.65;
+    font-size: ${chatFontSize}px;
+    line-height: ${chatLineHeight};
     word-break: keep-all;
     overflow-wrap: break-word;
     overflow: hidden !important;
@@ -221,7 +225,7 @@ ${cardStyles}
   <div id="kora-risu-root" class="chattext risu-chat">${html}</div>
 </body>
 </html>`;
-  }, [html, cardStyles, hasCardStyles, theme, largePortrait]);
+  }, [html, cardStyles, hasCardStyles, theme, largePortrait, chatFontSize, chatLineHeight]);
 
   useEffect(() => {
     const iframe = iframeRef.current;
@@ -295,6 +299,12 @@ ${cardStyles}
             subtree: true,
           });
         }
+        const rootWithClick = root as HTMLElement & {
+          __koraClick?: (e: MouseEvent) => void;
+        };
+        if (rootWithClick.__koraClick) {
+          root.removeEventListener('click', rootWithClick.__koraClick);
+        }
         const handleClick = (e: MouseEvent) => {
           const target = e.target as HTMLElement | null;
           if (!target) return;
@@ -315,8 +325,7 @@ ${cardStyles}
           scheduleSync();
         };
         root.addEventListener('click', handleClick);
-        (root as HTMLElement & { __koraClick?: (e: MouseEvent) => void }).__koraClick =
-          handleClick;
+        rootWithClick.__koraClick = handleClick;
       } catch {
         // Ignore
       }
@@ -336,6 +345,18 @@ ${cardStyles}
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
+      try {
+        const root = iframe.contentDocument?.getElementById('kora-risu-root') as
+          | (HTMLElement & { __koraClick?: (e: MouseEvent) => void })
+          | null
+          | undefined;
+        if (root?.__koraClick) {
+          root.removeEventListener('click', root.__koraClick);
+          delete root.__koraClick;
+        }
+      } catch {
+        // Ignore
+      }
     };
   }, [srcDoc]);
 

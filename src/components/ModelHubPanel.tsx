@@ -21,6 +21,7 @@ import {
   KoraOnDevice,
   type NativeDownloadStatus,
 } from '../utils/nativeBridge';
+import { isMmprojModelFile } from '../utils/onDeviceLifecycle';
 
 interface ModelHubPanelProps {
   settings: EngineSettings;
@@ -54,23 +55,29 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   const [hubError, setHubError] = useState<string | null>(null);
 
   const dlPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (dlPollRef.current) clearInterval(dlPollRef.current);
-    };
-  }, []);
+  const pollInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
 
   const registerDownloadedFile = (item: HubDownloadItem, filePath: string, sizeBytes: number) => {
-    const newId = `hub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const normalizedPath = (filePath || '').trim().toLowerCase();
     const lower = item.fileName.toLowerCase();
+    const existing = modelsRef.current.find(
+      (m) =>
+        (normalizedPath && (m.filePath || '').trim().toLowerCase() === normalizedPath) ||
+        m.fileName.trim().toLowerCase() === lower
+    );
+    if (existing) {
+      if (isMmprojModelFile(item.fileName)) {
+        onUpdateSettings({ llamaMmprojModelId: existing.id });
+      }
+      return;
+    }
+
+    const newId = `hub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const isLiteRt = lower.endsWith('.litertlm') || lower.endsWith('.task');
-    const isMmproj =
-      lower.includes('mmproj') ||
-      lower.includes('vision-proj') ||
-      lower.includes('vision_proj') ||
-      lower.includes('visual-proj') ||
-      lower.includes('visual_proj');
+    const isMmproj = isMmprojModelFile(item.fileName);
     const format: LocalModel['format'] = isLiteRt ? 'LITERT' : 'GGUF';
     const category: LocalModel['category'] = isMmproj ? 'encoder' : 'llm';
 
@@ -107,6 +114,83 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     }
   };
 
+  const stopDownloadPoll = () => {
+    if (dlPollRef.current) {
+      clearInterval(dlPollRef.current);
+      dlPollRef.current = null;
+    }
+    pollInFlightRef.current = false;
+  };
+
+  const startDownloadPoll = (item: HubDownloadItem) => {
+    stopDownloadPoll();
+    dlPollRef.current = setInterval(async () => {
+      if (!mountedRef.current || pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
+      try {
+        const st = await KoraOnDevice.getDownloadStatus();
+        if (!mountedRef.current) return;
+        setDlStatus(st);
+        if (!st.active) {
+          stopDownloadPoll();
+          if (st.status === 'completed') {
+            registerDownloadedFile(item, st.targetPath, st.totalBytes || st.downloadedBytes);
+            setHubNotice(`다운로드 및 자동 등록 완료: ${st.fileName} (${st.targetPath})`);
+            setActiveDlItem(null);
+          } else if (st.status === 'error') {
+            setHubError(st.error || '다운로드 중 오류가 발생했습니다.');
+            setActiveDlItem(null);
+          } else if (st.status === 'cancelled') {
+            setHubNotice('다운로드가 취소되었습니다.');
+            setActiveDlItem(null);
+          }
+        }
+      } catch {
+        // Ignore polling hiccup
+      } finally {
+        pollInFlightRef.current = false;
+      }
+    }, 650);
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    if (isNative) {
+      void KoraOnDevice.getDownloadStatus()
+        .then((st) => {
+          if (!mountedRef.current) return;
+          setDlStatus(st);
+          if (st.active && st.fileName) {
+            const lower = st.fileName.toLowerCase();
+            const isLiteRt = lower.endsWith('.litertlm') || lower.endsWith('.task');
+            const isMmproj = isMmprojModelFile(st.fileName);
+            const resumedItem: HubDownloadItem = {
+              id: `resumed-${st.fileName}`,
+              name: st.fileName,
+              subtitle: '진행 중인 다운로드',
+              source: 'huggingface',
+              category: isMmproj ? 'encoder' : 'llm',
+              subdir: isMmproj ? 'encoders' : 'llm',
+              fileName: st.fileName,
+              downloadUrl: '',
+              sizeLabel: '',
+              sizeMB: st.totalBytes > 0 ? Math.max(1, Math.round(st.totalBytes / (1024 * 1024))) : 100,
+              baseArch: 'LLM',
+              autoSlot: isMmproj ? 'mmproj' : 'llm',
+            };
+            void isLiteRt;
+            setActiveDlItem(resumedItem);
+            startDownloadPoll(resumedItem);
+          }
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      mountedRef.current = false;
+      stopDownloadPoll();
+    };
+  }, [isNative]);
+
   const handleStartDownload = async (item: HubDownloadItem) => {
     setHubError(null);
     setHubNotice(null);
@@ -132,32 +216,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
         authToken: settings.hfToken || '',
       });
 
-      if (dlPollRef.current) clearInterval(dlPollRef.current);
-      dlPollRef.current = setInterval(async () => {
-        try {
-          const st = await KoraOnDevice.getDownloadStatus();
-          setDlStatus(st);
-          if (!st.active) {
-            if (dlPollRef.current) {
-              clearInterval(dlPollRef.current);
-              dlPollRef.current = null;
-            }
-            if (st.status === 'completed') {
-              registerDownloadedFile(item, st.targetPath, st.totalBytes || st.downloadedBytes);
-              setHubNotice(`다운로드 및 자동 등록 완료: ${st.fileName} (${st.targetPath})`);
-              setActiveDlItem(null);
-            } else if (st.status === 'error') {
-              setHubError(st.error || '다운로드 중 오류가 발생했습니다.');
-              setActiveDlItem(null);
-            } else if (st.status === 'cancelled') {
-              setHubNotice('다운로드가 취소되었습니다.');
-              setActiveDlItem(null);
-            }
-          }
-        } catch {
-          // Ignore polling hiccup
-        }
-      }, 650);
+      startDownloadPoll(item);
     } catch (err) {
       setHubError(err instanceof Error ? err.message : '다운로드 시작 실패');
       setActiveDlItem(null);
@@ -405,13 +464,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                       ) : (
                         files.map((f) => {
                           const baseName = f.path.split('/').pop() || f.path;
-                          const lower = baseName.toLowerCase();
-                          const isMmproj =
-                            lower.includes('mmproj') ||
-                            lower.includes('vision-proj') ||
-                            lower.includes('vision_proj') ||
-                            lower.includes('visual-proj') ||
-                            lower.includes('visual_proj');
+                          const isMmproj = isMmprojModelFile(baseName);
                           const cat: 'llm' | 'encoder' = isMmproj ? 'encoder' : 'llm';
                           const sizeMB = Math.max(1, Math.round(f.size / (1024 * 1024)));
                           const sizeLabel =

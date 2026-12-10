@@ -623,6 +623,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
         const stored = await loadGalleryImagesFromIdb();
         if (!mountedRef.current) return;
         setItems(stored);
+        setBrokenMediaIds(new Set());
         setLoading(false);
         if (isNative) {
           const res = await syncUnifiedGalleryFromNative(stored, {
@@ -635,6 +636,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
           });
           if (!mountedRef.current) return;
           setItems(res.items);
+          setBrokenMediaIds(new Set());
           setHasMoreNative(res.hasMore);
           if (res.prunedCount > 0 && res.addedCount > 0) {
             showToast(`게임 리소스 ${res.prunedCount}개 정리 · 새 미디어 ${res.addedCount}개를 불러왔습니다.`);
@@ -698,7 +700,8 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
         .then((latest) => {
           if (!mountedRef.current) return;
           setItems(latest);
-          if (detail?.addedCount && detail.addedCount > 0) {
+          setBrokenMediaIds(new Set());
+          if (!syncInFlightRef.current && detail?.addedCount && detail.addedCount > 0) {
             showToast(`새 미디어 ${detail.addedCount}개를 불러왔습니다.`);
           }
         })
@@ -843,7 +846,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
             fileName: file.name,
             createdAt: new Date().toISOString(),
           };
-          await saveGalleryImageToIdb(item);
+          await saveGalleryImageToIdb(item, { force: true });
           imported.push(item);
         } else {
           const dims = await probeImageDimensions(dataUrl);
@@ -866,7 +869,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
             fileName: file.name,
             createdAt: new Date().toISOString(),
           };
-          await saveGalleryImageToIdb(item);
+          await saveGalleryImageToIdb(item, { force: true });
           imported.push(item);
         }
         added += 1;
@@ -1160,7 +1163,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
         createdAt: new Date().toISOString(),
       };
 
-      await saveGalleryImageToIdb(newItem);
+      await saveGalleryImageToIdb(newItem, { force: true });
       if (!mountedRef.current) return;
 
       setItems((prev) => [newItem, ...prev.filter((it) => it.id !== newItem.id)]);
@@ -1350,18 +1353,26 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
             </div>
             {items.length > 0 && (
               confirmClearAll ? (
-                <button
-                  type="button"
-                  onClick={() => void handleClearAll()}
-                  className="h-8 px-2.5 rounded-xl bg-rose-500 text-white text-[11px] font-semibold shrink-0"
-                >
-                  확인
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleClearAll()}
+                    className="h-8 px-2.5 rounded-xl bg-rose-500 text-white text-[11px] font-semibold shrink-0"
+                  >
+                    확인
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(false)}
+                    className="h-8 px-2 rounded-xl bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-600 dark:text-slate-300 text-[11px] font-medium shrink-0"
+                  >
+                    취소
+                  </button>
+                </div>
               ) : (
                 <button
                   type="button"
                   onClick={() => setConfirmClearAll(true)}
-                  onBlur={() => setConfirmClearAll(false)}
                   title="전체 비우기"
                   className="h-8 w-8 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.06] text-slate-500 hover:text-rose-500 flex items-center justify-center shrink-0"
                 >

@@ -15,7 +15,7 @@ const config: CapacitorConfig = {
     allowMixedContent: true,
     backgroundColor: '#020409',
     captureInput: false,
-    webContentsDebuggingEnabled: true,
+    webContentsDebuggingEnabled: process.env.KORA_DEBUG_WEBVIEW === 'true',
   },
   plugins: {
     CapacitorHttp: {

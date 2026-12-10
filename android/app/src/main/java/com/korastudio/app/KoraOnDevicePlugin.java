@@ -115,6 +115,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -237,6 +238,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String dlError = "";
 
     // Component auto-updater progress state (Web OTA / RisuAI OTA / In-place APK update)
+    private final AtomicBoolean updateInProgress = new AtomicBoolean(false);
     private volatile boolean updateActive = false;
     private volatile String updateStage = "idle";
     private volatile String updateComponent = "";
@@ -1560,8 +1562,13 @@ public class KoraOnDevicePlugin extends Plugin {
                 intent.setData(Uri.parse("package:" + getContext().getPackageName()));
                 activity.startActivity(intent);
             } catch (Exception e) {
-                Intent fallback = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
-                activity.startActivity(fallback);
+                try {
+                    Intent fallback = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                    activity.startActivity(fallback);
+                } catch (Exception fallbackErr) {
+                    call.reject("저장소 권한 설정 화면을 열 수 없습니다: " + fallbackErr.getMessage());
+                    return;
+                }
             }
             JSObject ret = new JSObject();
             ret.put("granted", false);
@@ -3660,13 +3667,24 @@ public class KoraOnDevicePlugin extends Plugin {
         stopLiteRtHttpBridge();
         ServerSocket server = null;
         for (int attempt = 0; attempt < 5; attempt++) {
+            ServerSocket candidate = null;
             try {
-                ServerSocket candidate = new ServerSocket();
+                candidate = new ServerSocket();
                 candidate.setReuseAddress(true);
                 candidate.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 16);
+                if (!candidate.isBound()) {
+                    throw new IOException("ServerSocket failed to bind on port " + port);
+                }
                 server = candidate;
                 break;
             } catch (Exception ignored) {
+                if (candidate != null) {
+                    try {
+                        candidate.close();
+                    } catch (Exception ignoredClose) {
+                        // ignore
+                    }
+                }
                 try {
                     Thread.sleep(200L);
                 } catch (InterruptedException ie) {
@@ -3675,19 +3693,29 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             }
         }
-        if (server == null) {
+        if (server == null || !server.isBound() || server.isClosed()) {
             return;
         }
         final ServerSocket boundServer = server;
         liteRtHttpServer = boundServer;
         liteRtHttpPort = port;
         IO_EXECUTOR.execute(() -> {
-            while (liteRtHttpServer == boundServer && !boundServer.isClosed()) {
-                try {
-                    Socket client = boundServer.accept();
-                    IO_EXECUTOR.execute(() -> handleLiteRtHttpClient(client));
-                } catch (Exception ignored) {
-                    break;
+            try {
+                while (liteRtHttpServer == boundServer && !boundServer.isClosed()) {
+                    try {
+                        Socket client = boundServer.accept();
+                        IO_EXECUTOR.execute(() -> handleLiteRtHttpClient(client));
+                    } catch (Exception ignored) {
+                        break;
+                    }
+                }
+            } finally {
+                if (!boundServer.isClosed()) {
+                    try {
+                        boundServer.close();
+                    } catch (Exception ignored) {
+                        // ignore
+                    }
                 }
             }
         });
@@ -3702,28 +3730,41 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (prev == '\r' && cur == '\n') break;
                 if (cur != '\r') lenLine.append((char) cur);
                 prev = cur;
-                if (lenLine.length() > 64) break;
+                if (lenLine.length() > 64) {
+                    throw new IOException("INVALID_CHUNK_HEADER");
+                }
             }
             if (cur == -1 && lenLine.length() == 0) break;
             String hex = lenLine.toString().trim();
             int semi = hex.indexOf(';');
             if (semi >= 0) hex = hex.substring(0, semi).trim();
             if (hex.isEmpty()) break;
-            int chunkSize = Integer.parseInt(hex, 16);
-            if (chunkSize <= 0) {
+            final long parsedSize;
+            try {
+                parsedSize = Long.parseLong(hex, 16);
+            } catch (NumberFormatException nfe) {
+                throw new IOException("INVALID_CHUNK_SIZE", nfe);
+            }
+            if (parsedSize < 0L || parsedSize > (long) maxBytes) {
+                throw new IOException("PAYLOAD_TOO_LARGE");
+            }
+            int chunkSize = (int) parsedSize;
+            if (chunkSize == 0) {
                 // Consume trailing CRLF
                 in.read();
                 in.read();
                 break;
             }
-            if (out.size() + chunkSize > maxBytes) {
+            if (chunkSize > maxBytes - out.size()) {
                 throw new IOException("PAYLOAD_TOO_LARGE");
             }
             byte[] buf = new byte[Math.min(chunkSize, 16384)];
             int remaining = chunkSize;
             while (remaining > 0) {
                 int n = in.read(buf, 0, Math.min(buf.length, remaining));
-                if (n == -1) break;
+                if (n == -1) {
+                    throw new IOException("UNEXPECTED_CHUNK_EOF");
+                }
                 out.write(buf, 0, n);
                 remaining -= n;
             }
@@ -3853,14 +3894,15 @@ public class KoraOnDevicePlugin extends Plugin {
                         JSONObject m = msgs.optJSONObject(i);
                         if (m == null) continue;
                         String role = m.optString("role", "user").toLowerCase(Locale.ROOT);
-                        String content = extractOpenAiMessageText(m.opt("content"));
+                        Object rawMsgContent = m.opt("content");
+                        String content = extractOpenAiMessageText(rawMsgContent);
                         if ("system".equals(role) || "developer".equals(role)) {
                             if (sysBuilder.length() > 0) sysBuilder.append("\n\n");
                             sysBuilder.append(content);
                         } else {
                             JSONObject cleanM = new JSONObject();
                             cleanM.put("role", role);
-                            cleanM.put("content", content);
+                            cleanM.put("content", rawMsgContent instanceof JSONArray ? rawMsgContent : content);
                             chatMsgs.put(cleanM);
                         }
                     }
@@ -4620,6 +4662,11 @@ public class KoraOnDevicePlugin extends Plugin {
             return;
         }
 
+        if (!updateInProgress.compareAndSet(false, true)) {
+            call.reject("이미 다른 업데이트 작업이 진행 중입니다.");
+            return;
+        }
+
         IO_EXECUTOR.execute(() -> {
             File zipTemp = null;
             File stagingDir = new File(getContext().getFilesDir(), "kora_web_ota_staging");
@@ -4754,6 +4801,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 updateActive = false;
                 updateStage = "idle";
+                updateInProgress.set(false);
             }
         });
     }
@@ -4790,6 +4838,11 @@ public class KoraOnDevicePlugin extends Plugin {
         final String componentLabel = call.getString("componentName", "통합 네이티브 APK").trim();
         if (apkUrl.isEmpty() || !apkUrl.startsWith("https://")) {
             call.reject("보안상 HTTPS APK 다운로드 주소만 지원합니다.");
+            return;
+        }
+
+        if (!updateInProgress.compareAndSet(false, true)) {
+            call.reject("이미 다른 업데이트 작업이 진행 중입니다.");
             return;
         }
 
@@ -4864,18 +4917,23 @@ public class KoraOnDevicePlugin extends Plugin {
                         }
                     });
                 } else {
-                    ctx.startActivity(installIntent);
-                    JSObject ret = new JSObject();
-                    ret.put("ok", true);
-                    ret.put("needsInstallPermission", false);
-                    ret.put("apkPath", apkFile.getAbsolutePath());
-                    call.resolve(ret);
+                    try {
+                        ctx.startActivity(installIntent);
+                        JSObject ret = new JSObject();
+                        ret.put("ok", true);
+                        ret.put("needsInstallPermission", false);
+                        ret.put("apkPath", apkFile.getAbsolutePath());
+                        call.resolve(ret);
+                    } catch (Throwable t) {
+                        call.reject("APK 설치 창 실행 실패: " + t.getMessage());
+                    }
                 }
             } catch (Exception e) {
                 call.reject("APK 업데이트 다운로드 실패: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
             } finally {
                 updateActive = false;
                 updateStage = "idle";
+                updateInProgress.set(false);
             }
         });
     }
@@ -10112,7 +10170,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @PluginMethod
     public void setScreenOrientation(PluginCall call) {
-        String orientation = call.getString("orientation", "auto");
+        String orientation = call.getString("orientation", call.getString("mode", "auto"));
         Activity activity = getActivity();
         if (activity == null) {
             JSObject ret = new JSObject();
@@ -10143,7 +10201,9 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @PluginMethod
     public void setImmersiveMode(PluginCall call) {
-        boolean enabled = safeBool(call, "enabled", false);
+        boolean enabled = call.getData().has("enabled")
+            ? safeBool(call, "enabled", false)
+            : safeBool(call, "immersive", false);
         Activity activity = getActivity();
         if (activity == null || activity.getWindow() == null) {
             JSObject ret = new JSObject();
@@ -10380,10 +10440,14 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             });
         } else {
-            getContext().startActivity(launch);
-            JSObject ret = new JSObject();
-            ret.put("ok", true);
-            call.resolve(ret);
+            try {
+                getContext().startActivity(launch);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (Throwable t) {
+                call.reject("PC 런타임 실행 실패: " + t.getMessage());
+            }
         }
     }
 
@@ -10413,10 +10477,14 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
             });
         } else {
-            getContext().startActivity(delIntent);
-            JSObject ret = new JSObject();
-            ret.put("ok", true);
-            call.resolve(ret);
+            try {
+                getContext().startActivity(delIntent);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (Throwable t) {
+                call.reject("PC 런타임 제거 화면 실행 실패: " + t.getMessage());
+            }
         }
     }
 
@@ -11687,14 +11755,18 @@ public class KoraOnDevicePlugin extends Plugin {
                             // Never block PC game launch
                         }
                     }
-                    getContext().startActivity(intent);
-                    JSObject ret = new JSObject();
-                    ret.put("ok", true);
-                    ret.put("shortcutPath", desktopFile.getAbsolutePath());
-                    ret.put("packageName", rt.packageName);
-                    ret.put("imeOverlayActive", overlayReady);
-                    ret.put("imeOverlayPermissionNeeded", !overlayGranted && imeDir != null);
-                    call.resolve(ret);
+                    try {
+                        getContext().startActivity(intent);
+                        JSObject ret = new JSObject();
+                        ret.put("ok", true);
+                        ret.put("shortcutPath", desktopFile.getAbsolutePath());
+                        ret.put("packageName", rt.packageName);
+                        ret.put("imeOverlayActive", overlayReady);
+                        ret.put("imeOverlayPermissionNeeded", !overlayGranted && imeDir != null);
+                        call.resolve(ret);
+                    } catch (Throwable t) {
+                        call.reject("PC 게임 직결 실행 실패: " + t.getMessage());
+                    }
                 }
             } catch (Exception e) {
                 call.reject("PC 게임 실행 준비 실패: " + e.getMessage());
@@ -12001,11 +12073,14 @@ public class KoraOnDevicePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         sActivePlugin = null;
-        for (NativeFileSaveSession s : nativeFileSaveSessions.values()) {
-            abortNativeFileSaveSession(s);
-        }
+        final List<NativeFileSaveSession> pendingSessions = new ArrayList<>(nativeFileSaveSessions.values());
         nativeFileSaveSessions.clear();
-        ensureAllLocalEnginesUnloadedInternal("handleOnDestroy", false);
+        IO_EXECUTOR.execute(() -> {
+            for (NativeFileSaveSession s : pendingSessions) {
+                abortNativeFileSaveSession(s);
+            }
+            ensureAllLocalEnginesUnloadedInternal("handleOnDestroy", false);
+        });
         super.handleOnDestroy();
     }
 }
