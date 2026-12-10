@@ -395,7 +395,7 @@ function detectRootAndEngine(
       const base = (p.split('/').pop() || '').toLowerCase();
       return (
         /\.(html?)$/i.test(base) &&
-        !/^(readme|manual|license|changelog|credits)\./i.test(base)
+        !/^(readme|manual|licenses?|changelog|credits)\./i.test(base)
       );
     })
     .sort((a, b) => a.split('/').length - b.split('/').length);
@@ -1023,11 +1023,13 @@ export async function importWebRpgMakerZip(file: File): Promise<RpgMakerGameEntr
   const cdEntries = await parseZipCentralDirectoryFromFile(file);
 
   if (cdEntries && cdEntries.length > 0) {
+    const hasPackedAsar = cdEntries.some((e) => /(^|\/)app\.asar$/i.test(e.path));
     const detectedDirect = detectRootAndEngine(cdEntries);
+    const shouldPreferAsar = hasPackedAsar && Boolean(detectedDirect?.entryFile);
 
     // Fast low-RAM streaming path: stream-decompress one entry at a time straight into IndexedDB batches
     // so 2.9 GB ~ 5 GB DEFLATE ZIPs never accumulate gigabytes of in-memory Blobs!
-    if (detectedDirect) {
+    if (detectedDirect && !shouldPreferAsar) {
       const { rootPrefix, entryFile } = detectedDirect;
       let engine = detectedDirect.engine;
       const isWwwRoot = /(^|\/)www\/$/i.test(rootPrefix);
@@ -1581,10 +1583,17 @@ export async function createWebVirtualRunner(
     } catch (_) {}
     try {
       if (typeof Storage !== 'undefined' && Storage.prototype) {
+        var rawMemMethods = {
+          getItem: memStorage.getItem,
+          setItem: memStorage.setItem,
+          removeItem: memStorage.removeItem,
+          key: memStorage.key,
+          clear: memStorage.clear
+        };
         var wrapProto = function (name) {
           var orig = Storage.prototype[name];
           Storage.prototype[name] = function () {
-            if (this === memStorage) return memStorage[name].apply(memStorage, arguments);
+            if (this === memStorage) return rawMemMethods[name].apply(memStorage, arguments);
             return orig.apply(this, arguments);
           };
         };
@@ -1598,7 +1607,7 @@ export async function createWebVirtualRunner(
           Object.defineProperty(Storage.prototype, 'length', {
             configurable: true,
             get: function () {
-              if (this === memStorage) return memStorage.length;
+              if (this === memStorage) return Object.keys(mem).length;
               return lenDesc.get.call(this);
             }
           });
@@ -1781,6 +1790,78 @@ export async function createWebVirtualRunner(
     }
     return origSetAttr.call(this, name, value);
   };
+  if (typeof window.FontFace === 'function') {
+    var OrigFontFace = window.FontFace;
+    var fontUrlRe = /url\\(\\s*(['"]?)([^)'"]+)\\1\\s*\\)/gi;
+    var KoraFontFace = function (family, source, descriptors) {
+      if (typeof source === 'string') {
+        var rpcKey = '';
+        var rewritten = source.replace(fontUrlRe, function (full, q, ref) {
+          var k = normalizeKey(ref);
+          if (!k) return full;
+          if (ASSET_MAP[k]) return 'url(' + q + ASSET_MAP[k] + q + ')';
+          if (rpcCache[k]) return 'url(' + q + rpcCache[k] + q + ')';
+          if (RPC_ASSETS[k] && !rpcKey) rpcKey = k;
+          return full;
+        });
+        if (rpcKey) {
+          var holder;
+          try {
+            holder = new OrigFontFace(family, 'local("__kora_pending__")', descriptors);
+          } catch (_) {
+            holder = new OrigFontFace(family, 'local("sans-serif")');
+          }
+          holder.load = function () {
+            return requestAssetViaRpc(rpcKey).then(function (blobUrl) {
+              if (!blobUrl) return holder;
+              var resolvedSrc = source.replace(fontUrlRe, function (full, q, ref) {
+                var k = normalizeKey(ref);
+                if (k === rpcKey) return 'url(' + q + blobUrl + q + ')';
+                var mapped = resolveAsset(ref);
+                return mapped !== ref ? 'url(' + q + mapped + q + ')' : full;
+              });
+              try {
+                var realFont = new OrigFontFace(family, resolvedSrc, descriptors);
+                return realFont.load().then(function () {
+                  try {
+                    if (document.fonts && typeof document.fonts.add === 'function') {
+                      document.fonts.add(realFont);
+                      Promise.resolve().then(function () {
+                        try {
+                          document.fonts.delete(holder);
+                          document.fonts.add(realFont);
+                        } catch (_) {}
+                      });
+                    }
+                  } catch (_) {}
+                  return holder;
+                }).catch(function () { return holder; });
+              } catch (_) {
+                return holder;
+              }
+            }).catch(function () { return holder; });
+          };
+          return holder;
+        }
+        source = rewritten;
+      }
+      var ff;
+      try {
+        ff = new OrigFontFace(family, source, descriptors);
+      } catch (_) {
+        ff = new OrigFontFace(family, 'local("sans-serif")');
+      }
+      var origLoad = ff.load;
+      if (typeof origLoad === 'function') {
+        ff.load = function () {
+          return origLoad.call(ff).catch(function () { return ff; });
+        };
+      }
+      return ff;
+    };
+    KoraFontFace.prototype = OrigFontFace.prototype;
+    window.FontFace = KoraFontFace;
+  }
 })();
 </script>
 <script>${bridgeCode.replace(/<\/script>/gi, '<\\/script>')}</script>`;

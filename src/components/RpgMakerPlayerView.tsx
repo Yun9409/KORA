@@ -1326,6 +1326,47 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     [isAndroid, localeConfig, pcRuntime, refreshPcRuntimeStatus]
   );
 
+  const handleReloadActiveGame = useCallback(async () => {
+    setGameRuntimeError(null);
+    setScreenBoxes([]);
+    setScreenNotice(null);
+    const cur = activeGameRef.current;
+    if (!cur || cur.source !== 'web_idb') {
+      setRunnerReloadKey((k) => k + 1);
+      return;
+    }
+    const seq = ++launchSeqRef.current;
+    setBusyMessage(`"${cur.title}" 새로고침 중...`);
+    try {
+      const effectiveProfile = resolveEffectiveLocaleProfile(localeConfig, cur.id);
+      const session = await createWebVirtualRunner(cur.id, effectiveProfile, cur.engine);
+      if (!mountedRef.current || seq !== launchSeqRef.current) {
+        session.revoke();
+        return;
+      }
+      const prevSession = webSessionRef.current as WebVirtualRunnerSession | null;
+      webSessionRef.current = session;
+      setRunnerSrc(session.srcUrl);
+      setRunnerReloadKey((k) => k + 1);
+      if (prevSession) {
+        prevSession.revoke();
+      }
+    } catch (err) {
+      if (!mountedRef.current || seq !== launchSeqRef.current) return;
+      setStatusNotice({
+        kind: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : '게임 새로고침 중 오류가 발생했습니다.',
+      });
+    } finally {
+      if (mountedRef.current && seq === launchSeqRef.current) {
+        setBusyMessage('');
+      }
+    }
+  }, [localeConfig]);
+
   // Upsert a newly imported game entry
   const upsertGameState = useCallback((entry: RpgMakerGameEntry) => {
     setGames((prev) => {
@@ -1899,10 +1940,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                setGameRuntimeError(null);
-                setScreenBoxes([]);
-                setScreenNotice(null);
-                setRunnerReloadKey((k) => k + 1);
+                void handleReloadActiveGame();
               }}
               className="min-h-[38px] min-w-[38px] rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 flex items-center justify-center transition-colors"
               title="게임 새로고침"
@@ -2251,8 +2289,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setGameRuntimeError(null);
-                    setRunnerReloadKey((k) => k + 1);
+                    void handleReloadActiveGame();
                   }}
                   className="min-h-[32px] px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white whitespace-nowrap"
                 >

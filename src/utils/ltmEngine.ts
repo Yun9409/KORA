@@ -529,7 +529,13 @@ export function retrieveRelevantLtmNodes(params: {
       if (m.scope === 'group') {
         return Boolean(includeCharToCharInSolo);
       }
-      if (sessionId && m.sessionId !== sessionId) {
+      if (
+        sessionId &&
+        m.sessionId !== sessionId &&
+        m.sessionId !== 'manual-solo' &&
+        m.sessionId !== 'imported' &&
+        !m.pinned
+      ) {
         return false;
       }
     }

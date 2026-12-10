@@ -1226,6 +1226,45 @@
           },
         });
       } catch (_) {}
+      if (Object.prototype.hasOwnProperty.call(ls, 'getItem')) {
+        ls.getItem = function (k) {
+          if (typeof k === 'string' && k.indexOf(SAVE_PREFIX) !== 0 && k.indexOf('kora_rm_') !== 0 && k.indexOf('kora_vfs_') !== 0) {
+            return origGet.call(ls, SAVE_PREFIX + k);
+          }
+          return origGet.call(ls, k);
+        };
+        ls.setItem = function (k, v) {
+          if (typeof k === 'string' && k.indexOf(SAVE_PREFIX) !== 0 && k.indexOf('kora_rm_') !== 0 && k.indexOf('kora_vfs_') !== 0) {
+            return origSet.call(ls, SAVE_PREFIX + k, v);
+          }
+          return origSet.call(ls, k, v);
+        };
+        ls.removeItem = function (k) {
+          if (typeof k === 'string' && k.indexOf(SAVE_PREFIX) !== 0 && k.indexOf('kora_rm_') !== 0 && k.indexOf('kora_vfs_') !== 0) {
+            return origRemove.call(ls, SAVE_PREFIX + k);
+          }
+          return origRemove.call(ls, k);
+        };
+        ls.key = function (idx) {
+          var scoped = getScopedRawKeys();
+          if (idx < 0 || idx >= scoped.length) return null;
+          return scoped[idx].slice(SAVE_PREFIX.length);
+        };
+        ls.clear = function () {
+          var scoped = getScopedRawKeys();
+          for (var i = 0; i < scoped.length; i++) {
+            origRemove.call(ls, scoped[i]);
+          }
+        };
+        try {
+          Object.defineProperty(ls, 'length', {
+            configurable: true,
+            get: function () {
+              return getScopedRawKeys().length;
+            },
+          });
+        } catch (_) {}
+      }
     } catch (_) {
       // ignore if storage prototype is locked
     }
