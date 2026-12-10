@@ -215,7 +215,6 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean llamaSupportsCorsOriginsFlag = false;
     private volatile boolean llamaSupportsReasoningFormatFlag = false;
     private volatile boolean llamaSupportsCacheReuseFlag = false;
-    private volatile boolean llamaSupportsSlotPromptSimilarityFlag = false;
     private volatile boolean llamaSupportsApiKeyFlag = false;
     private volatile String localLlmApiToken = "";
 
@@ -2298,7 +2297,7 @@ public class KoraOnDevicePlugin extends Plugin {
         int threads = safeInt(call, "threads", 0);
         int threadsBatch = safeInt(call, "threadsBatch", 0);
         int batchSize = safeInt(call, "batchSize", 512);
-        int ubatchSize = safeInt(call, "ubatchSize", 256);
+        int ubatchSize = safeInt(call, "ubatchSize", 512);
         int nGpuLayers = safeInt(call, "nGpuLayers", -1);
         final int[] autoProfile = detectLlamaThreadProfile();
         final boolean usingLegacyThreadDefaults =
@@ -2623,7 +2622,6 @@ public class KoraOnDevicePlugin extends Plugin {
                 llamaSupportsCorsOriginsFlag = helpOut.contains("--cors-origins");
                 llamaSupportsReasoningFormatFlag = helpOut.contains("--reasoning-format");
                 llamaSupportsCacheReuseFlag = helpOut.contains("--cache-reuse");
-                llamaSupportsSlotPromptSimilarityFlag = helpOut.contains("--slot-prompt-similarity");
                 llamaSupportsApiKeyFlag = helpOut.contains("--api-key");
                 llamaCapsProbed = true;
             }
@@ -2802,10 +2800,6 @@ public class KoraOnDevicePlugin extends Plugin {
             cmd.add("--cache-reuse");
             cmd.add("32");
         }
-        if (llamaSupportsSlotPromptSimilarityFlag && parallelSlots == 1) {
-            cmd.add("--slot-prompt-similarity");
-            cmd.add("0.1");
-        }
 
         if ("custom".equalsIgnoreCase(chatTemplateMode) && customChatTemplate != null && !customChatTemplate.trim().isEmpty()) {
             cmd.add("--jinja");
@@ -2889,7 +2883,6 @@ public class KoraOnDevicePlugin extends Plugin {
                 llamaLoadedMmprojPath = "";
                 llamaActiveBackend = "";
                 llamaLoadedContextSize = 0;
-                llamaRequestedContextSize = 0;
                 llamaEffectiveThreads = 0;
                 llamaEffectiveThreadsBatch = 0;
                 llamaEffectiveBatchSize = 0;
@@ -3038,7 +3031,6 @@ public class KoraOnDevicePlugin extends Plugin {
         llamaLoadedMmprojPath = "";
         llamaActiveBackend = "";
         llamaLoadedContextSize = 0;
-        llamaRequestedContextSize = 0;
         llamaEffectiveThreads = 0;
         llamaEffectiveThreadsBatch = 0;
         llamaEffectiveBatchSize = 0;

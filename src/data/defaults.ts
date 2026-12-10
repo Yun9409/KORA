@@ -219,7 +219,7 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   nThreads: 0,
   nThreadsBatch: 0,
   batchSize: 512,
-  ubatchSize: 256,
+  ubatchSize: 512,
   nGpuLayers: -1,
   llamaAccelerator: 'auto',
   kvCacheTypeK: 'q8_0',
