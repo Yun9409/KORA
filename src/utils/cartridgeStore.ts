@@ -5,6 +5,7 @@ import type {
   KoraPackManifest,
 } from '../types/cartridge';
 import { normalizeUrl } from './localBackends';
+import { downloadBlobCrossPlatform } from './nativeFileDownload';
 import {
   idbGetValue,
   PERSIST_KEYS,
@@ -605,11 +606,6 @@ export async function exportCartridgeToFile(pack: KoraCartridge): Promise<void> 
   }
 
   const blob = new Blob([JSON.stringify(manifest, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
   const safeName = pack.name.replace(/[^\w가-힣-]+/g, '_').slice(0, 40) || 'kora-pack';
-  a.href = url;
-  a.download = `${safeName}.kpack.json`;
-  a.click();
-  URL.revokeObjectURL(url);
+  await downloadBlobCrossPlatform(blob, `${safeName}.kpack.json`, 'KoraStudio');
 }

@@ -10,9 +10,10 @@ import {
 // ==================== Idle Auto-Unload State ====================
 
 let activeLlmRequests = 0;
+let activeImageRequests = 0;
 let idleUnloadTimer: number | null = null;
-let bgUnloadTimer: number | null = null;
 let lastIdleUnloadSec = 60;
+let lastLoadedSignature = '';
 let visibilityHookInstalled = false;
 
 export function isMmprojModelFile(fileName: string): boolean {
@@ -29,7 +30,11 @@ export function isMmprojModelFile(fileName: string): boolean {
 }
 
 export function getInstalledMmprojModels(models: LocalModel[]): LocalModel[] {
-  return models.filter((m) => Boolean(m.filePath) && isMmprojModelFile(m.fileName));
+  return models.filter(
+    (m) =>
+      Boolean(m.filePath) &&
+      (m.category === 'encoder' || (m.category !== 'llm' && isMmprojModelFile(m.fileName)))
+  );
 }
 
 function tokenizeModelStem(name: string): string[] {
@@ -121,10 +126,6 @@ export function cancelLocalLlmIdleUnload(): void {
     window.clearTimeout(idleUnloadTimer);
     idleUnloadTimer = null;
   }
-  if (bgUnloadTimer !== null) {
-    window.clearTimeout(bgUnloadTimer);
-    bgUnloadTimer = null;
-  }
 }
 
 function ensureVisibilityUnloadHook(): void {
@@ -134,16 +135,70 @@ function ensureVisibilityUnloadHook(): void {
   visibilityHookInstalled = true;
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
-      if (bgUnloadTimer !== null) {
-        window.clearTimeout(bgUnloadTimer);
-        bgUnloadTimer = null;
-      }
       return;
     }
     // Respect user's idle timeout instead of force-unloading after 5s while KeepAlive service keeps app alive
     if (lastIdleUnloadSec > 0 && activeLlmRequests === 0 && idleUnloadTimer === null) {
       scheduleLocalLlmIdleUnload(lastIdleUnloadSec);
     }
+  });
+}
+
+export function updateLocalLlmIdleUnloadSetting(idleUnloadSec: number): void {
+  lastIdleUnloadSec = idleUnloadSec;
+  if (!isNativeAndroidApp()) return;
+  if (idleUnloadSec < 0) {
+    cancelLocalLlmIdleUnload();
+    return;
+  }
+  if (activeLlmRequests === 0 && idleUnloadTimer !== null) {
+    scheduleLocalLlmIdleUnload(idleUnloadSec);
+  }
+}
+
+function buildLocalLlmLoadSignature(
+  modelPath: string,
+  settings: EngineSettings,
+  isLiteRt: boolean,
+  mmprojPath?: string,
+  wantLiteRtVision?: boolean
+): string {
+  if (isLiteRt) {
+    return JSON.stringify({
+      engine: 'litert',
+      modelPath,
+      backend: settings.liteRtBackend || 'gpu',
+      contextSize: settings.contextSize,
+      nThreads: settings.nThreads,
+      wantLiteRtVision: Boolean(wantLiteRtVision),
+    });
+  }
+  return JSON.stringify({
+    engine: 'llama',
+    modelPath,
+    mmprojPath: mmprojPath || '',
+    contextSize: settings.contextSize,
+    nThreads: settings.nThreads,
+    nThreadsBatch: settings.nThreadsBatch,
+    batchSize: settings.batchSize,
+    ubatchSize: settings.ubatchSize,
+    nGpuLayers: settings.nGpuLayers,
+    llamaAccelerator: settings.llamaAccelerator || 'auto',
+    kvCacheTypeK: settings.kvCacheTypeK,
+    kvCacheTypeV: settings.kvCacheTypeV,
+    flashAttn: settings.flashAttn || 'auto',
+    useMmap: settings.useMmap !== false,
+    useMlock: Boolean(settings.useMlock),
+    contextShift: settings.contextShift,
+    useJinja: settings.useJinja,
+    chatTemplateMode: settings.chatTemplateMode,
+    customChatTemplate: settings.customChatTemplate,
+    ropeFreqBase: settings.ropeFreqBase,
+    ropeFreqScale: settings.ropeFreqScale,
+    llamaMaxMemoryMode: settings.llamaMaxMemoryMode !== false,
+    llamaParallelSlots: settings.llamaParallelSlots ?? 1,
+    llamaReasoningFormat: settings.llamaReasoningFormat ?? 'deepseek',
+    llamaVulkanSafeMode: settings.llamaVulkanSafeMode !== false,
   });
 }
 
@@ -205,6 +260,7 @@ export async function unloadAllLocalLlm(options?: {
   includeNightmare?: boolean;
 }): Promise<void> {
   cancelLocalLlmIdleUnload();
+  lastLoadedSignature = '';
   dispatchEngineMemoryTrim();
   if (!isNativeAndroidApp()) return;
   await withLocalEngineLock(async () => {
@@ -271,18 +327,30 @@ export async function ensureLocalLlmLoaded(
   ensureVisibilityUnloadHook();
 
   await withLocalEngineLock(async () => {
+    if (activeImageRequests > 0) {
+      throw new Error('현재 로컬 이미지 생성(Nightmare)이 진행 중입니다. 이미지 생성이 끝난 뒤 다시 시도해 주세요.');
+    }
     const localLlms = models.filter(
       (m) =>
         m.category === 'llm' &&
         Boolean(m.filePath) &&
-        !isMmprojModelFile(m.fileName) &&
-        (m.format === 'GGUF' ||
-          m.format === 'LITERT' ||
+        ((m.format || '').toUpperCase() === 'GGUF' ||
+          (m.format || '').toUpperCase() === 'LITERT' ||
           /\.(gguf|litertlm|task)$/i.test(m.fileName))
     );
 
+    const runtimeIsLiteRt = settings.activeLlmRuntime === 'litert_native';
+    const matchesRuntime = (m: LocalModel) => {
+      const isL =
+        (m.format || '').toUpperCase() === 'LITERT' ||
+        /\.(litertlm|task)$/i.test(m.fileName);
+      return runtimeIsLiteRt ? isL : !isL;
+    };
+
     const target =
-      localLlms.find((m) => m.id === settings.activeLocalModelId) || localLlms[0];
+      localLlms.find((m) => m.id === settings.activeLocalModelId) ||
+      localLlms.find(matchesRuntime) ||
+      localLlms[0];
     if (!target?.filePath) {
       throw new Error(
         '선택된 로컬 LLM 모델 파일이 없습니다. [설정 → 모델 · API]에서 .gguf 또는 .litertlm 모델을 선택해 주세요.'
@@ -290,7 +358,8 @@ export async function ensureLocalLlmLoaded(
     }
 
     const isLiteRt =
-      target.format === 'LITERT' || /\.(litertlm|task)$/i.test(target.fileName);
+      (target.format || '').toUpperCase() === 'LITERT' ||
+      /\.(litertlm|task)$/i.test(target.fileName);
 
     const wantLiteRtVision = isLiteRt && Boolean(options?.requireVision);
     const desiredMmprojPath = isLiteRt
@@ -303,19 +372,29 @@ export async function ensureLocalLlmLoaded(
       );
     }
 
+    const desiredSignature = buildLocalLlmLoadSignature(
+      target.filePath,
+      settings,
+      isLiteRt,
+      desiredMmprojPath,
+      wantLiteRtVision
+    );
+
     const status = await KoraOnDevice.getEngineStatus();
     if (
       isLiteRt &&
       status.liteRtLoaded &&
       status.liteRtLoadedPath === target.filePath &&
-      (!wantLiteRtVision || status.liteRtHasVision)
+      (!wantLiteRtVision || status.liteRtHasVision) &&
+      (!lastLoadedSignature || lastLoadedSignature === desiredSignature)
     ) {
       return;
     }
     if (
       !isLiteRt &&
       status.llamaRunning &&
-      status.llamaLoadedPath === target.filePath
+      status.llamaLoadedPath === target.filePath &&
+      (!lastLoadedSignature || lastLoadedSignature === desiredSignature)
     ) {
       const loadedMmproj = status.llamaLoadedMmprojPath || '';
       if (desiredMmprojPath) {
@@ -328,6 +407,7 @@ export async function ensureLocalLlmLoaded(
     }
 
     // Trim WebView buffers and unload any competing local engine (including embedded Nightmare) first
+    lastLoadedSignature = '';
     dispatchEngineMemoryTrim();
     onStatus?.('기존 로컬 엔진 메모리 해제 중...');
     try {
@@ -367,6 +447,7 @@ export async function ensureLocalLlmLoaded(
         onStatus?.('대용량 모델 RAM 최적화(CPU mmap) 모드로 로드되었습니다.');
       }
     }
+    lastLoadedSignature = desiredSignature;
   });
 }
 
@@ -552,14 +633,26 @@ export async function runWithImageBackendLifecycle<T>(
     signal?: AbortSignal;
   }
 ): Promise<T> {
-  if (isOnDeviceLocalImageBackend(settings)) {
+  const localNightmare = isOnDeviceLocalImageBackend(settings);
+  if (localNightmare) {
+    if (activeLlmRequests > 0) {
+      throw new Error('현재 로컬 LLM 추론이 진행 중입니다. 응답이 끝난 뒤 Nightmare 이미지 생성을 실행해 주세요.');
+    }
+    activeImageRequests += 1;
     options?.onStatus?.('Nightmare 실행 전 로컬 LLM 메모리 해제 중...');
     await unloadAllLocalLlm({ includeNightmare: false });
     if (options?.signal?.aborted) {
+      activeImageRequests = Math.max(0, activeImageRequests - 1);
       const err = new Error('이미지 생성이 취소되었습니다.');
       err.name = 'AbortError';
       throw err;
     }
   }
-  return await task();
+  try {
+    return await task();
+  } finally {
+    if (localNightmare) {
+      activeImageRequests = Math.max(0, activeImageRequests - 1);
+    }
+  }
 }

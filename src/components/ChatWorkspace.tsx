@@ -80,8 +80,10 @@ import {
 } from '../utils/imageBackends';
 import { saveGalleryImageToIdb } from '../utils/imageGalleryIdb';
 import {
+  isMmprojModelFile,
   runWithImageBackendLifecycle,
   runWithLocalLlmLifecycle,
+  scheduleLocalLlmIdleUnload,
   unloadAllLocalLlm,
 } from '../utils/onDeviceLifecycle';
 import {
@@ -219,8 +221,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         (m) =>
           m.category === 'llm' &&
           Boolean(m.filePath) &&
-          (m.format === 'GGUF' ||
-            m.format === 'LITERT' ||
+          !isMmprojModelFile(m.fileName) &&
+          ((m.format || '').toUpperCase() === 'GGUF' ||
+            (m.format || '').toUpperCase() === 'LITERT' ||
             /\.(gguf|litertlm|task)$/i.test(m.fileName))
       ),
     [models]
@@ -432,7 +435,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       summarizeAbortRef.current?.abort();
       summarizeAbortRef.current = null;
       sceneAbortRef.current?.abort();
-      void unloadAllLocalLlm();
+      if (
+        (settings.activeLlmRuntime === 'llama_native' ||
+          settings.activeLlmRuntime === 'litert_native') &&
+        settings.llmIdleUnloadSec === 0
+      ) {
+        scheduleLocalLlmIdleUnload(0);
+      }
     };
   }, []);
 
@@ -1726,7 +1735,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       onUpdateSettings({
         activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
         activeLocalModelId: model.id,
-        llmModelName: model.fileName,
       });
       setImportNotice(
         `${model.fileName} 선택됨 — 메시지를 보내면 자동 로드되며 채팅을 나가면 메모리에서 자동 해제됩니다.`
@@ -2315,7 +2323,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 settings.activeLocalModelId &&
                 localLlms.some((m) => m.id === settings.activeLocalModelId)
                   ? `local::${settings.activeLocalModelId}`
-                  : settings.llmBaseUrl.trim() && settings.llmModelName.trim()
+                  : settings.llmBaseUrl.trim() &&
+                      settings.llmModelName.trim() &&
+                      !/\.(gguf|litertlm|task)$/i.test(settings.llmModelName)
                     ? `api::${settings.llmModelName}`
                     : ''
               }
@@ -2381,9 +2391,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               )}
               {Boolean(settings.llmBaseUrl.trim()) &&
                 (settings.llmFetchedModels.length > 0 ||
-                  Boolean(settings.llmModelName.trim())) && (
+                  Boolean(settings.llmModelName.trim() && !/\.(gguf|litertlm|task)$/i.test(settings.llmModelName))) && (
                   <optgroup label="연결된 API 모델">
                     {settings.llmModelName &&
+                      !/\.(gguf|litertlm|task)$/i.test(settings.llmModelName) &&
                       !settings.llmFetchedModels.includes(settings.llmModelName) && (
                         <option value={`api::${settings.llmModelName}`}>
                           [API] {settings.llmModelName}
@@ -2411,7 +2422,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   try {
                     const res = await testLocalLlmConnection(
                       settings.llmBaseUrl,
-                      settings.llmAccessToken
+                      settings.llmAccessToken,
+                      settings.llmExtraHeadersJson
                     );
                     if (res.ok && res.models) {
                       onUpdateSettings({

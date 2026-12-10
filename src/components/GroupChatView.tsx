@@ -33,6 +33,8 @@ import type {
   RisuPreset,
   UserPersona,
 } from '../types/studio';
+import { applyRegexScripts } from '../utils/fileParsers';
+import { evaluateRisuCbs } from '../utils/risuRenderer';
 import { retrieveLocalContext } from '../utils/localRag';
 import {
   compressImageFileToDataUrl,
@@ -42,7 +44,7 @@ import {
 } from '../utils/localBackends';
 import {
   runWithLocalLlmLifecycle,
-  unloadAllLocalLlm,
+  scheduleLocalLlmIdleUnload,
 } from '../utils/onDeviceLifecycle';
 import { appLanguageToTargetName } from '../utils/i18n';
 import { useOverlayBackHandler } from '../utils/backNavigation';
@@ -191,6 +193,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   const [newRoomScenario, setNewRoomScenario] = useState('');
 
   const abortRef = useRef<AbortController | null>(null);
+  const sendingLockRef = useRef(false);
+  const ltmBusyRef = useRef(false);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const roundRobinCursorRef = useRef(0);
   const groupImageInputRef = useRef<HTMLInputElement | null>(null);
@@ -252,9 +256,33 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
-      void unloadAllLocalLlm();
+      abortRef.current = null;
+      sendingLockRef.current = false;
+      if (
+        (settings.activeLlmRuntime === 'llama_native' ||
+          settings.activeLlmRuntime === 'litert_native') &&
+        settings.llmIdleUnloadSec === 0
+      ) {
+        scheduleLocalLlmIdleUnload(0);
+      }
     };
   }, []);
+
+  useEffect(() => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    sendingLockRef.current = false;
+    setIsSending(false);
+    setSpeakingCharName(null);
+    setStreamingSpeakerId(null);
+    setStreamingContent('');
+    setStreamingThinking('');
+    setStreamingIsThinking(false);
+    setStreamingThinkingOpen(false);
+    setStatusMsg(null);
+  }, [activeGroupId]);
 
   const hasLlmReady =
     settings.activeLlmRuntime === 'litert_native' ||
@@ -384,7 +412,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     groupSnapshot: GroupChatSession,
     forceAllRecent = false
   ) => {
-    if (ltmBusy) return;
+    if (ltmBusyRef.current) return;
     const activeMsgs = groupSnapshot.messages.filter(
       (m) => m.role !== 'system' && !m.disabled
     );
@@ -392,15 +420,17 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     const interval = ltmSettings.turnInterval;
 
     const sliceStart = forceAllRecent
-      ? Math.max(0, Math.min(alreadyDone, activeMsgs.length - interval))
+      ? Math.max(0, activeMsgs.length - Math.max(interval, 5))
       : alreadyDone;
     const slice = activeMsgs.slice(sliceStart);
 
     if (slice.length < (forceAllRecent ? 2 : interval)) return;
 
     const targetSlice = forceAllRecent ? slice.slice(-5) : slice.slice(0, interval);
-    const turnStart = sliceStart + 1;
-    const turnEnd = sliceStart + targetSlice.length;
+    const turnStart = forceAllRecent
+      ? Math.max(1, activeMsgs.length - targetSlice.length + 1)
+      : sliceStart + 1;
+    const turnEnd = turnStart + targetSlice.length - 1;
 
     const turns: LtmTurnInput[] = targetSlice.map((m) => ({
       speakerId: m.role === 'user' ? 'user' : m.speakerCharId || `npc:${m.speakerName}`,
@@ -425,6 +455,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       }
     }
 
+    ltmBusyRef.current = true;
     setLtmBusy(true);
     setLtmNotice(null);
     try {
@@ -454,7 +485,12 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
         updatedAt: nowStamp(),
       });
       setLtmNotice(`별자리 기억 저장됨: "${node.title}" (상호작용 ${node.interactions.length}건)`);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : '그룹 장기기억 요약 중 오류가 발생했습니다.'
+      );
     } finally {
+      ltmBusyRef.current = false;
       setLtmBusy(false);
     }
   };
@@ -522,33 +558,69 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       )
       .join('\n');
 
-    const presetGuide = buildPresetGuidanceText(activePreset);
+    const speakerDisplayName = speaker.nickname?.trim() || speaker.name;
+    const cbsVars: Record<string, string> = {
+      ...(speaker.risuVars || {}),
+      ...(activePreset?.toggleValues || {}),
+      ...(speaker.moduleToggleValues || {}),
+    };
+    const effectiveGlobalNote =
+      speaker.replaceGlobalNote?.trim() || activePreset?.postHistory || '';
+    const evalGroupCbs = (raw: string, role: 'system' | 'user' | 'char' = 'system') =>
+      evaluateRisuCbs(raw, {
+        charName: speakerDisplayName,
+        userName,
+        assets: speaker.assets || [],
+        vars: { ...cbsVars },
+        role,
+        card: speaker,
+        personaDesc: activePersona?.description || '',
+        authorNote: groupSnapshot.authorNote || '',
+        globalNote: effectiveGlobalNote,
+        modelName: settings.llmModelName,
+        maxContext: settings.contextSize,
+      }).trim();
+
+    const presetGuide = buildPresetGuidanceText(activePreset, {
+      charName: speakerDisplayName,
+      userName,
+      modelName: settings.llmModelName,
+      maxContext: settings.contextSize,
+    });
     const loreBlock = loreHits
-      .map((h) => `[공유 로어북: ${h.title}]\n${h.content}`)
+      .map((h) => `[공유 로어북: ${h.title}]\n${evalGroupCbs(h.content)}`)
       .join('\n\n');
+    const speakerRegexScripts = [
+      ...(activePreset?.regexScripts || []),
+      ...(speaker.regexScripts || []),
+    ];
 
     const systemPrompt = [
       presetGuide ? `[적용 프리셋]\n${presetGuide}` : '',
+      speaker.systemPrompt?.trim() ? evalGroupCbs(speaker.systemPrompt) : '',
       `[그룹 롤플레잉 규칙]`,
       `당신은 지금 다중 캐릭터 그룹 채팅에서 오직 "${speaker.name}"의 시점과 말투로만 응답합니다.`,
       `다른 캐릭터나 ${userName}(사용자)의 대사를 대신 작성하지 마세요. 이름 접두사("${speaker.name}:")를 붙이지 말고 자연스러운 서술과 대사만 출력하세요.`,
       `상황에 따라 ${userName}에게 답하거나, 방금 말한 다른 캐릭터에게 직접 말을 걸어 자연스러운 캐릭터 간 상호작용을 만들어 주세요.`,
-      `[사용자 페르소나]\n이름: ${userName}${activePersona?.description ? `\n${activePersona.description}` : ''}`,
+      `[사용자 페르소나]\n이름: ${userName}${activePersona?.description ? `\n${evalGroupCbs(activePersona.description)}` : ''}`,
       world
-        ? `[공유 세계관: ${world.name}]\n${world.description}${world.scenario ? `\n기본 상황: ${world.scenario}` : ''}`
+        ? `[공유 세계관: ${world.name}]\n${evalGroupCbs(world.description)}${world.scenario ? `\n기본 상황: ${evalGroupCbs(world.scenario)}` : ''}`
         : '',
       groupSnapshot.customScenario.trim()
-        ? `[현재 그룹 시나리오]\n${groupSnapshot.customScenario.trim()}`
+        ? `[현재 그룹 시나리오]\n${evalGroupCbs(groupSnapshot.customScenario)}`
         : '',
-      `[현재 발언 캐릭터: ${speaker.name}]\n${speaker.description || ''}${
-        speaker.personality ? `\n성격: ${speaker.personality}` : ''
-      }${speaker.scenario ? `\n배경: ${speaker.scenario}` : ''}`,
+      `[현재 발언 캐릭터: ${speakerDisplayName}]\n${evalGroupCbs(speaker.description || '')}${
+        speaker.personality ? `\n성격: ${evalGroupCbs(speaker.personality)}` : ''
+      }${speaker.scenario ? `\n배경: ${evalGroupCbs(speaker.scenario)}` : ''}${
+        speaker.additionalText?.trim() ? `\n추가 설정: ${evalGroupCbs(speaker.additionalText)}` : ''
+      }${speaker.mesExample?.trim() ? `\n예시 대화:\n${evalGroupCbs(speaker.mesExample)}` : ''}`,
       otherCharsSummary ? `[함께 있는 다른 캐릭터들]\n${otherCharsSummary}` : '',
       ltmBlock,
       loreBlock ? `[활성 세계관 · 로어북]\n${loreBlock}` : '',
       groupSnapshot.authorNote.trim()
-        ? `[작가의 노트]\n${groupSnapshot.authorNote.trim()}`
+        ? `[작가의 노트]\n${evalGroupCbs(groupSnapshot.authorNote)}`
         : '',
+      speaker.postHistoryInstructions?.trim() ? evalGroupCbs(speaker.postHistoryInstructions) : '',
       speaker.responseLang && speaker.responseLang !== '자동 (원문 유지)'
         ? `[응답 언어] ${speaker.responseLang}`
         : `[응답 언어] ${appLanguageToTargetName(settings.language)}`,
@@ -558,26 +630,52 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       .join('\n\n');
 
     const activeGroupMsgs = groupSnapshot.messages.filter((m) => !m.disabled);
-    const slicedGroupMsgs =
-      groupMaxHistory > 0 ? activeGroupMsgs.slice(-groupMaxHistory) : activeGroupMsgs;
+    let slicedGroupMsgs = activeGroupMsgs;
+    if (groupMaxHistory > 0 && activeGroupMsgs.length > groupMaxHistory) {
+      if (settings.contextKeepFirstMessage === true && groupMaxHistory >= 2) {
+        slicedGroupMsgs = [
+          activeGroupMsgs[0],
+          ...activeGroupMsgs.slice(-(groupMaxHistory - 1)),
+        ];
+      } else {
+        slicedGroupMsgs = activeGroupMsgs.slice(-groupMaxHistory);
+      }
+    }
     const apiMessages: LlmChatMessage[] = slicedGroupMsgs.map((m) => {
       const imgList = m.attachedImage ? [m.attachedImage] : undefined;
+      const processedMsg = applyRegexScripts(
+        evalGroupCbs(m.content, m.role === 'user' ? 'user' : 'char'),
+        speakerRegexScripts,
+        'editprocess'
+      );
       if (m.role === 'system') {
-        return { role: 'system', content: `[상황 알림] ${m.content}` };
+        return { role: 'system', content: `[상황 알림] ${processedMsg}` };
       }
       if (m.role === 'assistant' && m.speakerCharId === speaker.id) {
         return {
           role: 'assistant',
-          content: m.content,
+          content: processedMsg,
           ...(imgList ? { images: imgList } : {}),
         };
       }
       return {
         role: 'user',
-        content: `[${m.speakerName}]: ${m.content || (imgList ? '(이미지 첨부)' : '')}`,
+        content: `[${m.speakerName}]: ${processedMsg || (imgList ? '(이미지 첨부)' : '')}`,
         ...(imgList ? { images: imgList } : {}),
       };
     });
+
+    if (speaker.depthPrompt?.prompt?.trim()) {
+      const resolvedDepth = evalGroupCbs(speaker.depthPrompt.prompt);
+      if (resolvedDepth) {
+        const depth = Math.max(0, speaker.depthPrompt.depth ?? 4);
+        const insertIdx = Math.max(0, apiMessages.length - depth);
+        apiMessages.splice(insertIdx, 0, {
+          role: 'system',
+          content: `[심층 지시문] ${resolvedDepth}`,
+        });
+      }
+    }
 
     // Cap vision image payloads to the 2 most recent messages with attachments
     let remImgs = 2;
@@ -614,8 +712,9 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       }
     );
 
-    // Strip accidental leading speaker prefix if model emitted "Name: "
-    const cleaned = res.text
+    // Strip accidental leading speaker prefix if model emitted "Name: " & apply editoutput regex
+    const postRegexText = applyRegexScripts(res.text, speakerRegexScripts, 'editoutput');
+    const cleaned = postRegexText
       .trim()
       .replace(new RegExp(`^\\[?${speaker.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]?\\s*[:：]\\s*`), '');
     const thinkingOnly = !cleaned && !res.text.trim() && Boolean(res.thinking);
@@ -643,7 +742,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     forcedSpeakerId?: string,
     replyCount = 1
   ) => {
-    if (isSending) return;
+    if (sendingLockRef.current || isSending) return;
     const members = baseGroup.memberCharIds
       .map((id) => charById.get(id))
       .filter((c): c is CharacterCard => Boolean(c));
@@ -653,13 +752,17 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       return;
     }
 
+    sendingLockRef.current = true;
     setErrorMsg(null);
     setIsSending(true);
     const controller = new AbortController();
     abortRef.current = controller;
 
+    const targetGroupId = baseGroup.id;
     let currentGroup = baseGroup;
-    const recentWindow = currentGroup.messages.filter((m) => !m.disabled).slice(-20);
+    const groupMaxHistory = settings.contextMaxHistoryMessages ?? 20;
+    const recentActive = currentGroup.messages.filter((m) => !m.disabled);
+    const recentWindow = groupMaxHistory > 0 ? recentActive.slice(-groupMaxHistory) : recentActive;
     const hasVisionInput = recentWindow.some((m) => Boolean(m.attachedImage));
     try {
       await runWithLocalLlmLifecycle(
@@ -676,18 +779,25 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
           for (let step = 0; step < totalSteps; step++) {
             if (controller.signal.aborted) break;
+            const liveGroup =
+              groupSessionsRef.current.find((g) => g.id === targetGroupId) || currentGroup;
+            const liveMembers = liveGroup.memberCharIds
+              .map((id) => charById.get(id))
+              .filter((c): c is CharacterCard => Boolean(c));
             const speaker = forcedSpeakerId
               ? charById.get(forcedSpeakerId) || null
-              : pickNextSpeaker(members, currentGroup.messages, currentGroup.turnMode, lastSpeakerId);
+              : pickNextSpeaker(liveMembers, liveGroup.messages, liveGroup.turnMode, lastSpeakerId);
             if (!speaker) break;
 
             setSpeakingCharName(speaker.name);
-            const replyMsg = await generateCharacterReply(currentGroup, speaker, controller);
+            const replyMsg = await generateCharacterReply(liveGroup, speaker, controller);
             if (controller.signal.aborted) break;
 
+            const refreshed =
+              groupSessionsRef.current.find((g) => g.id === targetGroupId) || liveGroup;
             currentGroup = {
-              ...currentGroup,
-              messages: [...currentGroup.messages, replyMsg],
+              ...refreshed,
+              messages: [...refreshed.messages, replyMsg],
               updatedAt: nowStamp(),
             };
             onUpdateGroup(currentGroup);
@@ -699,11 +809,13 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
       // Check automatic 3~5 turn LTM crystallization (non-blocking after reply finishes)
       if (ltmSettings.enabled && ltmSettings.autoSummarize && !controller.signal.aborted) {
-        const countNow = currentGroup.messages.filter(
+        const latestForLtm =
+          groupSessionsRef.current.find((g) => g.id === targetGroupId) || currentGroup;
+        const countNow = latestForLtm.messages.filter(
           (m) => m.role !== 'system' && !m.disabled
         ).length;
-        if (countNow - (currentGroup.ltmLastSummarizedCount || 0) >= ltmSettings.turnInterval) {
-          void triggerLtmSummaryForGroup(currentGroup, false);
+        if (countNow - (latestForLtm.ltmLastSummarizedCount || 0) >= ltmSettings.turnInterval) {
+          void triggerLtmSummaryForGroup(latestForLtm, false);
         }
       }
     } catch (err) {
@@ -712,7 +824,10 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
         err instanceof Error ? err.message : '그룹 응답 생성 중 오류가 발생했습니다.'
       );
     } finally {
-      abortRef.current = null;
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      sendingLockRef.current = false;
       setIsSending(false);
       setSpeakingCharName(null);
       setStreamingSpeakerId(null);
@@ -740,8 +855,14 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   };
 
   const handleSendUserMessage = async () => {
-    if (!activeGroup || (!inputText.trim() && !pendingImage) || isSending) return;
-    const text = inputText.trim();
+    if (!activeGroup || (!inputText.trim() && !pendingImage) || sendingLockRef.current || isSending) return;
+    const rawText = inputText.trim();
+    const firstMember = activeMembers[0];
+    const rxScripts = [
+      ...(activePreset?.regexScripts || []),
+      ...(firstMember?.regexScripts || []),
+    ];
+    const text = applyRegexScripts(rawText, rxScripts, 'editinput');
     const imgData = pendingImage || undefined;
     setInputText('');
     setPendingImage(null);

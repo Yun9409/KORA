@@ -41,6 +41,7 @@ import type {
   RpgMakerScreenTranslationBox,
 } from '../types/studio';
 import { useOverlayBackHandler } from '../utils/backNavigation';
+import { downloadBlobCrossPlatform } from '../utils/nativeFileDownload';
 import {
   appLanguageToTargetName,
   resolveTranslationTargetLang,
@@ -898,16 +899,22 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           const blob = new Blob([JSON.stringify(data.bundle, null, 2)], {
             type: 'application/json',
           });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `kora-save-${titleSlug}-${new Date().toISOString().slice(0, 10)}.json`;
-          a.click();
-          URL.revokeObjectURL(url);
-          setStatusNotice({
-            kind: 'info',
-            text: '현재 게임의 세이브 파일을 JSON으로 백업했습니다.',
-          });
+          const fileName = `kora-save-${titleSlug}-${new Date().toISOString().slice(0, 10)}.json`;
+          void downloadBlobCrossPlatform(blob, fileName, 'KoraGames')
+            .then((res) => {
+              setStatusNotice({
+                kind: 'info',
+                text: res.displayPath
+                  ? `세이브 파일을 백업했습니다 (${res.displayPath}).`
+                  : '현재 게임의 세이브 파일을 JSON으로 백업했습니다.',
+              });
+            })
+            .catch((err) => {
+              setStatusNotice({
+                kind: 'error',
+                text: `세이브 백업 실패: ${err instanceof Error ? err.message : '파일 저장 오류'}`,
+              });
+            });
         } else {
           setStatusNotice({
             kind: 'error',

@@ -796,20 +796,31 @@ async function generateViaSdApi(
     phase: backendTag === 'forge' ? 'Forge Neo에 프롬프트 전송 중...' : 'SD API 요청 전송 중...',
   });
 
-  const payload: Record<string, unknown> = {
-    prompt: promptWithLoras,
-    negative_prompt: (params.negativePrompt ?? settings.imgNegativePrompt).trim(),
-    width: Math.max(256, Math.round(settings.imgWidth / 8) * 8),
-    height: Math.max(256, Math.round(settings.imgHeight / 8) * 8),
-    steps: Math.max(1, settings.imgSteps),
-    cfg_scale: settings.imgCfgScale,
-    distilled_cfg_scale: settings.imgDistilledCfg,
-    ...(samplerName && samplerName !== 'default' ? { sampler_name: samplerName } : {}),
-    ...(schedulerName && schedulerName !== 'default' ? { scheduler: schedulerName } : {}),
-    seed: usedSeed,
-    batch_size: 1,
-    ...(backendTag === 'forge' ? { send_images: true, save_images: false } : {}),
-  };
+  const payload: Record<string, unknown> = params.promptOnly
+    ? {
+        prompt: promptWithLoras,
+        ...(settings.comfyPreserveWorkflowNegative === false &&
+        (params.negativePrompt ?? settings.imgNegativePrompt).trim()
+          ? { negative_prompt: (params.negativePrompt ?? settings.imgNegativePrompt).trim() }
+          : {}),
+        seed: usedSeed,
+        batch_size: 1,
+        ...(backendTag === 'forge' ? { send_images: true, save_images: false } : {}),
+      }
+    : {
+        prompt: promptWithLoras,
+        negative_prompt: (params.negativePrompt ?? settings.imgNegativePrompt).trim(),
+        width: Math.max(256, Math.round(settings.imgWidth / 8) * 8),
+        height: Math.max(256, Math.round(settings.imgHeight / 8) * 8),
+        steps: Math.max(1, settings.imgSteps),
+        cfg_scale: settings.imgCfgScale,
+        distilled_cfg_scale: settings.imgDistilledCfg,
+        ...(samplerName && samplerName !== 'default' ? { sampler_name: samplerName } : {}),
+        ...(schedulerName && schedulerName !== 'default' ? { scheduler: schedulerName } : {}),
+        seed: usedSeed,
+        batch_size: 1,
+        ...(backendTag === 'forge' ? { send_images: true, save_images: false } : {}),
+      };
 
   if (!params.promptOnly && backendTag === 'forge' && settings.forgeModelName.trim()) {
     payload.override_settings = {
@@ -827,18 +838,16 @@ async function generateViaSdApi(
   }
 
   const onAbortSdApi = () => {
-    if (backendTag === 'forge') {
-      void resolveRemoteOrJsonCall({
-        targetUrl: `${rootUrl}/sdapi/v1/interrupt`,
-        method: 'POST',
-        token,
-        extraHeaders,
-        payload: {},
-        timeoutMs: 5000,
-      }).catch(() => {});
-    }
+    void resolveRemoteOrJsonCall({
+      targetUrl: `${rootUrl}/sdapi/v1/interrupt`,
+      method: 'POST',
+      token,
+      extraHeaders,
+      payload: {},
+      timeoutMs: 5000,
+    }).catch(() => {});
   };
-  if (params.signal && backendTag === 'forge') {
+  if (params.signal) {
     params.signal.addEventListener('abort', onAbortSdApi, { once: true });
   }
 
@@ -846,9 +855,8 @@ async function generateViaSdApi(
   let pollInFlight = false;
   let lastPreviewDataUrl: string | undefined;
 
-  const progressInterval =
-    params.onProgress && backendTag === 'forge'
-      ? window.setInterval(() => {
+  const progressInterval = params.onProgress
+    ? window.setInterval(() => {
           if (pollStopped || pollInFlight || params.signal?.aborted) return;
           pollInFlight = true;
           const progressUrl = `${rootUrl}/sdapi/v1/progress?skip_current_image=false`;
@@ -951,7 +959,7 @@ async function generateViaSdApi(
     if (progressInterval !== null) {
       window.clearInterval(progressInterval);
     }
-    if (params.signal && backendTag === 'forge') {
+    if (params.signal) {
       params.signal.removeEventListener('abort', onAbortSdApi);
     }
   }
@@ -978,10 +986,14 @@ async function generateViaSdApi(
 
   const bytes = base64ToUint8(firstImg);
   const mime = detectImageMime(bytes);
+  const resolvedSdModel =
+    backendTag === 'custom_api'
+      ? settings.customImageApiModel.trim() || settings.forgeModelName.trim() || 'Custom SD API'
+      : settings.forgeModelName.trim() || 'SD WebUI / Forge (현재 모델)';
   return {
     dataUrl: ensureDataUrl(firstImg, mime),
     seed: actualSeed,
-    model: settings.forgeModelName.trim() || 'SD WebUI / Forge (현재 모델)',
+    model: resolvedSdModel,
     backend: backendTag,
   };
 }
@@ -1660,8 +1672,7 @@ function injectParamsIntoComfyApiGraph(
   let textToParse = rawWorkflowJson;
   if (hasAnyPlaceholder) {
     const escapedPrompt = JSON.stringify(options.prompt).slice(1, -1);
-    const escapedNeg =
-      !preserveNeg && trimmedNeg ? JSON.stringify(trimmedNeg).slice(1, -1) : '';
+    const escapedNeg = trimmedNeg ? JSON.stringify(trimmedNeg).slice(1, -1) : '';
     textToParse = rawWorkflowJson
       .replace(/\{\{(positive|prompt)\}\}/g, escapedPrompt)
       .replace(/\{\{(negative_prompt|negative)\}\}/g, escapedNeg)
@@ -1699,23 +1710,29 @@ function injectParamsIntoComfyApiGraph(
   const positiveNodeIds = new Set<string>();
   const negativeNodeIds = new Set<string>();
 
-  const collectUpstreamConditioning = (startId: string, targetSet: Set<string>, depth = 0) => {
+  const collectUpstreamConditioning = (
+    startId: string,
+    targetSet: Set<string>,
+    polarity: 'positive' | 'negative',
+    depth = 0
+  ) => {
     if (depth > 8 || !startId || targetSet.has(startId)) return;
     targetSet.add(startId);
     const node = nodeMap.get(startId);
     if (!node?.inputs) return;
-    for (const edgeKey of [
+    const edgeKeys = [
       'conditioning',
       'conditioning_1',
       'conditioning_2',
       'conditioning_to',
       'conditioning_from',
-      'positive',
+      polarity,
       'guider',
-    ] as const) {
+    ] as const;
+    for (const edgeKey of edgeKeys) {
       const ref = node.inputs[edgeKey];
       if (Array.isArray(ref) && typeof ref[0] === 'string') {
-        collectUpstreamConditioning(ref[0], targetSet, depth + 1);
+        collectUpstreamConditioning(ref[0], targetSet, polarity, depth + 1);
       }
     }
   };
@@ -1734,12 +1751,12 @@ function injectParamsIntoComfyApiGraph(
         if (posKey === 'conditioning' && !cls.includes('guider')) continue;
         const posRef = inputs[posKey];
         if (Array.isArray(posRef) && typeof posRef[0] === 'string') {
-          collectUpstreamConditioning(posRef[0], positiveNodeIds);
+          collectUpstreamConditioning(posRef[0], positiveNodeIds, 'positive');
         }
       }
       const negRef = inputs.negative;
       if (Array.isArray(negRef) && typeof negRef[0] === 'string') {
-        collectUpstreamConditioning(negRef[0], negativeNodeIds);
+        collectUpstreamConditioning(negRef[0], negativeNodeIds, 'negative');
       }
     }
 
@@ -2559,10 +2576,13 @@ async function generateViaNightmare(
   const executeNativeFlow = async (flowId: string): Promise<GenerateImageResult> => {
     const isWorkflowPreserving =
       flowId === 'current' || flowId.startsWith('saved:') || Boolean(params.promptOnly);
+    const shouldSendNegative =
+      Boolean(negText) &&
+      (!isWorkflowPreserving || settings.comfyPreserveWorkflowNegative === false);
     const runPayload: Record<string, unknown> = {
       flow: flowId,
       prompt: params.prompt.trim(),
-      ...(negText ? { negative: negText } : {}),
+      ...(shouldSendNegative ? { negative: negText } : {}),
       seed: usedSeed,
     };
 

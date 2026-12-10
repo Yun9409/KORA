@@ -172,6 +172,7 @@ export interface LoadLiteRtResult {
   modelName: string;
   modelPath: string;
   backend: string;
+  baseUrl?: string;
   maxTokens?: number;
   requestedMaxTokens?: number;
   hasVision?: boolean;
@@ -452,6 +453,19 @@ export interface KoraOnDevicePlugin {
     hasMore: boolean;
   }>;
   openExternalUrl?(options: { url: string }): Promise<{ ok: boolean }>;
+  beginNativeFileSave(options: {
+    fileName: string;
+    mimeType?: string;
+    subDir?: string;
+  }): Promise<{ ok: boolean; sessionId: string; displayPath: string }>;
+  appendNativeFileChunk(options: {
+    sessionId: string;
+    base64: string;
+  }): Promise<{ ok: boolean; bytesWritten: number }>;
+  finishNativeFileSave(options: {
+    sessionId: string;
+    abort?: boolean;
+  }): Promise<{ ok: boolean; fileName?: string; displayPath?: string; bytesWritten?: number; aborted?: boolean }>;
   deleteExternalGalleryImages(options: {
     items: Array<{
       id: string;

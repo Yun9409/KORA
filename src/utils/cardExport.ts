@@ -1,4 +1,5 @@
 import type { CharacterCard, LorebookEntry } from '../types/studio';
+import { downloadBlobCrossPlatform } from './nativeFileDownload';
 
 function buildCharacterCardV2Payload(card: CharacterCard) {
   const entries = (card.lorebook || []).map((entry, idx) => ({
@@ -78,12 +79,7 @@ function buildCharacterCardV2Payload(card: CharacterCard) {
 }
 
 function triggerBlobDownload(blob: Blob, fileName: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  a.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  void downloadBlobCrossPlatform(blob, fileName, 'KoraStudio').catch(() => undefined);
 }
 
 function safeFileSlug(name: string, fallback: string): string {

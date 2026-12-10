@@ -207,7 +207,6 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
         onUpdateSettings({
           activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
           activeLocalModelId: found.id,
-          llmModelName: found.fileName,
         });
         setStatusNotice(`선택됨: ${found.fileName}`);
         await refreshEngineStatus();
@@ -295,9 +294,10 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               )}
               {Boolean(settings.llmBaseUrl.trim()) &&
                 (settings.llmFetchedModels.length > 0 ||
-                  Boolean(settings.llmModelName.trim())) && (
+                  Boolean(settings.llmModelName.trim() && !/\.(gguf|litertlm|task)$/i.test(settings.llmModelName))) && (
                   <optgroup label={`API (${apiHostLabel})`}>
                     {settings.llmModelName &&
+                      !/\.(gguf|litertlm|task)$/i.test(settings.llmModelName) &&
                       !settings.llmFetchedModels.includes(settings.llmModelName) && (
                         <option value={`api::${settings.llmModelName}`}>
                           {settings.llmModelName}

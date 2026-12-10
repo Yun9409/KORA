@@ -57,6 +57,8 @@ import {
 import {
   assembleThreeStageImagePrompt,
   CUSTOM_IMAGE_API_TEMPLATES,
+  LATEST_NOVELAI_MODELS,
+  LATEST_OPENROUTER_IMAGE_MODELS,
   testImageBackendConnection,
 } from '../utils/imageBackends';
 import {
@@ -74,6 +76,7 @@ import {
 import {
   getInstalledMmprojModels,
   reloadLocalLlmWithLifecycle,
+  updateLocalLlmIdleUnloadSetting,
 } from '../utils/onDeviceLifecycle';
 import {
   APP_LANGUAGE_OPTIONS,
@@ -296,6 +299,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [testingImageApi, setTestingImageApi] = useState(false);
   const [imageApiNotice, setImageApiNotice] = useState<string | null>(null);
   const [imageApiError, setImageApiError] = useState<string | null>(null);
+  const [fetchedImageModels, setFetchedImageModels] = useState<string[]>([]);
+  const [fetchedNightmareFlows, setFetchedNightmareFlows] = useState<string[]>([]);
   const [reloadingLocal, setReloadingLocal] = useState(false);
   const [apiNotice, setApiNotice] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -3016,11 +3021,47 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   className={numInputClass}
                 />
               </div>
+              {settings.imageBackend === 'nightmare' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">
+                      Nightmare 워크플로우 (Flow)
+                    </label>
+                    <select
+                      value={settings.nightmareFlow || 'current'}
+                      onChange={(e) => onUpdateSettings({ nightmareFlow: e.target.value })}
+                      className={numInputClass}
+                    >
+                      <option value="current">current (마지막 사용 워크플로우)</option>
+                      <option value="txt2img">txt2img (표준 파라미터)</option>
+                      {fetchedNightmareFlows
+                        .filter((f) => f && f !== 'current' && f !== 'txt2img')
+                        .map((f) => (
+                          <option key={f} value={f}>
+                            {f}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">
+                      Nightmare 모델 지정 (선택 · txt2img용)
+                    </label>
+                    <input
+                      type="text"
+                      value={settings.nightmareModelName}
+                      onChange={(e) => onUpdateSettings({ nightmareModelName: e.target.value })}
+                      placeholder="비워두면 Nightmare 현재 모델 사용"
+                      className={numInputClass}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* OpenRouter Image Override + NovelAI V5 */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   OpenRouter 이미지 전용 키 (비워두면 위 LLM 키 공유)
                 </label>
@@ -3034,9 +3075,45 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   spellCheck={false}
                   className={numInputClass}
                 />
+                <select
+                  value={
+                    LATEST_OPENROUTER_IMAGE_MODELS.some((m) => m.id === settings.openRouterImageModel) ||
+                    fetchedImageModels.includes(settings.openRouterImageModel)
+                      ? settings.openRouterImageModel
+                      : '__custom__'
+                  }
+                  onChange={(e) => {
+                    if (e.target.value !== '__custom__') {
+                      onUpdateSettings({ openRouterImageModel: e.target.value });
+                    }
+                  }}
+                  className={numInputClass}
+                  aria-label="OpenRouter 이미지 모델 선택"
+                >
+                  {LATEST_OPENROUTER_IMAGE_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                  {fetchedImageModels
+                    .filter((id) => !LATEST_OPENROUTER_IMAGE_MODELS.some((m) => m.id === id))
+                    .map((id) => (
+                      <option key={id} value={id}>
+                        {id}
+                      </option>
+                    ))}
+                  <option value="__custom__">직접 입력 ({settings.openRouterImageModel || '미지정'})</option>
+                </select>
+                <input
+                  type="text"
+                  value={settings.openRouterImageModel}
+                  onChange={(e) => onUpdateSettings({ openRouterImageModel: e.target.value })}
+                  placeholder="google/gemini-nano-banana-2.1"
+                  className={numInputClass}
+                />
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   NovelAI V5 / V4.5 Persistent API 토큰
                 </label>
@@ -3050,6 +3127,18 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   spellCheck={false}
                   className={numInputClass}
                 />
+                <select
+                  value={settings.novelAiModel}
+                  onChange={(e) => onUpdateSettings({ novelAiModel: e.target.value })}
+                  className={numInputClass}
+                  aria-label="NovelAI 모델 선택"
+                >
+                  {LATEST_NOVELAI_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
 
@@ -3078,6 +3167,13 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   placeholder="Forge 인증 키 (선택)"
                   autoComplete="off"
                   spellCheck={false}
+                  className={numInputClass}
+                />
+                <input
+                  type="text"
+                  value={settings.forgeModelName}
+                  onChange={(e) => onUpdateSettings({ forgeModelName: e.target.value })}
+                  placeholder="Forge 체크포인트 모델명 (선택)"
                   className={numInputClass}
                 />
               </div>
@@ -3315,6 +3411,69 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   placeholder="예: masterpiece, best quality, anime illustration (비워 두면 프리픽스 없이 전송)"
                   className="w-full px-3 py-2 rounded-lg kora-glass-input text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 resize-y"
                 />
+              </div>
+
+              {/* 공통 이미지 생성 파라미터 & Negative 프롬프트 */}
+              <div className="space-y-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/60">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">너비 (W)</label>
+                    <NumericInput
+                      value={settings.imgWidth}
+                      min={256}
+                      max={2048}
+                      fallbackOnEmpty={1024}
+                      onChange={(v) => onUpdateSettings({ imgWidth: v })}
+                      className={numInputClass}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">높이 (H)</label>
+                    <NumericInput
+                      value={settings.imgHeight}
+                      min={256}
+                      max={2048}
+                      fallbackOnEmpty={1024}
+                      onChange={(v) => onUpdateSettings({ imgHeight: v })}
+                      className={numInputClass}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">스텝 (Steps)</label>
+                    <NumericInput
+                      value={settings.imgSteps}
+                      min={1}
+                      max={100}
+                      fallbackOnEmpty={28}
+                      onChange={(v) => onUpdateSettings({ imgSteps: v })}
+                      className={numInputClass}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">CFG Scale</label>
+                    <NumericInput
+                      value={settings.imgCfgScale}
+                      allowFloat
+                      min={0}
+                      max={30}
+                      fallbackOnEmpty={6.5}
+                      onChange={(v) => onUpdateSettings({ imgCfgScale: v })}
+                      className={numInputClass}
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-slate-600 dark:text-slate-300">
+                    기본 Negative 프롬프트 (비우거나 워크플로우 원본 유지 ON 시 미덮어쓰기)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={settings.imgNegativePrompt || ''}
+                    onChange={(e) => onUpdateSettings({ imgNegativePrompt: e.target.value })}
+                    placeholder="lowres, worst quality, bad anatomy..."
+                    className="w-full px-3 py-2 rounded-lg kora-glass-input text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 resize-y"
+                  />
+                </div>
               </div>
 
               {/* (2) 전송 프롬프트 실시간 미리보기 (프리픽스 입력칸 바로 아래 배치) */}
@@ -3564,6 +3723,12 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 setImageApiError(null);
                 try {
                   const res = await testImageBackendConnection(settings);
+                  if (res.models && res.models.length > 0) {
+                    setFetchedImageModels(res.models);
+                  }
+                  if (res.flows && res.flows.length > 0) {
+                    setFetchedNightmareFlows(res.flows);
+                  }
                   if (res.ok) setImageApiNotice(`${res.message} (${res.latencyMs}ms)`);
                   else setImageApiError(res.message);
                 } finally {
@@ -4077,9 +4242,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       ? settings.llmIdleUnloadSec
                       : 60
                   }
-                  onChange={(e) =>
-                    onUpdateSettings({ llmIdleUnloadSec: Number(e.target.value) })
-                  }
+                  onChange={(e) => {
+                    const sec = Number(e.target.value);
+                    onUpdateSettings({ llmIdleUnloadSec: sec });
+                    updateLocalLlmIdleUnloadSetting(sec);
+                  }}
                   className="kora-input w-full h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100"
                 >
                   <option value={0}>{t('loader.idle.0')}</option>

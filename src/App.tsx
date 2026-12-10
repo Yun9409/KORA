@@ -105,6 +105,7 @@ import {
 } from './utils/studioPersistenceIdb';
 import { normalizeUrl } from './utils/localBackends';
 import { isNativeAndroidApp, KoraOnDevice } from './utils/nativeBridge';
+import { downloadBlobCrossPlatform } from './utils/nativeFileDownload';
 import { syncUnifiedGalleryFromNative } from './utils/imageGalleryIdb';
 import {
   openEmbeddedNightmareWithLifecycle,
@@ -194,11 +195,11 @@ function sanitizeLoadedModels(raw: unknown): LocalModel[] {
     .map((m) => {
       const lower = (m.fileName || '').toLowerCase();
       const isLiteRt = lower.endsWith('.litertlm') || lower.endsWith('.task');
-      if (m.category === 'encoder' && !isMmproj(lower)) {
+      if (isLiteRt && m.category === 'encoder') {
         return {
           ...m,
           category: 'llm' as const,
-          engine: isLiteRt ? ('litert' as const) : ('llama.cpp' as const),
+          engine: 'litert' as const,
           baseArch: 'LLM',
         };
       }
@@ -1387,12 +1388,11 @@ export default function App() {
       ],
       { type: 'application/json' }
     );
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `kora-studio-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    await downloadBlobCrossPlatform(
+      blob,
+      `kora-studio-backup-${new Date().toISOString().slice(0, 10)}.json`,
+      'KoraStudio'
+    );
   };
 
   const handleImportBackup = (jsonText: string) => {

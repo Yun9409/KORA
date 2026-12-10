@@ -54,7 +54,7 @@ import {
 import {
   runWithImageBackendLifecycle,
   runWithLocalLlmLifecycle,
-  unloadAllLocalLlm,
+  scheduleLocalLlmIdleUnload,
 } from '../utils/onDeviceLifecycle';
 import {
   buildWorkshopRagIndex,
@@ -477,8 +477,15 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
   useEffect(() => {
     return () => {
+      abortRef.current?.abort();
       workshopImgAbortRef.current?.abort();
-      void unloadAllLocalLlm();
+      if (
+        (settings.activeLlmRuntime === 'llama_native' ||
+          settings.activeLlmRuntime === 'litert_native') &&
+        settings.llmIdleUnloadSec === 0
+      ) {
+        scheduleLocalLlmIdleUnload(0);
+      }
     };
   }, []);
 

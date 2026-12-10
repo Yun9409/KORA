@@ -382,7 +382,6 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     onUpdateSettings({
       activeLlmRuntime: isLiteRt ? 'litert_native' : 'llama_native',
       activeLocalModelId: model.id,
-      llmModelName: model.fileName,
     });
     setNotice(
       `채팅 모델 선택됨: ${model.fileName} — 입력 시 자동 로드되며 유휴 상태가 지속되면 자동으로 언로드됩니다.`
@@ -418,6 +417,34 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     setError(null);
     setNotice(null);
     try {
+      if (isModelRunning(model)) {
+        await unloadAllLocalLlm().catch(() => undefined);
+      }
+      const clearDeletedSettings = () => {
+        const patch: Partial<EngineSettings> = {};
+        if (settings.llamaMmprojModelId === model.id) {
+          patch.llamaMmprojModelId = '';
+        }
+        if (settings.activeLocalModelId === model.id) {
+          patch.activeLocalModelId = '';
+          if (
+            settings.activeLlmRuntime === 'llama_native' ||
+            settings.activeLlmRuntime === 'litert_native'
+          ) {
+            patch.activeLlmRuntime = 'api';
+          }
+        }
+        if (
+          settings.llmModelName === model.fileName ||
+          settings.llmModelName === model.name
+        ) {
+          patch.llmModelName = '';
+        }
+        if (Object.keys(patch).length > 0) {
+          onUpdateSettings(patch);
+        }
+      };
+
       if (deleteFileOnDisk && isNative) {
         const res = await KoraOnDevice.deleteLocalModelFile({
           filePath: model.filePath || '',
@@ -427,11 +454,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           setError('파일 삭제에 실패했습니다. Android 파일 접근 권한을 확인해 주세요.');
           return;
         }
-        if (settings.llamaMmprojModelId === model.id) {
-          onUpdateSettings({ llamaMmprojModelId: '' });
-        } else if (settings.llmModelName === model.name) {
-          onUpdateSettings({ llmModelName: '' });
-        }
+        clearDeletedSettings();
         onDeleteModel(model.id);
         await refreshStatus();
         setNotice(
@@ -440,11 +463,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           }).`
         );
       } else {
-        if (settings.llamaMmprojModelId === model.id) {
-          onUpdateSettings({ llamaMmprojModelId: '' });
-        } else if (settings.llmModelName === model.name) {
-          onUpdateSettings({ llmModelName: '' });
-        }
+        clearDeletedSettings();
         onDeleteModel(model.id);
         setNotice(`"${model.name}" 항목을 목록에서 제거했습니다.`);
       }

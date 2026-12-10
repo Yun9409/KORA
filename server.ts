@@ -79,7 +79,7 @@ app.get('/api/hub/huggingface', async (req, res) => {
       hfHeaders.Authorization = `Bearer ${hfToken}`;
     }
     const response = await fetch(
-      `https://huggingface.co/api/models?${params.toString()}`,
+      `${upstreamBase}/api/models?${params.toString()}`,
       {
         headers: hfHeaders,
         signal: AbortSignal.timeout(12000),
@@ -405,9 +405,15 @@ app.post('/api/llm/models', async (req, res) => {
         name?: string;
         architecture?: { output_modalities?: string[] };
       }>;
+      models?: Array<string | { id?: string; name?: string }>;
     };
-    const models = (data.data || []).map((m) => m.id || '').filter(Boolean);
-    res.json({ models, rawData: data.data || [] });
+    const rawList = Array.isArray(data.data)
+      ? data.data
+      : Array.isArray(data.models)
+        ? data.models.map((m) => (typeof m === 'string' ? { id: m } : m))
+        : [];
+    const models = rawList.map((m) => m.id || m.name || '').filter(Boolean);
+    res.json({ models, rawData: rawList });
   } catch (err) {
     const message = err instanceof Error ? err.message : '원격 모델 목록 조회에 실패했습니다.';
     res.status(502).json({ error: message });
@@ -444,10 +450,16 @@ app.post('/api/llm/chat', async (req, res) => {
     }
     const data = (await response.json()) as {
       model?: string;
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{
+        message?: { content?: string; reasoning_content?: string; reasoning?: string };
+        text?: string;
+      }>;
     };
+    const msg = data.choices?.[0]?.message;
+    const reasoning = (msg?.reasoning_content || msg?.reasoning || '').trim();
     res.json({
-      text: data.choices?.[0]?.message?.content ?? '',
+      text: msg?.content ?? data.choices?.[0]?.text ?? '',
+      reasoning,
       model: data.model || String(payload.model || 'remote-llm'),
     });
   } catch (err) {
@@ -483,13 +495,15 @@ app.post('/api/image/proxy', async (req, res) => {
       headers.Accept = '*/*';
     }
     const upperMethod = method === 'GET' ? 'GET' : 'POST';
-    const response = await fetch(parsed.toString(), {
-      method: upperMethod,
-      headers,
-      body: upperMethod === 'POST' && payload ? JSON.stringify(payload) : undefined,
-      redirect: 'follow',
-      signal: AbortSignal.timeout(1_800_000),
-    });
+    const response = await fetchValidatedHttpsWithRedirects(
+      parsed,
+      {
+        method: upperMethod,
+        headers,
+        body: upperMethod === 'POST' && payload ? JSON.stringify(payload) : undefined,
+      },
+      1_800_000
+    );
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
       return res.status(response.status).json({

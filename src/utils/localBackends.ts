@@ -516,13 +516,19 @@ export async function testLocalLlmConnection(
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             modelsUrl,
-            token: accessToken?.trim() || '',
+            token: sanitizeBearerToken(accessToken),
             extraHeaders: parseExtraHeadersJson(extraHeadersJson),
           }),
         },
         15000
       );
-      const data = (await res.json()) as { models?: string[]; error?: string };
+      const rawText = await res.text();
+      let data: { models?: string[]; error?: string } = {};
+      try {
+        data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+      } catch {
+        if (!res.ok) throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 140)}`);
+      }
       if (!res.ok) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
@@ -610,6 +616,14 @@ export function extractThinkingAndContent(
 
   let remaining = rawContent || '';
   let isThinking = false;
+
+  // 0. Handle orphan closing </think> or </thought> when template pre-filled the opening tag
+  const orphanCloseMatch = remaining.match(/^([\s\S]*?)<\/(think|thought)>\s*([\s\S]*)$/i);
+  if (orphanCloseMatch && !/<(think|thought)>/i.test(orphanCloseMatch[1])) {
+    const clean = (orphanCloseMatch[1] || '').trim();
+    if (clean) thinkingParts.push(clean);
+    remaining = orphanCloseMatch[3] || '';
+  }
 
   // 1. Extract all completed <think>...</think> and <thought>...</thought> blocks
   const closedRe = /<(think|thought)>([\s\S]*?)<\/\1>/gi;
@@ -894,15 +908,28 @@ export async function sendLocalLlmChat(
     if (!isNativeAndroidApp()) {
       throw new Error('LiteRT-LM (.litertlm) 온디바이스 추론은 Android APK에서만 실행됩니다.');
     }
+    const liteRtTimeoutMs =
+      Math.max(30, Math.min(600, Math.round(settings.requestTimeoutSec ?? 180))) * 1000;
+    const allowLiteRtStream = settings.streamEnabled !== false;
+    const liteRtStops = settings.stopStrings
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
     const invokeLiteRt = (fit: ContextBudgetFitResult) =>
       new Promise<{ text: string; model: string; backend: string }>((resolve, reject) => {
         const requestId = `ltrt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
         let accRaw = '';
         let listenerHandle: { remove: () => Promise<void> } | null = null;
         let disposed = false;
+        let timeoutId: ReturnType<typeof setTimeout> | null = null;
         const cleanup = () => {
           if (disposed) return;
           disposed = true;
+          if (timeoutId !== null) {
+            clearTimeout(timeoutId);
+            timeoutId = null;
+          }
           if (signal) signal.removeEventListener('abort', onAbort);
           if (listenerHandle) {
             void listenerHandle.remove().catch(() => undefined);
@@ -917,6 +944,23 @@ export async function sendLocalLlmChat(
         if (signal) {
           signal.addEventListener('abort', onAbort, { once: true });
         }
+        timeoutId = setTimeout(() => {
+          cleanup();
+          void KoraOnDevice.cancelLiteRtChat().catch(() => undefined);
+          reject(new Error(`LiteRT-LM 응답 시간 초과 (${Math.round(liteRtTimeoutMs / 1000)}초)`));
+        }, liteRtTimeoutMs);
+
+        const liteRtMsgs =
+          settings.systemRoleMode === 'merge_user' && fit.systemInstruction.trim()
+            ? fit.messages.map((m, idx) =>
+                idx === 0 && m.role === 'user'
+                  ? { ...m, content: `[System Instructions]\n${fit.systemInstruction.trim()}\n\n${m.content}` }
+                  : m
+              )
+            : fit.messages;
+        const liteRtSys =
+          settings.systemRoleMode === 'merge_user' ? '' : fit.systemInstruction;
+
         const startCall = () => {
           if (disposed || signal?.aborted) {
             cleanup();
@@ -924,13 +968,13 @@ export async function sendLocalLlmChat(
             return;
           }
           KoraOnDevice.chatLiteRt({
-            systemInstruction: fit.systemInstruction,
-            messages: fit.messages,
+            systemInstruction: liteRtSys,
+            messages: liteRtMsgs,
             temperature: settings.temperature,
             topP: settings.topP,
             topK: settings.topK,
             seed: settings.seed,
-            requestId: onStream ? requestId : '',
+            requestId: onStream && allowLiteRtStream ? requestId : '',
           })
             .then((result) => {
               cleanup();
@@ -945,7 +989,7 @@ export async function sendLocalLlmChat(
               reject(err);
             });
         };
-        if (onStream && typeof KoraOnDevice.addListener === 'function') {
+        if (onStream && allowLiteRtStream && typeof KoraOnDevice.addListener === 'function') {
           KoraOnDevice.addListener('liteRtChunk', (ev) => {
             if (disposed || ev?.requestId !== requestId || !ev.delta) return;
             accRaw += ev.delta;
@@ -957,6 +1001,10 @@ export async function sendLocalLlmChat(
             });
           })
             .then((handle) => {
+              if (disposed) {
+                void handle.remove().catch(() => undefined);
+                return;
+              }
               listenerHandle = handle;
               startCall();
             })
@@ -982,9 +1030,16 @@ export async function sendLocalLlmChat(
         throw err;
       }
     }
-    const parsedLiteRt = extractThinkingAndContent(res.text || '');
+    let rawLiteRtText = res.text || '';
+    for (const stop of liteRtStops) {
+      const idx = rawLiteRtText.indexOf(stop);
+      if (idx >= 0) {
+        rawLiteRtText = rawLiteRtText.slice(0, idx);
+      }
+    }
+    const parsedLiteRt = extractThinkingAndContent(rawLiteRtText);
     return {
-      text: parsedLiteRt.content || (res.text || ''),
+      text: parsedLiteRt.content || rawLiteRtText,
       thinking: parsedLiteRt.thinking || undefined,
       model: `${res.model} (LiteRT ${res.backend})`,
     };
@@ -1483,14 +1538,17 @@ export async function sendLocalLlmChat(
           signal
         );
       }
-    } else if (options?.jsonMode && (res.status === 400 || res.status === 422)) {
+    } else if (res.status === 400 || res.status === 422) {
       const firstErrBody = await res.clone().text().catch(() => '');
+      const fallbackBody = options?.jsonMode
+        ? buildJsonModeFallbackBody(body, firstErrBody)
+        : buildMinimalOpenAiBody();
       res = await safeFetch(
         completionsUrl,
         {
           method: 'POST',
           headers,
-          body: JSON.stringify(buildJsonModeFallbackBody(body, firstErrBody)),
+          body: JSON.stringify(fallbackBody),
         },
         initialTimeoutMs,
         signal
@@ -1540,36 +1598,41 @@ export async function sendLocalLlmChat(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           completionsUrl,
-          token: settings.llmAccessToken?.trim() || '',
+          token: sanitizeBearerToken(settings.llmAccessToken),
           extraHeaders: parseExtraHeadersJson(settings.llmExtraHeadersJson),
           payload: payloadBody,
         }),
       },
-      90000,
+      initialTimeoutMs,
       signal
     );
-    const proxyData = (await proxyRes.json()) as {
-      text?: string;
-      model?: string;
-      error?: string;
-    };
+    const rawText = await proxyRes.text();
+    let proxyData: { text?: string; reasoning?: string; model?: string; error?: string } = {};
+    try {
+      proxyData = rawText ? (JSON.parse(rawText) as typeof proxyData) : {};
+    } catch {
+      proxyData = { error: rawText.slice(0, 220) };
+    }
     return { proxyRes, proxyData };
   };
 
   let { proxyRes: res, proxyData: data } = await sendViaProxy(body);
-  if (!res.ok && options?.jsonMode && (res.status === 400 || res.status === 422)) {
+  if (!res.ok && (res.status === 400 || res.status === 422)) {
     ({ proxyRes: res, proxyData: data } = await sendViaProxy(
-      buildJsonModeFallbackBody(body, data.error || '')
+      options?.jsonMode
+        ? buildJsonModeFallbackBody(body, data.error || '')
+        : buildMinimalOpenAiBody()
     ));
   }
   if (!res.ok) {
     throw new Error(data.error || `원격 LLM API 오류 (HTTP ${res.status})`);
   }
-  const parsedProxy = extractThinkingAndContent(data.text ?? '');
+  const parsedProxy = extractThinkingAndContent(data.text ?? '', data.reasoning ?? '');
   const finalProxyText =
     options?.jsonMode && !parsedProxy.content.trim()
-      ? (data.text ?? '').trim()
+      ? (data.text ?? data.reasoning ?? '').trim()
       : parsedProxy.content;
+  onStream?.({ ...parsedProxy, content: finalProxyText, isThinking: false });
   return {
     text: finalProxyText,
     thinking: parsedProxy.thinking || undefined,
@@ -1717,15 +1780,21 @@ export async function sendVisionLlmPrompt(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         completionsUrl,
-        token: settings.llmAccessToken?.trim() || '',
+        token: sanitizeBearerToken(settings.llmAccessToken),
         extraHeaders: parseExtraHeadersJson(settings.llmExtraHeadersJson),
         payload: body,
       }),
     },
-    90000,
+    Math.max(30, Math.min(600, Math.round(settings.requestTimeoutSec ?? 180))) * 1000,
     signal
   );
-  const data = (await res.json()) as { text?: string; model?: string; error?: string };
+  const rawText = await res.text();
+  let data: { text?: string; reasoning?: string; model?: string; error?: string } = {};
+  try {
+    data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+  } catch {
+    data = { error: rawText.slice(0, 220) };
+  }
   if (!res.ok) {
     throw new Error(data.error || `비전 모델 API 오류 (HTTP ${res.status})`);
   }

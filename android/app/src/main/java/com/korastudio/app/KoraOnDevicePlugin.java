@@ -123,6 +123,7 @@ import org.json.JSONObject;
 @CapacitorPlugin(name = "KoraOnDevice")
 public class KoraOnDevicePlugin extends Plugin {
     private static final ExecutorService IO_EXECUTOR = Executors.newCachedThreadPool();
+    private static final ExecutorService FILE_SAVE_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Pattern UNIX_PROC_PID_PATTERN = Pattern.compile("\\bpid=(\\d+)");
     private static volatile WeakReference<KoraOnDevicePlugin> sActivePlugin = null;
     private final Object gameDirMigrationLock = new Object();
@@ -4527,7 +4528,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @PluginMethod
     public void getInstalledAppVersion(PluginCall call) {
-        IO_EXECUTOR.execute(() -> {
+        FILE_SAVE_EXECUTOR.execute(() -> {
             try {
                 Context ctx = getContext();
                 PackageManager pm = ctx.getPackageManager();
@@ -5456,7 +5457,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @PluginMethod
     public void drainCapturedWebUiImages(PluginCall call) {
-        IO_EXECUTOR.execute(() -> {
+        FILE_SAVE_EXECUTOR.execute(() -> {
             try {
                 Context ctx = getContext();
                 JSArray imagesArr = new JSArray();
@@ -6152,7 +6153,7 @@ public class KoraOnDevicePlugin extends Plugin {
         final JSArray existingItemsArr = call.getArray("existingItems");
         final int limit = Math.max(1, Math.min(200, safeInt(call, "limit", 48)));
 
-        IO_EXECUTOR.execute(() -> {
+        FILE_SAVE_EXECUTOR.execute(() -> {
             try {
                 Context ctx = getContext();
                 if (ctx == null) {
@@ -11785,7 +11786,7 @@ public class KoraOnDevicePlugin extends Plugin {
         final String mimeType = call.getString("mimeType", "application/octet-stream");
         final String subDir = sanitizeDownloadSubDir(call.getString("subDir", "RisuAI"));
 
-        IO_EXECUTOR.execute(() -> {
+        FILE_SAVE_EXECUTOR.execute(() -> {
             try {
                 Context ctx = getContext();
                 String sessionId = UUID.randomUUID().toString();
@@ -11871,7 +11872,7 @@ public class KoraOnDevicePlugin extends Plugin {
             return;
         }
 
-        IO_EXECUTOR.execute(() -> {
+        FILE_SAVE_EXECUTOR.execute(() -> {
             try {
                 if (base64 != null && !base64.isEmpty()) {
                     byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
@@ -11908,7 +11909,7 @@ public class KoraOnDevicePlugin extends Plugin {
             return;
         }
 
-        IO_EXECUTOR.execute(() -> {
+        FILE_SAVE_EXECUTOR.execute(() -> {
             if (abort) {
                 abortNativeFileSaveSession(session);
                 JSObject ret = new JSObject();
