@@ -399,6 +399,7 @@ const getFileSrcElseRegex = /else\s*\{\s*let\s+ind\s*=\s*fileCache\.origin\.inde
 const blobCacheReplacement = `else {
             const koraBlobMap: Record<string, string> = ((window as any).__koraAssetBlobUrls ||= {});
             const koraBlobOrder: string[] = ((window as any).__koraAssetBlobOrder ||= []);
+            const koraInflight: Map<string, Promise<string>> = ((window as any).__koraAssetInflight ||= new Map());
             if (koraBlobMap[loc]) {
                 const existingIdx = koraBlobOrder.indexOf(loc);
                 if (existingIdx !== -1) {
@@ -414,24 +415,19 @@ const blobCacheReplacement = `else {
                     for (const k of Object.keys(map)) {
                         try { URL.revokeObjectURL(map[k]); } catch {}
                         delete map[k];
-                        const fcIdx = fileCache.origin.indexOf(k);
-                        if (fcIdx !== -1) {
-                            fileCache.origin.splice(fcIdx, 1);
-                            fileCache.res.splice(fcIdx, 1);
-                        }
                     }
                     koraBlobOrder.length = 0;
+                    koraInflight.clear();
                 });
             }
-            let ind = fileCache.origin.indexOf(loc);
-            if (ind === -1) {
-                ind = fileCache.origin.length;
-                fileCache.origin.push(loc);
-                fileCache.res.push('loading');
+            const existingInflight = koraInflight.get(loc);
+            if (existingInflight) {
+                return await existingInflight;
+            }
+            const loadPromise = (async (): Promise<string> => {
                 try {
                     const raw: any = await forageStorage.getItem(loc);
                     if (!raw) {
-                        fileCache.res[ind] = 'done';
                         return '';
                     }
                     const bytes: Uint8Array = raw instanceof Uint8Array
@@ -460,36 +456,26 @@ const blobCacheReplacement = `else {
                     }
                     const blobUrl = URL.createObjectURL(new Blob([bytes as any], { type: mime }));
                     koraBlobMap[loc] = blobUrl;
-                    koraBlobOrder.push(loc);
-                    fileCache.res[ind] = 'done';
+                    if (!koraBlobOrder.includes(loc)) {
+                        koraBlobOrder.push(loc);
+                    }
                     while (koraBlobOrder.length > 200) {
                         const evictedKey = koraBlobOrder.shift();
                         if (evictedKey && koraBlobMap[evictedKey]) {
                             try { URL.revokeObjectURL(koraBlobMap[evictedKey]); } catch {}
                             delete koraBlobMap[evictedKey];
                         }
-                        if (evictedKey) {
-                            const evIdx = fileCache.origin.indexOf(evictedKey);
-                            if (evIdx !== -1) {
-                                fileCache.origin.splice(evIdx, 1);
-                                fileCache.res.splice(evIdx, 1);
-                            }
-                        }
                     }
                     return blobUrl;
                 } catch (err) {
-                    fileCache.res[ind] = 'done';
                     console.error('[kora-risu] getFileSrc error:', err);
                     return '';
                 }
-            } else {
-                if (fileCache.res[ind] === 'loading') {
-                    while (fileCache.res[ind] === 'loading') {
-                        await sleep(10);
-                    }
-                }
-                return koraBlobMap[loc] || '';
-            }
+            })().finally(() => {
+                koraInflight.delete(loc);
+            });
+            koraInflight.set(loc, loadPromise);
+            return await loadPromise;
         }`;
 
 if (getFileSrcElseRegex.test(globalApi)) {

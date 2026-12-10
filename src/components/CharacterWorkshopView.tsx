@@ -982,6 +982,20 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     }
   };
 
+  const handleSendToRisuAI = async () => {
+    if (!activeChar || !onSendToRisuAI) return;
+    setErrorMsg(null);
+    try {
+      await onSendToRisuAI(activeChar);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'RisuAI로 캐릭터 카드를 전달하는 데 실패했습니다.'
+      );
+    }
+  };
+
   const handleImportLorebookFile = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
@@ -2521,7 +2535,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 {onSendToRisuAI && (
                   <button
                     type="button"
-                    onClick={() => void onSendToRisuAI(activeChar)}
+                    onClick={() => void handleSendToRisuAI()}
                     className="kora-btn-glass h-10 px-3 rounded-xl border-indigo-500/35 text-indigo-600 dark:text-indigo-300 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
                     title="현재 캐릭터 카드를 RisuAI 미니앱으로 바로 전달"
                   >

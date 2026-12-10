@@ -797,7 +797,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   const runCharacterTurns = async (
     baseGroup: GroupChatSession,
     forcedSpeakerId?: string,
-    replyCount = 1
+    replyCount = 1,
+    justSentUserMsg?: GroupChatMessage
   ) => {
     if (sendingLockRef.current || isSending) return;
     const members = baseGroup.memberCharIds
@@ -818,6 +819,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
     const targetGroupId = baseGroup.id;
     let workingGroup = baseGroup;
+    const turnAddedMessages: GroupChatMessage[] = justSentUserMsg ? [justSentUserMsg] : [];
     const groupMaxHistory = settings.contextMaxHistoryMessages ?? 20;
     const recentActive = workingGroup.messages.filter((m) => !m.disabled);
     const recentWindow = groupMaxHistory > 0 ? recentActive.slice(-groupMaxHistory) : recentActive;
@@ -838,21 +840,15 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
           for (let step = 0; step < totalSteps; step++) {
             if (controller.signal.aborted) break;
             const refGroup = groupSessionsRef.current.find((g) => g.id === targetGroupId);
-            const workingIds = new Set(workingGroup.messages.map((m) => m.id));
-            const refHasAllWorking =
-              Boolean(refGroup) &&
-              workingGroup.messages.every((m) =>
-                refGroup!.messages.some((rm) => rm.id === m.id)
-              );
             const liveGroup: GroupChatSession = refGroup
               ? {
                   ...refGroup,
-                  messages: refHasAllWorking
-                    ? refGroup.messages
-                    : [
-                        ...workingGroup.messages,
-                        ...refGroup.messages.filter((m) => !workingIds.has(m.id)),
-                      ],
+                  messages: [
+                    ...refGroup.messages,
+                    ...turnAddedMessages.filter(
+                      (tm) => !refGroup.messages.some((rm) => rm.id === tm.id)
+                    ),
+                  ],
                 }
               : workingGroup;
             const liveMembers = liveGroup.memberCharIds
@@ -868,6 +864,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             if (controller.signal.aborted) break;
 
             const updatedStamp = nowStamp();
+            turnAddedMessages.push(replyMsg);
+            const ensuredThisTurn = [...turnAddedMessages];
             workingGroup = {
               ...liveGroup,
               messages: [...liveGroup.messages, replyMsg],
@@ -877,16 +875,13 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
               targetGroupId,
               (prev) => {
                 const prevIds = new Set(prev.messages.map((m) => m.id));
-                const missingPrefix = liveGroup.messages.filter((m) => !prevIds.has(m.id));
-                const base =
-                  missingPrefix.length > 0
-                    ? [...prev.messages, ...missingPrefix]
-                    : prev.messages;
+                const missingFromTurn = ensuredThisTurn.filter((m) => !prevIds.has(m.id));
                 return {
                   ...prev,
-                  messages: base.some((m) => m.id === replyMsg.id)
-                    ? base
-                    : [...base, replyMsg],
+                  messages:
+                    missingFromTurn.length > 0
+                      ? [...prev.messages, ...missingFromTurn]
+                      : prev.messages,
                   updatedAt: updatedStamp,
                 };
               },
@@ -992,7 +987,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     );
 
     if (activeGroup.turnMode !== 'manual') {
-      await runCharacterTurns(updated, undefined, Math.max(1, activeGroup.autoChainReplies || 1));
+      await runCharacterTurns(updated, undefined, Math.max(1, activeGroup.autoChainReplies || 1), userMsg);
     }
   };
 

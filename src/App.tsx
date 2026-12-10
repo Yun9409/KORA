@@ -2139,22 +2139,30 @@ export default function App() {
                   });
                 }}
                 onSendToRisuAI={async (card) => {
-                  const blob = await buildCharacterCardCharxBlob(card);
-                  const bytes = new Uint8Array(await blob.arrayBuffer());
-                  const safeName =
-                    (card.name || 'character')
-                      .trim()
-                      .replace(/[\\/:*?"<>|]+/g, '_')
-                      .replace(/\s+/g, '_')
-                      .slice(0, 48) || 'character';
-                  setPendingRisuCardImport({
-                    fileName: `${safeName}.charx`,
-                    bytes,
-                    mimeType: 'application/zip',
-                    nonce: Date.now(),
-                  });
-                  setRisuVisited(true);
-                  navigateToTab('risu');
+                  try {
+                    const blob = await buildCharacterCardCharxBlob(card);
+                    const bytes = new Uint8Array(await blob.arrayBuffer());
+                    const safeName =
+                      (card.name || 'character')
+                        .trim()
+                        .replace(/[\\/:*?"<>|]+/g, '_')
+                        .replace(/\s+/g, '_')
+                        .slice(0, 48) || 'character';
+                    setPendingRisuCardImport({
+                      fileName: `${safeName}.charx`,
+                      bytes,
+                      mimeType: 'application/zip',
+                      nonce: Date.now(),
+                    });
+                    setRisuVisited(true);
+                    navigateToTab('risu');
+                  } catch (err) {
+                    throw new Error(
+                      err instanceof Error
+                        ? `RisuAI 전달용 .charx 변환 실패: ${err.message}`
+                        : 'RisuAI 전달용 .charx 변환에 실패했습니다.'
+                    );
+                  }
                 }}
                 onOpenChat={() => navigateToTab('chat')}
                 onOpenGroupChat={() => navigateToTab('group')}
