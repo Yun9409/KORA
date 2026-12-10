@@ -761,20 +761,35 @@ export function extractThinkingAndContent(
   rawContent: string,
   externalReasoning = ''
 ): LlmStreamUpdate {
-  const thinkingParts: string[] = [];
-  if (externalReasoning && externalReasoning.trim()) {
-    thinkingParts.push(externalReasoning.trim());
+  const trimmedExternal = externalReasoning ? externalReasoning.trim() : '';
+  const remainingInitial = rawContent || '';
+
+  // Fast path: skip regex scans completely when no XML-like tag exists in rawContent
+  if (remainingInitial.indexOf('<') === -1) {
+    const content = remainingInitial.trimStart();
+    return {
+      content,
+      thinking: trimmedExternal,
+      isThinking: Boolean(trimmedExternal && !content.trim()),
+    };
   }
 
-  let remaining = rawContent || '';
+  const thinkingParts: string[] = [];
+  if (trimmedExternal) {
+    thinkingParts.push(trimmedExternal);
+  }
+
+  let remaining = remainingInitial;
   let isThinking = false;
 
   // 0. Handle orphan closing </think> or </thought> when template pre-filled the opening tag
-  const orphanCloseMatch = remaining.match(/^([\s\S]*?)<\/(think|thought)>\s*([\s\S]*)$/i);
-  if (orphanCloseMatch && !/<(think|thought)>/i.test(orphanCloseMatch[1])) {
-    const clean = (orphanCloseMatch[1] || '').trim();
-    if (clean) thinkingParts.push(clean);
-    remaining = orphanCloseMatch[3] || '';
+  if (remaining.includes('</')) {
+    const orphanCloseMatch = remaining.match(/^([\s\S]*?)<\/(think|thought)>\s*([\s\S]*)$/i);
+    if (orphanCloseMatch && !/<(think|thought)>/i.test(orphanCloseMatch[1])) {
+      const clean = (orphanCloseMatch[1] || '').trim();
+      if (clean) thinkingParts.push(clean);
+      remaining = orphanCloseMatch[3] || '';
+    }
   }
 
   // 1. Extract all completed <think>...</think> and <thought>...</thought> blocks
@@ -792,7 +807,7 @@ export function extractThinkingAndContent(
     if (partialThink) thinkingParts.push(partialThink);
     remaining = remaining.slice(0, openMatch.index);
     isThinking = true;
-  } else if (externalReasoning && externalReasoning.trim() && !remaining.trim()) {
+  } else if (trimmedExternal && !remaining.trim()) {
     // Model is currently streaming reasoning_content before any final answer tokens arrive
     isThinking = true;
   }
@@ -1408,6 +1423,13 @@ export async function sendLocalLlmChat(
     );
   if (isLocal) {
     body.cache_prompt = settings.cachePrompt;
+    if (
+      settings.activeLlmRuntime === 'llama_native' &&
+      settings.cachePrompt &&
+      (settings.llamaParallelSlots ?? 1) === 1
+    ) {
+      body.id_slot = 0;
+    }
     if (settings.useJinja !== false && (!settings.enableThinking || isThinkingCapableModel)) {
       body.chat_template_kwargs = {
         enable_thinking: options?.jsonMode ? false : settings.enableThinking,
@@ -1620,12 +1642,37 @@ export async function sendLocalLlmChat(
           const decoder = new TextDecoder('utf-8');
           let sseBuf = '';
           let lastEmitAt = 0;
+          let pendingEmitTimer: ReturnType<typeof setTimeout> | null = null;
+          let hasNewDelta = false;
+          const STREAM_EMIT_INTERVAL_MS = 40;
+
+          const clearPendingEmit = () => {
+            if (pendingEmitTimer !== null) {
+              clearTimeout(pendingEmitTimer);
+              pendingEmitTimer = null;
+            }
+          };
 
           const emitNow = (force = false) => {
+            if (force) {
+              clearPendingEmit();
+              lastEmitAt = Date.now();
+              onStream(extractThinkingAndContent(rawContentAcc, reasoningAcc));
+              return;
+            }
             const now = Date.now();
-            if (!force && now - lastEmitAt < 50) return;
-            lastEmitAt = now;
-            onStream(extractThinkingAndContent(rawContentAcc, reasoningAcc));
+            const elapsed = now - lastEmitAt;
+            if (elapsed >= STREAM_EMIT_INTERVAL_MS) {
+              clearPendingEmit();
+              lastEmitAt = now;
+              onStream(extractThinkingAndContent(rawContentAcc, reasoningAcc));
+            } else if (pendingEmitTimer === null) {
+              pendingEmitTimer = setTimeout(() => {
+                pendingEmitTimer = null;
+                lastEmitAt = Date.now();
+                onStream(extractThinkingAndContent(rawContentAcc, reasoningAcc));
+              }, STREAM_EMIT_INTERVAL_MS - elapsed);
+            }
           };
 
           const processSseLine = (rawLine: string) => {
@@ -1664,35 +1711,70 @@ export async function sendLocalLlmChat(
               if (evt.model && !resolvedModel) resolvedModel = evt.model;
               const ch = evt.choices?.[0];
               const d = ch?.delta;
-              if (d?.reasoning_content) reasoningAcc += d.reasoning_content;
-              else if (d?.reasoning) reasoningAcc += d.reasoning;
-              if (typeof d?.content === 'string') rawContentAcc += d.content;
-              else if (typeof ch?.text === 'string') rawContentAcc += ch.text;
+              if (d?.reasoning_content) {
+                reasoningAcc += d.reasoning_content;
+                hasNewDelta = true;
+              } else if (d?.reasoning) {
+                reasoningAcc += d.reasoning;
+                hasNewDelta = true;
+              }
+              if (typeof d?.content === 'string' && d.content.length > 0) {
+                rawContentAcc += d.content;
+                hasNewDelta = true;
+              } else if (typeof ch?.text === 'string' && ch.text.length > 0) {
+                rawContentAcc += ch.text;
+                hasNewDelta = true;
+              }
             }
           };
 
-          while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            receivedAnyChunk = true;
-            resetIdleTimer(streamIdleMs);
-            sseBuf += decoder.decode(value, { stream: true });
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              receivedAnyChunk = true;
+              resetIdleTimer(streamIdleMs);
+              sseBuf += decoder.decode(value, { stream: true });
 
-            const lines = sseBuf.split(/\r?\n/);
-            sseBuf = lines.pop() ?? '';
-            for (const rawLine of lines) {
-              processSseLine(rawLine);
+              let lineStart = 0;
+              let nlIdx = sseBuf.indexOf('\n');
+              if (nlIdx !== -1) {
+                hasNewDelta = false;
+                while (nlIdx !== -1) {
+                  let lineEnd = nlIdx;
+                  if (lineEnd > lineStart && sseBuf.charCodeAt(lineEnd - 1) === 13) {
+                    lineEnd--;
+                  }
+                  if (lineEnd > lineStart) {
+                    processSseLine(sseBuf.slice(lineStart, lineEnd));
+                  }
+                  lineStart = nlIdx + 1;
+                  nlIdx = sseBuf.indexOf('\n', lineStart);
+                }
+                sseBuf = sseBuf.slice(lineStart);
+                if (hasNewDelta) {
+                  emitNow(false);
+                }
+              }
             }
-            emitNow(false);
-          }
 
-          // Flush trailing UTF-8 bytes and final SSE line at EOF
-          sseBuf += decoder.decode();
-          if (sseBuf.trim()) {
-            for (const tailLine of sseBuf.split(/\r?\n/)) {
-              processSseLine(tailLine);
+            // Flush trailing UTF-8 bytes and final SSE line at EOF
+            sseBuf += decoder.decode();
+            if (sseBuf.trim()) {
+              let start = 0;
+              let nlIdx = sseBuf.indexOf('\n');
+              while (nlIdx !== -1) {
+                processSseLine(sseBuf.slice(start, nlIdx));
+                start = nlIdx + 1;
+                nlIdx = sseBuf.indexOf('\n', start);
+              }
+              if (start < sseBuf.length) {
+                processSseLine(sseBuf.slice(start));
+              }
+              sseBuf = '';
             }
-            sseBuf = '';
+          } finally {
+            clearPendingEmit();
           }
 
           const finalParsed = extractThinkingAndContent(rawContentAcc, reasoningAcc);

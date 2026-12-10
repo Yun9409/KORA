@@ -64,6 +64,8 @@ export interface WorkshopCopilotProposal {
   conflicts: CopilotConflictWarning[];
 }
 
+export type CopilotResponseIssue = 'empty' | 'refusal' | 'parse_error' | 'error';
+
 export interface CopilotMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -72,6 +74,8 @@ export interface CopilotMessage {
   proposal?: WorkshopCopilotProposal;
   ragResult?: UnifiedRagResult | null;
   appliedSections?: Record<string, boolean>;
+  issueKind?: CopilotResponseIssue;
+  issueDetail?: string;
 }
 
 export interface CopilotUndoSnapshot {
@@ -225,6 +229,12 @@ export function buildCopilotUserPrompt(params: {
   };
 
   const recentConv = history
+    .filter(
+      (m) =>
+        m.issueKind !== 'refusal' &&
+        m.issueKind !== 'error' &&
+        m.issueKind !== 'empty'
+    )
     .slice(-6)
     .map((m) => `[${m.role === 'user' ? '사용자' : '상담사'}] ${m.text.slice(0, 350)}`)
     .join('\n');
@@ -591,6 +601,40 @@ export function parseCopilotResponseSafe(
     partialPatch: false,
     needsRetry: looksLikeBrokenJson,
   };
+}
+
+export function detectCopilotResponseIssue(
+  rawResponse: string,
+  parsed: CopilotParsedResponse
+): { issueKind?: CopilotResponseIssue; issueDetail?: string } {
+  const cleanRaw = (rawResponse || '').trim();
+  const cleanReply = (parsed.reply || '').trim();
+  if (!cleanRaw || !cleanReply) {
+    return {
+      issueKind: 'empty',
+      issueDetail: '모델이 빈 응답을 반환했습니다.',
+    };
+  }
+
+  if (!parsed.proposal) {
+    const refusalProbe = `${cleanRaw}\n${cleanReply}`;
+    const refusalRe =
+      /죄송하지만.{0,40}(도와드릴 수 없|생성할 수 없|작성할 수 없|제공할 수 없|응답할 수 없|정책|안전)|요청하신 내용은.{0,30}(생성|작성|지원).{0,15}어렵|안전\s*정책|I(?:'m| am)?\s+sorry.{0,40}(can(?:'t|not)|unable to)\s+(assist|help|fulfill|generate|create|comply)|I\s+(?:cannot|can't)\s+(?:assist|help|fulfill|generate|create|write|provide).{0,40}(?:request|content|that)|against\s+(?:my|our)\s+(?:safety|content)\s+polic/i;
+    if (refusalRe.test(refusalProbe)) {
+      return {
+        issueKind: 'refusal',
+        issueDetail: '안전 필터/정책으로 답변이 거부되었습니다. 삭제하거나 다시 요청해 보세요.',
+      };
+    }
+    if (parsed.needsRetry) {
+      return {
+        issueKind: 'parse_error',
+        issueDetail: 'JSON 형식 파싱에 실패해 검토 카드를 만들지 못했습니다.',
+      };
+    }
+  }
+
+  return {};
 }
 
 export function mergeCopilotProposal(

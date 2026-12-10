@@ -28,6 +28,7 @@ import {
 } from '../utils/nativeBridge';
 import {
   syncActiveLiteRtRuntimeFromStatus,
+  syncActiveLlamaRuntimeFromStatus,
   unloadAllLocalLlm,
 } from '../utils/onDeviceLifecycle';
 import { CollapsibleBlock } from './CollapsibleBlock';
@@ -192,6 +193,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       const s = await KoraOnDevice.getEngineStatus();
       setEngineStatus(s);
       syncActiveLiteRtRuntimeFromStatus(s);
+      syncActiveLlamaRuntimeFromStatus(s);
     } catch {
       // Ignore outside native runtime
     }
@@ -205,9 +207,11 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     };
     window.addEventListener('kora:engine-unloaded', onRuntimeChanged);
     window.addEventListener('kora:litert-runtime-updated', onRuntimeChanged);
+    window.addEventListener('kora:llama-runtime-updated', onRuntimeChanged);
     return () => {
       window.removeEventListener('kora:engine-unloaded', onRuntimeChanged);
       window.removeEventListener('kora:litert-runtime-updated', onRuntimeChanged);
+      window.removeEventListener('kora:llama-runtime-updated', onRuntimeChanged);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

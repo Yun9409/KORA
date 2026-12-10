@@ -139,6 +139,144 @@ export function syncActiveLiteRtRuntimeFromStatus(
   });
 }
 
+// ==================== Active llama.cpp Context & Thread State ====================
+
+export interface ActiveLlamaRuntimeInfo {
+  modelPath: string;
+  modelName: string;
+  backend: string;
+  requestedContextSize: number;
+  effectiveContextSize: number;
+  threads: number;
+  threadsBatch: number;
+  batchSize: number;
+  ubatchSize: number;
+  contextReduced: boolean;
+  memoryRescueMode: boolean;
+}
+
+let activeLlamaRuntimeInfo: ActiveLlamaRuntimeInfo | null = null;
+const llamaRuntimeListeners = new Set<(info: ActiveLlamaRuntimeInfo | null) => void>();
+
+function emitLlamaRuntimeInfo(): void {
+  for (const fn of Array.from(llamaRuntimeListeners)) {
+    try {
+      fn(activeLlamaRuntimeInfo);
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('kora:llama-runtime-updated', { detail: activeLlamaRuntimeInfo })
+      );
+    }
+  } catch {
+    // Ignore event dispatch failure
+  }
+}
+
+function setActiveLlamaRuntimeInfo(next: ActiveLlamaRuntimeInfo | null): void {
+  const prev = activeLlamaRuntimeInfo;
+  if (
+    prev?.modelPath === next?.modelPath &&
+    prev?.modelName === next?.modelName &&
+    prev?.backend === next?.backend &&
+    prev?.requestedContextSize === next?.requestedContextSize &&
+    prev?.effectiveContextSize === next?.effectiveContextSize &&
+    prev?.threads === next?.threads &&
+    prev?.threadsBatch === next?.threadsBatch &&
+    prev?.batchSize === next?.batchSize &&
+    prev?.ubatchSize === next?.ubatchSize &&
+    prev?.contextReduced === next?.contextReduced &&
+    prev?.memoryRescueMode === next?.memoryRescueMode
+  ) {
+    return;
+  }
+  activeLlamaRuntimeInfo = next;
+  emitLlamaRuntimeInfo();
+}
+
+export function getActiveLlamaRuntimeInfo(): ActiveLlamaRuntimeInfo | null {
+  return activeLlamaRuntimeInfo;
+}
+
+export function subscribeLlamaRuntimeInfo(
+  listener: (info: ActiveLlamaRuntimeInfo | null) => void
+): () => void {
+  llamaRuntimeListeners.add(listener);
+  try {
+    listener(activeLlamaRuntimeInfo);
+  } catch {
+    // Ignore initial emit error
+  }
+  return () => {
+    llamaRuntimeListeners.delete(listener);
+  };
+}
+
+export function syncActiveLlamaRuntimeFromStatus(
+  status: OnDeviceEngineStatus | null | undefined
+): void {
+  if (!status || !status.llamaRunning) {
+    setActiveLlamaRuntimeInfo(null);
+    return;
+  }
+  const effectiveContextSize = Math.max(0, Math.round(status.llamaContextSize || 0));
+  const requestedContextSize = Math.max(
+    effectiveContextSize,
+    Math.round(status.llamaRequestedContextSize || effectiveContextSize)
+  );
+  const backend = status.llamaActiveBackend || '';
+  setActiveLlamaRuntimeInfo({
+    modelPath: status.llamaLoadedPath || '',
+    modelName: status.llamaLoadedModel || '',
+    backend,
+    requestedContextSize,
+    effectiveContextSize,
+    threads: Math.max(0, Math.round(status.llamaThreads || 0)),
+    threadsBatch: Math.max(0, Math.round(status.llamaThreadsBatch || 0)),
+    batchSize: Math.max(0, Math.round(status.llamaBatchSize || 0)),
+    ubatchSize: Math.max(0, Math.round(status.llamaUbatchSize || 0)),
+    contextReduced:
+      requestedContextSize > 0 &&
+      effectiveContextSize > 0 &&
+      effectiveContextSize < requestedContextSize,
+    memoryRescueMode: backend.includes('대용량 메모리 최적화'),
+  });
+}
+
+function updateLlamaRuntimeInfoFromStartResult(
+  res: StartLlamaResult,
+  requestedFallbackCtx: number
+): void {
+  const effectiveContextSize = Math.max(
+    0,
+    Math.round(res.contextSize || requestedFallbackCtx || 0)
+  );
+  const requestedContextSize = Math.max(
+    effectiveContextSize,
+    Math.round(res.requestedContextSize || requestedFallbackCtx || effectiveContextSize)
+  );
+  setActiveLlamaRuntimeInfo({
+    modelPath: res.modelPath || '',
+    modelName: res.modelName || '',
+    backend: res.backend || '',
+    requestedContextSize,
+    effectiveContextSize,
+    threads: Math.max(0, Math.round(res.threads || 0)),
+    threadsBatch: Math.max(0, Math.round(res.threadsBatch || 0)),
+    batchSize: Math.max(0, Math.round(res.batchSize || 0)),
+    ubatchSize: Math.max(0, Math.round(res.ubatchSize || 0)),
+    contextReduced:
+      requestedContextSize > 0 &&
+      effectiveContextSize > 0 &&
+      effectiveContextSize < requestedContextSize,
+    memoryRescueMode: Boolean(res.memoryRescueMode),
+  });
+}
+
 function updateLiteRtRuntimeInfoFromLoadResult(res: LoadLiteRtResult): void {
   const effectiveMaxTokens = Math.max(0, Math.round(res.maxTokens || 0));
   const requestedMaxTokens = Math.max(
@@ -178,6 +316,11 @@ export function getEffectiveContextSizeForRuntime(
       return activeLiteRtRuntimeInfo.effectiveMaxTokens;
     }
     return getRequestedLiteRtContextSize(settings);
+  }
+  if (settings.activeLlmRuntime === 'llama_native') {
+    if (activeLlamaRuntimeInfo && activeLlamaRuntimeInfo.effectiveContextSize > 0) {
+      return activeLlamaRuntimeInfo.effectiveContextSize;
+    }
   }
   return Math.max(1024, Math.round(settings.contextSize || 8192));
 }
@@ -507,6 +650,7 @@ export async function unloadAllLocalLlm(options?: {
   cancelLocalLlmIdleUnload();
   lastLoadedSignature = '';
   setActiveLiteRtRuntimeInfo(null);
+  setActiveLlamaRuntimeInfo(null);
   dispatchEngineMemoryTrim();
   if (!isNativeAndroidApp()) return;
   await withLocalEngineLock(async () => {
@@ -648,6 +792,7 @@ export async function ensureLocalLlmLoaded(
     const status = await KoraOnDevice.getEngineStatus();
     setLocalLlmAuthToken(status?.localApiToken, parsePortFromBaseUrl(status?.llamaBaseUrl));
     syncActiveLiteRtRuntimeFromStatus(status);
+    syncActiveLlamaRuntimeFromStatus(status);
     if (
       isLiteRt &&
       status.liteRtLoaded &&
@@ -679,6 +824,7 @@ export async function ensureLocalLlmLoaded(
     // Trim WebView buffers and unload any competing local engine (including embedded Nightmare) first
     lastLoadedSignature = '';
     setActiveLiteRtRuntimeInfo(null);
+    setActiveLlamaRuntimeInfo(null);
     dispatchEngineMemoryTrim();
     onStatus?.('기존 로컬 엔진 메모리 해제 중...');
     try {
@@ -721,7 +867,12 @@ export async function ensureLocalLlmLoaded(
         })
       );
       setLocalLlmAuthToken(startRes?.localApiToken, startRes?.port);
-      if (startRes.memoryRescueMode) {
+      updateLlamaRuntimeInfoFromStartResult(startRes, settings.contextSize);
+      if (startRes.contextSize && startRes.contextSize < settings.contextSize) {
+        onStatus?.(
+          `메모리 보호를 위해 GGUF 컨텍스트가 ${settings.contextSize} → ${startRes.contextSize}으로 자동 조정되었습니다.`
+        );
+      } else if (startRes.memoryRescueMode) {
         onStatus?.('대용량 모델 RAM 최적화(CPU mmap) 모드로 로드되었습니다.');
       }
     }
@@ -827,6 +978,8 @@ export async function reloadLocalLlmWithLifecycle(
         throw new Error('현재 로컬 이미지 생성(Nightmare)이 진행 중입니다. 이미지 생성이 끝난 뒤 다시 시도해 주세요.');
       }
       lastLoadedSignature = '';
+      setActiveLiteRtRuntimeInfo(null);
+      setActiveLlamaRuntimeInfo(null);
       dispatchEngineMemoryTrim();
       try {
         await KoraOnDevice.unloadAllLocalEngines({ excludeNightmare: false });
@@ -866,6 +1019,7 @@ export async function reloadLocalLlmWithLifecycle(
         })
       );
       setLocalLlmAuthToken(res?.localApiToken, res?.port);
+      updateLlamaRuntimeInfoFromStartResult(res, settings.contextSize);
       lastLoadedSignature = buildLocalLlmLoadSignature(
         targetModel.filePath!,
         settings,

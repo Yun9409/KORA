@@ -100,6 +100,7 @@ import {
   runWithLocalLlmLifecycle,
   scheduleLocalLlmIdleUnload,
   subscribeLiteRtRuntimeInfo,
+  subscribeLlamaRuntimeInfo,
   unloadAllLocalLlm,
   unregisterBackgroundLlmController,
 } from '../utils/onDeviceLifecycle';
@@ -356,9 +357,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const [liteRtRuntimeVersion, setLiteRtRuntimeVersion] = useState(0);
   useEffect(() => {
-    return subscribeLiteRtRuntimeInfo(() => {
+    const unsubLiteRt = subscribeLiteRtRuntimeInfo(() => {
       setLiteRtRuntimeVersion((v) => v + 1);
     });
+    const unsubLlama = subscribeLlamaRuntimeInfo(() => {
+      setLiteRtRuntimeVersion((v) => v + 1);
+    });
+    return () => {
+      unsubLiteRt();
+      unsubLlama();
+    };
   }, []);
 
   const [isSending, setIsSending] = useState(false);

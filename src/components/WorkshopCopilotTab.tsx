@@ -6,10 +6,12 @@ import {
   ChevronDown,
   Globe2,
   Loader2,
+  RefreshCw,
   RotateCcw,
   Send,
   Sparkles,
   Square,
+  Trash2,
   UserPlus,
   Wand2,
 } from 'lucide-react';
@@ -36,6 +38,7 @@ import {
 import {
   buildCopilotSystemPrompt,
   buildCopilotUserPrompt,
+  detectCopilotResponseIssue,
   detectProposalConflicts,
   mergeCopilotProposal,
   parseCopilotResponseSafe,
@@ -179,25 +182,36 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
     abortRef.current?.abort();
   };
 
-  const handleSend = async (overrideText?: string) => {
-    const text = (overrideText ?? input).trim();
-    if (!text || busy) return;
+  const runCopilotTurn = async (params: {
+    userText: string;
+    historyBeforeUser: CopilotMessage[];
+    baseMessagesWithUser: CopilotMessage[];
+    insertAfterUserId?: string;
+    scrollOnDone?: boolean;
+  }) => {
+    const {
+      userText,
+      historyBeforeUser,
+      baseMessagesWithUser,
+      insertAfterUserId,
+      scrollOnDone = true,
+    } = params;
+    if (!userText.trim() || busy) return;
 
     if (!hasLlmReady) {
       onError('연결된 LLM 모델이 없습니다. 먼저 로컬 모델이나 API를 연결해 주세요.');
       return;
     }
 
-    const userMsg: CopilotMessage = {
-      id: `cop-u-${Date.now()}`,
-      role: 'user',
-      text,
-      createdAt: nowTimeCompact(),
-    };
+    let baseProposal: WorkshopCopilotProposal | null = null;
+    for (let i = historyBeforeUser.length - 1; i >= 0; i--) {
+      if (historyBeforeUser[i].proposal) {
+        baseProposal = historyBeforeUser[i].proposal!;
+        break;
+      }
+    }
 
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
-    if (!overrideText) setInput('');
+    setMessages(baseMessagesWithUser);
     setBusy(true);
     setStatusLabel('통합 RAG 맥락 조회 중...');
 
@@ -217,14 +231,22 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
         caller: `workshop:copilot:${copilotMode}`,
         mode: 'workshop',
         query: [
-          text,
+          userText,
           activeChar?.name,
           activeChar?.subtitle,
           linkedWorldview?.name,
         ]
           .filter(Boolean)
           .join(' '),
-        recentTurns: messages.slice(-4).map((m) => m.text),
+        recentTurns: historyBeforeUser
+          .filter(
+            (m) =>
+              m.issueKind !== 'refusal' &&
+              m.issueKind !== 'error' &&
+              m.issueKind !== 'empty'
+          )
+          .slice(-4)
+          .map((m) => m.text),
         keywords: [
           ...(activeChar ? [activeChar.name, ...activeChar.tags] : []),
           ...(linkedWorldview ? [linkedWorldview.name] : []),
@@ -262,16 +284,16 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
       const sysPrompt = buildCopilotSystemPrompt({
         mode: copilotMode,
         outputLanguage: targetLang,
-        hasActiveProposal: Boolean(latestProposal),
+        hasActiveProposal: Boolean(baseProposal),
       });
       const userPrompt = buildCopilotUserPrompt({
-        userInput: text,
+        userInput: userText,
         mode: copilotMode,
         activeChar: copilotMode === 'update' ? activeChar : null,
         activeWorldview: linkedWorldview,
         ragBlock: ragRes.promptBlock,
-        history: messages,
-        activeProposal: latestProposal,
+        history: historyBeforeUser,
+        activeProposal: baseProposal,
       });
 
       const rawResponse = await runWithLocalLlmLifecycle(
@@ -292,10 +314,17 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
         { activityKind: 'llm', activityLabel: 'AI 공방 상담 생성 중...' }
       );
 
+      let finalRawResponse = rawResponse;
       let parsed = parseCopilotResponseSafe(rawResponse, copilotMode);
+      const initialIssue = detectCopilotResponseIssue(rawResponse, parsed);
 
-      // Local model safety: 1 automatic lightweight JSON repair retry if malformed JSON
-      if (parsed.needsRetry && !controller.signal.aborted) {
+      // Local model safety: 1 automatic lightweight JSON repair retry if malformed JSON (skip if refusal/empty)
+      if (
+        parsed.needsRetry &&
+        initialIssue.issueKind !== 'refusal' &&
+        initialIssue.issueKind !== 'empty' &&
+        !controller.signal.aborted
+      ) {
         setStatusLabel('응답 구조 복구 재시도 중...');
         const repairRaw = await runWithLocalLlmLifecycle(
           copilotSettings,
@@ -317,12 +346,14 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
         const repaired = parseCopilotResponseSafe(repairRaw, copilotMode);
         if (repaired.proposal || !repaired.needsRetry) {
           parsed = repaired;
+          finalRawResponse = repairRaw;
         }
       }
 
+      const finalIssue = detectCopilotResponseIssue(finalRawResponse, parsed);
       let finalProposal = parsed.proposal;
-      if (finalProposal && parsed.partialPatch && latestProposal) {
-        finalProposal = mergeCopilotProposal(latestProposal, finalProposal);
+      if (finalProposal && parsed.partialPatch && baseProposal) {
+        finalProposal = mergeCopilotProposal(baseProposal, finalProposal);
       }
       if (finalProposal) {
         finalProposal = {
@@ -343,12 +374,34 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
         createdAt: nowTimeCompact(),
         proposal: finalProposal,
         ragResult: ragRes,
+        ...(finalIssue.issueKind
+          ? {
+              issueKind: finalIssue.issueKind,
+              issueDetail: finalIssue.issueDetail,
+            }
+          : {}),
       };
-      setMessages((prev) => [...prev, assistantMsg]);
-      window.setTimeout(
-        () => feedEndRef.current?.scrollIntoView({ behavior: 'smooth' }),
-        60
-      );
+
+      setMessages((prev) => {
+        if (insertAfterUserId) {
+          const anchorIdx = prev.findIndex((m) => m.id === insertAfterUserId);
+          if (anchorIdx >= 0) {
+            return [
+              ...prev.slice(0, anchorIdx + 1),
+              assistantMsg,
+              ...prev.slice(anchorIdx + 1),
+            ];
+          }
+        }
+        return [...prev, assistantMsg];
+      });
+
+      if (scrollOnDone) {
+        window.setTimeout(
+          () => feedEndRef.current?.scrollIntoView({ behavior: 'smooth' }),
+          60
+        );
+      }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
         onNotify('AI 공방 상담 응답을 중단했습니다.');
@@ -365,6 +418,78 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
       setBusy(false);
       setStatusLabel(null);
     }
+  };
+
+  const handleSend = async (overrideText?: string) => {
+    const text = (overrideText ?? input).trim();
+    if (!text || busy) return;
+    if (!hasLlmReady) {
+      onError('연결된 LLM 모델이 없습니다. 먼저 로컬 모델이나 API를 연결해 주세요.');
+      return;
+    }
+
+    const userMsg: CopilotMessage = {
+      id: `cop-u-${Date.now()}`,
+      role: 'user',
+      text,
+      createdAt: nowTimeCompact(),
+    };
+
+    if (!overrideText) setInput('');
+    await runCopilotTurn({
+      userText: text,
+      historyBeforeUser: messages,
+      baseMessagesWithUser: [...messages, userMsg],
+    });
+  };
+
+  const handleDeleteMessage = (msgId: string) => {
+    if (busy) return;
+    setMessages((prev) => prev.filter((m) => m.id !== msgId));
+  };
+
+  const handleRetryAssistantMessage = async (assistantMsgId: string) => {
+    if (busy) return;
+    const idx = messages.findIndex((m) => m.id === assistantMsgId);
+    if (idx < 0) return;
+
+    let userIdx = -1;
+    for (let i = idx - 1; i >= 0; i--) {
+      if (messages[i].role === 'user') {
+        userIdx = i;
+        break;
+      }
+    }
+    if (userIdx < 0) {
+      onError('다시 요청할 직전 사용자 메시지를 찾지 못했습니다.');
+      return;
+    }
+
+    const prevUserMsg = messages[userIdx];
+    const historyBeforeUser = messages.slice(0, userIdx);
+    const remainingMessages = messages.filter((m) => m.id !== assistantMsgId);
+
+    await runCopilotTurn({
+      userText: prevUserMsg.text,
+      historyBeforeUser,
+      baseMessagesWithUser: remainingMessages,
+      insertAfterUserId: prevUserMsg.id,
+      scrollOnDone: idx === messages.length - 1,
+    });
+  };
+
+  const handleResendUserMessage = async (userMsgId: string) => {
+    if (busy) return;
+    const userIdx = messages.findIndex((m) => m.id === userMsgId);
+    if (userIdx < 0) return;
+    const userMsg = messages[userIdx];
+    await runCopilotTurn({
+      userText: userMsg.text,
+      historyBeforeUser: messages.slice(0, userIdx),
+      baseMessagesWithUser: messages,
+      insertAfterUserId: userMsg.id,
+      scrollOnDone: userIdx === messages.length - 1,
+    });
   };
 
   return (
@@ -498,12 +623,36 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
             </div>
           </div>
         ) : (
-          messages.map((msg) => {
+          messages.map((msg, msgIndex) => {
             if (msg.role === 'user') {
+              const isLastMessage = msgIndex === messages.length - 1;
               return (
-                <div key={msg.id} className="flex justify-end">
+                <div key={msg.id} className="flex flex-col items-end gap-1">
                   <div className="max-w-[88%] sm:max-w-[75%] rounded-3xl bg-[var(--kora-tonal-bg)] text-[var(--kora-tonal-text)] px-4 py-2.5 text-xs sm:text-sm whitespace-pre-wrap leading-relaxed">
                     {msg.text}
+                  </div>
+                  <div className="flex items-center gap-1.5 px-1">
+                    {isLastMessage && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleResendUserMessage(msg.id)}
+                        className="kora-btn-tonal h-6 px-2.5 rounded-full text-[11px] font-semibold flex items-center gap-1 disabled:opacity-45"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>재전송</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleDeleteMessage(msg.id)}
+                      className="h-6 px-2 rounded-full text-[11px] text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 flex items-center gap-1 transition-colors disabled:opacity-45"
+                      title="메시지 삭제"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>삭제</span>
+                    </button>
                   </div>
                 </div>
               );
@@ -511,10 +660,31 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
 
             const prop = msg.proposal;
             const applied = msg.appliedSections || {};
+            const hasIssue = Boolean(msg.issueKind);
+            const isSevereIssue =
+              msg.issueKind === 'refusal' || msg.issueKind === 'error';
+            const issueBadgeText =
+              msg.issueKind === 'refusal'
+                ? '안전 필터 답변 거부 감지'
+                : msg.issueKind === 'parse_error'
+                  ? 'JSON 형식 오류 · 검토 카드 미생성'
+                  : msg.issueKind === 'empty'
+                    ? '빈 응답 감지'
+                    : msg.issueKind === 'error'
+                      ? '응답 생성 오류'
+                      : '';
 
             return (
               <div key={msg.id} className="space-y-2.5">
-                <div className="kora-surface rounded-3xl p-4 space-y-2.5">
+                <div
+                  className={`kora-surface rounded-3xl p-4 space-y-2.5 ${
+                    isSevereIssue
+                      ? 'ring-1 ring-rose-500/40 bg-rose-500/[0.04]'
+                      : hasIssue
+                        ? 'ring-1 ring-amber-500/40 bg-amber-500/[0.04]'
+                        : ''
+                  }`}
+                >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[var(--kora-accent-text)] flex items-center gap-1.5">
                       <Sparkles className="w-3.5 h-3.5" />
@@ -527,9 +697,54 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
                       <span className="text-[10px] text-slate-400">{msg.createdAt}</span>
                     </div>
                   </div>
+                  {hasIssue && (
+                    <div
+                      className={`rounded-2xl px-3 py-2 text-[11px] flex items-start gap-1.5 leading-relaxed ${
+                        isSevereIssue
+                          ? 'bg-rose-500/10 text-rose-500 dark:text-rose-300'
+                          : 'bg-amber-500/10 text-amber-600 dark:text-amber-300'
+                      }`}
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5 min-w-0">
+                        <p className="font-semibold">{issueBadgeText}</p>
+                        {msg.issueDetail && (
+                          <p className="opacity-90">{msg.issueDetail}</p>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   <p className="text-xs sm:text-sm text-slate-800 dark:text-[#E3E3E3] whitespace-pre-wrap leading-relaxed">
                     {msg.text}
                   </p>
+                  <div className="flex items-center justify-end gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleRetryAssistantMessage(msg.id)}
+                      className={`${
+                        hasIssue || !prop
+                          ? 'kora-btn-tonal font-semibold'
+                          : 'kora-btn-glass text-slate-600 dark:text-[#C4C7C5]'
+                      } h-7 px-2.5 rounded-full text-[11px] flex items-center gap-1 disabled:opacity-45`}
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>다시 받기</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleDeleteMessage(msg.id)}
+                      className={`h-7 px-2.5 rounded-full text-[11px] flex items-center gap-1 transition-colors disabled:opacity-45 ${
+                        hasIssue
+                          ? 'bg-rose-500/15 text-rose-500 dark:text-rose-300 font-semibold hover:bg-rose-500/20'
+                          : 'kora-btn-glass text-slate-500 dark:text-[#9AA0A6] hover:text-rose-400'
+                      }`}
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>삭제</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Structured Review Proposal Card */}

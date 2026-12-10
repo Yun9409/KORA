@@ -197,6 +197,12 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile String llamaLoadedMmprojPath = "";
     private volatile String llamaActiveBackend = "";
     private volatile int llamaPort = 8080;
+    private volatile int llamaLoadedContextSize = 0;
+    private volatile int llamaRequestedContextSize = 0;
+    private volatile int llamaEffectiveThreads = 0;
+    private volatile int llamaEffectiveThreadsBatch = 0;
+    private volatile int llamaEffectiveBatchSize = 0;
+    private volatile int llamaEffectiveUbatchSize = 0;
     private final Deque<String> llamaLogRing = new ArrayDeque<>();
     // Cached runtime capability probe for bundled libllama_server.so
     private volatile boolean llamaCapsProbed = false;
@@ -209,6 +215,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean llamaSupportsCorsOriginsFlag = false;
     private volatile boolean llamaSupportsReasoningFormatFlag = false;
     private volatile boolean llamaSupportsCacheReuseFlag = false;
+    private volatile boolean llamaSupportsSlotPromptSimilarityFlag = false;
     private volatile boolean llamaSupportsApiKeyFlag = false;
     private volatile String localLlmApiToken = "";
 
@@ -1467,6 +1474,12 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("llamaLoadedMmprojPath", llamaAlive ? llamaLoadedMmprojPath : "");
                 ret.put("llamaHasVision", llamaAlive && !llamaLoadedMmprojPath.isEmpty());
                 ret.put("llamaActiveBackend", llamaAlive ? llamaActiveBackend : "");
+                ret.put("llamaContextSize", llamaAlive ? llamaLoadedContextSize : 0);
+                ret.put("llamaRequestedContextSize", llamaAlive ? llamaRequestedContextSize : 0);
+                ret.put("llamaThreads", llamaAlive ? llamaEffectiveThreads : 0);
+                ret.put("llamaThreadsBatch", llamaAlive ? llamaEffectiveThreadsBatch : 0);
+                ret.put("llamaBatchSize", llamaAlive ? llamaEffectiveBatchSize : 0);
+                ret.put("llamaUbatchSize", llamaAlive ? llamaEffectiveUbatchSize : 0);
                 ret.put("llamaLogTail", getLlamaLogTail());
                 ret.put("llamaBaseUrl", "http://127.0.0.1:" + llamaPort + "/v1");
                 ret.put("liteRtLoaded", liteRtReady);
@@ -2207,11 +2220,18 @@ public class KoraOnDevicePlugin extends Plugin {
 
     // ==================== 1. Embedded llama.cpp Engine (.gguf) ====================
 
-    private int detectPerformanceCoreCount() {
+    /**
+     * Inspects Android big.LITTLE core max frequencies to derive balanced decode (`-t`)
+     * and prefill (`-tb`) thread counts without hitting LITTLE-core barrier stalls.
+     */
+    private int[] detectLlamaThreadProfile() {
         int availCores = Math.max(2, Runtime.getRuntime().availableProcessors());
+        int perfCores = availCores < 4 ? availCores : Math.max(2, Math.min(6, availCores / 2));
         try {
             long[] freqs = new long[availCores];
             long peak = 0L;
+            long minFreq = Long.MAX_VALUE;
+            int validCount = 0;
             for (int i = 0; i < availCores; i++) {
                 File f = new File("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq");
                 if (f.isFile() && f.canRead()) {
@@ -2220,23 +2240,52 @@ public class KoraOnDevicePlugin extends Plugin {
                         long v = Long.parseLong(s);
                         freqs[i] = v;
                         if (v > peak) peak = v;
+                        if (v > 0L && v < minFreq) minFreq = v;
+                        validCount++;
                     }
                 }
             }
-            if (peak > 0L) {
+            if (validCount >= 2 && peak > 0L && minFreq < peak * 0.92) {
+                int littleCores = 0;
+                for (int i = 0; i < availCores; i++) {
+                    long v = freqs[i];
+                    if (v > 0L && v <= minFreq * 1.12 && v < peak * 0.78) {
+                        littleCores++;
+                    }
+                }
+                int nonLittle = availCores - littleCores;
+                if (nonLittle > 0) {
+                    perfCores = nonLittle;
+                }
+            } else if (peak > 0L) {
                 long threshold = (long) (peak * 0.72);
                 int perf = 0;
                 for (long v : freqs) {
                     if (v >= threshold) perf++;
                 }
                 if (perf > 0) {
-                    return availCores < 4 ? availCores : Math.max(2, Math.min(6, perf));
+                    perfCores = perf;
                 }
             }
         } catch (Throwable ignored) {
             // Fall back to processor-based heuristic
         }
-        return availCores < 4 ? availCores : Math.max(2, Math.min(6, availCores / 2));
+
+        int decodeThreads = availCores < 4
+            ? Math.max(1, availCores - 1)
+            : Math.max(2, Math.min(6, perfCores));
+        int batchThreads;
+        if (availCores >= 6) {
+            if (perfCores >= 4) {
+                batchThreads = Math.min(6, Math.max(decodeThreads, availCores - 2));
+            } else {
+                batchThreads = Math.min(6, Math.max(decodeThreads + 2, availCores - 2));
+            }
+        } else {
+            batchThreads = Math.max(decodeThreads, Math.min(availCores, availCores - 1));
+        }
+        batchThreads = Math.max(decodeThreads, Math.min(availCores, batchThreads));
+        return new int[] { decodeThreads, batchThreads };
     }
 
     @PluginMethod
@@ -2246,17 +2295,19 @@ public class KoraOnDevicePlugin extends Plugin {
         int port = safeInt(call, "port", 8080);
         int contextSize = safeInt(call, "contextSize", 4096);
         int availCores = Math.max(2, Runtime.getRuntime().availableProcessors());
-        int threads = safeInt(call, "threads", 4);
-        int threadsBatch = safeInt(call, "threadsBatch", 6);
-        int batchSize = safeInt(call, "batchSize", 1024);
-        int ubatchSize = safeInt(call, "ubatchSize", 512);
+        int threads = safeInt(call, "threads", 0);
+        int threadsBatch = safeInt(call, "threadsBatch", 0);
+        int batchSize = safeInt(call, "batchSize", 512);
+        int ubatchSize = safeInt(call, "ubatchSize", 256);
         int nGpuLayers = safeInt(call, "nGpuLayers", -1);
-        final boolean usingLegacyThreadDefaults = (threads == 4 && threadsBatch == 4 && availCores >= 6);
+        final int[] autoProfile = detectLlamaThreadProfile();
+        final boolean usingLegacyThreadDefaults =
+            (availCores >= 6 && threads == 4 && (threadsBatch == 4 || threadsBatch == 6));
         final int effThreads = Math.max(1, Math.min(availCores, (threads <= 0 || usingLegacyThreadDefaults)
-            ? detectPerformanceCoreCount()
+            ? autoProfile[0]
             : threads));
         final int effThreadsBatch = Math.max(effThreads, Math.min(availCores, (threadsBatch <= 0 || usingLegacyThreadDefaults)
-            ? Math.max(effThreads, Math.min(8, availCores))
+            ? autoProfile[1]
             : threadsBatch));
 
         String kvCacheTypeK = call.getString("kvCacheTypeK", "q8_0");
@@ -2328,6 +2379,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     long availRamBytes = readRealMemoryStats().availBytes;
 
                     int effCtx = Math.max(512, contextSize);
+                    llamaRequestedContextSize = effCtx;
                     int effBatch = Math.max(64, batchSize);
                     int effUbatch = Math.max(32, Math.min(effBatch, ubatchSize));
                     // Always enforce use_mmap=true & use_mlock=false in maxMemoryMode so OS demand-pages weights safely
@@ -2362,11 +2414,19 @@ public class KoraOnDevicePlugin extends Plugin {
                     boolean noMmprojOffload = false;
                     boolean appliedAutoTightFit = false;
 
-                    // Mobile RAM-aware sizing: keep 1024/512 prompt throughput under headroom and throttle only under RAM pressure
+                    // Mobile RAM & cache-friendly sizing: default 512/256 on CPU or moderate RAM pressure
                     effBatch = Math.min(effBatch, 1024);
                     effUbatch = Math.min(effUbatch, 512);
+                    if ("cpu".equalsIgnoreCase(effAcc) || "0".equals(nglArg)) {
+                        effBatch = Math.min(effBatch, 512);
+                        effUbatch = Math.min(effUbatch, 256);
+                    }
                     if (maxMemoryMode && availRamBytes > 0L) {
                         double pressure = (double) totalWeightBytes / (double) availRamBytes;
+                        if (pressure > 0.55) {
+                            effBatch = Math.min(effBatch, 512);
+                            effUbatch = Math.min(effUbatch, 256);
+                        }
                         if (pressure > 0.65) {
                             appliedAutoTightFit = true;
                             effBatch = Math.min(effBatch, 512);
@@ -2532,6 +2592,12 @@ public class KoraOnDevicePlugin extends Plugin {
                     ret.put("localApiToken", getOrCreateLocalLlmApiToken());
                     ret.put("backend", detected);
                     ret.put("memoryRescueMode", memoryRescueUsed);
+                    ret.put("contextSize", llamaLoadedContextSize);
+                    ret.put("requestedContextSize", llamaRequestedContextSize);
+                    ret.put("threads", llamaEffectiveThreads);
+                    ret.put("threadsBatch", llamaEffectiveThreadsBatch);
+                    ret.put("batchSize", llamaEffectiveBatchSize);
+                    ret.put("ubatchSize", llamaEffectiveUbatchSize);
                     call.resolve(ret);
                 } catch (Exception e) {
                     call.reject("내장 llama.cpp 실행 실패: " + e.getMessage());
@@ -2557,6 +2623,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 llamaSupportsCorsOriginsFlag = helpOut.contains("--cors-origins");
                 llamaSupportsReasoningFormatFlag = helpOut.contains("--reasoning-format");
                 llamaSupportsCacheReuseFlag = helpOut.contains("--cache-reuse");
+                llamaSupportsSlotPromptSimilarityFlag = helpOut.contains("--slot-prompt-similarity");
                 llamaSupportsApiKeyFlag = helpOut.contains("--api-key");
                 llamaCapsProbed = true;
             }
@@ -2623,11 +2690,21 @@ public class KoraOnDevicePlugin extends Plugin {
         String reasoningFormat,
         boolean runInferenceSmokeTest
     ) throws Exception {
+        int effContextSize = Math.max(512, contextSize);
+        int effThreadsVal = Math.max(1, threads);
+        int effThreadsBatchVal = Math.max(1, threadsBatch);
+        int effBatchVal = Math.max(64, batchSize);
+        int effUbatchVal = Math.max(32, Math.min(effBatchVal, ubatchSize));
         llamaPort = port;
         llamaLoadedModel = modelFile.getName();
         llamaLoadedPath = modelFile.getAbsolutePath();
         llamaLoadedMmprojPath = mmprojFile != null ? mmprojFile.getAbsolutePath() : "";
         llamaActiveBackend = "";
+        llamaLoadedContextSize = effContextSize;
+        llamaEffectiveThreads = effThreadsVal;
+        llamaEffectiveThreadsBatch = effThreadsBatchVal;
+        llamaEffectiveBatchSize = effBatchVal;
+        llamaEffectiveUbatchSize = effUbatchVal;
         synchronized (llamaLogRing) {
             llamaLogRing.clear();
         }
@@ -2723,7 +2800,11 @@ public class KoraOnDevicePlugin extends Plugin {
         }
         if (llamaSupportsCacheReuseFlag) {
             cmd.add("--cache-reuse");
-            cmd.add("64");
+            cmd.add("32");
+        }
+        if (llamaSupportsSlotPromptSimilarityFlag && parallelSlots == 1) {
+            cmd.add("--slot-prompt-similarity");
+            cmd.add("0.1");
         }
 
         if ("custom".equalsIgnoreCase(chatTemplateMode) && customChatTemplate != null && !customChatTemplate.trim().isEmpty()) {
@@ -2807,6 +2888,12 @@ public class KoraOnDevicePlugin extends Plugin {
                 llamaLoadedPath = "";
                 llamaLoadedMmprojPath = "";
                 llamaActiveBackend = "";
+                llamaLoadedContextSize = 0;
+                llamaRequestedContextSize = 0;
+                llamaEffectiveThreads = 0;
+                llamaEffectiveThreadsBatch = 0;
+                llamaEffectiveBatchSize = 0;
+                llamaEffectiveUbatchSize = 0;
                 String exitMsg = tail.isEmpty()
                     ? ("(출력 로그 없음 — 가속기: " + accelerator + ", ngl=" + nglArg + ", kv=" + safeK + ")")
                     : tail;
@@ -2950,6 +3037,12 @@ public class KoraOnDevicePlugin extends Plugin {
         llamaLoadedPath = "";
         llamaLoadedMmprojPath = "";
         llamaActiveBackend = "";
+        llamaLoadedContextSize = 0;
+        llamaRequestedContextSize = 0;
+        llamaEffectiveThreads = 0;
+        llamaEffectiveThreadsBatch = 0;
+        llamaEffectiveBatchSize = 0;
+        llamaEffectiveUbatchSize = 0;
         synchronized (llamaLogRing) {
             llamaLogRing.clear();
         }

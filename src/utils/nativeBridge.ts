@@ -59,6 +59,12 @@ export interface OnDeviceEngineStatus {
   llamaLoadedMmprojPath?: string;
   llamaHasVision?: boolean;
   llamaActiveBackend?: string;
+  llamaContextSize?: number;
+  llamaRequestedContextSize?: number;
+  llamaThreads?: number;
+  llamaThreadsBatch?: number;
+  llamaBatchSize?: number;
+  llamaUbatchSize?: number;
   llamaLogTail?: string;
   llamaBaseUrl: string;
   liteRtLoaded: boolean;
@@ -150,6 +156,12 @@ export interface StartLlamaResult {
   mmprojPath?: string;
   hasVision?: boolean;
   memoryRescueMode?: boolean;
+  contextSize?: number;
+  requestedContextSize?: number;
+  threads?: number;
+  threadsBatch?: number;
+  batchSize?: number;
+  ubatchSize?: number;
 }
 
 export interface NativeDownloadStatus {

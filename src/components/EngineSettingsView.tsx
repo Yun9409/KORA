@@ -82,15 +82,19 @@ import {
   type ComponentUpdateSummary,
 } from '../utils/componentUpdater';
 import {
+  getActiveLlamaRuntimeInfo,
   getActiveLiteRtRuntimeInfo,
   getInstalledMmprojModels,
   getRequestedLiteRtContextSize,
   isMmprojModelFile,
   reloadLocalLlmWithLifecycle,
+  subscribeLlamaRuntimeInfo,
   subscribeLiteRtRuntimeInfo,
+  syncActiveLlamaRuntimeFromStatus,
   syncActiveLiteRtRuntimeFromStatus,
   unloadAllLocalLlm,
   updateLocalLlmIdleUnloadSetting,
+  type ActiveLlamaRuntimeInfo,
   type ActiveLiteRtRuntimeInfo,
 } from '../utils/onDeviceLifecycle';
 import {
@@ -380,6 +384,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [liteRtInfo, setLiteRtInfo] = useState<ActiveLiteRtRuntimeInfo | null>(() =>
     getActiveLiteRtRuntimeInfo()
   );
+  const [llamaInfo, setLlamaInfo] = useState<ActiveLlamaRuntimeInfo | null>(() =>
+    getActiveLlamaRuntimeInfo()
+  );
   const [unloadingRam, setUnloadingRam] = useState(false);
   const [personaFormOpen, setPersonaFormOpen] = useState(false);
   const [editingPersonaId, setEditingPersonaId] = useState<string | null>(null);
@@ -530,6 +537,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         .then((s) => {
           setEngineStatus(s);
           syncActiveLiteRtRuntimeFromStatus(s);
+          syncActiveLlamaRuntimeFromStatus(s);
         })
         .catch(() => {});
     };
@@ -537,13 +545,19 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     const unsubLiteRt = subscribeLiteRtRuntimeInfo((info) => {
       setLiteRtInfo(info);
     });
+    const unsubLlama = subscribeLlamaRuntimeInfo((info) => {
+      setLlamaInfo(info);
+    });
     const onEngineChanged = () => refreshNativeStatus();
     window.addEventListener('kora:engine-unloaded', onEngineChanged);
     window.addEventListener('kora:litert-runtime-updated', onEngineChanged);
+    window.addEventListener('kora:llama-runtime-updated', onEngineChanged);
     return () => {
       unsubLiteRt();
+      unsubLlama();
       window.removeEventListener('kora:engine-unloaded', onEngineChanged);
       window.removeEventListener('kora:litert-runtime-updated', onEngineChanged);
+      window.removeEventListener('kora:llama-runtime-updated', onEngineChanged);
     };
   }, [isNative]);
 
@@ -650,6 +664,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       if (s) {
         setEngineStatus(s);
         syncActiveLiteRtRuntimeFromStatus(s);
+        syncActiveLlamaRuntimeFromStatus(s);
       }
       setApiNotice('백그라운드 로컬 모델 RAM을 안전하게 해제했습니다.');
     } finally {
@@ -761,13 +776,14 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         const visionNote = res.hasVision ? ' · Vision(mmproj) 활성' : '';
         const rescueNote = res.memoryRescueMode ? ' · 대용량 RAM 복구(CPU mmap)' : '';
         setLoaderNotice(
-          `llama.cpp 재시작 완료: ${res.modelName}${backendNote}${visionNote}${rescueNote} (K:${settings.kvCacheTypeK} / V:${settings.kvCacheTypeV} · FA:${settings.flashAttn} · ctx:${settings.contextSize})`
+          `llama.cpp 재시작 완료: ${res.modelName}${backendNote}${visionNote}${rescueNote} (K:${settings.kvCacheTypeK} / V:${settings.kvCacheTypeV} · FA:${settings.flashAttn} · ctx:${res.contextSize || settings.contextSize})`
         );
       }
       void KoraOnDevice.getEngineStatus()
         .then((s) => {
           setEngineStatus(s);
           syncActiveLiteRtRuntimeFromStatus(s);
+          syncActiveLlamaRuntimeFromStatus(s);
         })
         .catch(() => {});
     } catch (err) {
@@ -4596,15 +4612,29 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   llama.cpp (.gguf) 하드웨어 가속 백엔드
                 </p>
                 {engineStatus?.llamaRunning && engineStatus.llamaActiveBackend && (
-                  <span
-                    className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold ${
-                      /vulkan|hexagon|npu|htp|opencl|gpu/i.test(engineStatus.llamaActiveBackend)
-                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                        : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                    }`}
-                  >
-                    실행 중: {engineStatus.llamaActiveBackend}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold ${
+                        /vulkan|hexagon|npu|htp|opencl|gpu/i.test(engineStatus.llamaActiveBackend)
+                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                          : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      실행 중: {engineStatus.llamaActiveBackend}
+                    </span>
+                    {llamaInfo && llamaInfo.effectiveContextSize > 0 && (
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-mono ${
+                          llamaInfo.contextReduced
+                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 font-semibold'
+                            : 'bg-[var(--kora-surface-2)] text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        ctx {llamaInfo.effectiveContextSize} · t {llamaInfo.threads}/{llamaInfo.threadsBatch} · b {llamaInfo.batchSize}/{llamaInfo.ubatchSize}
+                        {llamaInfo.contextReduced ? ' (RAM 보호 조정)' : ''}
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -5011,13 +5041,13 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               <div className="space-y-1">
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                  생성 스레드 (-t)
+                  생성 스레드 (-t, 0=자동)
                 </label>
                 <NumericInput
                   value={settings.nThreads}
-                  min={1}
+                  min={0}
                   max={16}
-                  fallbackOnEmpty={4}
+                  fallbackOnEmpty={0}
                   onChange={(v) => onUpdateSettings({ nThreads: v })}
                   className={numInputClass}
                 />
@@ -5025,13 +5055,13 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
 
               <div className="space-y-1">
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                  배치 스레드 (-tb)
+                  배치 스레드 (-tb, 0=자동)
                 </label>
                 <NumericInput
                   value={settings.nThreadsBatch}
-                  min={1}
+                  min={0}
                   max={16}
-                  fallbackOnEmpty={6}
+                  fallbackOnEmpty={0}
                   onChange={(v) => onUpdateSettings({ nThreadsBatch: v })}
                   className={numInputClass}
                 />
