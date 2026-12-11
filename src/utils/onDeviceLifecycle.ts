@@ -19,6 +19,15 @@ function parsePortFromBaseUrl(rawUrl?: string): number | undefined {
   }
 }
 
+function matchesLoadedLiteRtBackend(loadedLabel: string, requestedBackend: string): boolean {
+  const loaded = (loadedLabel || '').trim().toLowerCase();
+  const requested = (requestedBackend || 'gpu').trim().toLowerCase();
+  if (!loaded) return false;
+  if (requested === 'cpu') return loaded.startsWith('cpu');
+  if (requested === 'npu') return loaded.startsWith('npu');
+  return loaded.startsWith('gpu');
+}
+
 // ==================== Idle Auto-Unload State ====================
 
 export interface LocalEngineActivitySnapshot {
@@ -807,6 +816,8 @@ export async function ensureLocalLlmLoaded(
       status.liteRtLoaded &&
       status.liteRtLoadedPath === target.filePath &&
       (!wantLiteRtVision || status.liteRtHasVision) &&
+      matchesLoadedLiteRtBackend(status.liteRtBackend || '', settings.liteRtBackend || 'gpu') &&
+      Boolean(status.liteRtSpeculative) === Boolean(settings.liteRtSpeculativeDecoding) &&
       (!lastLoadedSignature || lastLoadedSignature === desiredSignature)
     ) {
       lastLoadedSignature = desiredSignature;

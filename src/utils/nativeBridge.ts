@@ -214,6 +214,10 @@ export interface ChatLiteRtParams {
   topP?: number;
   topK?: number;
   seed?: number;
+  repeatPenalty?: number;
+  repeatPenaltyRange?: number;
+  presencePenalty?: number;
+  frequencyPenalty?: number;
   requestId?: string;
 }
 
@@ -613,7 +617,7 @@ export interface KoraOnDevicePlugin {
   }): Promise<{ ok: boolean; language: string; nightmareLocale: string }>;
   addListener?(
     eventName: 'liteRtChunk',
-    listenerFunc: (event: { requestId?: string; delta?: string }) => void
+    listenerFunc: (event: { requestId?: string; delta?: string; replace?: boolean; text?: string }) => void
   ): Promise<{ remove: () => Promise<void> }>;
 }
 

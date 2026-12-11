@@ -438,7 +438,7 @@ export function computeAdaptiveRagBudget(
   let computed =
     runtimeProfile === 'litert'
       ? ctx <= 4096
-        ? clamp(Math.floor(ctx * 0.2), 400, 820)
+        ? clamp(Math.floor(ctx * 0.14), 320, 560)
         : clamp(Math.floor(ctx * 0.24), 1000, 3200)
       : runtimeProfile === 'llama'
         ? ctx <= 4096
@@ -447,8 +447,14 @@ export function computeAdaptiveRagBudget(
         : clamp(Math.floor(ctx * 0.28), 1200, 4800);
 
   if (loreSettings?.tokenBudget && loreSettings.tokenBudget > 0) {
-    const capFloor = runtimeProfile === 'litert' && ctx > 4096 ? 1000 : 420;
-    computed = Math.min(computed, Math.max(capFloor, loreSettings.tokenBudget + 600));
+    const capFloor =
+      runtimeProfile === 'litert' && ctx <= 4096
+        ? 320
+        : runtimeProfile === 'litert' && ctx > 4096
+          ? 1000
+          : 420;
+    const budgetPad = runtimeProfile === 'litert' && ctx <= 4096 ? 300 : 600;
+    computed = Math.min(computed, Math.max(capFloor, loreSettings.tokenBudget + budgetPad));
   }
 
   return { runtimeProfile, tokenBudget: computed };

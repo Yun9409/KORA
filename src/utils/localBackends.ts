@@ -854,24 +854,54 @@ export function estimateTextTokens(text: string): number {
   return Math.max(1, Math.ceil(cjkCount * 0.78 + otherCount * 0.28));
 }
 
-function compactTextToTokenBudget(text: string, maxTokens: number): string {
-  if (!text || estimateTextTokens(text) <= maxTokens) return text;
+/**
+ * Gemma 4 / LiteRT-LM SentencePiece Korean-safe token estimator (~1.25 tok per Hangul/CJK char)
+ * matching native `estimateLiteRtTokens` so 4K-fixed `.litertlm` inputs never overflow KV cache.
+ */
+export function estimateLiteRtTextTokens(text: string): number {
+  if (!text) return 0;
+  let cjkCount = 0;
+  const len = text.length;
+  for (let i = 0; i < len; i++) {
+    const code = text.charCodeAt(i);
+    if (
+      (code >= 0xac00 && code <= 0xd7af) ||
+      (code >= 0x4e00 && code <= 0x9fff) ||
+      (code >= 0x3400 && code <= 0x4dbf) ||
+      (code >= 0x3040 && code <= 0x30ff) ||
+      (code >= 0x3130 && code <= 0x318f) ||
+      (code >= 0x1100 && code <= 0x11ff) ||
+      (code >= 0xf900 && code <= 0xfaff)
+    ) {
+      cjkCount++;
+    }
+  }
+  const otherCount = len - cjkCount;
+  return Math.max(1, Math.ceil(cjkCount * 1.25 + otherCount * 0.35));
+}
+
+function compactTextToTokenBudget(
+  text: string,
+  maxTokens: number,
+  estimator: (s: string) => number = estimateTextTokens
+): string {
+  if (!text || estimator(text) <= maxTokens) return text;
   if (maxTokens <= 48) {
-    const ratio = maxTokens / Math.max(1, estimateTextTokens(text));
+    const ratio = maxTokens / Math.max(1, estimator(text));
     return text.slice(0, Math.max(60, Math.floor(text.length * ratio * 0.85)));
   }
   const headTok = Math.floor(maxTokens * 0.6);
   const tailTok = Math.floor(maxTokens * 0.32);
-  const totalTok = estimateTextTokens(text);
+  const totalTok = estimator(text);
   const headChars = Math.max(120, Math.floor((text.length * headTok) / totalTok));
   const tailChars = Math.max(80, Math.floor((text.length * tailTok) / totalTok));
   if (headChars + tailChars >= text.length) return text;
   let head = text.slice(0, headChars);
   let tail = text.slice(text.length - tailChars);
   const res = `${head.trimEnd()}\n\n[...컨텍스트 한도 초과로 중간 요약 생략...]\n\n${tail.trimStart()}`;
-  return estimateTextTokens(res) <= maxTokens
+  return estimator(res) <= maxTokens
     ? res
-    : res.slice(0, Math.max(120, Math.floor((res.length * maxTokens) / estimateTextTokens(res))));
+    : res.slice(0, Math.max(120, Math.floor((res.length * maxTokens) / estimator(res))));
 }
 
 export interface LlmChatMessage {
@@ -959,28 +989,37 @@ export function fitMessagesToContextBudget(
     liteRtContextSize: settings.liteRtContextSize,
   });
   const isLiteRtRuntime = settings.activeLlmRuntime === 'litert_native';
+  const tokenEstimator = isLiteRtRuntime ? estimateLiteRtTextTokens : estimateTextTokens;
   const rawReserve = Math.max(
-    isLiteRtRuntime && effectiveContextSize <= 4096 ? 1400 : 256,
+    isLiteRtRuntime && effectiveContextSize <= 4096 ? 1650 : 256,
     Math.round(settings.contextReserveTokens ?? 1024)
   );
   const reserveTokens = Math.min(rawReserve, Math.floor(effectiveContextSize * 0.55));
-  const liteRtSafetyScale = isLiteRtRuntime ? (effectiveContextSize <= 4096 ? 0.85 : 0.9) : 1;
+  const liteRtSafetyScale = isLiteRtRuntime ? (effectiveContextSize <= 4096 ? 0.94 : 0.9) : 1;
   const scale = (options?.budgetScale ?? 1) * liteRtSafetyScale;
-  const inputBudget = Math.max(
+  const computedInputBudget = Math.max(
     512,
     Math.floor((effectiveContextSize - reserveTokens - 96) * scale)
   );
+  const inputBudget =
+    isLiteRtRuntime && effectiveContextSize <= 4096
+      ? Math.min(2300, computedInputBudget)
+      : computedInputBudget;
   const strategy = settings.contextOverflowStrategy || 'smart_trim';
 
   const msgTokens = messages.map(
-    (m) => estimateTextTokens(m.content) + 6 + (m.images?.length || 0) * 256
+    (m) => tokenEstimator(m.content) + 6 + (m.images?.length || 0) * 256
   );
   const rawSysTokens = systemInstruction.trim()
-    ? estimateTextTokens(systemInstruction) + 8
+    ? tokenEstimator(systemInstruction) + 8
     : 0;
   const totalRaw = rawSysTokens + msgTokens.reduce((a, b) => a + b, 0);
 
-  if ((strategy === 'off' && scale >= 1) || totalRaw <= inputBudget || messages.length === 0) {
+  const bypassTrim =
+    strategy === 'off' &&
+    scale >= 1 &&
+    !(isLiteRtRuntime && effectiveContextSize <= 4096);
+  if (bypassTrim || totalRaw <= inputBudget || messages.length === 0) {
     return {
       systemInstruction,
       messages,
@@ -1008,8 +1047,8 @@ export function fitMessagesToContextBudget(
   if (sysTokens + Math.min(lastMsgTok, Math.floor(inputBudget * 0.35)) > inputBudget || (strategy === 'compact_system' && sysTokens > maxSysCap)) {
     const allowedSys = Math.min(maxSysCap, Math.max(256, inputBudget - Math.min(lastMsgTok + 128, Math.floor(inputBudget * 0.45))));
     if (sysTokens > allowedSys) {
-      nextSystem = compactTextToTokenBudget(systemInstruction, allowedSys);
-      sysTokens = estimateTextTokens(nextSystem) + 8;
+      nextSystem = compactTextToTokenBudget(systemInstruction, allowedSys, tokenEstimator);
+      sysTokens = tokenEstimator(nextSystem) + 8;
       systemCompacted = true;
     }
   }
@@ -1036,9 +1075,13 @@ export function fitMessagesToContextBudget(
   if (used + msgTokens[lastIdx] > remainingBudget) {
     adjustedLastMsg = {
       ...lastMsg,
-      content: compactTextToTokenBudget(lastMsg.content, Math.max(96, remainingBudget - used - 6)),
+      content: compactTextToTokenBudget(
+        lastMsg.content,
+        Math.max(96, remainingBudget - used - 6),
+        tokenEstimator
+      ),
     };
-    used += estimateTextTokens(adjustedLastMsg.content) + 6;
+    used += tokenEstimator(adjustedLastMsg.content) + 6;
   } else {
     used += msgTokens[lastIdx];
   }
@@ -1227,6 +1270,15 @@ export async function sendLocalLlmChat(
             Number.isFinite(settings.topK) && settings.topK > 0
               ? Math.max(1, Math.min(128, Math.round(settings.topK)))
               : 64;
+          const normRep = normalizeRepetitionPenalty(settings.repeatPenalty);
+          const liteRepeatPenalty =
+            normRep !== undefined ? Math.max(1.0, Math.min(1.5, normRep)) : 1.1;
+          const liteRepeatRange =
+            Number.isFinite(settings.repeatPenaltyRange) && settings.repeatPenaltyRange > 0
+              ? Math.max(16, Math.min(1024, Math.round(settings.repeatPenaltyRange)))
+              : 128;
+          const litePresencePenalty = normalizePenalty(settings.presencePenalty) ?? 0;
+          const liteFrequencyPenalty = normalizePenalty(settings.frequencyPenalty) ?? 0;
           KoraOnDevice.chatLiteRt({
             systemInstruction: liteRtSys,
             messages: liteRtMsgs,
@@ -1234,6 +1286,10 @@ export async function sendLocalLlmChat(
             topP: liteTopP,
             topK: liteTopK === 1 && liteTemp > 0.05 ? 40 : liteTopK,
             seed: settings.seed,
+            repeatPenalty: liteRepeatPenalty,
+            repeatPenaltyRange: liteRepeatRange,
+            presencePenalty: litePresencePenalty,
+            frequencyPenalty: liteFrequencyPenalty,
             requestId: onStream && allowLiteRtStream ? requestId : '',
           })
             .then((result) => {
@@ -1251,8 +1307,14 @@ export async function sendLocalLlmChat(
         };
         if (onStream && allowLiteRtStream && typeof KoraOnDevice.addListener === 'function') {
           KoraOnDevice.addListener('liteRtChunk', (ev) => {
-            if (disposed || ev?.requestId !== requestId || !ev.delta) return;
-            accRaw += ev.delta;
+            if (disposed || ev?.requestId !== requestId) return;
+            if (ev.replace && typeof ev.text === 'string') {
+              accRaw = ev.text.replace(/\uFFFD/g, '');
+            } else if (ev.delta) {
+              accRaw += ev.delta.replace(/\uFFFD/g, '');
+            } else {
+              return;
+            }
             const parsed = extractThinkingAndContent(accRaw);
             onStream({
               content: parsed.content,
@@ -1290,7 +1352,7 @@ export async function sendLocalLlmChat(
         throw err;
       }
     }
-    let rawLiteRtText = res.text || '';
+    let rawLiteRtText = (res.text || '').replace(/\uFFFD/g, '');
     for (const stop of liteRtStops) {
       const idx = rawLiteRtText.indexOf(stop);
       if (idx >= 0) {

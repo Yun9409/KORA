@@ -280,6 +280,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean liteRtSpeculativeEnabled = false;
     private volatile boolean liteRtCancelRequested = false;
     private volatile boolean lastLiteRtRepetitionAborted = false;
+    private volatile boolean lastLiteRtUtf8Corrupted = false;
     private Conversation cachedLiteRtConversation = null;
     private Engine cachedLiteRtEngineRef = null;
     private String cachedLiteRtSystemPrompt = null;
@@ -294,6 +295,9 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile Method cachedLiteRtSendAsyncStr = null;
     private volatile Method cachedLiteRtSendAsyncMsg = null;
     private volatile Method cachedLiteRtSendAsyncContents = null;
+    private volatile Method cachedLiteRtSendAsyncStrRep = null;
+    private volatile Method cachedLiteRtSendAsyncMsgRep = null;
+    private volatile Method cachedLiteRtSendAsyncContentsRep = null;
     private volatile ServerSocket liteRtHttpServer = null;
     private volatile int liteRtHttpPort = 8080;
 
@@ -3863,6 +3867,44 @@ public class KoraOnDevicePlugin extends Plugin {
         return null;
     }
 
+    /**
+     * Builds LiteRT-LM 0.20.1+ RepetitionPenaltyConfig(repetitionPenalty, presencePenalty, frequencyPenalty, windowSize)
+     * via reflection so older SDK builds continue working cleanly.
+     */
+    private static Object buildLiteRtRepetitionPenaltyConfig(
+        double repeatPenalty,
+        double presencePenalty,
+        double frequencyPenalty,
+        int windowSize
+    ) {
+        float rep = repeatPenalty > 0.0
+            ? (float) Math.max(1.0, Math.min(1.5, repeatPenalty))
+            : 1.10f;
+        float pres = (float) Math.max(-2.0, Math.min(2.0, presencePenalty));
+        float freq = (float) Math.max(-2.0, Math.min(2.0, frequencyPenalty));
+        int win = windowSize > 0 ? Math.max(16, Math.min(1024, windowSize)) : 128;
+        if (rep <= 1.001f && Math.abs(pres) < 0.001f && Math.abs(freq) < 0.001f) {
+            return null;
+        }
+        try {
+            Class<?> repCls = Class.forName("com.google.ai.edge.litertlm.RepetitionPenaltyConfig");
+            Constructor<?> ctor = repCls.getConstructor(
+                Float.class,
+                Float.class,
+                Float.class,
+                Integer.class
+            );
+            return ctor.newInstance(
+                rep > 1.001f ? Float.valueOf(rep) : null,
+                Math.abs(pres) >= 0.001f ? Float.valueOf(pres) : null,
+                Math.abs(freq) >= 0.001f ? Float.valueOf(freq) : null,
+                Integer.valueOf(win)
+            );
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static EngineConfig createLiteRtEngineConfig(
         String modelPath,
         Backend mainBackend,
@@ -3916,49 +3958,47 @@ public class KoraOnDevicePlugin extends Plugin {
         SamplerConfig sampler,
         boolean speculativeEnabled
     ) {
-        if (speculativeEnabled) {
-            Object specCfg = buildLiteRtSpeculativeConfig(true);
-            if (specCfg != null) {
-                try {
-                    Class<?> loraCls = Class.forName("com.google.ai.edge.litertlm.LoraConfig");
-                    Class<?> thinkCls = Class.forName("com.google.ai.edge.litertlm.ThinkingConfig");
-                    Class<?> specCls = Class.forName("com.google.ai.edge.litertlm.SpeculativeDecodingConfig");
-                    Constructor<ConversationConfig> ctor = ConversationConfig.class.getConstructor(
-                        Contents.class,
-                        List.class,
-                        List.class,
-                        SamplerConfig.class,
-                        boolean.class,
-                        List.class,
-                        Map.class,
-                        loraCls,
-                        boolean.class,
-                        Integer.class,
-                        thinkCls,
-                        boolean.class,
-                        Boolean.class,
-                        String.class,
-                        specCls
-                    );
-                    return ctor.newInstance(
-                        sysContents,
-                        initialMessages,
-                        Collections.emptyList(),
-                        sampler,
-                        false,
-                        Collections.emptyList(),
-                        Collections.emptyMap(),
-                        null,
-                        false,
-                        null,
-                        null,
-                        false,
-                        Boolean.TRUE,
-                        null,
-                        specCfg
-                    );
-                } catch (Throwable ignored) {}
-            }
+        Object specCfg = buildLiteRtSpeculativeConfig(speculativeEnabled);
+        if (specCfg != null) {
+            try {
+                Class<?> loraCls = Class.forName("com.google.ai.edge.litertlm.LoraConfig");
+                Class<?> thinkCls = Class.forName("com.google.ai.edge.litertlm.ThinkingConfig");
+                Class<?> specCls = Class.forName("com.google.ai.edge.litertlm.SpeculativeDecodingConfig");
+                Constructor<ConversationConfig> ctor = ConversationConfig.class.getConstructor(
+                    Contents.class,
+                    List.class,
+                    List.class,
+                    SamplerConfig.class,
+                    boolean.class,
+                    List.class,
+                    Map.class,
+                    loraCls,
+                    boolean.class,
+                    Integer.class,
+                    thinkCls,
+                    boolean.class,
+                    Boolean.class,
+                    String.class,
+                    specCls
+                );
+                return ctor.newInstance(
+                    sysContents,
+                    initialMessages,
+                    Collections.emptyList(),
+                    sampler,
+                    false,
+                    Collections.emptyList(),
+                    Collections.emptyMap(),
+                    null,
+                    false,
+                    null,
+                    null,
+                    false,
+                    Boolean.valueOf(speculativeEnabled),
+                    null,
+                    specCfg
+                );
+            } catch (Throwable ignored) {}
         }
         return new ConversationConfig(
             sysContents,
@@ -4125,32 +4165,47 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     /**
-     * Best-effort reflection probe using LiteRT-LM ModelInfo (0.18+) to detect model context ceilings
-     * before Engine.initialize(), skipping wasted oversized init retries on 4096-fixed checkpoints.
+     * Best-effort reflection probe using LiteRT-LM ModelInfo (0.18+ / 0.20.1 ModelInfo.from)
+     * to detect model context ceilings before Engine.initialize(), skipping wasted oversized
+     * init retries on 4096-fixed checkpoints.
      */
     private static int probeLiteRtModelMaxContext(String modelPath) {
+        Object info = null;
         try {
-            Object info = null;
             try {
-                Method m = Engine.class.getMethod("getModelInfo", String.class);
-                info = m.invoke(null, modelPath);
-            } catch (Throwable ignored) {}
-            if (info == null) {
+                Class<?> infoCls = Class.forName("com.google.ai.edge.litertlm.ModelInfo");
                 try {
-                    Class<?> infoCls = Class.forName("com.google.ai.edge.litertlm.ModelInfo");
+                    Method m = infoCls.getMethod("from", String.class);
+                    info = m.invoke(null, modelPath);
+                } catch (Throwable ignored) {}
+                if (info == null) {
                     try {
                         Method m = infoCls.getMethod("fromFile", String.class);
                         info = m.invoke(null, modelPath);
-                    } catch (Throwable ignored) {
+                    } catch (Throwable ignored) {}
+                }
+                if (info == null) {
+                    try {
                         Field comp = infoCls.getField("Companion");
                         Object companion = comp.get(null);
-                        Method m = companion.getClass().getMethod("fromFile", String.class);
-                        info = m.invoke(companion, modelPath);
-                    }
+                        try {
+                            Method m = companion.getClass().getMethod("from", String.class);
+                            info = m.invoke(companion, modelPath);
+                        } catch (Throwable ignored) {
+                            Method m = companion.getClass().getMethod("fromFile", String.class);
+                            info = m.invoke(companion, modelPath);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            } catch (Throwable ignored) {}
+            if (info == null) {
+                try {
+                    Method m = Engine.class.getMethod("getModelInfo", String.class);
+                    info = m.invoke(null, modelPath);
                 } catch (Throwable ignored) {}
             }
             if (info == null) return 0;
-            String[] getters = new String[] { "getMaxNumTokens", "getMaxTokens", "getContextLength" };
+            String[] getters = new String[] { "maxContextTokens", "getMaxNumTokens", "getMaxTokens", "getContextLength" };
             for (String g : getters) {
                 try {
                     Method gm = info.getClass().getMethod(g);
@@ -4161,7 +4216,14 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 } catch (Throwable ignored) {}
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        } finally {
+            if (info instanceof AutoCloseable) {
+                try {
+                    ((AutoCloseable) info).close();
+                } catch (Throwable ignored) {}
+            }
+        }
         return 0;
     }
 
@@ -4315,6 +4377,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                                 if (!specApplied) continue;
                                             } else {
                                                 setLiteRtSpeculativeDecoding(false);
+                                                specCfg = buildLiteRtSpeculativeConfig(false);
                                             }
                                             Engine npuEngine = null;
                                             try {
@@ -4395,6 +4458,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                             }
                                         } else {
                                             setLiteRtSpeculativeDecoding(false);
+                                            specCfg = buildLiteRtSpeculativeConfig(false);
                                         }
                                         Engine gpuEngine = null;
                                         try {
@@ -4464,14 +4528,13 @@ public class KoraOnDevicePlugin extends Plugin {
                                 for (boolean tryVision : cpuVisionAttempts) {
                                     Engine cpuEngine = null;
                                     try {
-                                        EngineConfig cpuCfg = new EngineConfig(
+                                        EngineConfig cpuCfg = createLiteRtEngineConfig(
                                             modelFile.getAbsolutePath(),
                                             new Backend.CPU(tryThreads, null),
                                             tryVision ? new Backend.CPU(tryThreads, null) : null,
-                                            null,
                                             tryTokens,
-                                            null,
-                                            cacheDir.getAbsolutePath()
+                                            cacheDir.getAbsolutePath(),
+                                            buildLiteRtSpeculativeConfig(false)
                                         );
                                         cpuEngine = new Engine(cpuCfg);
                                         cpuEngine.initialize();
@@ -4943,6 +5006,10 @@ public class KoraOnDevicePlugin extends Plugin {
                         topK = 40;
                     }
                     int seed = reqJson.optInt("seed", -1);
+                    double repeatPenalty = reqJson.optDouble("repeat_penalty", 1.10);
+                    double presencePenalty = reqJson.optDouble("presence_penalty", 0.0);
+                    double frequencyPenalty = reqJson.optDouble("frequency_penalty", 0.0);
+                    int repeatLastN = reqJson.optInt("repeat_last_n", 128);
                     boolean wantStream = reqJson.optBoolean("stream", false);
 
                     StringBuilder sysBuilder = new StringBuilder();
@@ -4966,7 +5033,18 @@ public class KoraOnDevicePlugin extends Plugin {
                         }
                     }
 
-                    String replyText = runLiteRtInferenceBlocking(sysBuilder.toString(), chatMsgs, temp, topP, topK, seed);
+                    String replyText = runLiteRtInferenceBlocking(
+                        sysBuilder.toString(),
+                        chatMsgs,
+                        temp,
+                        topP,
+                        topK,
+                        seed,
+                        repeatPenalty,
+                        presencePenalty,
+                        frequencyPenalty,
+                        repeatLastN
+                    );
                     String modelId = liteRtLoadedModel.isEmpty() ? "litert-local" : liteRtLoadedModel;
                     long created = System.currentTimeMillis() / 1000L;
                     String id = "chatcmpl-litert-" + created;
@@ -5184,26 +5262,53 @@ public class KoraOnDevicePlugin extends Plugin {
         return Math.max(1, (int) Math.ceil(cjkOrHangul * 1.25 + other * 0.35)) + 8;
     }
 
+    private static String sanitizeStreamUtf16(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        int len = raw.length();
+        StringBuilder cleaned = new StringBuilder(len);
+        for (int i = 0; i < len; i++) {
+            char c = raw.charAt(i);
+            if (c == '\uFFFD') continue;
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 < len && Character.isLowSurrogate(raw.charAt(i + 1))) {
+                    cleaned.append(c);
+                    cleaned.append(raw.charAt(++i));
+                }
+            } else if (!Character.isLowSurrogate(c)) {
+                cleaned.append(c);
+            }
+        }
+        return cleaned.toString();
+    }
+
     /**
      * Emits only complete UTF-16 code-point / Hangul-Jamo / combining-mark boundaries so
-     * incremental LiteRT-LM callbacks never push dangling surrogates or half-assembled characters to WebView.
+     * incremental LiteRT-LM callbacks never push dangling surrogates, half-assembled characters,
+     * or UTF-8 replacement characters (\uFFFD) to WebView.
      */
     private static String drainSafeUtf16Chunk(StringBuilder pendingEmit, boolean flushAll) {
         int len = pendingEmit.length();
         if (len == 0) return "";
         if (!flushAll) {
             int end = len;
-            while (end > 0) {
+            int lookback = 0;
+            while (end > 0 && lookback < 8) {
                 char last = pendingEmit.charAt(end - 1);
                 int type = Character.getType(last);
                 boolean isCombining = type == Character.NON_SPACING_MARK
                     || type == Character.COMBINING_SPACING_MARK
                     || type == Character.ENCLOSING_MARK;
-                boolean isTrailingJamo = (last >= 0x1100 && last <= 0x11FF);
+                boolean isTrailingJamo = (last >= 0x1100 && last <= 0x11FF)
+                    || (last >= 0xA960 && last <= 0xA97F)
+                    || (last >= 0xD7B0 && last <= 0xD7FF);
                 boolean isSpecialJoiner = (last == '\u200D') || (last >= 0xFE00 && last <= 0xFE0F);
                 if (Character.isHighSurrogate(last)
-                    || (end <= 32 && (isCombining || isTrailingJamo || isSpecialJoiner))) {
+                    || last == '\uFFFD'
+                    || isCombining
+                    || isTrailingJamo
+                    || isSpecialJoiner) {
                     end--;
+                    lookback++;
                 } else {
                     break;
                 }
@@ -5211,33 +5316,87 @@ public class KoraOnDevicePlugin extends Plugin {
             if (end <= 0) return "";
             String out = pendingEmit.substring(0, end);
             pendingEmit.delete(0, end);
-            return out;
+            return sanitizeStreamUtf16(out);
         }
-        StringBuilder cleaned = new StringBuilder(len);
-        for (int i = 0; i < len; i++) {
-            char c = pendingEmit.charAt(i);
-            if (Character.isHighSurrogate(c)) {
-                if (i + 1 < len && Character.isLowSurrogate(pendingEmit.charAt(i + 1))) {
-                    cleaned.append(c);
-                    cleaned.append(pendingEmit.charAt(++i));
-                }
-            } else if (!Character.isLowSurrogate(c)) {
-                cleaned.append(c);
-            }
-        }
+        String out = sanitizeStreamUtf16(pendingEmit.toString());
         pendingEmit.setLength(0);
-        return cleaned.toString();
+        return out;
+    }
+
+    private static String normalizeRepetitionWord(String rawWord) {
+        if (rawWord == null || rawWord.isEmpty()) return "";
+        int s = 0;
+        int e = rawWord.length();
+        while (s < e && !Character.isLetterOrDigit(rawWord.charAt(s))) s++;
+        while (e > s && !Character.isLetterOrDigit(rawWord.charAt(e - 1))) e--;
+        if (s >= e) return "";
+        return rawWord.substring(s, e).toLowerCase(Locale.ROOT);
     }
 
     /**
-     * Detects severe degeneration loops (e.g. "뺨 뺨 뺨..." or "멍멍멍...") at the tail of acc
-     * and returns the cut index right after the 2nd occurrence so generation can abort cleanly.
+     * Detects degeneration loops at the tail of acc:
+     * 1) 1-4 word n-gram repetition (4-5+ consecutive repeats)
+     * 2) Character-level periodic repetition without spaces (e.g. "멍멍멍멍멍멍")
+     * 3) Short-window 1-2 word dominance collapse (e.g. "뺨 배 뺨 뺨 배 뺨...")
+     * Returns the cut index right after the initial occurrence so generation can abort cleanly.
      */
     private static int findPathologicalRepetitionCutIndex(StringBuilder acc) {
         int len = acc.length();
-        if (len < 48) return -1;
-        for (int u = 1; u <= 16; u++) {
-            int minRepeats = (u == 1) ? 12 : 8;
+        if (len < 16) return -1;
+
+        int tailOffset = Math.max(0, len - 800);
+        String tail = acc.substring(tailOffset);
+        int tailLen = tail.length();
+
+        List<String> words = new ArrayList<>();
+        List<Integer> wordStarts = new ArrayList<>();
+        List<Integer> wordEnds = new ArrayList<>();
+        int idx = 0;
+        while (idx < tailLen) {
+            while (idx < tailLen && Character.isWhitespace(tail.charAt(idx))) idx++;
+            if (idx >= tailLen) break;
+            int start = idx;
+            while (idx < tailLen && !Character.isWhitespace(tail.charAt(idx))) idx++;
+            String norm = normalizeRepetitionWord(tail.substring(start, idx));
+            if (!norm.isEmpty()) {
+                words.add(norm);
+                wordStarts.add(start);
+                wordEnds.add(idx);
+            }
+        }
+
+        int wordCount = words.size();
+        for (int n = 1; n <= 4; n++) {
+            int minRepeats = (n == 1)
+                ? (wordCount > 0 && words.get(wordCount - 1).length() >= 3 ? 4 : 5)
+                : 4;
+            if (wordCount < n * minRepeats) continue;
+            int patStart = wordCount - n;
+            int repeats = 1;
+            int pos = patStart - n;
+            while (pos >= 0) {
+                boolean match = true;
+                for (int k = 0; k < n; k++) {
+                    if (!words.get(pos + k).equals(words.get(patStart + k))) {
+                        match = false;
+                        break;
+                    }
+                }
+                if (!match) break;
+                repeats++;
+                pos -= n;
+            }
+            if (repeats >= minRepeats) {
+                int firstMatchIdx = pos + n;
+                int keepEndIdx = (n == 1 && words.get(patStart).length() <= 1)
+                    ? Math.min(wordCount - 1, firstMatchIdx + 1)
+                    : Math.min(wordCount - 1, firstMatchIdx + n - 1);
+                return tailOffset + wordEnds.get(keepEndIdx);
+            }
+        }
+
+        for (int u = 1; u <= 32; u++) {
+            int minRepeats = (u == 1) ? 6 : 5;
             if (len < u * minRepeats) continue;
             boolean hasWordChar = false;
             int unitStart = len - u;
@@ -5264,9 +5423,56 @@ public class KoraOnDevicePlugin extends Plugin {
             }
             if (repeats >= minRepeats) {
                 int firstRepeatStart = pos + u;
-                return Math.min(len, firstRepeatStart + (u * 2));
+                return Math.min(len, firstRepeatStart + (u == 1 ? u * 2 : u));
             }
         }
+
+        if (wordCount >= 14) {
+            int winStart = Math.max(0, wordCount - 16);
+            int winLen = wordCount - winStart;
+            Map<String, Integer> freq = new HashMap<>();
+            for (int i = winStart; i < wordCount; i++) {
+                String w = words.get(i);
+                freq.put(w, (freq.get(w) != null ? freq.get(w) : 0) + 1);
+            }
+            String top1Word = null;
+            String top2Word = null;
+            int top1Count = 0;
+            int top2Count = 0;
+            for (Map.Entry<String, Integer> entry : freq.entrySet()) {
+                int c = entry.getValue();
+                if (c > top1Count) {
+                    top2Count = top1Count;
+                    top2Word = top1Word;
+                    top1Count = c;
+                    top1Word = entry.getKey();
+                } else if (c > top2Count) {
+                    top2Count = c;
+                    top2Word = entry.getKey();
+                }
+            }
+            boolean dominantSingle = top1Count >= 10 && winLen <= 16;
+            boolean dominantPair = (top1Count + top2Count) >= 14 && winLen <= 16;
+            if (dominantSingle || dominantPair) {
+                int burstStart = wordCount - 1;
+                int nonDomBudget = 1;
+                for (int i = wordCount - 1; i >= 0; i--) {
+                    String w = words.get(i);
+                    boolean inDom = w.equals(top1Word) || (dominantPair && w.equals(top2Word));
+                    if (inDom) {
+                        burstStart = i;
+                    } else if (nonDomBudget > 0) {
+                        nonDomBudget--;
+                        burstStart = i;
+                    } else {
+                        break;
+                    }
+                }
+                int keepIdx = Math.min(wordCount - 1, burstStart + 1);
+                return tailOffset + wordEnds.get(keepIdx);
+            }
+        }
+
         return -1;
     }
 
@@ -5274,9 +5480,11 @@ public class KoraOnDevicePlugin extends Plugin {
         Conversation conv,
         String fallbackText,
         List<byte[]> images,
-        String requestId
+        String requestId,
+        Object repPenaltyCfg
     ) throws Exception {
         lastLiteRtRepetitionAborted = false;
+        lastLiteRtUtf8Corrupted = false;
         Object contentsPayload = buildLiteRtMultimodalContents(fallbackText, images);
         Message messagePayload = buildLiteRtUserMessage(fallbackText, images);
 
@@ -5292,27 +5500,59 @@ public class KoraOnDevicePlugin extends Plugin {
                     Method foundStr = null;
                     Method foundMsg = null;
                     Method foundContents = null;
+                    Method foundStrRep = null;
+                    Method foundMsgRep = null;
+                    Method foundContentsRep = null;
+                    Class<?> repPenaltyCls = null;
+                    try {
+                        repPenaltyCls = Class.forName("com.google.ai.edge.litertlm.RepetitionPenaltyConfig");
+                    } catch (Throwable ignored) {}
                     for (Method m : convCls.getMethods()) {
                         if (!"sendMessageAsync".equals(m.getName())) continue;
                         Class<?>[] pts = m.getParameterTypes();
-                        if (pts.length != 2 || !pts[1].isAssignableFrom(cbCls)) continue;
-                        if (foundStr == null && pts[0].isAssignableFrom(String.class)) {
-                            foundStr = m;
-                        } else if (foundMsg == null && pts[0].isAssignableFrom(Message.class)) {
-                            foundMsg = m;
-                        } else if (foundContents == null && Contents.class.isAssignableFrom(pts[0])) {
-                            foundContents = m;
+                        if (pts.length == 2 && pts[1].isAssignableFrom(cbCls)) {
+                            if (foundStr == null && pts[0].isAssignableFrom(String.class)) {
+                                foundStr = m;
+                            } else if (foundMsg == null && pts[0].isAssignableFrom(Message.class)) {
+                                foundMsg = m;
+                            } else if (foundContents == null && Contents.class.isAssignableFrom(pts[0])) {
+                                foundContents = m;
+                            }
+                        } else if (pts.length == 4
+                            && repPenaltyCls != null
+                            && pts[1].isAssignableFrom(cbCls)
+                            && Map.class.isAssignableFrom(pts[2])
+                            && pts[3].isAssignableFrom(repPenaltyCls)) {
+                            if (foundStrRep == null && pts[0].isAssignableFrom(String.class)) {
+                                foundStrRep = m;
+                            } else if (foundMsgRep == null && pts[0].isAssignableFrom(Message.class)) {
+                                foundMsgRep = m;
+                            } else if (foundContentsRep == null && Contents.class.isAssignableFrom(pts[0])) {
+                                foundContentsRep = m;
+                            }
                         }
                     }
                     cachedLiteRtSendAsyncStr = foundStr;
                     cachedLiteRtSendAsyncMsg = foundMsg;
                     cachedLiteRtSendAsyncContents = foundContents;
+                    cachedLiteRtSendAsyncStrRep = foundStrRep;
+                    cachedLiteRtSendAsyncMsgRep = foundMsgRep;
+                    cachedLiteRtSendAsyncContentsRep = foundContentsRep;
                     cachedLiteRtConvCls = convCls;
                 }
                 Method asyncMethod = null;
+                boolean usesRepOverload = false;
                 Object payloadArg = fallbackText;
                 if (contentsPayload != null) {
-                    if (cachedLiteRtSendAsyncMsg != null) {
+                    if (repPenaltyCfg != null && cachedLiteRtSendAsyncMsgRep != null) {
+                        asyncMethod = cachedLiteRtSendAsyncMsgRep;
+                        payloadArg = messagePayload;
+                        usesRepOverload = true;
+                    } else if (repPenaltyCfg != null && cachedLiteRtSendAsyncContentsRep != null) {
+                        asyncMethod = cachedLiteRtSendAsyncContentsRep;
+                        payloadArg = contentsPayload;
+                        usesRepOverload = true;
+                    } else if (cachedLiteRtSendAsyncMsg != null) {
                         asyncMethod = cachedLiteRtSendAsyncMsg;
                         payloadArg = messagePayload;
                     } else if (cachedLiteRtSendAsyncContents != null) {
@@ -5320,7 +5560,15 @@ public class KoraOnDevicePlugin extends Plugin {
                         payloadArg = contentsPayload;
                     }
                 } else {
-                    if (cachedLiteRtSendAsyncStr != null) {
+                    if (repPenaltyCfg != null && cachedLiteRtSendAsyncStrRep != null) {
+                        asyncMethod = cachedLiteRtSendAsyncStrRep;
+                        payloadArg = fallbackText;
+                        usesRepOverload = true;
+                    } else if (repPenaltyCfg != null && cachedLiteRtSendAsyncMsgRep != null) {
+                        asyncMethod = cachedLiteRtSendAsyncMsgRep;
+                        payloadArg = messagePayload;
+                        usesRepOverload = true;
+                    } else if (cachedLiteRtSendAsyncStr != null) {
                         asyncMethod = cachedLiteRtSendAsyncStr;
                         payloadArg = fallbackText;
                     } else if (cachedLiteRtSendAsyncMsg != null) {
@@ -5346,10 +5594,14 @@ public class KoraOnDevicePlugin extends Plugin {
                                     ? rawChunk.replace("\u0000", "")
                                     : rawChunk;
                                 String emitNow = null;
+                                String replaceText = null;
                                 boolean triggerRepAbort = false;
                                 synchronized (acc) {
                                     if (lastLiteRtRepetitionAborted) {
                                         return null;
+                                    }
+                                    if (chunk.indexOf('\uFFFD') >= 0) {
+                                        lastLiteRtUtf8Corrupted = true;
                                     }
                                     String delta;
                                     int curLen = acc.length();
@@ -5376,30 +5628,44 @@ public class KoraOnDevicePlugin extends Plugin {
                                     int cutIdx = findPathologicalRepetitionCutIndex(acc);
                                     if (cutIdx >= 0) {
                                         lastLiteRtRepetitionAborted = true;
-                                        acc.setLength(cutIdx);
+                                        String trimmedClean = sanitizeStreamUtf16(acc.substring(0, cutIdx))
+                                            .replaceAll("[\\s,/·•]+$", "")
+                                            .trim();
+                                        acc.setLength(0);
+                                        acc.append(trimmedClean);
                                         pendingEmit.setLength(0);
+                                        replaceText = trimmedClean;
                                         triggerRepAbort = true;
-                                    } else if (!delta.isEmpty()) {
-                                        pendingEmit.append(delta);
-                                        long nowNs = System.nanoTime();
-                                        if (lastEmitNs[0] == 0L || (nowNs - lastEmitNs[0]) >= EMIT_INTERVAL_NS) {
-                                            String safeOut = drainSafeUtf16Chunk(pendingEmit, false);
-                                            if (!safeOut.isEmpty()) {
-                                                emitNow = safeOut;
-                                                lastEmitNs[0] = nowNs;
+                                    } else {
+                                        String cleanDelta = delta.indexOf('\uFFFD') >= 0
+                                            ? delta.replace("\uFFFD", "")
+                                            : delta;
+                                        if (!cleanDelta.isEmpty()) {
+                                            pendingEmit.append(cleanDelta);
+                                            long nowNs = System.nanoTime();
+                                            if (lastEmitNs[0] == 0L || (nowNs - lastEmitNs[0]) >= EMIT_INTERVAL_NS) {
+                                                String safeOut = drainSafeUtf16Chunk(pendingEmit, false);
+                                                if (!safeOut.isEmpty()) {
+                                                    emitNow = safeOut;
+                                                    lastEmitNs[0] = nowNs;
+                                                }
                                             }
                                         }
                                     }
                                 }
-                                if (emitNow != null && !emitNow.isEmpty()) {
+                                if (triggerRepAbort) {
+                                    JSObject repEv = new JSObject();
+                                    repEv.put("requestId", requestId);
+                                    repEv.put("replace", true);
+                                    repEv.put("text", replaceText != null ? replaceText : "");
+                                    notifyListeners("liteRtChunk", repEv);
+                                    try { conv.cancelProcess(); } catch (Throwable ignored) {}
+                                    latch.countDown();
+                                } else if (emitNow != null && !emitNow.isEmpty()) {
                                     JSObject ev = new JSObject();
                                     ev.put("requestId", requestId);
                                     ev.put("delta", emitNow);
                                     notifyListeners("liteRtChunk", ev);
-                                }
-                                if (triggerRepAbort) {
-                                    try { conv.cancelProcess(); } catch (Throwable ignored) {}
-                                    latch.countDown();
                                 }
                                 return null;
                             }
@@ -5434,7 +5700,11 @@ public class KoraOnDevicePlugin extends Plugin {
                             return null;
                         }
                     );
-                    asyncMethod.invoke(conv, payloadArg, cbProxy);
+                    if (usesRepOverload) {
+                        asyncMethod.invoke(conv, payloadArg, cbProxy, Collections.emptyMap(), repPenaltyCfg);
+                    } else {
+                        asyncMethod.invoke(conv, payloadArg, cbProxy);
+                    }
                     boolean finished = latch.await(300L, TimeUnit.SECONDS);
                     if (!finished) {
                         try { conv.cancelProcess(); } catch (Throwable ignored) {}
@@ -5444,10 +5714,38 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (errBox[0] instanceof Exception) throw (Exception) errBox[0];
                         throw new RuntimeException(errBox[0]);
                     }
-                    return acc.toString().trim();
+                    String finalRaw = acc.toString();
+                    if (finalRaw.indexOf('\uFFFD') >= 0) {
+                        lastLiteRtUtf8Corrupted = true;
+                    }
+                    return sanitizeStreamUtf16(finalRaw).trim();
                 }
             } catch (ClassNotFoundException ignored) {
                 // SDK version does not expose MessageCallback; fall through to blocking call
+            }
+        }
+
+        if (repPenaltyCfg != null) {
+            try {
+                Class<?> repPenaltyCls = Class.forName("com.google.ai.edge.litertlm.RepetitionPenaltyConfig");
+                Object blockingArg = (contentsPayload != null) ? messagePayload : fallbackText;
+                for (Method m : conv.getClass().getMethods()) {
+                    if (!"sendMessage".equals(m.getName())) continue;
+                    Class<?>[] pts = m.getParameterTypes();
+                    if (pts.length == 3
+                        && pts[0].isAssignableFrom(blockingArg.getClass())
+                        && Map.class.isAssignableFrom(pts[1])
+                        && pts[2].isAssignableFrom(repPenaltyCls)) {
+                        Object reply = m.invoke(conv, blockingArg, Collections.emptyMap(), repPenaltyCfg);
+                        String rawReply = reply != null ? String.valueOf(reply) : "";
+                        if (rawReply.indexOf('\uFFFD') >= 0) {
+                            lastLiteRtUtf8Corrupted = true;
+                        }
+                        return sanitizeStreamUtf16(rawReply).trim();
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Fallback to single-arg sendMessage below
             }
         }
 
@@ -5458,7 +5756,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     Class<?>[] pts = m.getParameterTypes();
                     if (pts.length == 1 && pts[0].isAssignableFrom(messagePayload.getClass())) {
                         Object reply = m.invoke(conv, messagePayload);
-                        return reply != null ? String.valueOf(reply).trim() : "";
+                        String rawReply = reply != null ? String.valueOf(reply) : "";
+                        if (rawReply.indexOf('\uFFFD') >= 0) lastLiteRtUtf8Corrupted = true;
+                        return sanitizeStreamUtf16(rawReply).trim();
                     }
                 }
                 for (Method m : conv.getClass().getMethods()) {
@@ -5466,7 +5766,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     Class<?>[] pts = m.getParameterTypes();
                     if (pts.length == 1 && pts[0].isAssignableFrom(contentsPayload.getClass())) {
                         Object reply = m.invoke(conv, contentsPayload);
-                        return reply != null ? String.valueOf(reply).trim() : "";
+                        String rawReply = reply != null ? String.valueOf(reply) : "";
+                        if (rawReply.indexOf('\uFFFD') >= 0) lastLiteRtUtf8Corrupted = true;
+                        return sanitizeStreamUtf16(rawReply).trim();
                     }
                 }
             } catch (Throwable ignored) {
@@ -5475,7 +5777,11 @@ public class KoraOnDevicePlugin extends Plugin {
         }
 
         Message reply = conv.sendMessage(fallbackText);
-        return reply != null ? reply.toString().trim() : "";
+        String rawReply = reply != null ? reply.toString() : "";
+        if (rawReply.indexOf('\uFFFD') >= 0) {
+            lastLiteRtUtf8Corrupted = true;
+        }
+        return sanitizeStreamUtf16(rawReply).trim();
     }
 
     private String executeLiteRtChatLocked(
@@ -5486,6 +5792,36 @@ public class KoraOnDevicePlugin extends Plugin {
         double topP,
         int topK,
         int seed,
+        String requestId
+    ) throws Exception {
+        return executeLiteRtChatLocked(
+            eng,
+            systemInstruction,
+            rawList,
+            temperature,
+            topP,
+            topK,
+            seed,
+            1.10,
+            0.0,
+            0.0,
+            128,
+            requestId
+        );
+    }
+
+    private String executeLiteRtChatLocked(
+        Engine eng,
+        String systemInstruction,
+        JSONArray rawList,
+        double temperature,
+        double topP,
+        int topK,
+        int seed,
+        double repeatPenalty,
+        double presencePenalty,
+        double frequencyPenalty,
+        int repeatPenaltyRange,
         String requestId
     ) throws Exception {
         int count = rawList != null ? rawList.length() : 0;
@@ -5508,37 +5844,111 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
 
-        // Pass 1 (lightweight): fingerprint history without decoding Base64 images or allocating SDK Message objects
-        List<Integer> historyIndices = new ArrayList<>(count);
+        StringBuilder foldedSystemNotes = new StringBuilder();
+        StringBuilder trailingUserSysNotes = new StringBuilder();
+        List<String> histRoles = new ArrayList<>(count);
+        List<String> histTexts = new ArrayList<>(count);
+        List<List<byte[]>> histImages = new ArrayList<>(count);
+        List<Integer> histTokens = new ArrayList<>(count);
+
         for (int i = 0; i < count; i++) {
             if (i == lastUserIdx) continue;
             JSONObject obj = rawList.optJSONObject(i);
             if (obj == null) continue;
-            String role = obj.optString("role", "user").toLowerCase(Locale.ROOT);
+            String rawRole = obj.optString("role", "user").toLowerCase(Locale.ROOT);
             Object rawContent = obj.opt("content");
             String content = extractOpenAiMessageText(rawContent).trim();
             if (content.isEmpty() && !(rawContent instanceof JSONArray)) {
                 content = obj.optString("content", "").trim();
             }
-            boolean hasImg = "user".equals(role) && (
+            if ("system".equals(rawRole) || "developer".equals(rawRole)) {
+                if (!content.isEmpty()) {
+                    if (lastUserIdx >= 0 && i > lastUserIdx) {
+                        if (trailingUserSysNotes.length() > 0) trailingUserSysNotes.append("\n\n");
+                        trailingUserSysNotes.append(content);
+                    } else {
+                        if (foldedSystemNotes.length() > 0) foldedSystemNotes.append("\n\n");
+                        foldedSystemNotes.append(content);
+                    }
+                    incomingPrefixFingerprints.add(buildLiteRtRawMessageFingerprint("system", content, obj));
+                }
+                continue;
+            }
+            if (lastUserIdx >= 0 && i > lastUserIdx) {
+                continue;
+            }
+            boolean hasImg = "user".equals(rawRole) && (
                 (obj.optJSONArray("images") != null && obj.optJSONArray("images").length() > 0)
                 || (rawContent instanceof JSONArray)
             );
             if (content.isEmpty() && !hasImg) continue;
-            historyIndices.add(i);
-            incomingPrefixFingerprints.add(buildLiteRtRawMessageFingerprint(role, content, obj));
+
+            incomingPrefixFingerprints.add(buildLiteRtRawMessageFingerprint(rawRole, content, obj));
+            String normRole = ("assistant".equals(rawRole) || "model".equals(rawRole)) ? "model" : "user";
+            List<byte[]> msgImages = "user".equals(normRole) ? extractMessageImages(obj) : Collections.emptyList();
+            int msgTok = estimateLiteRtTokens(content) + (msgImages.size() * 256);
+
+            if (!histRoles.isEmpty() && histRoles.get(histRoles.size() - 1).equals(normRole)) {
+                int lastHistIdx = histRoles.size() - 1;
+                String prevTxt = histTexts.get(lastHistIdx);
+                String combined = (!prevTxt.isEmpty() && !content.isEmpty())
+                    ? (prevTxt + "\n\n" + content)
+                    : (prevTxt.isEmpty() ? content : prevTxt);
+                histTexts.set(lastHistIdx, combined);
+                if (!msgImages.isEmpty()) {
+                    List<byte[]> mergedImgs = new ArrayList<>(histImages.get(lastHistIdx));
+                    mergedImgs.addAll(msgImages);
+                    histImages.set(lastHistIdx, mergedImgs);
+                }
+                histTokens.set(lastHistIdx, histTokens.get(lastHistIdx) + msgTok);
+            } else {
+                histRoles.add(normRole);
+                histTexts.add(content);
+                histImages.add(msgImages);
+                histTokens.add(msgTok);
+            }
         }
 
         if (lastUserText.isEmpty()) {
             boolean lastHasImg = lastUserObj != null && !extractMessageImages(lastUserObj).isEmpty();
             lastUserText = lastHasImg ? "첨부된 이미지를 설명해 주세요." : "계속 이어서 대답해 주세요.";
         }
+        if (trailingUserSysNotes.length() > 0) {
+            lastUserText = trailingUserSysNotes.toString() + "\n\n" + lastUserText;
+        }
 
-        String trimmedSys = systemInstruction != null ? systemInstruction.trim() : "";
-        String samplerKey = topK + "|" + topP + "|" + temperature + "|" + (seed >= 0 ? seed : -1) + "|" + liteRtSpeculativeEnabled;
+        List<byte[]> lastUserImages = lastUserObj != null ? extractMessageImages(lastUserObj) : Collections.emptyList();
+        if (!histRoles.isEmpty() && "user".equals(histRoles.get(histRoles.size() - 1))) {
+            int tailIdx = histRoles.size() - 1;
+            String prevUserTxt = histTexts.remove(tailIdx);
+            List<byte[]> prevUserImgs = histImages.remove(tailIdx);
+            histRoles.remove(tailIdx);
+            histTokens.remove(tailIdx);
+            if (!prevUserTxt.isEmpty()) {
+                lastUserText = prevUserTxt + "\n\n" + lastUserText;
+            }
+            if (!prevUserImgs.isEmpty()) {
+                List<byte[]> mergedLastImgs = new ArrayList<>(prevUserImgs);
+                mergedLastImgs.addAll(lastUserImages);
+                lastUserImages = mergedLastImgs;
+            }
+        }
+
+        String baseSys = systemInstruction != null ? systemInstruction.trim() : "";
+        String trimmedSys = foldedSystemNotes.length() > 0
+            ? (baseSys.isEmpty() ? foldedSystemNotes.toString() : (baseSys + "\n\n" + foldedSystemNotes.toString()))
+            : baseSys;
+        String samplerKey = topK + "|" + topP + "|" + temperature + "|"
+            + (seed >= 0 ? seed : -1) + "|"
+            + repeatPenalty + "|" + presencePenalty + "|" + frequencyPenalty + "|" + repeatPenaltyRange + "|"
+            + liteRtSpeculativeEnabled;
 
         boolean canReuse = false;
-        if (cachedLiteRtConversation != null
+        boolean disallowDynamic4kReuse = liteRtLoadedMaxTokens > 0
+            && liteRtLoadedMaxTokens <= 4096
+            && cachedLiteRtLastAltUserFp != null;
+        if (!disallowDynamic4kReuse
+            && cachedLiteRtConversation != null
             && cachedLiteRtEngineRef == eng
             && Objects.equals(cachedLiteRtSystemPrompt, trimmedSys)
             && Objects.equals(cachedLiteRtSamplerKey, samplerKey)
@@ -5574,9 +5984,11 @@ public class KoraOnDevicePlugin extends Plugin {
                 if (matches && liteRtLoadedMaxTokens > 0) {
                     try {
                         int usedTokens = cachedLiteRtConversation.getTokenCount();
-                        int estIncoming = estimateLiteRtTokens(lastUserText);
-                        int safetyReserve = Math.max(768, liteRtLoadedMaxTokens / 4);
-                        if (usedTokens + estIncoming >= liteRtLoadedMaxTokens - safetyReserve) {
+                        int estIncoming = estimateLiteRtTokens(lastUserText) + (lastUserImages.size() * 256);
+                        int maxAllowed = liteRtLoadedMaxTokens <= 4096
+                            ? Math.min(2350, liteRtLoadedMaxTokens - Math.max(1700, (liteRtLoadedMaxTokens * 42) / 100))
+                            : (liteRtLoadedMaxTokens - Math.max(1024, liteRtLoadedMaxTokens / 4));
+                        if (usedTokens + estIncoming >= maxAllowed) {
                             matches = false;
                         }
                     } catch (Throwable ignored) {
@@ -5587,8 +5999,6 @@ public class KoraOnDevicePlugin extends Plugin {
             }
         }
 
-        // Only decode last user's images after cache check; rebuild full history Messages only on cache miss
-        List<byte[]> lastUserImages = lastUserObj != null ? extractMessageImages(lastUserObj) : Collections.emptyList();
         String rawUserFp = buildLiteRtRawMessageFingerprint("user", lastUserText, lastUserObj);
         String strippedUser = stripLiteRtTurnContext(lastUserText);
         String cleanUserFp = (!strippedUser.isEmpty() && !strippedUser.equals(lastUserText))
@@ -5600,34 +6010,27 @@ public class KoraOnDevicePlugin extends Plugin {
             targetConv = cachedLiteRtConversation;
         } else {
             closeCachedLiteRtConversationLocked();
-            List<Message> initialMessages = new ArrayList<>(historyIndices.size());
-            List<Integer> initialMsgTokens = new ArrayList<>(historyIndices.size());
+            List<Message> initialMessages = new ArrayList<>(histRoles.size());
+            List<Integer> initialMsgTokens = new ArrayList<>(histRoles.size());
             int totalHistoryTokens = 0;
-            for (int idx : historyIndices) {
-                JSONObject obj = rawList.optJSONObject(idx);
-                if (obj == null) continue;
-                String role = obj.optString("role", "user").toLowerCase(Locale.ROOT);
-                Object rawContent = obj.opt("content");
-                String content = extractOpenAiMessageText(rawContent).trim();
-                if (content.isEmpty() && !(rawContent instanceof JSONArray)) {
-                    content = obj.optString("content", "").trim();
-                }
-                List<byte[]> msgImages = "user".equals(role) ? extractMessageImages(obj) : Collections.emptyList();
-                if (content.isEmpty() && msgImages.isEmpty()) continue;
-                int msgTok = estimateLiteRtTokens(content) + (msgImages.size() * 256);
+            for (int h = 0; h < histRoles.size(); h++) {
+                String role = histRoles.get(h);
+                String content = histTexts.get(h);
+                List<byte[]> msgImages = histImages.get(h);
+                int msgTok = histTokens.get(h);
                 totalHistoryTokens += msgTok;
                 initialMsgTokens.add(msgTok);
-                if ("assistant".equals(role) || "model".equals(role)) {
+                if ("model".equals(role)) {
                     initialMessages.add(Message.Companion.model(content));
-                } else if ("system".equals(role)) {
-                    initialMessages.add(Message.Companion.system(content));
                 } else {
                     initialMessages.add(buildLiteRtUserMessage(content, msgImages));
                 }
             }
             String effectiveSys = trimmedSys;
             if (liteRtLoadedMaxTokens > 0) {
-                int maxInputBudget = Math.max(512, (int) (liteRtLoadedMaxTokens * 0.68));
+                int maxInputBudget = liteRtLoadedMaxTokens <= 4096
+                    ? Math.min(2300, Math.max(512, (int) (liteRtLoadedMaxTokens * 0.56)))
+                    : Math.max(512, (int) (liteRtLoadedMaxTokens * 0.68));
                 int lastTurnTokens = estimateLiteRtTokens(lastUserText) + (lastUserImages.size() * 256);
                 int sysTokens = estimateLiteRtTokens(effectiveSys);
                 while (!initialMessages.isEmpty() && (sysTokens + totalHistoryTokens + lastTurnTokens) > maxInputBudget) {
@@ -5654,22 +6057,30 @@ public class KoraOnDevicePlugin extends Plugin {
             targetConv = eng.createConversation(convConfig);
         }
 
+        Object repPenaltyCfg = buildLiteRtRepetitionPenaltyConfig(
+            repeatPenalty,
+            presencePenalty,
+            frequencyPenalty,
+            repeatPenaltyRange
+        );
         liteRtCancelRequested = false;
         activeLiteRtConversation = targetConv;
         try {
-            replyText = sendLiteRtConversation(targetConv, lastUserText, lastUserImages, requestId);
+            replyText = sendLiteRtConversation(targetConv, lastUserText, lastUserImages, requestId, repPenaltyCfg);
             if (liteRtCancelRequested) {
                 activeLiteRtConversation = null;
                 cachedLiteRtConversation = targetConv;
                 closeCachedLiteRtConversationLocked();
                 throw new RuntimeException("LiteRT-LM 생성이 취소되었습니다.");
             }
-            if (lastLiteRtRepetitionAborted || (replyText != null && replyText.indexOf('\uFFFD') >= 0)) {
+            if (lastLiteRtRepetitionAborted
+                || lastLiteRtUtf8Corrupted
+                || (replyText != null && replyText.indexOf('\uFFFD') >= 0)) {
                 // Never reuse KV cache if generation hit a repetition collapse or UTF-8 corruption
                 activeLiteRtConversation = null;
                 cachedLiteRtConversation = targetConv;
                 closeCachedLiteRtConversationLocked();
-                return replyText != null ? replyText : "";
+                return sanitizeStreamUtf16(replyText).trim();
             }
             List<String> nextTranscript = new ArrayList<>(incomingPrefixFingerprints.size() + 2);
             nextTranscript.addAll(incomingPrefixFingerprints);
@@ -5705,14 +6116,31 @@ public class KoraOnDevicePlugin extends Plugin {
         double temperature,
         double topP,
         int topK,
-        int seed
+        int seed,
+        double repeatPenalty,
+        double presencePenalty,
+        double frequencyPenalty,
+        int repeatPenaltyRange
     ) throws Exception {
         synchronized (liteRtLock) {
             Engine eng = liteRtEngine;
             if (eng == null || !eng.isInitialized()) {
                 throw new IllegalStateException("로드된 LiteRT-LM 모델이 없습니다. 먼저 .litertlm 모델을 선택해 실행하세요.");
             }
-            return executeLiteRtChatLocked(eng, systemInstruction, rawList, temperature, topP, topK, seed, "");
+            return executeLiteRtChatLocked(
+                eng,
+                systemInstruction,
+                rawList,
+                temperature,
+                topP,
+                topK,
+                seed,
+                repeatPenalty,
+                presencePenalty,
+                frequencyPenalty,
+                repeatPenaltyRange,
+                ""
+            );
         }
     }
 
@@ -5727,6 +6155,10 @@ public class KoraOnDevicePlugin extends Plugin {
         int clampedTopK = rawTopK <= 0 ? 64 : Math.max(1, Math.min(128, rawTopK));
         final int topK = (clampedTopK == 1 && temperature > 0.05) ? 40 : clampedTopK;
         int seed = safeInt(call, "seed", -1);
+        final double repeatPenalty = Math.max(1.0, Math.min(1.5, safeDouble(call, "repeatPenalty", 1.10)));
+        final double presencePenalty = Math.max(-2.0, Math.min(2.0, safeDouble(call, "presencePenalty", 0.0)));
+        final double frequencyPenalty = Math.max(-2.0, Math.min(2.0, safeDouble(call, "frequencyPenalty", 0.0)));
+        final int repeatPenaltyRange = Math.max(16, Math.min(1024, safeInt(call, "repeatPenaltyRange", 128)));
 
         if (messagesArr == null || messagesArr.length() == 0) {
             call.reject("전송할 메시지가 비어 있습니다.");
@@ -5750,6 +6182,10 @@ public class KoraOnDevicePlugin extends Plugin {
                         topP,
                         topK,
                         seed,
+                        repeatPenalty,
+                        presencePenalty,
+                        frequencyPenalty,
+                        repeatPenaltyRange,
                         requestId
                     );
 
