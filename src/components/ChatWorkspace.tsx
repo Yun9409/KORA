@@ -372,6 +372,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const [isSending, setIsSending] = useState(false);
   const [streamPhase, setStreamPhase] = useState<'preparing' | 'thinking' | 'writing'>('preparing');
+  const [streamTps, setStreamTps] = useState<number | null>(null);
+  const lastTpsUpdateAtRef = useRef(0);
   const streamChannelRef = useRef<ReturnType<typeof createStreamingChannel> | null>(null);
   if (!streamChannelRef.current) {
     streamChannelRef.current = createStreamingChannel(40);
@@ -383,6 +385,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   useEffect(() => {
     if (!isSending) {
       setGenElapsedSec(0);
+      setStreamTps(null);
+      lastTpsUpdateAtRef.current = 0;
       return;
     }
     const started = Date.now();
@@ -575,6 +579,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setLlmStatusMsg(null);
     streamChannelRef.current?.reset();
     setStreamPhase('preparing');
+    setStreamTps(null);
+    lastTpsUpdateAtRef.current = 0;
   }, [activeCharId, activeSession?.id]);
   const charFileInputRef = useRef<HTMLInputElement>(null);
   const presetFileInputRef = useRef<HTMLInputElement>(null);
@@ -978,11 +984,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       activeToggles ? `[활성화된 RisuP 설정]\n${activeToggles}` : '',
       blocksIncludeGlobalNote ? '' : evalPromptCbs(effectiveGlobalNote),
       evalPromptCbs(activeChar.postHistoryInstructions || ''),
-      ...buildChatStyleRuleBlocks(settings, { compact: isLocalRuntime }),
       activeSession?.memorySummary?.trim()
         ? `[장기기억 · 이전 대화 요약]\n${evalPromptCbs(activeSession.memorySummary)}`
         : '',
       staticLoreSection ? `[핵심 고정 설정 · 로어북]\n${staticLoreSection}` : '',
+      ...buildChatStyleRuleBlocks(settings, { compact: isLocalRuntime }),
     ].filter(Boolean);
 
     const dynamicBlocks = [
@@ -1530,6 +1536,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setLlmStatusMsg(null);
     streamChannelRef.current?.reset();
     setStreamPhase('preparing');
+    setStreamTps(null);
+    lastTpsUpdateAtRef.current = 0;
     setImportNotice(
       partialContent || partialThinking
         ? '생성을 중단하고 지금까지 출력된 내용을 저장했습니다.'
@@ -1562,6 +1570,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     }
     streamChannelRef.current?.reset();
     setStreamPhase('preparing');
+    setStreamTps(null);
+    lastTpsUpdateAtRef.current = 0;
     setIsSending(true);
 
     try {
@@ -1662,6 +1672,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   ? 'writing'
                   : 'preparing';
               setStreamPhase((prev) => (prev === nextPhase ? prev : nextPhase));
+              if (
+                typeof upd.tokensPerSec === 'number' &&
+                Number.isFinite(upd.tokensPerSec) &&
+                upd.tokensPerSec > 0
+              ) {
+                const now = performance.now();
+                if (lastTpsUpdateAtRef.current === 0 || now - lastTpsUpdateAtRef.current >= 300) {
+                  lastTpsUpdateAtRef.current = now;
+                  setStreamTps(upd.tokensPerSec);
+                }
+              }
             },
             { activeLocalModelName: activeLocalDisplayName || undefined }
           );
@@ -1912,6 +1933,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         setLlmStatusMsg(null);
         streamChannelRef.current?.reset();
         setStreamPhase('preparing');
+        setStreamTps(null);
+        lastTpsUpdateAtRef.current = 0;
         setIsSending(false);
       }
     }
@@ -3619,6 +3642,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             ? '응답 입력 중...'
                             : '응답 준비 중...')}
                   </span>
+                  {!generatingSceneMsgId && streamTps !== null && (
+                    <span className="text-[11px] font-mono tabular-nums text-[var(--kora-accent-text)] bg-[var(--kora-accent-soft)] px-1.5 py-0.5 rounded-md shrink-0 whitespace-nowrap">
+                      {streamTps.toFixed(1)} t/s
+                    </span>
+                  )}
                 </div>
                 <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-[#9AA0A6] shrink-0">
                   {String(

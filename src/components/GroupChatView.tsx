@@ -190,6 +190,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   const [speakingCharName, setSpeakingCharName] = useState<string | null>(null);
   const [streamingSpeakerId, setStreamingSpeakerId] = useState<string | null>(null);
   const [streamPhase, setStreamPhase] = useState<'preparing' | 'thinking' | 'writing'>('preparing');
+  const [streamTps, setStreamTps] = useState<number | null>(null);
+  const lastTpsUpdateAtRef = useRef(0);
   const streamChannelRef = useRef<ReturnType<typeof createStreamingChannel> | null>(null);
   if (!streamChannelRef.current) {
     streamChannelRef.current = createStreamingChannel(40);
@@ -248,6 +250,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   useEffect(() => {
     if (!isSending) {
       setGenElapsedSec(0);
+      setStreamTps(null);
+      lastTpsUpdateAtRef.current = 0;
       return;
     }
     const started = Date.now();
@@ -422,6 +426,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     setStreamingSpeakerId(null);
     streamChannelRef.current?.reset();
     setStreamPhase('preparing');
+    setStreamTps(null);
+    lastTpsUpdateAtRef.current = 0;
     setStatusMsg(null);
   }, [activeGroupId]);
 
@@ -800,9 +806,9 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       speaker.responseLang && speaker.responseLang !== '자동 (원문 유지)'
         ? `[응답 언어] ${speaker.responseLang}`
         : `[응답 언어] ${appLanguageToTargetName(settings.language)}`,
-      ...buildChatStyleRuleBlocks(settings, { compact: isLocalRuntime }),
       ltmBlock,
       loreBlock ? `[활성 세계관 · 로어북]\n${loreBlock}` : '',
+      ...buildChatStyleRuleBlocks(settings, { compact: isLocalRuntime }),
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -872,6 +878,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     setStreamingSpeakerId(speaker.id);
     streamChannelRef.current?.reset();
     setStreamPhase('preparing');
+    setStreamTps(null);
+    lastTpsUpdateAtRef.current = 0;
 
     const effectiveSettings = applyPresetSampling(settings, activePreset || undefined);
     const isLocalGroupRuntime =
@@ -905,6 +913,17 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             ? 'writing'
             : 'preparing';
         setStreamPhase((prev) => (prev === nextPhase ? prev : nextPhase));
+        if (
+          typeof upd.tokensPerSec === 'number' &&
+          Number.isFinite(upd.tokensPerSec) &&
+          upd.tokensPerSec > 0
+        ) {
+          const now = performance.now();
+          if (lastTpsUpdateAtRef.current === 0 || now - lastTpsUpdateAtRef.current >= 300) {
+            lastTpsUpdateAtRef.current = now;
+            setStreamTps(upd.tokensPerSec);
+          }
+        }
       },
       { activeLocalModelName: activeGroupLocalName }
     );
@@ -1080,6 +1099,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
         setStreamingSpeakerId(null);
         streamChannelRef.current?.reset();
         setStreamPhase('preparing');
+        setStreamTps(null);
+        lastTpsUpdateAtRef.current = 0;
         setStatusMsg(null);
       }
     }
@@ -1155,6 +1176,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     setStreamingSpeakerId(null);
     streamChannelRef.current?.reset();
     setStreamPhase('preparing');
+    setStreamTps(null);
+    lastTpsUpdateAtRef.current = 0;
     setStatusMsg(null);
   };
 
@@ -1975,6 +1998,11 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                               ? `${speakingCharName} 응답 준비 중...`
                               : '응답 준비 중...')}
                     </span>
+                    {streamTps !== null && (
+                      <span className="text-[11px] font-mono tabular-nums text-[var(--kora-accent-text)] bg-[var(--kora-accent-soft)] px-1.5 py-0.5 rounded-md shrink-0 whitespace-nowrap">
+                        {streamTps.toFixed(1)} t/s
+                      </span>
+                    )}
                   </div>
                   <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-[#9AA0A6] shrink-0">
                     {String(Math.floor(genElapsedSec / 60)).padStart(2, '0')}:

@@ -748,6 +748,7 @@ export interface LlmStreamUpdate {
   content: string;
   thinking: string;
   isThinking: boolean;
+  tokensPerSec?: number;
 }
 
 export interface LlmChatResult {
@@ -878,6 +879,35 @@ export function estimateLiteRtTextTokens(text: string): number {
   }
   const otherCount = len - cjkCount;
   return Math.max(1, Math.ceil(cjkCount * 1.25 + otherCount * 0.35));
+}
+
+function splitProtectedSystemRules(text: string): { body: string; protectedTail: string } {
+  const clean = (text || '').trim();
+  if (!clean) return { body: '', protectedTail: '' };
+  const ruleMarkers = [
+    '[출력 형식 및 문체 규칙]',
+    '[출력 형식]',
+    '[배치 및 중첩 금지 원칙]',
+    '[사용자(USER) 사칭 및 대리 서술 절대 금지 원칙]',
+    '[USER 사칭 방지]',
+    '[USER 사칭 금지]',
+  ];
+  const paragraphs = clean.split(/\n{2,}/);
+  const bodyParts: string[] = [];
+  const protectedParts: string[] = [];
+  for (const para of paragraphs) {
+    const trimmed = para.trim();
+    if (!trimmed) continue;
+    if (ruleMarkers.some((marker) => trimmed.startsWith(marker))) {
+      protectedParts.push(trimmed);
+    } else {
+      bodyParts.push(trimmed);
+    }
+  }
+  return {
+    body: bodyParts.join('\n\n'),
+    protectedTail: protectedParts.join('\n\n'),
+  };
 }
 
 function compactTextToTokenBudget(
@@ -1047,7 +1077,22 @@ export function fitMessagesToContextBudget(
   if (sysTokens + Math.min(lastMsgTok, Math.floor(inputBudget * 0.35)) > inputBudget || (strategy === 'compact_system' && sysTokens > maxSysCap)) {
     const allowedSys = Math.min(maxSysCap, Math.max(256, inputBudget - Math.min(lastMsgTok + 128, Math.floor(inputBudget * 0.45))));
     if (sysTokens > allowedSys) {
-      nextSystem = compactTextToTokenBudget(systemInstruction, allowedSys, tokenEstimator);
+      const { body, protectedTail } = splitProtectedSystemRules(systemInstruction);
+      if (protectedTail) {
+        const protectedTok = tokenEstimator(protectedTail) + 4;
+        if (protectedTok < allowedSys - 64 && body) {
+          const compactedBody = compactTextToTokenBudget(
+            body,
+            Math.max(64, allowedSys - protectedTok),
+            tokenEstimator
+          );
+          nextSystem = compactedBody ? `${compactedBody}\n\n${protectedTail}` : protectedTail;
+        } else {
+          nextSystem = compactTextToTokenBudget(systemInstruction, allowedSys, tokenEstimator);
+        }
+      } else {
+        nextSystem = compactTextToTokenBudget(systemInstruction, allowedSys, tokenEstimator);
+      }
       sysTokens = tokenEstimator(nextSystem) + 8;
       systemCompacted = true;
     }
@@ -1306,6 +1351,8 @@ export async function sendLocalLlmChat(
             });
         };
         if (onStream && allowLiteRtStream && typeof KoraOnDevice.addListener === 'function') {
+          let firstTokenAtMs: number | null = null;
+          let firstTokenEst = 0;
           KoraOnDevice.addListener('liteRtChunk', (ev) => {
             if (disposed || ev?.requestId !== requestId) return;
             if (ev.replace && typeof ev.text === 'string') {
@@ -1315,11 +1362,24 @@ export async function sendLocalLlmChat(
             } else {
               return;
             }
+            if (firstTokenAtMs === null && accRaw.length > 0) {
+              firstTokenAtMs = performance.now();
+              firstTokenEst = estimateLiteRtTextTokens(accRaw);
+            }
+            let tokensPerSec: number | undefined;
+            if (firstTokenAtMs !== null) {
+              const elapsedSec = (performance.now() - firstTokenAtMs) / 1000;
+              if (elapsedSec >= 0.25) {
+                const decodedTok = Math.max(1, estimateLiteRtTextTokens(accRaw) - firstTokenEst);
+                tokensPerSec = Math.round((decodedTok / elapsedSec) * 10) / 10;
+              }
+            }
             const parsed = extractThinkingAndContent(accRaw);
             onStream({
               content: parsed.content,
               thinking: parsed.thinking,
               isThinking: parsed.isThinking,
+              tokensPerSec,
             });
           })
             .then((handle) => {
@@ -1476,6 +1536,32 @@ export async function sendLocalLlmChat(
           out.push({ role: 'user', content: fit.systemInstruction.trim() });
         }
         return mergeConsecutiveStrictMessages(out);
+      } else if (isLocal) {
+        // Local GGUF templates (Gemma 4, Llama, Qwen) expect a single leading system/developer message.
+        // Fold any mid-dialog role:'system' entries (depthPrompt, authorNote, situation notice) cleanly into it.
+        const midSysBlocks: string[] = [];
+        const dialogMessages: LlmChatMessage[] = [];
+        for (const m of fit.messages) {
+          if (m.role === 'system') {
+            const clean = (m.content || '').trim();
+            if (clean) midSysBlocks.push(clean);
+          } else {
+            dialogMessages.push(m);
+          }
+        }
+        const { body: sysBody, protectedTail } = splitProtectedSystemRules(fit.systemInstruction);
+        const mergedSysParts = [
+          sysBody,
+          ...midSysBlocks,
+          protectedTail,
+        ].filter((p) => Boolean(p && p.trim()));
+        out.push({
+          role: settings.systemRoleMode === 'developer' ? 'developer' : 'system',
+          content: mergedSysParts.join('\n\n'),
+        });
+        for (const m of dialogMessages) {
+          out.push({ role: m.role, content: toOpenAiContent(m) });
+        }
       } else {
         out.push({
           role: settings.systemRoleMode === 'developer' ? 'developer' : 'system',
@@ -1519,6 +1605,8 @@ export async function sendLocalLlmChat(
         'local-gguf-model'
       : settings.llmModelName || 'local-gguf-model';
 
+  const wantLocalThinking = options?.jsonMode ? false : settings.enableThinking !== false;
+
   const body: Record<string, unknown> = {
     model: requestModelName,
     messages: formattedMessages,
@@ -1550,7 +1638,7 @@ export async function sendLocalLlmChat(
         }),
     ...(settings.seed >= 0 ? { seed: settings.seed } : {}),
     ...(stopList.length > 0 ? { stop: stopList } : {}),
-    ...(settings.reasoningEffort !== 'auto'
+    ...((!isLocal || wantLocalThinking) && settings.reasoningEffort !== 'auto'
       ? { reasoning_effort: settings.reasoningEffort }
       : {}),
   };
@@ -1574,14 +1662,19 @@ export async function sendLocalLlmChat(
   // Full llama.cpp / LM Studio / Unsloth local inference & sampler extensions
   const normalizedSamplers = (settings.samplersOrder || '').trim();
   const isThinkingCapableModel =
-    /(qwen3|qwen-?4|deepseek|qwq|r1|think|reason|glm-?4|kimi|gemma-?4|gpt-oss)/i.test(
+    /(qwen3|qwen-?4|deepseek|qwq|r1|think|reason|glm-?4|kimi|gemma-?4|nemotron|gpt-oss)/i.test(
       requestModelName
     );
   if (isLocal) {
     body.cache_prompt = settings.cachePrompt;
-    if (settings.useJinja !== false && (!settings.enableThinking || isThinkingCapableModel)) {
+    if (!wantLocalThinking) {
+      body.reasoning_budget = 0;
       body.chat_template_kwargs = {
-        enable_thinking: options?.jsonMode ? false : settings.enableThinking,
+        enable_thinking: false,
+      };
+    } else if (settings.useJinja !== false && isThinkingCapableModel) {
+      body.chat_template_kwargs = {
+        enable_thinking: true,
       };
     }
     if (settings.topK > 0) body.top_k = Math.round(settings.topK);
@@ -1648,6 +1741,9 @@ export async function sendLocalLlmChat(
     messages: body.messages,
     ...(body.temperature !== undefined ? { temperature: body.temperature } : {}),
     ...(body.top_p !== undefined ? { top_p: body.top_p } : {}),
+    ...(isLocal && !wantLocalThinking
+      ? { chat_template_kwargs: { enable_thinking: false } }
+      : {}),
     max_tokens:
       typeof body.max_tokens === 'number' && body.max_tokens > 0
         ? body.max_tokens
@@ -1793,7 +1889,27 @@ export async function sendLocalLlmChat(
           let lastEmitAt = 0;
           let pendingEmitTimer: ReturnType<typeof setTimeout> | null = null;
           let hasNewDelta = false;
+          let firstTokenAtMs: number | null = null;
+          let firstTokenEst = 0;
+          let sseDeltaCount = 0;
+          let serverTimingsTps: number | undefined = undefined;
           const STREAM_EMIT_INTERVAL_MS = 40;
+
+          const computeLiveDecodeTps = (): number | undefined => {
+            if (serverTimingsTps !== undefined && serverTimingsTps > 0) {
+              return serverTimingsTps;
+            }
+            if (firstTokenAtMs === null) return undefined;
+            const elapsedSec = (performance.now() - firstTokenAtMs) / 1000;
+            if (elapsedSec < 0.25 || sseDeltaCount < 2) return undefined;
+            const estTotal = estimateTextTokens(rawContentAcc + reasoningAcc);
+            const decodedTokens = isLocal
+              ? Math.max(sseDeltaCount - 1, estTotal - firstTokenEst)
+              : Math.max(1, estTotal - firstTokenEst);
+            return decodedTokens > 0
+              ? Math.round((decodedTokens / elapsedSec) * 10) / 10
+              : undefined;
+          };
 
           const clearPendingEmit = () => {
             if (pendingEmitTimer !== null) {
@@ -1806,7 +1922,10 @@ export async function sendLocalLlmChat(
             if (force) {
               clearPendingEmit();
               lastEmitAt = Date.now();
-              onStream(extractThinkingAndContent(rawContentAcc, reasoningAcc));
+              onStream({
+                ...extractThinkingAndContent(rawContentAcc, reasoningAcc),
+                tokensPerSec: computeLiveDecodeTps(),
+              });
               return;
             }
             const now = Date.now();
@@ -1814,12 +1933,18 @@ export async function sendLocalLlmChat(
             if (elapsed >= STREAM_EMIT_INTERVAL_MS) {
               clearPendingEmit();
               lastEmitAt = now;
-              onStream(extractThinkingAndContent(rawContentAcc, reasoningAcc));
+              onStream({
+                ...extractThinkingAndContent(rawContentAcc, reasoningAcc),
+                tokensPerSec: computeLiveDecodeTps(),
+              });
             } else if (pendingEmitTimer === null) {
               pendingEmitTimer = setTimeout(() => {
                 pendingEmitTimer = null;
                 lastEmitAt = Date.now();
-                onStream(extractThinkingAndContent(rawContentAcc, reasoningAcc));
+                onStream({
+                  ...extractThinkingAndContent(rawContentAcc, reasoningAcc),
+                  tokensPerSec: computeLiveDecodeTps(),
+                });
               }, STREAM_EMIT_INTERVAL_MS - elapsed);
             }
           };
@@ -1833,6 +1958,11 @@ export async function sendLocalLlmChat(
             type SseDeltaEvent = {
               error?: { message?: string } | string;
               model?: string;
+              timings?: {
+                predicted_per_second?: number;
+                predicted_n?: number;
+                predicted_ms?: number;
+              };
               choices?: Array<{
                 delta?: {
                   content?: string | null;
@@ -1858,21 +1988,51 @@ export async function sendLocalLlmChat(
                 throw new Error(errMsg);
               }
               if (evt.model && !resolvedModel) resolvedModel = evt.model;
+              if (evt.timings) {
+                if (
+                  typeof evt.timings.predicted_per_second === 'number' &&
+                  Number.isFinite(evt.timings.predicted_per_second) &&
+                  evt.timings.predicted_per_second > 0
+                ) {
+                  serverTimingsTps = Math.round(evt.timings.predicted_per_second * 10) / 10;
+                } else if (
+                  typeof evt.timings.predicted_n === 'number' &&
+                  typeof evt.timings.predicted_ms === 'number' &&
+                  evt.timings.predicted_n > 0 &&
+                  evt.timings.predicted_ms > 0
+                ) {
+                  serverTimingsTps =
+                    Math.round(((evt.timings.predicted_n * 1000) / evt.timings.predicted_ms) * 10) /
+                    10;
+                }
+              }
               const ch = evt.choices?.[0];
               const d = ch?.delta;
+              let gotTokenDelta = false;
               if (d?.reasoning_content) {
                 reasoningAcc += d.reasoning_content;
                 hasNewDelta = true;
+                gotTokenDelta = true;
               } else if (d?.reasoning) {
                 reasoningAcc += d.reasoning;
                 hasNewDelta = true;
+                gotTokenDelta = true;
               }
               if (typeof d?.content === 'string' && d.content.length > 0) {
                 rawContentAcc += d.content;
                 hasNewDelta = true;
+                gotTokenDelta = true;
               } else if (typeof ch?.text === 'string' && ch.text.length > 0) {
                 rawContentAcc += ch.text;
                 hasNewDelta = true;
+                gotTokenDelta = true;
+              }
+              if (gotTokenDelta) {
+                sseDeltaCount += 1;
+                if (firstTokenAtMs === null) {
+                  firstTokenAtMs = performance.now();
+                  firstTokenEst = estimateTextTokens(rawContentAcc + reasoningAcc);
+                }
               }
             }
           };
@@ -1927,7 +2087,7 @@ export async function sendLocalLlmChat(
           }
 
           const finalParsed = extractThinkingAndContent(rawContentAcc, reasoningAcc);
-          onStream({ ...finalParsed, isThinking: false });
+          onStream({ ...finalParsed, isThinking: false, tokensPerSec: computeLiveDecodeTps() });
           return {
             text: finalParsed.content,
             thinking: finalParsed.thinking || undefined,

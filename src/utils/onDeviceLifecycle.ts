@@ -604,6 +604,7 @@ function buildLocalLlmLoadSignature(
     llamaMaxMemoryMode: settings.llamaMaxMemoryMode !== false,
     llamaParallelSlots: settings.llamaParallelSlots ?? 1,
     llamaReasoningFormat: settings.llamaReasoningFormat ?? 'deepseek',
+    enableThinking: settings.enableThinking !== false,
     llamaVulkanSafeMode: settings.llamaVulkanSafeMode !== false,
   });
 }

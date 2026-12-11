@@ -144,6 +144,7 @@ export interface StartLlamaParams {
   maxMemoryMode?: boolean;
   parallelSlots?: number;
   reasoningFormat?: string;
+  enableThinking?: boolean;
   vulkanSafeMode?: boolean;
 }
 
@@ -666,6 +667,7 @@ export function buildStartLlamaParams(
     maxMemoryMode: maxMem,
     parallelSlots: settings.llamaParallelSlots ?? 1,
     reasoningFormat: settings.llamaReasoningFormat ?? 'deepseek',
+    enableThinking: settings.enableThinking !== false,
     vulkanSafeMode: settings.llamaVulkanSafeMode !== false,
   };
 }

@@ -218,6 +218,8 @@ public class KoraOnDevicePlugin extends Plugin {
     private volatile boolean llamaSupportsNoWarmupFlag = true;
     private volatile boolean llamaSupportsCorsOriginsFlag = false;
     private volatile boolean llamaSupportsReasoningFormatFlag = false;
+    private volatile boolean llamaSupportsReasoningBudgetFlag = false;
+    private volatile int llamaActiveReasoningBudget = -1;
     private volatile boolean llamaSupportsCacheReuseFlag = false;
     private volatile boolean llamaSupportsApiKeyFlag = false;
     private volatile String localLlmApiToken = "";
@@ -2385,6 +2387,7 @@ public class KoraOnDevicePlugin extends Plugin {
         boolean maxMemoryMode = safeBool(call, "maxMemoryMode", true);
         int parallelSlots = Math.max(1, Math.min(4, safeInt(call, "parallelSlots", 1)));
         String reasoningFormat = call.getString("reasoningFormat", "deepseek");
+        final boolean enableThinking = safeBool(call, "enableThinking", true);
         boolean vulkanSafeMode = safeBool(call, "vulkanSafeMode", true);
 
         if (modelPath == null || modelPath.trim().isEmpty()) {
@@ -2512,6 +2515,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
 
                     probeLlamaCapabilities(llamaBin);
+                    llamaActiveReasoningBudget = enableThinking ? -1 : 0;
 
                     long bootTimeoutMs = totalWeightBytes > 5L * 1024L * 1024L * 1024L ? 180_000L : 90_000L;
                     // Conservative HTP session count: 1 session by default (2 only when >2.5x free RAM headroom)
@@ -2823,6 +2827,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 llamaSupportsNoWarmupFlag = helpOut.contains("--no-warmup");
                 llamaSupportsCorsOriginsFlag = helpOut.contains("--cors-origins");
                 llamaSupportsReasoningFormatFlag = helpOut.contains("--reasoning-format");
+                llamaSupportsReasoningBudgetFlag = helpOut.contains("--reasoning-budget");
                 llamaSupportsCacheReuseFlag = helpOut.contains("--cache-reuse");
                 llamaSupportsApiKeyFlag = helpOut.contains("--api-key");
                 llamaCapsProbed = true;
@@ -2958,6 +2963,10 @@ public class KoraOnDevicePlugin extends Plugin {
         if (llamaSupportsReasoningFormatFlag && ("deepseek".equalsIgnoreCase(reasoningFormat) || "none".equalsIgnoreCase(reasoningFormat))) {
             cmd.add("--reasoning-format");
             cmd.add(reasoningFormat.toLowerCase(Locale.ROOT));
+        }
+        if (llamaSupportsReasoningBudgetFlag && llamaActiveReasoningBudget == 0) {
+            cmd.add("--reasoning-budget");
+            cmd.add("0");
         }
 
         cmd.add("-ngl");
@@ -6040,9 +6049,43 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 if ((sysTokens + lastTurnTokens) > maxInputBudget && effectiveSys.length() > 200) {
                     int allowedSysTok = Math.max(128, maxInputBudget - lastTurnTokens);
-                    int keepChars = Math.max(160, (int) ((effectiveSys.length() * (double) allowedSysTok) / Math.max(1, sysTokens)));
-                    if (keepChars < effectiveSys.length()) {
-                        effectiveSys = effectiveSys.substring(0, keepChars).trim();
+                    int ruleIdx = -1;
+                    String[] ruleMarkers = new String[] {
+                        "[출력 형식 및 문체 규칙]",
+                        "[출력 형식]",
+                        "[사용자(USER) 사칭",
+                        "[USER 사칭 방지]",
+                        "[USER 사칭 금지]"
+                    };
+                    for (String marker : ruleMarkers) {
+                        int idx = effectiveSys.indexOf(marker);
+                        if (idx >= 0 && (ruleIdx < 0 || idx < ruleIdx)) {
+                            ruleIdx = idx;
+                        }
+                    }
+                    if (ruleIdx > 0) {
+                        String bodyPart = effectiveSys.substring(0, ruleIdx).trim();
+                        String ruleTail = effectiveSys.substring(ruleIdx).trim();
+                        int ruleTok = estimateLiteRtTokens(ruleTail);
+                        if (ruleTok < allowedSysTok - 64 && !bodyPart.isEmpty()) {
+                            int allowedBodyTok = Math.max(64, allowedSysTok - ruleTok);
+                            int bodyTok = Math.max(1, estimateLiteRtTokens(bodyPart));
+                            int keepBodyChars = Math.max(80, (int) ((bodyPart.length() * (double) allowedBodyTok) / bodyTok));
+                            if (keepBodyChars < bodyPart.length()) {
+                                bodyPart = bodyPart.substring(0, keepBodyChars).trim();
+                            }
+                            effectiveSys = bodyPart.isEmpty() ? ruleTail : (bodyPart + "\n\n" + ruleTail);
+                        } else {
+                            int keepChars = Math.max(160, (int) ((effectiveSys.length() * (double) allowedSysTok) / Math.max(1, sysTokens)));
+                            if (keepChars < effectiveSys.length()) {
+                                effectiveSys = effectiveSys.substring(0, keepChars).trim();
+                            }
+                        }
+                    } else {
+                        int keepChars = Math.max(160, (int) ((effectiveSys.length() * (double) allowedSysTok) / Math.max(1, sysTokens)));
+                        if (keepChars < effectiveSys.length()) {
+                            effectiveSys = effectiveSys.substring(0, keepChars).trim();
+                        }
                     }
                 }
             }

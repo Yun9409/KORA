@@ -5451,7 +5451,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                     추론/Thinking 허용 (enable_thinking)
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Qwen3 / Unsloth 모델의 &lt;think&gt; 추론 제어
+                    Qwen3 · Gemma 4 · DeepSeek 등 추론 GGUF 제어 (OFF 시 enable_thinking=false + reasoning_budget=0 적용)
                   </p>
                 </div>
                 <input

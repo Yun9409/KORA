@@ -785,11 +785,13 @@ export const PREVENT_USER_IMPERSONATION_PROMPT_BLOCK = `[사용자(USER) 사칭 
 - 직전 턴에 사용자가 입력한 대사나 행동을 그대로 되풀이하거나 요약·앵무새처럼 반복하지 말고, 사용자의 행동에 대한 캐릭터 자신의 반응과 다음 전개만 이어가십시오.
 - 장면의 주도권과 다음 행동의 결정권은 항상 사용자에게 넘긴 채 응답을 마무리하십시오.`;
 
-export const CHAT_OUTPUT_STYLE_PROMPT_BLOCK_COMPACT = `[출력 형식]
-- 일반 서술(3인칭 평서형), *행동/지문*, "대사", '속마음', **강조** 기호를 중첩 없이 분리해 자연스럽게 교차 작성하십시오. 동일 문장을 반복하지 마십시오.`;
+export const CHAT_OUTPUT_STYLE_PROMPT_BLOCK_COMPACT = `[출력 형식 및 문체 규칙]
+- 일반 서술(3인칭 평서형), *행동/지문*, "대사", '속마음', **강조** 기호를 서로 겹치지 않게 분리해 교차 작성하십시오.
+- 동일 문장이나 전개 패턴을 기계적으로 반복하지 마십시오.`;
 
-export const PREVENT_USER_IMPERSONATION_PROMPT_BLOCK_COMPACT = `[USER 사칭 금지]
-- 오직 담당 캐릭터의 시점·대사·행동·내면만 작성하고, 사용자의 대사·행동·감정·선택을 대신 서술하거나 직전 입력을 반복하지 마십시오.`;
+export const PREVENT_USER_IMPERSONATION_PROMPT_BLOCK_COMPACT = `[USER 사칭 방지]
+- 오직 담당 캐릭터의 시점·대사·행동·내면만 작성하십시오.
+- 사용자(User)의 대사·행동·감정·생각·선택을 대신 서술하거나 직전 사용자 입력을 그대로 되풀이하지 마십시오.`;
 
 export function buildChatStyleRuleBlocks(
   settings: Pick<EngineSettings, 'chatTextColors' | 'preventUserImpersonation'>,
