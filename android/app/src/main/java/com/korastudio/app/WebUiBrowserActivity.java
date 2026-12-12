@@ -6,8 +6,6 @@ import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.ContentResolver;
-import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -19,7 +17,6 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaMetadataRetriever;
-import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
@@ -28,7 +25,6 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
-import android.provider.MediaStore;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -109,7 +105,7 @@ import org.json.JSONObject;
  * AI-API Specialized In-App WebView Browser for ComfyUI, Forge Neo, A1111, and Custom WebUI endpoints.
  * Focuses on lossless original output file downloading (no canvas screen-capture):
  * - Intercepts ComfyUI /view?...type=output, Forge /file=..., blob: <a download>, and DownloadListener outputs
- * - Auto-downloads original lossless image files straight into Kora Studio Unified Gallery + Download/KoraStudio
+ * - Auto-downloads original lossless image files straight into Kora Studio Private Vault (kora_vault/gallery) & Unified Gallery
  * - 1-tap "결과물 다운로드" button & long-press image download preserving full original resolution & PNG metadata
  * - Quick endpoint switcher bar (ComfyUI / Forge Neo / Custom) + Korean CSV tag prompt injector
  */
@@ -125,6 +121,46 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     public static final String EXTRA_KOREAN_CSV_FILE = "kora_webui_korean_csv_file";
 
     public static final String GALLERY_QUEUE_DIR = "kora_browser_gallery";
+    public static final String KORA_VAULT_DIR = "kora_vault";
+    public static final String KORA_VAULT_GALLERY_SUBDIR = "gallery";
+    public static final String KORA_VAULT_NIGHTMARE_SUBDIR = "nightmare_out";
+    public static final String KORA_VAULT_GAMES_SUBDIR = "games";
+
+    public static void ensureNoMediaSilent(File dir) {
+        if (dir == null) return;
+        if (!dir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+        }
+        if (!dir.isDirectory()) return;
+        File nomedia = new File(dir, ".nomedia");
+        try {
+            if (!nomedia.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                nomedia.createNewFile();
+            }
+        } catch (Throwable ignored) {
+            // Best-effort .nomedia sentinel
+        }
+    }
+
+    public static File getKoraVaultRoot(Context ctx) {
+        if (ctx == null) return null;
+        File ext = ctx.getExternalFilesDir(null);
+        File base = ext != null ? ext : ctx.getFilesDir();
+        if (base == null) return null;
+        File root = new File(base, KORA_VAULT_DIR);
+        ensureNoMediaSilent(root);
+        return root;
+    }
+
+    public static File getKoraVaultSubDir(Context ctx, String subDir) {
+        File root = getKoraVaultRoot(ctx);
+        if (root == null) return null;
+        File sub = new File(root, subDir);
+        ensureNoMediaSilent(sub);
+        return sub;
+    }
     public static final String PREFS_GALLERY_SYNC = "kora_gallery_sync_state";
     public static final String KEY_DOWNLOADED_HASHES = "downloaded_hashes";
     public static final String KEY_TOMBSTONE_IDS = "tombstone_ids";
@@ -459,7 +495,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
         savedCountBadge.setOnClickListener(v -> {
             Toast.makeText(
                 this,
-                "원본 결과물 " + savedCount + "장이 통합 갤러리와 Download/KoraStudio에 저장되었습니다.",
+                "원본 결과물 " + savedCount + "장이 KORA 통합 갤러리(비공개 보관함)에 저장되었습니다.",
                 Toast.LENGTH_SHORT
             ).show();
         });
@@ -1002,7 +1038,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             }
         });
 
-        // Intercept EVERY Download click inside ComfyUI / Forge / Gradio -> lossless save into Kora Unified Gallery + Download/KoraStudio
+        // Intercept EVERY Download click inside ComfyUI / Forge / Gradio -> lossless save into Kora Private Vault & Unified Gallery
         webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
             if (url == null || url.isEmpty()) return;
             String suggestedName = URLUtil.guessFileName(url, contentDisposition, mimetype);
@@ -1952,7 +1988,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
     /**
      * Injects a lossless output-file downloader hook for ComfyUI, Forge Neo, A1111, and Gradio:
      * 1. Intercepts <a download> clicks (especially blob: & /view? & /file= links) so every WebUI Save button
-     *    downloads the exact lossless file directly into Kora Unified Gallery + Download/KoraStudio.
+     *    downloads the exact lossless file directly into Kora Private Vault (kora_vault/gallery) & Unified Gallery.
      * 2. When Auto-Download is ON, detects newly generated original output file URLs
      *    (ComfyUI /view?...type=output, Forge /file=..., Gradio /gradio_api/file=...) and downloads the exact original bytes.
      * 3. Never uses lossy screen-capture or canvas re-encoding.
@@ -2305,7 +2341,7 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                     return;
                 }
                 File queueDir = new File(getFilesDir(), GALLERY_QUEUE_DIR);
-                if (!queueDir.exists()) queueDir.mkdirs();
+                ensureNoMediaSilent(queueDir);
                 tempFile = new File(queueDir, "tmp_" + System.currentTimeMillis() + ".part");
                 MessageDigest md = MessageDigest.getInstance("SHA-256");
                 byte[] headBuf = new byte[64];
@@ -2466,87 +2502,29 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 );
             }
 
-            // 1. Copy lossless original file to Download/KoraStudio/ + register with Android MediaScanner
-            String savedPublicName = "";
-            String savedPublicPath = "";
-            try {
-                File pubDir = new File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "KoraStudio"
-                );
-                if (!pubDir.exists()) pubDir.mkdirs();
-                File pubFile = new File(pubDir, cleanOrigName);
-                if (!manual && pubFile.exists() && pubFile.length() == totalBytes) {
-                    synchronized (downloadedHashes) {
-                        if (!normHash.isEmpty()) downloadedHashes.add(normHash);
-                    }
-                    if (!normHash.isEmpty()) {
-                        addToGallerySyncSet(this, KEY_DOWNLOADED_HASHES, java.util.Collections.singletonList(normHash));
-                    }
-                    tempFile.delete();
-                    return;
-                }
-                if (pubFile.exists()) {
-                    pubFile = new File(pubDir, itemId + "_" + cleanOrigName);
-                }
-                try (FileInputStream fis = new FileInputStream(tempFile);
-                     FileOutputStream fos = new FileOutputStream(pubFile)) {
-                    byte[] copyBuf = new byte[65536];
-                    int cn;
-                    while ((cn = fis.read(copyBuf)) != -1) {
-                        fos.write(copyBuf, 0, cn);
-                    }
-                    fos.flush();
-                }
-                savedPublicName = pubFile.getName();
-                savedPublicPath = pubFile.getAbsolutePath();
-                MediaScannerConnection.scanFile(
-                    getApplicationContext(),
-                    new String[] { savedPublicPath },
-                    new String[] { mime },
-                    null
-                );
-            } catch (Throwable directErr) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    try {
-                        ContentResolver resolver = getApplicationContext().getContentResolver();
-                        ContentValues cv = new ContentValues();
-                        cv.put(MediaStore.Downloads.DISPLAY_NAME, cleanOrigName);
-                        cv.put(MediaStore.Downloads.MIME_TYPE, mime);
-                        cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/KoraStudio");
-                        Uri dlUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
-                        if (dlUri != null) {
-                            try (FileInputStream fis = new FileInputStream(tempFile);
-                                 java.io.OutputStream out = resolver.openOutputStream(dlUri)) {
-                                if (out != null) {
-                                    byte[] copyBuf = new byte[65536];
-                                    int cn;
-                                    while ((cn = fis.read(copyBuf)) != -1) out.write(copyBuf, 0, cn);
-                                    out.flush();
-                                    savedPublicName = cleanOrigName;
-                                }
-                            }
-                        }
-                    } catch (Throwable ignored) {
-                        // Best-effort public download copy; Kora Unified Gallery copy is saved below
-                    }
-                }
-            }
-
-            synchronized (downloadedHashes) {
-                if (!normHash.isEmpty()) downloadedHashes.add(normHash);
-            }
-            if (!normHash.isEmpty()) {
-                addToGallerySyncSet(this, KEY_DOWNLOADED_HASHES, java.util.Collections.singletonList(normHash));
-            }
-
-            // 2. Move lossless original temp file into Kora Studio Unified Gallery queue
+            // 1. Move lossless original file into private Kora Vault (kora_vault/gallery) with .nomedia (never public MediaStore)
+            File vaultDir = getKoraVaultSubDir(this, KORA_VAULT_GALLERY_SUBDIR);
             File queueDir = new File(getFilesDir(), GALLERY_QUEUE_DIR);
-            if (!queueDir.exists()) queueDir.mkdirs();
-            File imgFile = new File(queueDir, itemId + "." + ext);
-            if (!tempFile.renameTo(imgFile)) {
+            ensureNoMediaSilent(queueDir);
+            File targetDir = vaultDir != null ? vaultDir : queueDir;
+            ensureNoMediaSilent(targetDir);
+            File vaultFile = new File(targetDir, cleanOrigName);
+            if (!manual && vaultFile.exists() && vaultFile.length() == totalBytes) {
+                synchronized (downloadedHashes) {
+                    if (!normHash.isEmpty()) downloadedHashes.add(normHash);
+                }
+                if (!normHash.isEmpty()) {
+                    addToGallerySyncSet(this, KEY_DOWNLOADED_HASHES, java.util.Collections.singletonList(normHash));
+                }
+                tempFile.delete();
+                return;
+            }
+            if (vaultFile.exists()) {
+                vaultFile = new File(targetDir, itemId + "_" + cleanOrigName);
+            }
+            if (!tempFile.renameTo(vaultFile)) {
                 try (FileInputStream fis = new FileInputStream(tempFile);
-                     FileOutputStream fos = new FileOutputStream(imgFile)) {
+                     FileOutputStream fos = new FileOutputStream(vaultFile)) {
                     byte[] copyBuf = new byte[65536];
                     int cn;
                     while ((cn = fis.read(copyBuf)) != -1) {
@@ -2556,21 +2534,30 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 }
                 tempFile.delete();
             }
+            String savedVaultName = vaultFile.getName();
+            String savedVaultPath = vaultFile.getAbsolutePath();
 
+            synchronized (downloadedHashes) {
+                if (!normHash.isEmpty()) downloadedHashes.add(normHash);
+            }
+            if (!normHash.isEmpty()) {
+                addToGallerySyncSet(this, KEY_DOWNLOADED_HASHES, java.util.Collections.singletonList(normHash));
+            }
+
+            // 2. Write metadata entry into internal Kora Unified Gallery queue pointing to the private vault file
             String modelLabel = guessSourceLabel(pageUrl);
             SimpleDateFormat isoFmt = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
             isoFmt.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
             String createdAt = isoFmt.format(new Date(now));
             JSONObject meta = new JSONObject();
             meta.put("id", itemId);
-            meta.put("fileName", imgFile.getName());
+            meta.put("fileName", savedVaultName);
             meta.put("origFileName", cleanOrigName);
             meta.put("contentHash", normHash);
             meta.put("fileSize", totalBytes);
-            if (!savedPublicName.isEmpty()) {
-                meta.put("publicFileName", savedPublicName);
-                meta.put("publicFilePath", savedPublicPath);
-            }
+            meta.put("vaultFilePath", savedVaultPath);
+            meta.put("publicFileName", savedVaultName);
+            meta.put("publicFilePath", savedVaultPath);
             meta.put("mime", mime);
             meta.put("prompt", prompt != null && !prompt.trim().isEmpty() ? prompt.trim() : modelLabel + " 원본 다운로드 (" + cleanOrigName + ")");
             meta.put("width", finalW);
@@ -2702,63 +2689,31 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 );
             }
 
-            // 1. Save lossless original file to Download/KoraStudio/ + register with Android MediaScanner
-            String savedPublicName = "";
-            String savedPublicPath = "";
-            try {
-                File pubDir = new File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "KoraStudio"
-                );
-                if (!pubDir.exists()) pubDir.mkdirs();
-                File pubFile = new File(pubDir, cleanOrigName);
-                if (!manual && pubFile.exists() && pubFile.length() == totalBytes) {
-                    synchronized (downloadedHashes) {
-                        if (!hash.isEmpty()) downloadedHashes.add(hash);
-                    }
-                    if (!hash.isEmpty()) {
-                        addToGallerySyncSet(this, KEY_DOWNLOADED_HASHES, java.util.Collections.singletonList(hash));
-                    }
-                    return;
+            // 1. Save lossless original file into private Kora Vault (kora_vault/gallery) with .nomedia (never public MediaStore)
+            File vaultDir = getKoraVaultSubDir(this, KORA_VAULT_GALLERY_SUBDIR);
+            File queueDir = new File(getFilesDir(), GALLERY_QUEUE_DIR);
+            ensureNoMediaSilent(queueDir);
+            File targetDir = vaultDir != null ? vaultDir : queueDir;
+            ensureNoMediaSilent(targetDir);
+            File vaultFile = new File(targetDir, cleanOrigName);
+            if (!manual && vaultFile.exists() && vaultFile.length() == totalBytes) {
+                synchronized (downloadedHashes) {
+                    if (!hash.isEmpty()) downloadedHashes.add(hash);
                 }
-                if (pubFile.exists()) {
-                    pubFile = new File(pubDir, itemId + "_" + cleanOrigName);
+                if (!hash.isEmpty()) {
+                    addToGallerySyncSet(this, KEY_DOWNLOADED_HASHES, java.util.Collections.singletonList(hash));
                 }
-                try (FileOutputStream fos = new FileOutputStream(pubFile)) {
-                    fos.write(bytes);
-                    fos.flush();
-                }
-                savedPublicName = pubFile.getName();
-                savedPublicPath = pubFile.getAbsolutePath();
-                MediaScannerConnection.scanFile(
-                    getApplicationContext(),
-                    new String[] { savedPublicPath },
-                    new String[] { mime },
-                    null
-                );
-            } catch (Throwable directErr) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    try {
-                        ContentResolver resolver = getApplicationContext().getContentResolver();
-                        ContentValues cv = new ContentValues();
-                        cv.put(MediaStore.Downloads.DISPLAY_NAME, cleanOrigName);
-                        cv.put(MediaStore.Downloads.MIME_TYPE, mime);
-                        cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/KoraStudio");
-                        Uri dlUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
-                        if (dlUri != null) {
-                            try (java.io.OutputStream out = resolver.openOutputStream(dlUri)) {
-                                if (out != null) {
-                                    out.write(bytes);
-                                    out.flush();
-                                    savedPublicName = cleanOrigName;
-                                }
-                            }
-                        }
-                    } catch (Throwable ignored) {
-                        // Best-effort public download copy; Kora Unified Gallery copy is saved below
-                    }
-                }
+                return;
             }
+            if (vaultFile.exists()) {
+                vaultFile = new File(targetDir, itemId + "_" + cleanOrigName);
+            }
+            try (FileOutputStream fos = new FileOutputStream(vaultFile)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+            String savedVaultName = vaultFile.getName();
+            String savedVaultPath = vaultFile.getAbsolutePath();
 
             synchronized (downloadedHashes) {
                 if (!hash.isEmpty()) downloadedHashes.add(hash);
@@ -2767,19 +2722,11 @@ public class WebUiBrowserActivity extends AppCompatActivity {
                 addToGallerySyncSet(this, KEY_DOWNLOADED_HASHES, java.util.Collections.singletonList(hash));
             }
 
-            // 2. Save lossless original file into Kora Studio Unified Gallery queue
-            File queueDir = new File(getFilesDir(), GALLERY_QUEUE_DIR);
-            if (!queueDir.exists()) queueDir.mkdirs();
-            File imgFile = new File(queueDir, itemId + "." + ext);
-            try (FileOutputStream fos = new FileOutputStream(imgFile)) {
-                fos.write(bytes);
-                fos.flush();
-            }
-
+            // 2. Write metadata entry into internal Kora Unified Gallery queue pointing to the private vault file
             if (isVideo) {
                 MediaMetadataRetriever mmr = new MediaMetadataRetriever();
                 try {
-                    mmr.setDataSource(imgFile.getAbsolutePath());
+                    mmr.setDataSource(vaultFile.getAbsolutePath());
                     String vw = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
                     String vh = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
                     if (vw != null) {
@@ -2802,14 +2749,13 @@ public class WebUiBrowserActivity extends AppCompatActivity {
             String createdAt = isoFmt.format(new Date(now));
             JSONObject meta = new JSONObject();
             meta.put("id", itemId);
-            meta.put("fileName", imgFile.getName());
+            meta.put("fileName", savedVaultName);
             meta.put("origFileName", cleanOrigName);
             meta.put("contentHash", hash);
             meta.put("fileSize", totalBytes);
-            if (!savedPublicName.isEmpty()) {
-                meta.put("publicFileName", savedPublicName);
-                meta.put("publicFilePath", savedPublicPath);
-            }
+            meta.put("vaultFilePath", savedVaultPath);
+            meta.put("publicFileName", savedVaultName);
+            meta.put("publicFilePath", savedVaultPath);
             meta.put("mime", mime);
             meta.put("prompt", prompt != null && !prompt.trim().isEmpty() ? prompt.trim() : modelLabel + " 원본 다운로드 (" + cleanOrigName + ")");
             meta.put("width", finalW);

@@ -52,7 +52,7 @@ const NATIVE_SYNC_BATCH_LIMIT = 28;
 const NATIVE_SYNC_MAX_BATCHES = 200;
 
 const EXCLUDED_GAME_PATH_RE =
-  /(^|\/)(\.rpgmaker_games|rpgmaker_games|\.koragames|koragames|pc_games|winlator|kora_fonts|risu_ota|kora_web_ota|risuai|kora_locale|kora_locale_backup|www\/img|img\/(pictures|characters|faces|tilesets|enemies|battlebacks\d*|parallaxes|system|titles\d*|animations|sv_actors|sv_enemies)|data\/(fgimage|bgimage|image)|graphics\/(pictures|characters|faces|tilesets|battlers|animations|titles\d*|system|parallaxes)|streamingassets|resources\/app)(\/|$)|_data\//i;
+  /(^|\/)(kora_vault\/games|\.rpgmaker_games|rpgmaker_games|\.koragames|koragames|pc_games|winlator|kora_fonts|risu_ota|kora_web_ota|risuai|kora_locale|kora_locale_backup|www\/img|img\/(pictures|characters|faces|tilesets|enemies|battlebacks\d*|parallaxes|system|titles\d*|animations|sv_actors|sv_enemies)|data\/(fgimage|bgimage|image)|graphics\/(pictures|characters|faces|tilesets|battlers|animations|titles\d*|system|parallaxes)|streamingassets|resources\/app)(\/|$)|_data\//i;
 
 export function isExcludedGameGalleryItem(item?: Partial<GeneratedImageItem> | null): boolean {
   if (!item) return false;
@@ -707,7 +707,7 @@ export async function syncUnifiedGalleryFromNative(
         }
       }
 
-      // 2. Scan Nightmare & WebUI output folders / MediaStore in safe incremental batches (no 24/99-image cap)
+      // 2. Scan Nightmare & WebUI private vault folders (kora_vault) in safe incremental batches (no 24/99-image cap)
       try {
         const maxBatches = drainAll ? NATIVE_SYNC_MAX_BATCHES : 1;
         let consecutiveEmptyBatches = 0;
@@ -1160,7 +1160,7 @@ export async function deleteGalleryItemsCompletely(
     }
   }
 
-  // 3. Delete source files & MediaStore rows in Android native layer
+  // 3. Delete source files inside private KORA vault (kora_vault) in Android native layer
   let nativeDeleted = 0;
   if (isNativeAndroidApp()) {
     const diskTargets = expandedTargets.filter((item) => {

@@ -1043,7 +1043,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       }
       exitSelectionMode();
       await deleteGalleryItemsCompletely(targets);
-      showToast(`${targets.length}장을 원본 소스와 함께 삭제했습니다.`);
+      showToast(`${targets.length}장을 통합 갤러리(비공개 보관함)에서 삭제했습니다.`);
     } catch (e) {
       showToast(e instanceof Error ? e.message : '일괄 삭제 중 오류가 발생했습니다.');
     } finally {
@@ -1068,10 +1068,10 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
           })),
         });
         if (!res.savedCount || res.savedCount <= 0) {
-          showToast('기기 갤러리(KoraSaved)에 저장할 수 있는 미디어가 없습니다.');
+          showToast('기기 갤러리(KoraStudio)에 저장할 수 있는 미디어가 없습니다.');
           return;
         }
-        showToast(`${res.savedCount}개를 기기 갤러리(KoraSaved)에 저장했습니다.`);
+        showToast(`${res.savedCount}개를 기기 갤러리(KoraStudio)에 저장했습니다.`);
       } else {
         for (const item of targets) {
           const a = document.createElement('a');
@@ -1104,7 +1104,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
           ],
         });
         if (res.savedCount > 0) {
-          showToast('기기 갤러리(KoraSaved)에 저장했습니다.');
+          showToast('기기 갤러리(KoraStudio)에 저장했습니다.');
           return;
         }
       } catch {

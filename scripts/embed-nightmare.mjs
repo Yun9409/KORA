@@ -859,8 +859,52 @@ object KoraBridge {
     }
 
     @JvmStatic
+    fun ensureNightmareVaultDir(context: Context): java.io.File {
+        val appCtx = context.applicationContext ?: context
+        val base = appCtx.getExternalFilesDir(null) ?: appCtx.filesDir
+        val vaultRoot = java.io.File(base, "kora_vault").apply {
+            if (!exists()) mkdirs()
+            runCatching {
+                val nm = java.io.File(this, ".nomedia")
+                if (!nm.exists()) nm.createNewFile()
+            }
+        }
+        return java.io.File(vaultRoot, "nightmare_out").apply {
+            if (!exists()) mkdirs()
+            runCatching {
+                val nm = java.io.File(this, ".nomedia")
+                if (!nm.exists()) nm.createNewFile()
+            }
+        }
+    }
+
+    @JvmStatic
+    fun getOutputDir(context: Context): String = ensureNightmareVaultDir(context).absolutePath
+
+    @JvmStatic
+    fun deleteImage(context: Context, fileName: String): Boolean {
+        val clean = java.io.File(fileName.trim()).name
+        if (clean.isEmpty() || clean == "." || clean == "..") return false
+        val appCtx = context.applicationContext ?: context
+        var deleted = false
+        val dirs = listOf(
+            ensureNightmareVaultDir(appCtx),
+            java.io.File(appCtx.filesDir, "results"),
+        )
+        for (dir in dirs) {
+            if (!dir.isDirectory) continue
+            val target = java.io.File(dir, clean)
+            if (target.isFile && runCatching { target.delete() }.getOrDefault(false)) {
+                deleted = true
+            }
+        }
+        return deleted
+    }
+
+    @JvmStatic
     fun openStudio(context: Context) {
         syncSavedLocale(context)
+        runCatching { ensureNightmareVaultDir(context) }
         runCatching { LivePreviewBridge.load(context.applicationContext) }
         val intent = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -871,6 +915,7 @@ object KoraBridge {
     @JvmStatic
     fun ensureApiRunning(context: Context): String {
         val appCtx = context.applicationContext
+        runCatching { ensureNightmareVaultDir(appCtx) }
         runCatching { LivePreviewBridge.load(appCtx) }
         runCatching { SelectedModel.load(appCtx) }
         runCatching { ModelCatalog.refreshInstalled(appCtx) }
@@ -1458,6 +1503,62 @@ patchNightmareFile('api/A1111.kt', 'Expose live preview in /sdapi/v1/progress', 
   src.replace(
     /method\s*==\s*"GET"\s*&&\s*call\s*==\s*"progress"\s*->\s*res\.json\(200,\s*JSONObject\(\)\.put\("progress",\s*progress\)[\s\S]*?\.toString\(\)\)/,
     'method == "GET" && call == "progress" -> res.json(200, com.abrah.nightmare.LivePreviewBridge.progressJson(progress))',
+  ),
+);
+
+// 10c-1. Route Nightmare ImageSaver output into private kora_vault/nightmare_out (no MediaStore auto-save)
+patchNightmareFile('ImageSaver.kt', 'Route Nightmare image saves to private kora_vault/nightmare_out', (src) =>
+  src.replace(
+    /private fun insert\([\s\S]*?return uri\.toString\(\)\s*\n\s*\}/,
+    `private fun insert(
+        ctx: Context,
+        name: String,
+        info: PngInfo.Info?,
+        write: (java.io.OutputStream) -> Unit,
+    ): String {
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val safe = name.ifBlank { "nightmare" }.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val outDir = KoraBridge.ensureNightmareVaultDir(ctx)
+        var outFile = java.io.File(outDir, "\$safe-\$stamp.png")
+        var idx = 1
+        while (outFile.exists() && idx < 1000) {
+            outFile = java.io.File(outDir, "\$safe-\$stamp-\$idx.png")
+            idx++
+        }
+        try {
+            outFile.outputStream().use { raw -> PngInfo.wrap(raw, info).use(write) }
+        } catch (e: Throwable) {
+            runCatching { outFile.delete() }
+            throw e
+        }
+        return android.net.Uri.fromFile(outFile).toString()
+    }`,
+  ),
+);
+
+// 10c-2. Route Nightmare VideoWriter.publish output into private kora_vault/nightmare_out (no MediaStore auto-save)
+patchNightmareFile('npu/VideoWriter.kt', 'Route Nightmare video saves to private kora_vault/nightmare_out', (src) =>
+  src.replace(
+    /fun publish\([\s\S]*?return uri\s*\n\s*\}/,
+    `fun publish(
+        ctx: Context,
+        tmp: File,
+        displayName: String,
+        log: (String) -> Unit = {},
+    ): Uri {
+        val safeName = displayName.ifBlank { "nightmare_\${System.currentTimeMillis()}.mp4" }
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val outDir = com.abrah.nightmare.KoraBridge.ensureNightmareVaultDir(ctx)
+        var outFile = File(outDir, safeName)
+        if (outFile.exists()) {
+            outFile = File(outDir, "\${System.currentTimeMillis()}_\$safeName")
+        }
+        tmp.inputStream().use { input ->
+            outFile.outputStream().use { output -> input.copyTo(output) }
+        }
+        log("      saved \${tmp.length() / 1024} KB -> kora_vault/nightmare_out/\${outFile.name}")
+        return Uri.fromFile(outFile)
+    }`,
   ),
 );
 

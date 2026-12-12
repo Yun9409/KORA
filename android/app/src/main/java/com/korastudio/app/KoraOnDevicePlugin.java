@@ -1827,9 +1827,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     roots.add(new File(extRoot, "Models"));
                     roots.add(new File(extRoot, "models"));
                 }
-                File appExt = getContext().getExternalFilesDir(null);
-                if (appExt != null && appExt.exists()) {
-                    roots.add(appExt);
+                File vaultGamesDir = getKoraVaultGamesDir(getContext());
+                if (vaultGamesDir != null && vaultGamesDir.exists()) {
+                    roots.add(vaultGamesDir);
                 }
 
                 Set<String> seenPaths = new HashSet<>();
@@ -7186,6 +7186,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     // Strictly unload any active local LLM (llama.cpp / LiteRT-LM) and verify native RAM release
                     // BEFORE opening embedded Nightmare Studio so both engines NEVER coexist in RAM.
                     ensureAllLocalEnginesUnloadedInternal("openNightmareStudio", true);
+                    getKoraVaultNightmareOutDir(ctx);
 
                     Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
                     Method openMethod = bridge.getMethod("openStudio", Context.class);
@@ -7295,6 +7296,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 try {
                     // Strictly unload any active local LLM (llama.cpp / LiteRT-LM) BEFORE starting embedded Nightmare API
                     ensureAllLocalEnginesUnloadedInternal("ensureNightmareApi", true);
+                    getKoraVaultNightmareOutDir(getContext());
 
                     Class<?> bridge = Class.forName("com.abrah.nightmare.KoraBridge");
                     Method method = bridge.getMethod("ensureApiRunning", Context.class);
@@ -7418,6 +7420,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     return;
                 }
                 File queueDir = new File(ctx.getFilesDir(), WebUiBrowserActivity.GALLERY_QUEUE_DIR);
+                WebUiBrowserActivity.ensureNoMediaSilent(queueDir);
+                File vaultGalleryDir = getKoraVaultGalleryDir(ctx);
                 if (queueDir.exists() && queueDir.isDirectory()) {
                     File[] metaFiles = queueDir.listFiles((dir, name) -> name.endsWith(".json"));
                     if (metaFiles != null) {
@@ -7429,8 +7433,22 @@ public class KoraOnDevicePlugin extends Plugin {
                                 String rawMeta = readFileUtf8(metaFile);
                                 JSONObject meta = new JSONObject(rawMeta);
                                 String fileName = meta.optString("fileName", "");
-                                File imgFile = new File(queueDir, fileName);
-                                if (imgFile.exists() && imgFile.isFile()) {
+                                String vaultFilePath = meta.optString("vaultFilePath", "").trim();
+                                File imgFile = null;
+                                boolean isVaultFile = false;
+                                if (!vaultFilePath.isEmpty()) {
+                                    File candVault = new File(vaultFilePath);
+                                    if (candVault.exists() && candVault.isFile()
+                                            && vaultGalleryDir != null
+                                            && isWithinDirectory(candVault, vaultGalleryDir)) {
+                                        imgFile = candVault;
+                                        isVaultFile = true;
+                                    }
+                                }
+                                if (imgFile == null && !fileName.isEmpty()) {
+                                    imgFile = new File(queueDir, fileName);
+                                }
+                                if (imgFile != null && imgFile.exists() && imgFile.isFile()) {
                                     long fileSize = imgFile.length();
                                     if (imagesArr.length() > 0 && batchBytes + fileSize > GALLERY_BRIDGE_BATCH_MAX_BYTES) {
                                         consumeEntry = false;
@@ -7440,10 +7458,12 @@ public class KoraOnDevicePlugin extends Plugin {
                                     String idVal = meta.optString("id", "webui-" + System.currentTimeMillis());
                                     String metaHash = meta.optString("contentHash", "").trim().toLowerCase(Locale.ROOT);
                                     String origOrPublicName = meta.optString("origFileName", meta.optString("publicFileName", fileName));
-                                    String publicFilePath = meta.optString("publicFilePath", "");
+                                    String resolvedNativePath = isVaultFile
+                                        ? imgFile.getAbsolutePath()
+                                        : meta.optString("publicFilePath", "");
                                     long metaSize = meta.optLong("fileSize", fileSize);
                                     if (WebUiBrowserActivity.isNativeGalleryTombstoned(
-                                            ctx, idVal, metaHash, origOrPublicName, metaSize, publicFilePath, "")) {
+                                            ctx, idVal, metaHash, origOrPublicName, metaSize, resolvedNativePath, "")) {
                                         try { imgFile.delete(); } catch (Throwable ignored) {}
                                         continue;
                                     }
@@ -7454,29 +7474,34 @@ public class KoraOnDevicePlugin extends Plugin {
                                     item.put("queueKey", metaFile.getName());
                                     item.put("prompt", meta.optString("prompt", isVid ? "WebUI 생성 영상" : "WebUI 브라우저에서 생성됨"));
                                     item.put("model", meta.optString("model", "WebUI 브라우저"));
-                                    item.put("fileName", meta.optString("publicFileName", fileName));
+                                    item.put("fileName", meta.optString("origFileName", meta.optString("publicFileName", imgFile.getName())));
                                     item.put("sourceUrl", meta.optString("sourceUrl", ""));
                                     item.put("createdAt", meta.optString("createdAt", ""));
                                     item.put("fileSize", metaSize);
                                     if (isVid) {
-                                        File vidDir = new File(ctx.getFilesDir(), "kora_gallery_videos");
-                                        if (!vidDir.exists()) vidDir.mkdirs();
-                                        String safeExt = fileName.toLowerCase(Locale.ROOT).endsWith(".webm")
-                                            ? "webm"
-                                            : fileName.toLowerCase(Locale.ROOT).endsWith(".mov")
-                                                ? "mov"
-                                                : "mp4";
-                                        File cachedVideo = new File(vidDir, idVal + "." + safeExt);
-                                        try (InputStream is = new FileInputStream(imgFile);
-                                             FileOutputStream fos = new FileOutputStream(cachedVideo)) {
-                                            byte[] buf = new byte[16384];
-                                            int n;
-                                            while ((n = is.read(buf)) != -1) fos.write(buf, 0, n);
-                                            fos.flush();
+                                        File vaultVideo = imgFile;
+                                        if (!isVaultFile) {
+                                            File vidDir = vaultGalleryDir != null
+                                                ? vaultGalleryDir
+                                                : new File(ctx.getFilesDir(), "kora_gallery_videos");
+                                            ensureNoMediaFile(vidDir, false);
+                                            String safeExt = fileName.toLowerCase(Locale.ROOT).endsWith(".webm")
+                                                ? "webm"
+                                                : fileName.toLowerCase(Locale.ROOT).endsWith(".mov")
+                                                    ? "mov"
+                                                    : "mp4";
+                                            vaultVideo = new File(vidDir, idVal + "." + safeExt);
+                                            try (InputStream is = new FileInputStream(imgFile);
+                                                 FileOutputStream fos = new FileOutputStream(vaultVideo)) {
+                                                byte[] buf = new byte[16384];
+                                                int n;
+                                                while ((n = is.read(buf)) != -1) fos.write(buf, 0, n);
+                                                fos.flush();
+                                            }
                                         }
                                         int[] vDims = new int[] { meta.optInt("width", 0), meta.optInt("height", 0) };
                                         double[] vDur = new double[] { 0.0 };
-                                        String thumbDataUrl = extractVideoMetadataAndThumb(cachedVideo, vDims, vDur);
+                                        String thumbDataUrl = extractVideoMetadataAndThumb(vaultVideo, vDims, vDur);
                                         item.put("mediaType", "video");
                                         item.put("mimeType", mime != null && !mime.isEmpty() ? mime : guessMediaMime(fileName));
                                         item.put("thumbnailDataUrl", thumbDataUrl);
@@ -7484,7 +7509,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                         item.put("width", vDims[0] > 0 ? vDims[0] : 720);
                                         item.put("height", vDims[1] > 0 ? vDims[1] : 1280);
                                         if (vDur[0] > 0.0) item.put("durationSec", vDur[0]);
-                                        item.put("nativePath", cachedVideo.getAbsolutePath());
+                                        item.put("nativePath", vaultVideo.getAbsolutePath());
                                         if (!metaHash.isEmpty()) item.put("contentHash", metaHash);
                                         batchBytes += thumbDataUrl != null ? thumbDataUrl.length() : 0L;
                                     } else {
@@ -7504,7 +7529,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                         }
                                         String computedHash = !metaHash.isEmpty() ? metaHash : sha256HexBytes(rawBytes);
                                         if (!computedHash.isEmpty() && WebUiBrowserActivity.isNativeGalleryTombstoned(
-                                                ctx, idVal, computedHash, origOrPublicName, metaSize, publicFilePath, "")) {
+                                                ctx, idVal, computedHash, origOrPublicName, metaSize, resolvedNativePath, "")) {
                                             try { imgFile.delete(); } catch (Throwable ignored) {}
                                             continue;
                                         }
@@ -7517,14 +7542,14 @@ public class KoraOnDevicePlugin extends Plugin {
                                         item.put("dataUrl", "data:" + mime + ";base64," + b64);
                                         item.put("width", meta.optInt("width", bounds.outWidth));
                                         item.put("height", meta.optInt("height", bounds.outHeight));
-                                        item.put("nativePath", publicFilePath);
+                                        item.put("nativePath", resolvedNativePath);
                                         if (!computedHash.isEmpty()) item.put("contentHash", computedHash);
                                         batchBytes += rawBytes.length;
                                     }
                                     imagesArr.put(item);
                                     if (deferDelete) {
                                         consumeEntry = false;
-                                    } else {
+                                    } else if (!isVaultFile) {
                                         try { imgFile.delete(); } catch (Throwable ignored) {}
                                     }
                                 }
@@ -7570,8 +7595,10 @@ public class KoraOnDevicePlugin extends Plugin {
                             try {
                                 String rawMeta = readFileUtf8(metaFile);
                                 JSONObject meta = new JSONObject(rawMeta);
+                                String vaultFilePath = meta.optString("vaultFilePath", "").trim();
                                 String fileName = meta.optString("fileName", "").trim();
-                                if (!fileName.isEmpty() && !fileName.contains("/") && !fileName.contains("\\") && !fileName.contains("..")) {
+                                // Never delete permanent kora_vault/gallery files on queue ack; only clean legacy queue binaries
+                                if (vaultFilePath.isEmpty() && !fileName.isEmpty() && !fileName.contains("/") && !fileName.contains("\\") && !fileName.contains("..")) {
                                     File imgFile = new File(queueDir, fileName).getCanonicalFile();
                                     if (imgFile.getPath().startsWith(canonicalQueueRoot) && imgFile.isFile()) {
                                         imgFile.delete();
@@ -7830,6 +7857,7 @@ public class KoraOnDevicePlugin extends Plugin {
             || norm.contains("koragames")
             || norm.contains("rpgmaker_games")
             || norm.contains("pc_games")
+            || norm.contains("/kora_vault/games")
             || norm.contains("/joiplay/")
             || norm.contains("/winlator/")
             || norm.contains("/app_asar/")
@@ -7870,6 +7898,7 @@ public class KoraOnDevicePlugin extends Plugin {
             File downloadsPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
             File picturesPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
             File[] staticDirs = new File[] {
+                getKoraVaultGamesDir(ctx),
                 new File(filesDir, ".rpgmaker_games"),
                 new File(filesDir, "rpgmaker_games"),
                 new File(filesDir, "risu_ota"),
@@ -8015,6 +8044,7 @@ public class KoraOnDevicePlugin extends Plugin {
         String source,
         int depth,
         long minSizeBytes,
+        boolean allowNoMedia,
         Map<String, ExternalGalleryCandidate> dedup,
         Set<String> seenCandidatePaths,
         Set<String> seenCandidateNameSizes,
@@ -8023,7 +8053,7 @@ public class KoraOnDevicePlugin extends Plugin {
         if (dir == null || !dir.exists() || !dir.isDirectory() || depth > 4) return;
         if (isFileUnderAnyCanonicalRoot(dir, excludedRoots)) return;
         if (isExcludedGalleryMediaPath(dir.getAbsolutePath().toLowerCase(Locale.ROOT))) return;
-        if (depth > 0 && (new File(dir, ".nomedia").isFile() || isLikelyGameProjectDir(dir))) return;
+        if (depth > 0 && ((!allowNoMedia && new File(dir, ".nomedia").isFile()) || isLikelyGameProjectDir(dir))) return;
         File[] children = dir.listFiles();
         if (children == null) return;
         for (File child : children) {
@@ -8032,7 +8062,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 String dn = child.getName().toLowerCase(Locale.ROOT);
                 if (!dn.startsWith(".") && !GALLERY_SKIP_DIRS.contains(dn)) {
                     collectDirectoryGalleryCandidates(
-                        child, source, depth + 1, minSizeBytes, dedup,
+                        child, source, depth + 1, minSizeBytes, allowNoMedia, dedup,
                         seenCandidatePaths, seenCandidateNameSizes, excludedRoots
                     );
                 }
@@ -8178,235 +8208,47 @@ public class KoraOnDevicePlugin extends Plugin {
                 Set<String> seenCandidateNameSizes = new HashSet<>();
                 Set<String> excludedRoots = loadExcludedGameRootsCanonical(ctx);
 
-                // 1. Scan MediaStore (ONLY genuine Nightmare & KoraStudio output folders; strictly isolate game assets)
-                try {
-                    boolean hasApi29 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
-                    String pathCol = hasApi29
-                        ? MediaStore.Images.Media.RELATIVE_PATH
-                        : MediaStore.Images.Media.DATA;
-                    String myPkg = ctx.getPackageName();
-                    List<String> projList = new ArrayList<>(Arrays.asList(
-                        MediaStore.Images.Media._ID,
-                        MediaStore.Images.Media.DISPLAY_NAME,
-                        MediaStore.Images.Media.MIME_TYPE,
-                        MediaStore.Images.Media.DATE_MODIFIED,
-                        MediaStore.Images.Media.SIZE,
-                        MediaStore.Images.Media.WIDTH,
-                        MediaStore.Images.Media.HEIGHT,
-                        pathCol
-                    ));
-                    if (hasApi29) {
-                        projList.add(MediaStore.Images.Media.OWNER_PACKAGE_NAME);
-                    }
-                    String[] projection = projList.toArray(new String[0]);
-                    String selection;
-                    String[] selectionArgs;
-                    if (hasApi29) {
-                        selection =
-                            MediaStore.Images.Media.OWNER_PACKAGE_NAME + " = ? " +
-                            "OR LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ? " +
-                            "OR LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE ? " +
-                            "OR LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE ?";
-                        selectionArgs = new String[] { myPkg, "%nightmare%", "%korastudio%", "nightmare%", "nm_%" };
-                    } else {
-                        selection =
-                            "LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ? " +
-                            "OR LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE ? " +
-                            "OR LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE ?";
-                        selectionArgs = new String[] { "%nightmare%", "%korastudio%", "nightmare%", "nm_%" };
-                    }
-                    String sortOrder = MediaStore.Images.Media.DATE_MODIFIED + " DESC";
-                    try (Cursor c = ctx.getContentResolver().query(
-                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                            projection, selection, selectionArgs, sortOrder)) {
-                        if (c != null) {
-                            int idxId = c.getColumnIndex(MediaStore.Images.Media._ID);
-                            int idxName = c.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME);
-                            int idxMime = c.getColumnIndex(MediaStore.Images.Media.MIME_TYPE);
-                            int idxMod = c.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED);
-                            int idxSize = c.getColumnIndex(MediaStore.Images.Media.SIZE);
-                            int idxW = c.getColumnIndex(MediaStore.Images.Media.WIDTH);
-                            int idxH = c.getColumnIndex(MediaStore.Images.Media.HEIGHT);
-                            int idxPath = c.getColumnIndex(pathCol);
-                            int idxOwner = hasApi29 ? c.getColumnIndex(MediaStore.Images.Media.OWNER_PACKAGE_NAME) : -1;
-                            while (c.moveToNext()) {
-                                String name = idxName >= 0 ? c.getString(idxName) : "";
-                                if (!isSupportedGalleryImageName(name)) continue;
-                                long size = idxSize >= 0 ? c.getLong(idxSize) : 0L;
-                                if (size < 4096L) continue;
-                                String relPath = idxPath >= 0 && c.getString(idxPath) != null
-                                    ? c.getString(idxPath).toLowerCase(Locale.ROOT)
-                                    : "";
-                                String ownerPkg = idxOwner >= 0 && c.getString(idxOwner) != null
-                                    ? c.getString(idxOwner)
-                                    : "";
-                                String nameLower = name.toLowerCase(Locale.ROOT);
-                                if (!isAllowedGeneratedMediaStorePath(relPath, nameLower, myPkg.equals(ownerPkg), excludedRoots)) {
-                                    continue;
-                                }
-                                boolean isWebUi = relPath.contains("korastudio") || nameLower.startsWith("webui");
-                                boolean isOwnedOrNightmare = relPath.contains("nightmare")
-                                    || nameLower.startsWith("nightmare")
-                                    || nameLower.startsWith("nm_")
-                                    || myPkg.equals(ownerPkg);
-                                String source = isWebUi ? "webui" : (isOwnedOrNightmare ? "nightmare" : "webui");
-                                String nameSizeKey = nameLower + ":" + size;
-                                String id = buildExternalGalleryId(source, name, size);
-                                if (dedup.containsKey(id) || seenCandidateNameSizes.contains(nameSizeKey)) continue;
-                                long mediaId = idxId >= 0 ? c.getLong(idxId) : -1L;
-                                if (mediaId < 0L) continue;
-                                Uri contentUri = Uri.withAppendedPath(
-                                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                                    String.valueOf(mediaId)
-                                );
-                                String mime = idxMime >= 0 ? c.getString(idxMime) : guessImageMime(name);
-                                long modSec = idxMod >= 0 ? c.getLong(idxMod) : 0L;
-                                int w = idxW >= 0 ? c.getInt(idxW) : 0;
-                                int h = idxH >= 0 ? c.getInt(idxH) : 0;
-                                seenCandidateNameSizes.add(nameSizeKey);
-                                dedup.put(id, new ExternalGalleryCandidate(
-                                    id, source, name, mime, modSec * 1000L, size, w, h, contentUri, null
-                                ));
-                            }
-                        }
-                    }
-                } catch (Exception ignored) {
-                    // MediaStore permission may not be granted; direct folder scan still runs below
-                }
-
-                // 1b. Scan MediaStore Video (ONLY genuine Nightmare/KoraStudio output folders; strictly isolate game assets)
-                try {
-                    boolean hasApi29 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
-                    String pathCol = hasApi29
-                        ? MediaStore.Video.Media.RELATIVE_PATH
-                        : MediaStore.Video.Media.DATA;
-                    String myPkg = ctx.getPackageName();
-                    List<String> projList = new ArrayList<>(Arrays.asList(
-                        MediaStore.Video.Media._ID,
-                        MediaStore.Video.Media.DISPLAY_NAME,
-                        MediaStore.Video.Media.MIME_TYPE,
-                        MediaStore.Video.Media.DATE_MODIFIED,
-                        MediaStore.Video.Media.SIZE,
-                        MediaStore.Video.Media.WIDTH,
-                        MediaStore.Video.Media.HEIGHT,
-                        pathCol
-                    ));
-                    if (hasApi29) {
-                        projList.add(MediaStore.Video.Media.OWNER_PACKAGE_NAME);
-                    }
-                    String selection = hasApi29
-                        ? MediaStore.Video.Media.OWNER_PACKAGE_NAME + " = ? " +
-                          "OR LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ? " +
-                          "OR LOWER(" + MediaStore.Video.Media.DISPLAY_NAME + ") LIKE ? " +
-                          "OR LOWER(" + MediaStore.Video.Media.DISPLAY_NAME + ") LIKE ?"
-                        : "LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ? " +
-                          "OR LOWER(" + MediaStore.Video.Media.DISPLAY_NAME + ") LIKE ? " +
-                          "OR LOWER(" + MediaStore.Video.Media.DISPLAY_NAME + ") LIKE ?";
-                    String[] selectionArgs = hasApi29
-                        ? new String[] { myPkg, "%nightmare%", "%korastudio%", "nightmare%", "nm_%" }
-                        : new String[] { "%nightmare%", "%korastudio%", "nightmare%", "nm_%" };
-                    String sortOrder = MediaStore.Video.Media.DATE_MODIFIED + " DESC";
-                    try (Cursor vc = ctx.getContentResolver().query(
-                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                            projList.toArray(new String[0]), selection, selectionArgs, sortOrder)) {
-                        if (vc != null) {
-                            int idxId = vc.getColumnIndex(MediaStore.Video.Media._ID);
-                            int idxName = vc.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME);
-                            int idxMime = vc.getColumnIndex(MediaStore.Video.Media.MIME_TYPE);
-                            int idxMod = vc.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED);
-                            int idxSize = vc.getColumnIndex(MediaStore.Video.Media.SIZE);
-                            int idxW = vc.getColumnIndex(MediaStore.Video.Media.WIDTH);
-                            int idxH = vc.getColumnIndex(MediaStore.Video.Media.HEIGHT);
-                            int idxPath = vc.getColumnIndex(pathCol);
-                            int idxOwner = hasApi29 ? vc.getColumnIndex(MediaStore.Video.Media.OWNER_PACKAGE_NAME) : -1;
-                            while (vc.moveToNext()) {
-                                String name = idxName >= 0 ? vc.getString(idxName) : "";
-                                if (!isSupportedGalleryVideoName(name)) continue;
-                                long size = idxSize >= 0 ? vc.getLong(idxSize) : 0L;
-                                if (size < 4096L) continue;
-                                String relPath = idxPath >= 0 && vc.getString(idxPath) != null
-                                    ? vc.getString(idxPath).toLowerCase(Locale.ROOT)
-                                    : "";
-                                String ownerPkg = idxOwner >= 0 && vc.getString(idxOwner) != null
-                                    ? vc.getString(idxOwner)
-                                    : "";
-                                String nameLower = name.toLowerCase(Locale.ROOT);
-                                if (!isAllowedGeneratedMediaStorePath(relPath, nameLower, myPkg.equals(ownerPkg), excludedRoots)) {
-                                    continue;
-                                }
-                                boolean isWebUi = relPath.contains("korastudio") || nameLower.startsWith("webui");
-                                boolean isOwnedOrNightmare = relPath.contains("nightmare")
-                                    || nameLower.startsWith("nightmare")
-                                    || nameLower.startsWith("nm_")
-                                    || myPkg.equals(ownerPkg);
-                                String source = isWebUi ? "webui" : (isOwnedOrNightmare ? "nightmare" : "webui");
-                                String nameSizeKey = nameLower + ":" + size;
-                                String id = buildExternalGalleryId(source, name, size);
-                                if (dedup.containsKey(id) || seenCandidateNameSizes.contains(nameSizeKey)) continue;
-                                long mediaId = idxId >= 0 ? vc.getLong(idxId) : -1L;
-                                if (mediaId < 0L) continue;
-                                Uri contentUri = Uri.withAppendedPath(
-                                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                                    String.valueOf(mediaId)
-                                );
-                                String mime = idxMime >= 0 ? vc.getString(idxMime) : guessMediaMime(name);
-                                long modSec = idxMod >= 0 ? vc.getLong(idxMod) : 0L;
-                                int w = idxW >= 0 ? vc.getInt(idxW) : 0;
-                                int h = idxH >= 0 ? vc.getInt(idxH) : 0;
-                                seenCandidateNameSizes.add(nameSizeKey);
-                                dedup.put(id, new ExternalGalleryCandidate(
-                                    id, source, name, mime, modSec * 1000L, size, w, h, contentUri, null
-                                ));
-                            }
-                        }
-                    }
-                } catch (Exception ignored) {
-                    // Video MediaStore permission may not be granted; direct folder scan still runs below
-                }
-
-                // 2. Direct filesystem scan for embedded Nightmare & public KoraStudio folders
-                //    (strictly skipping all game dirs, .nomedia dirs, and registered game roots)
-                File picturesPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
-                File moviesPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES);
-                File dcimPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM);
-                File downloadsPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                // Scan ONLY KORA's private output vaults (kora_vault/gallery, kora_vault/nightmare_out, internal results)
+                // Never scan public MediaStore or Pictures/KoraStudio to keep user device gallery & KORA vault strictly separated.
                 File filesDir = ctx.getFilesDir();
-                File extFilesRoot = ctx.getExternalFilesDir(null);
+                File vaultGalleryDir = getKoraVaultGalleryDir(ctx);
+                File vaultNightmareDir = getKoraVaultNightmareOutDir(ctx);
+                File nightmareResultsDir = new File(filesDir, "results");
+                if (nightmareResultsDir.isDirectory()) {
+                    ensureNoMediaFile(nightmareResultsDir, false);
+                }
 
                 File[] nightmareDirs = new File[] {
-                    new File(picturesPub, "Nightmare"),
-                    new File(moviesPub, "Nightmare"),
-                    new File(dcimPub, "Nightmare"),
-                    new File(downloadsPub, "Nightmare"),
-                    filesDir,
-                    extFilesRoot
+                    vaultNightmareDir,
+                    nightmareResultsDir
                 };
                 for (File d : nightmareDirs) {
                     collectDirectoryGalleryCandidates(
-                        d, "nightmare", 0, 8192L, dedup,
+                        d, "nightmare", 0, 8192L, true, dedup,
                         seenCandidatePaths, seenCandidateNameSizes, excludedRoots
                     );
                 }
 
                 File[] webuiDirs = new File[] {
-                    new File(downloadsPub, "KoraStudio"),
-                    new File(picturesPub, "KoraStudio"),
-                    new File(moviesPub, "KoraStudio")
+                    vaultGalleryDir
                 };
                 for (File d : webuiDirs) {
                     collectDirectoryGalleryCandidates(
-                        d, "webui", 0, 4096L, dedup,
+                        d, "webui", 0, 4096L, true, dedup,
                         seenCandidatePaths, seenCandidateNameSizes, excludedRoots
                     );
                 }
 
-                // 3. Identify previously-ingested game-asset items still sitting in IndexedDB so the UI can
-                //    purge them from IndexedDB ONLY (never deleting any game files on disk).
+                // Purge leaked game-asset entries or vanished private-vault files from IndexedDB ONLY (never touch disk)
                 JSArray pruneIdsArr = new JSArray();
+                List<File> privateGalleryRoots = Arrays.asList(
+                    vaultGalleryDir,
+                    vaultNightmareDir,
+                    nightmareResultsDir,
+                    new File(filesDir, "kora_gallery_videos"),
+                    new File(filesDir, WebUiBrowserActivity.GALLERY_QUEUE_DIR)
+                );
                 if (existingItemsArr != null && existingItemsArr.length() > 0) {
-                    boolean hasApi29 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
-                    String imgPathCol = hasApi29 ? MediaStore.Images.Media.RELATIVE_PATH : MediaStore.Images.Media.DATA;
-                    String myPkg = ctx.getPackageName();
                     for (int i = 0; i < existingItemsArr.length(); i++) {
                         try {
                             JSONObject itemObj = existingItemsArr.optJSONObject(i);
@@ -8431,7 +8273,7 @@ public class KoraOnDevicePlugin extends Plugin {
                                 existingFileKeys.add("uri:" + mediaUri);
                             }
 
-                            // Only inspect auto-scanned external items for game-asset pruning; never touch user imports or chat generations
+                            // Only inspect auto-scanned external items for game-asset pruning or missing private-vault files
                             if (!itemId.startsWith("ext-nightmare-") && !itemId.startsWith("ext-webui-")) {
                                 continue;
                             }
@@ -8444,37 +8286,8 @@ public class KoraOnDevicePlugin extends Plugin {
                                 File nf = new File(nativePath);
                                 if (isExcludedGalleryMediaPath(nativePath.toLowerCase(Locale.ROOT))
                                     || isFileUnderAnyCanonicalRoot(nf, excludedRoots)
-                                    || hasNoMediaInAncestry(nf, filesDir)
-                                    || !nf.exists()) {
+                                    || (isWithinAllowedGalleryRoots(nf, privateGalleryRoots) && !nf.exists())) {
                                     shouldPrune = true;
-                                }
-                            } else if (!mediaUri.isEmpty()) {
-                                try {
-                                    Uri u = Uri.parse(mediaUri);
-                                    List<String> pCols = new ArrayList<>(Arrays.asList(
-                                        MediaStore.MediaColumns.DISPLAY_NAME,
-                                        imgPathCol
-                                    ));
-                                    if (hasApi29) pCols.add(MediaStore.MediaColumns.OWNER_PACKAGE_NAME);
-                                    try (Cursor mc = ctx.getContentResolver().query(
-                                            u, pCols.toArray(new String[0]), null, null, null)) {
-                                        if (mc == null || !mc.moveToFirst()) {
-                                            // MediaStore row vanished (e.g. legacy game folder hidden with .nomedia)
-                                            shouldPrune = true;
-                                        } else {
-                                            int idxN = mc.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
-                                            int idxP = mc.getColumnIndex(imgPathCol);
-                                            int idxO = hasApi29 ? mc.getColumnIndex(MediaStore.MediaColumns.OWNER_PACKAGE_NAME) : -1;
-                                            String mName = idxN >= 0 && mc.getString(idxN) != null ? mc.getString(idxN).toLowerCase(Locale.ROOT) : "";
-                                            String mPath = idxP >= 0 && mc.getString(idxP) != null ? mc.getString(idxP).toLowerCase(Locale.ROOT) : "";
-                                            String mOwner = idxO >= 0 && mc.getString(idxO) != null ? mc.getString(idxO) : "";
-                                            if (!isAllowedGeneratedMediaStorePath(mPath, mName, myPkg.equals(mOwner), excludedRoots)) {
-                                                shouldPrune = true;
-                                            }
-                                        }
-                                    }
-                                } catch (Throwable ignored) {
-                                    // Leave untouched on transient permission error
                                 }
                             }
 
@@ -8607,6 +8420,7 @@ public class KoraOnDevicePlugin extends Plugin {
         File dir,
         String source,
         int depth,
+        boolean allowNoMedia,
         Set<String> targetIds,
         Set<String> targetFileNames,
         Set<String> targetHashes,
@@ -8617,7 +8431,7 @@ public class KoraOnDevicePlugin extends Plugin {
         if (dir == null || !dir.exists() || !dir.isDirectory() || depth > 4) return 0;
         if (isFileUnderAnyCanonicalRoot(dir, excludedRoots)) return 0;
         if (isExcludedGalleryMediaPath(dir.getAbsolutePath())) return 0;
-        if (new File(dir, ".nomedia").exists() || isLikelyGameProjectDir(dir)) return 0;
+        if ((!allowNoMedia && new File(dir, ".nomedia").exists()) || isLikelyGameProjectDir(dir)) return 0;
         File[] children = dir.listFiles();
         if (children == null) return 0;
         int deleted = 0;
@@ -8629,10 +8443,10 @@ public class KoraOnDevicePlugin extends Plugin {
                         && !GALLERY_SKIP_DIRS.contains(dn)
                         && !isFileUnderAnyCanonicalRoot(child, excludedRoots)
                         && !isExcludedGalleryMediaPath(child.getAbsolutePath())
-                        && !new File(child, ".nomedia").exists()
+                        && (allowNoMedia || !new File(child, ".nomedia").exists())
                         && !isLikelyGameProjectDir(child)) {
                     deleted += deleteMatchingGalleryFilesInDir(
-                        child, source, depth + 1, targetIds, targetFileNames,
+                        child, source, depth + 1, allowNoMedia, targetIds, targetFileNames,
                         targetHashes, targetFileKeys, deletedPublicPaths, excludedRoots
                     );
                 }
@@ -8740,43 +8554,32 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
 
-                // 1. Delete exact MediaStore URIs if known
-                for (String uriStr : targetMediaUris) {
-                    try {
-                        deletedMediaRows += ctx.getContentResolver().delete(Uri.parse(uriStr), null, null);
-                    } catch (Throwable ignored) {
-                        // Continue with name/id sweep
-                    }
-                }
-
-                File picturesPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
-                File moviesPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES);
-                File dcimPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM);
-                File downloadsPub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
                 File filesDir = ctx.getFilesDir();
-                File extFilesRoot = ctx.getExternalFilesDir(null);
+                File vaultGalleryDir = getKoraVaultGalleryDir(ctx);
+                File vaultNightmareDir = getKoraVaultNightmareOutDir(ctx);
+                File nightmareResultsDir = new File(filesDir, "results");
+                File vidCacheDir = new File(filesDir, "kora_gallery_videos");
+                File queueDir = new File(filesDir, WebUiBrowserActivity.GALLERY_QUEUE_DIR);
+
+                // Strictly delete ONLY from KORA's private vaults / internal gallery dirs.
+                // Never delete user-downloaded copies in public Pictures/KoraStudio or Movies/KoraStudio, nor MediaStore rows.
                 List<File> allowedRoots = Arrays.asList(
-                    filesDir,
-                    extFilesRoot,
-                    new File(picturesPub, "Nightmare"),
-                    new File(moviesPub, "Nightmare"),
-                    new File(dcimPub, "Nightmare"),
-                    new File(downloadsPub, "Nightmare"),
-                    new File(downloadsPub, "KoraStudio"),
-                    new File(picturesPub, "KoraStudio"),
-                    new File(moviesPub, "KoraStudio")
+                    vaultGalleryDir,
+                    vaultNightmareDir,
+                    nightmareResultsDir,
+                    vidCacheDir,
+                    queueDir
                 );
 
                 Set<String> excludedRoots = loadExcludedGameRootsCanonical(ctx);
-                List<String> deletedPublicPaths = new ArrayList<>();
+                List<String> deletedVaultPaths = new ArrayList<>();
 
-                // 2. Delete exact nativePaths within allowed gallery roots (never touching isolated game dirs)
+                // 1. Delete exact nativePaths within KORA private gallery vault roots (never touching public albums or game dirs)
                 for (String path : targetNativePaths) {
                     try {
                         File f = new File(path);
                         if (isExcludedGalleryMediaPath(path.toLowerCase(Locale.ROOT))
-                            || isFileUnderAnyCanonicalRoot(f, excludedRoots)
-                            || hasNoMediaInAncestry(f, filesDir)) {
+                            || isFileUnderAnyCanonicalRoot(f, excludedRoots)) {
                             continue;
                         }
                         if (isWithinAllowedGalleryRoots(f, allowedRoots)) {
@@ -8792,123 +8595,35 @@ public class KoraOnDevicePlugin extends Plugin {
                                     deletedFiles++;
                                 }
                             }
-                            deletedPublicPaths.add(f.getAbsolutePath());
-                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                                try {
-                                    deletedMediaRows += ctx.getContentResolver().delete(
-                                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                                        MediaStore.Images.Media.DATA + " = ?",
-                                        new String[] { f.getAbsolutePath() }
-                                    );
-                                } catch (Throwable ignored) {
-                                    // Ignore
-                                }
-                            }
+                            deletedVaultPaths.add(f.getAbsolutePath());
                         }
                     } catch (Throwable ignored) {
                         // Ignore
                     }
                 }
 
-                // 3. Sweep MediaStore rows owned by this app or in Nightmare/KoraStudio folders
-                try {
-                    boolean hasApi29 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
-                    String pathCol = hasApi29 ? MediaStore.Images.Media.RELATIVE_PATH : MediaStore.Images.Media.DATA;
-                    String myPkg = ctx.getPackageName();
-                    List<String> projList = new ArrayList<>(Arrays.asList(
-                        MediaStore.Images.Media._ID,
-                        MediaStore.Images.Media.DISPLAY_NAME,
-                        MediaStore.Images.Media.SIZE,
-                        pathCol
-                    ));
-                    if (hasApi29) projList.add(MediaStore.Images.Media.OWNER_PACKAGE_NAME);
-                    String selection = hasApi29
-                        ? MediaStore.Images.Media.OWNER_PACKAGE_NAME + " = ? OR LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ? OR LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE ? OR LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE ?"
-                        : "LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ? OR LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE ? OR LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE ?";
-                    String[] selectionArgs = hasApi29
-                        ? new String[] { myPkg, "%nightmare%", "%korastudio%", "nightmare%", "nm_%" }
-                        : new String[] { "%nightmare%", "%korastudio%", "nightmare%", "nm_%" };
-                    List<Uri> urisToDelete = new ArrayList<>();
-                    try (Cursor c = ctx.getContentResolver().query(
-                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                            projList.toArray(new String[0]), selection, selectionArgs, null)) {
-                        if (c != null) {
-                            int idxId = c.getColumnIndex(MediaStore.Images.Media._ID);
-                            int idxName = c.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME);
-                            int idxSize = c.getColumnIndex(MediaStore.Images.Media.SIZE);
-                            int idxPath = c.getColumnIndex(pathCol);
-                            int idxOwner = hasApi29 ? c.getColumnIndex(MediaStore.Images.Media.OWNER_PACKAGE_NAME) : -1;
-                            while (c.moveToNext()) {
-                                String name = idxName >= 0 ? c.getString(idxName) : "";
-                                if (name == null || name.isEmpty()) continue;
-                                String relPath = idxPath >= 0 && c.getString(idxPath) != null
-                                    ? c.getString(idxPath).toLowerCase(Locale.ROOT)
-                                    : "";
-                                String ownerPkg = idxOwner >= 0 && c.getString(idxOwner) != null ? c.getString(idxOwner) : "";
-                                String nameLower = name.toLowerCase(Locale.ROOT);
-                                if (!isAllowedGeneratedMediaStorePath(relPath, nameLower, myPkg.equals(ownerPkg), excludedRoots)) {
-                                    continue;
-                                }
-                                long size = idxSize >= 0 ? c.getLong(idxSize) : 0L;
-                                boolean isWebUi = relPath.contains("korastudio") || nameLower.startsWith("webui");
-                                boolean isNightmare = relPath.contains("nightmare") || nameLower.startsWith("nightmare") || nameLower.startsWith("nm_") || myPkg.equals(ownerPkg);
-                                String src = isWebUi ? "webui" : (isNightmare ? "nightmare" : "webui");
-                                String computedId = buildExternalGalleryId(src, name, size);
-                                String altId = buildExternalGalleryId("nightmare".equals(src) ? "webui" : "nightmare", name, size);
-                                String nameSizeKey = size > 0L ? (nameLower + ":" + size) : "";
-                                if (targetIds.contains(computedId) || targetIds.contains(altId) || (!nameSizeKey.isEmpty() && targetFileKeys.contains(nameSizeKey))) {
-                                    long mediaId = idxId >= 0 ? c.getLong(idxId) : -1L;
-                                    if (mediaId >= 0L) {
-                                        urisToDelete.add(Uri.withAppendedPath(
-                                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                                            String.valueOf(mediaId)
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    for (Uri delUri : urisToDelete) {
-                        if (targetMediaUris.contains(delUri.toString())) continue;
-                        try {
-                            deletedMediaRows += ctx.getContentResolver().delete(delUri, null, null);
-                        } catch (Throwable ignored) {
-                            // Scoped storage on external-owned rows may deny silently
-                        }
-                    }
-                } catch (Throwable ignored) {
-                    // MediaStore deletion unavailable or permission missing
-                }
-
-                // 4. Delete files in Nightmare dirs, WebUI dirs, and queued/cached gallery dirs
+                // 2. Delete matching files in private Nightmare vault, WebUI vault, and internal cache/queue dirs
                 File[] nightmareDirs = new File[] {
-                    new File(picturesPub, "Nightmare"),
-                    new File(moviesPub, "Nightmare"),
-                    new File(dcimPub, "Nightmare"),
-                    new File(downloadsPub, "Nightmare"),
-                    filesDir,
-                    extFilesRoot
+                    vaultNightmareDir,
+                    nightmareResultsDir
                 };
                 for (File d : nightmareDirs) {
                     deletedFiles += deleteMatchingGalleryFilesInDir(
-                        d, "nightmare", 0, targetIds, Collections.emptySet(),
-                        targetHashes, targetFileKeys, deletedPublicPaths, excludedRoots
+                        d, "nightmare", 0, true, targetIds, Collections.emptySet(),
+                        targetHashes, targetFileKeys, deletedVaultPaths, excludedRoots
                     );
                 }
 
                 File[] webuiDirs = new File[] {
-                    new File(downloadsPub, "KoraStudio"),
-                    new File(picturesPub, "KoraStudio"),
-                    new File(moviesPub, "KoraStudio")
+                    vaultGalleryDir
                 };
                 for (File d : webuiDirs) {
                     deletedFiles += deleteMatchingGalleryFilesInDir(
-                        d, "webui", 0, targetIds, Collections.emptySet(),
-                        targetHashes, targetFileKeys, deletedPublicPaths, excludedRoots
+                        d, "webui", 0, true, targetIds, Collections.emptySet(),
+                        targetHashes, targetFileKeys, deletedVaultPaths, excludedRoots
                     );
                 }
 
-                File vidCacheDir = new File(filesDir, "kora_gallery_videos");
                 if (vidCacheDir.exists() && vidCacheDir.isDirectory()) {
                     File[] vFiles = vidCacheDir.listFiles();
                     if (vFiles != null) {
@@ -8929,73 +8644,6 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
 
-                // Sweep MediaStore.Video rows owned by this app or in Nightmare/KoraStudio folders
-                try {
-                    boolean hasApi29 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
-                    String pathCol = hasApi29 ? MediaStore.Video.Media.RELATIVE_PATH : MediaStore.Video.Media.DATA;
-                    String myPkg = ctx.getPackageName();
-                    List<String> projList = new ArrayList<>(Arrays.asList(
-                        MediaStore.Video.Media._ID,
-                        MediaStore.Video.Media.DISPLAY_NAME,
-                        MediaStore.Video.Media.SIZE,
-                        pathCol
-                    ));
-                    if (hasApi29) projList.add(MediaStore.Video.Media.OWNER_PACKAGE_NAME);
-                    String selection = hasApi29
-                        ? MediaStore.Video.Media.OWNER_PACKAGE_NAME + " = ? OR LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ? OR LOWER(" + MediaStore.Video.Media.DISPLAY_NAME + ") LIKE ? OR LOWER(" + MediaStore.Video.Media.DISPLAY_NAME + ") LIKE ?"
-                        : "LOWER(" + pathCol + ") LIKE ? OR LOWER(" + pathCol + ") LIKE ? OR LOWER(" + MediaStore.Video.Media.DISPLAY_NAME + ") LIKE ? OR LOWER(" + MediaStore.Video.Media.DISPLAY_NAME + ") LIKE ?";
-                    String[] selectionArgs = hasApi29
-                        ? new String[] { myPkg, "%nightmare%", "%korastudio%", "nightmare%", "nm_%" }
-                        : new String[] { "%nightmare%", "%korastudio%", "nightmare%", "nm_%" };
-                    List<Uri> vidUrisToDelete = new ArrayList<>();
-                    try (Cursor vc = ctx.getContentResolver().query(
-                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                            projList.toArray(new String[0]), selection, selectionArgs, null)) {
-                        if (vc != null) {
-                            int idxId = vc.getColumnIndex(MediaStore.Video.Media._ID);
-                            int idxName = vc.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME);
-                            int idxSize = vc.getColumnIndex(MediaStore.Video.Media.SIZE);
-                            int idxPath = vc.getColumnIndex(pathCol);
-                            int idxOwner = hasApi29 ? vc.getColumnIndex(MediaStore.Video.Media.OWNER_PACKAGE_NAME) : -1;
-                            while (vc.moveToNext()) {
-                                String name = idxName >= 0 ? vc.getString(idxName) : "";
-                                if (name == null || name.isEmpty()) continue;
-                                String relPath = idxPath >= 0 && vc.getString(idxPath) != null
-                                    ? vc.getString(idxPath).toLowerCase(Locale.ROOT)
-                                    : "";
-                                String ownerPkg = idxOwner >= 0 && vc.getString(idxOwner) != null ? vc.getString(idxOwner) : "";
-                                String nameLower = name.toLowerCase(Locale.ROOT);
-                                if (!isAllowedGeneratedMediaStorePath(relPath, nameLower, myPkg.equals(ownerPkg), excludedRoots)) {
-                                    continue;
-                                }
-                                long size = idxSize >= 0 ? vc.getLong(idxSize) : 0L;
-                                boolean isWebUi = relPath.contains("korastudio") || nameLower.startsWith("webui");
-                                boolean isNightmare = relPath.contains("nightmare") || nameLower.startsWith("nightmare") || nameLower.startsWith("nm_") || myPkg.equals(ownerPkg);
-                                String src = isWebUi ? "webui" : (isNightmare ? "nightmare" : "webui");
-                                String computedId = buildExternalGalleryId(src, name, size);
-                                String altId = buildExternalGalleryId("nightmare".equals(src) ? "webui" : "nightmare", name, size);
-                                String nameSizeKey = size > 0L ? (nameLower + ":" + size) : "";
-                                if (targetIds.contains(computedId) || targetIds.contains(altId) || (!nameSizeKey.isEmpty() && targetFileKeys.contains(nameSizeKey))) {
-                                    long mediaId = idxId >= 0 ? vc.getLong(idxId) : -1L;
-                                    if (mediaId >= 0L) {
-                                        vidUrisToDelete.add(Uri.withAppendedPath(
-                                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                                            String.valueOf(mediaId)
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    for (Uri delUri : vidUrisToDelete) {
-                        if (targetMediaUris.contains(delUri.toString())) continue;
-                        try {
-                            deletedMediaRows += ctx.getContentResolver().delete(delUri, null, null);
-                        } catch (Throwable ignored) {}
-                    }
-                } catch (Throwable ignored) {}
-
-                File queueDir = new File(filesDir, WebUiBrowserActivity.GALLERY_QUEUE_DIR);
                 if (queueDir.exists() && queueDir.isDirectory()) {
                     File[] qFiles = queueDir.listFiles();
                     if (qFiles != null) {
@@ -9018,21 +8666,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
 
-                // Persist native tombstones so third-party scoped-storage files and WebUiBrowserActivity never resurrect deleted items
+                // Persist native tombstones so deleted items never resurrect in KORA Unified Gallery
                 WebUiBrowserActivity.recordNativeGalleryTombstones(ctx, targetIds, targetHashes, targetFileKeys);
-
-                if (!deletedPublicPaths.isEmpty()) {
-                    try {
-                        MediaScannerConnection.scanFile(
-                            ctx.getApplicationContext(),
-                            deletedPublicPaths.toArray(new String[0]),
-                            null,
-                            null
-                        );
-                    } catch (Throwable ignored) {
-                        // Ignore
-                    }
-                }
 
                 // 5. Best-effort embedded Nightmare library notification
                 try {
@@ -9064,8 +8699,17 @@ public class KoraOnDevicePlugin extends Plugin {
             List<File> allowedRoots = new ArrayList<>();
             File filesDir = ctx.getFilesDir();
             if (filesDir != null) {
+                allowedRoots.add(new File(filesDir, "results"));
                 allowedRoots.add(new File(filesDir, "kora_gallery_videos"));
                 allowedRoots.add(new File(filesDir, WebUiBrowserActivity.GALLERY_QUEUE_DIR));
+            }
+            File vaultGalleryDir = getKoraVaultGalleryDir(ctx);
+            if (vaultGalleryDir != null) {
+                allowedRoots.add(vaultGalleryDir);
+            }
+            File vaultNightmareDir = getKoraVaultNightmareOutDir(ctx);
+            if (vaultNightmareDir != null) {
+                allowedRoots.add(vaultNightmareDir);
             }
             File extFiles = ctx.getExternalFilesDir(null);
             if (extFiles != null) {
@@ -9210,12 +8854,12 @@ public class KoraOnDevicePlugin extends Plugin {
                         if (saveAsVideo) {
                             cv.put(MediaStore.Video.Media.DISPLAY_NAME, safeName);
                             cv.put(MediaStore.Video.Media.MIME_TYPE, mime);
-                            cv.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/KoraSaved");
+                            cv.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/KoraStudio");
                             cv.put(MediaStore.Video.Media.IS_PENDING, 1);
                         } else {
                             cv.put(MediaStore.Images.Media.DISPLAY_NAME, safeName);
                             cv.put(MediaStore.Images.Media.MIME_TYPE, mime);
-                            cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/KoraSaved");
+                            cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/KoraStudio");
                             cv.put(MediaStore.Images.Media.IS_PENDING, 1);
                         }
                         Uri tableUri = saveAsVideo
@@ -9259,7 +8903,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             Environment.getExternalStoragePublicDirectory(
                                 saveAsVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES
                             ),
-                            "KoraSaved"
+                            "KoraStudio"
                         );
                         if (!dir.exists()) dir.mkdirs();
                         File out = new File(dir, safeName);
@@ -9347,17 +8991,68 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
+    private File getKoraVaultRoot(Context ctx) {
+        return WebUiBrowserActivity.getKoraVaultRoot(ctx != null ? ctx : getContext());
+    }
+
+    private File getKoraVaultGalleryDir(Context ctx) {
+        return WebUiBrowserActivity.getKoraVaultSubDir(
+            ctx != null ? ctx : getContext(),
+            WebUiBrowserActivity.KORA_VAULT_GALLERY_SUBDIR
+        );
+    }
+
+    private File getKoraVaultNightmareOutDir(Context ctx) {
+        return WebUiBrowserActivity.getKoraVaultSubDir(
+            ctx != null ? ctx : getContext(),
+            WebUiBrowserActivity.KORA_VAULT_NIGHTMARE_SUBDIR
+        );
+    }
+
+    private File getKoraVaultGamesDir(Context ctx) {
+        return WebUiBrowserActivity.getKoraVaultSubDir(
+            ctx != null ? ctx : getContext(),
+            WebUiBrowserActivity.KORA_VAULT_GAMES_SUBDIR
+        );
+    }
+
+    private static boolean isWithinDirectory(File target, File root) {
+        if (target == null || root == null) return false;
+        try {
+            String t = target.getCanonicalPath();
+            String r = root.getCanonicalPath();
+            return t.equals(r) || t.startsWith(r + File.separator);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private File getRpgMakerManagedGamesDir() {
+        File vaultGames = getKoraVaultGamesDir(getContext());
+        if (vaultGames != null) {
+            ensureNoMediaFile(vaultGames, false);
+            return vaultGames;
+        }
         File dir = new File(getContext().getFilesDir(), ".rpgmaker_games");
         if (!dir.exists()) dir.mkdirs();
         ensureNoMediaFile(dir, false);
         return dir;
     }
 
+    private File getLegacyDotRpgMakerManagedGamesDir() {
+        return new File(getContext().getFilesDir(), ".rpgmaker_games");
+    }
+
     private File getLegacyRpgMakerManagedGamesDir() {
         return new File(getContext().getFilesDir(), "rpgmaker_games");
     }
 
+    /**
+     * External Wine/Winlator PC game runtimes run as separate Android apps (different UID) and are blocked by
+     * Android 11+ Scoped Storage from reading KORA's private /Android/data/com.korastudio.app/files/kora_vault/games/.
+     * Keep PC (.exe) managed games in Download/.KoraGames with mandatory .nomedia at root and each game folder
+     * so Android Gallery/MediaStore/Music players never index game assets.
+     */
     private File getPcManagedGamesDir() {
         File dir = new File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
@@ -9387,14 +9082,74 @@ public class KoraOnDevicePlugin extends Plugin {
     private void ensureManagedGameDirsHiddenFromMediaStore() {
         synchronized (gameDirMigrationLock) {
             try {
-                // 1. Protect private internal managed game dirs (.rpgmaker_games & legacy rpgmaker_games)
-                ensureNoMediaFile(getRpgMakerManagedGamesDir(), false);
+                Context ctx = getContext();
+                // 1. Protect private KORA Vault root & subdirs (gallery, nightmare_out, games) with .nomedia (no MediaScanner)
+                if (ctx != null) {
+                    ensureNoMediaFile(getKoraVaultRoot(ctx), false);
+                    ensureNoMediaFile(getKoraVaultGalleryDir(ctx), false);
+                    ensureNoMediaFile(getKoraVaultNightmareOutDir(ctx), false);
+                    File vaultGames = getKoraVaultGamesDir(ctx);
+                    if (vaultGames != null && vaultGames.isDirectory()) {
+                        ensureNoMediaFile(vaultGames, false);
+                        File[] gameChildren = vaultGames.listFiles();
+                        if (gameChildren != null) {
+                            for (File child : gameChildren) {
+                                if (child.isDirectory()) {
+                                    ensureNoMediaFile(child, false);
+                                }
+                            }
+                        }
+                    }
+                    File filesDir = ctx.getFilesDir();
+                    if (filesDir != null) {
+                        for (String internalSub : new String[] { "results", WebUiBrowserActivity.GALLERY_QUEUE_DIR, "kora_gallery_videos" }) {
+                            File sub = new File(filesDir, internalSub);
+                            if (sub.isDirectory()) {
+                                ensureNoMediaFile(sub, false);
+                            }
+                        }
+                    }
+                }
+
+                // 2. Protect legacy private internal managed game dirs (.rpgmaker_games & rpgmaker_games)
+                File legacyDotInternal = getLegacyDotRpgMakerManagedGamesDir();
+                if (legacyDotInternal.isDirectory()) {
+                    ensureNoMediaFile(legacyDotInternal, false);
+                    File[] children = legacyDotInternal.listFiles();
+                    if (children != null) {
+                        for (File child : children) {
+                            if (child.isDirectory()) ensureNoMediaFile(child, false);
+                        }
+                    }
+                }
                 File legacyInternal = getLegacyRpgMakerManagedGamesDir();
                 if (legacyInternal.isDirectory()) {
                     ensureNoMediaFile(legacyInternal, false);
+                    File[] children = legacyInternal.listFiles();
+                    if (children != null) {
+                        for (File child : children) {
+                            if (child.isDirectory()) ensureNoMediaFile(child, false);
+                        }
+                    }
                 }
 
-                // 2. Protect hidden external PC game dir (Download/.KoraGames) if present
+                // 3. Ensure .nomedia on every existing legacy game path registered in rpgmaker_registry.json
+                JSONArray existingReg = loadRpgMakerRegistry();
+                for (int i = 0; i < existingReg.length(); i++) {
+                    JSONObject item = existingReg.optJSONObject(i);
+                    if (item == null) continue;
+                    for (String k : new String[] { "managedDirPath", "rootPath" }) {
+                        String p = item.optString(k, "").trim();
+                        if (!p.isEmpty()) {
+                            File gd = new File(p);
+                            if (gd.isDirectory()) {
+                                ensureNoMediaFile(gd, false);
+                            }
+                        }
+                    }
+                }
+
+                // 4. Protect external Wine/Winlator PC game dir (Download/.KoraGames) if present
                 File hiddenPublic = new File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                     ".KoraGames"
@@ -9415,21 +9170,16 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
 
-                // 3. Hide & migrate legacy visible Download/KoraGames so Android Gallery/Players stop showing game assets
+                // 5. Hide & migrate legacy visible Download/KoraGames so Android Gallery/Players stop showing game assets
                 File legacyPublic = getLegacyPcManagedGamesDir();
                 if (!legacyPublic.isDirectory()) return;
 
-                List<String> scanPaths = new ArrayList<>();
                 ensureNoMediaFile(legacyPublic, false);
-                scanPaths.add(new File(legacyPublic, ".nomedia").getAbsolutePath());
-                scanPaths.add(legacyPublic.getAbsolutePath());
                 File[] legacyChildren = legacyPublic.listFiles();
                 if (legacyChildren != null) {
                     for (File child : legacyChildren) {
                         if (child.isDirectory()) {
                             ensureNoMediaFile(child, false);
-                            scanPaths.add(new File(child, ".nomedia").getAbsolutePath());
-                            scanPaths.add(child.getAbsolutePath());
                         }
                     }
                 }
@@ -9466,8 +9216,6 @@ public class KoraOnDevicePlugin extends Plugin {
                                 item.put("pcExeCandidates", nextCands);
                             }
                             regChanged = true;
-                            scanPaths.add(oldCanon);
-                            scanPaths.add(new File(newGameDir, ".nomedia").getAbsolutePath());
                         }
                     }
                     if (regChanged) {
@@ -9479,7 +9227,6 @@ public class KoraOnDevicePlugin extends Plugin {
                 File legacyShortcuts = new File(legacyPublic, "shortcuts");
                 if (legacyShortcuts.isDirectory()) {
                     deleteDirRecursive(legacyShortcuts);
-                    scanPaths.add(legacyShortcuts.getAbsolutePath());
                 }
 
                 // If legacy Download/KoraGames now holds no game folders (only .nomedia or empty), remove it cleanly
@@ -9495,21 +9242,6 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 if (!hasUserFiles) {
                     deleteDirRecursive(legacyPublic);
-                }
-
-                Context ctx = getContext();
-                if (ctx != null && !scanPaths.isEmpty()) {
-                    Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
-                    try {
-                        MediaScannerConnection.scanFile(
-                            appCtx,
-                            scanPaths.toArray(new String[0]),
-                            null,
-                            null
-                        );
-                    } catch (Throwable ignored) {
-                        // Ignore scanner errors
-                    }
                 }
             } catch (Throwable ignored) {
                 // Non-fatal: will retry on next load or game list refresh
@@ -11724,6 +11456,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     call.reject("선택한 폴더에서 지원되는 게임(웹/WASM 또는 PC .exe)을 찾지 못했습니다.");
                     return;
                 }
+                ensureNoMediaFile(gameRoot, false);
                 JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, pickedDir.getName(), managedCopy, managedDirPath);
                 if (built == null) {
                     call.reject("게임 메타데이터 분석에 실패했습니다.");
@@ -11816,13 +11549,13 @@ public class KoraOnDevicePlugin extends Plugin {
                                 relocated = true;
                             }
                         }
-                        ensureNoMediaFile(publicDest, true);
+                        ensureNoMediaFile(publicDest, false);
                         deleteDirRecursive(extractDir);
                         pcExes.clear();
                         pcRoot = findWindowsPcGameRoot(publicDest, pcExes);
                         if (pcRoot != null && !pcExes.isEmpty()) {
                             if (!pcRoot.equals(publicDest)) {
-                                ensureNoMediaFile(pcRoot, true);
+                                ensureNoMediaFile(pcRoot, false);
                             }
                             JSONObject pcBuilt = inspectAndBuildPcGameJson(
                                 gameId, pcRoot, fallbackTitle, pcExes, true, publicDest.getAbsolutePath()
@@ -11841,6 +11574,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     call.reject("ZIP 압축 안에 지원되는 게임(웹/WASM 또는 PC .exe)이 없습니다.");
                     return;
                 }
+                ensureNoMediaFile(extractDir, false);
+                ensureNoMediaFile(gameRoot, false);
                 JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, fallbackTitle, true, extractDir.getAbsolutePath());
                 if (built == null) {
                     deleteDirRecursive(extractDir);
@@ -11922,6 +11657,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     call.reject("해당 경로에서 지원되는 게임(웹/WASM 또는 PC .exe)을 찾지 못했습니다.");
                     return;
                 }
+                ensureNoMediaFile(gameRoot, false);
                 JSONObject built = inspectAndBuildRpgGameJson(gameId, gameRoot, dir.getName(), managedCopy, managedDirPath);
                 if (built == null) {
                     call.reject("게임 구조를 분석할 수 없습니다.");
@@ -11949,9 +11685,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     roots.add(new File(ext, "KoraStudio"));
                     roots.add(new File(ext, "Documents"));
                 }
-                File appExt = getContext().getExternalFilesDir(null);
-                if (appExt != null && appExt.exists()) {
-                    roots.add(appExt);
+                File vaultGamesDir = getKoraVaultGamesDir(getContext());
+                if (vaultGamesDir != null && vaultGamesDir.exists()) {
+                    roots.add(vaultGamesDir);
                 }
 
                 JSArray scannedArr = new JSArray();
@@ -12051,9 +11787,7 @@ public class KoraOnDevicePlugin extends Plugin {
             try {
                 boolean removed = false;
                 File dirToDelete = null;
-                boolean notifyMediaScanner = false;
                 Context ctx = getContext();
-                Context appCtx = ctx != null && ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
                 synchronized (this) {
                     JSONArray reg = loadRpgMakerRegistry();
                     JSONArray next = new JSONArray();
@@ -12066,7 +11800,8 @@ public class KoraOnDevicePlugin extends Plugin {
                                 String managedDir = item.optString("managedDirPath", "");
                                 if (!managedDir.isEmpty() && ctx != null) {
                                     File f = new File(managedDir);
-                                    File managedRoot = new File(ctx.getFilesDir(), ".rpgmaker_games").getCanonicalFile();
+                                    File vaultGamesRoot = getKoraVaultGamesDir(ctx).getCanonicalFile();
+                                    File legacyDotManagedRoot = getLegacyDotRpgMakerManagedGamesDir().getCanonicalFile();
                                     File legacyManagedRoot = getLegacyRpgMakerManagedGamesDir().getCanonicalFile();
                                     File publicGamesRoot = new File(
                                         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
@@ -12076,11 +11811,11 @@ public class KoraOnDevicePlugin extends Plugin {
                                     String fp = f.getCanonicalPath();
                                     boolean isPublicPcManaged = fp.startsWith(publicGamesRoot.getPath() + File.separator)
                                         || fp.startsWith(legacyPublicGamesRoot.getPath() + File.separator);
-                                    if (fp.startsWith(managedRoot.getPath() + File.separator)
+                                    if (fp.startsWith(vaultGamesRoot.getPath() + File.separator)
+                                            || fp.startsWith(legacyDotManagedRoot.getPath() + File.separator)
                                             || fp.startsWith(legacyManagedRoot.getPath() + File.separator)
                                             || isPublicPcManaged) {
                                         dirToDelete = f;
-                                        notifyMediaScanner = isPublicPcManaged;
                                     }
                                 }
                             }
@@ -12092,18 +11827,6 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 if (dirToDelete != null) {
                     deleteDirRecursive(dirToDelete);
-                    if (notifyMediaScanner && appCtx != null) {
-                        try {
-                            MediaScannerConnection.scanFile(
-                                appCtx,
-                                new String[] { dirToDelete.getCanonicalPath() },
-                                null,
-                                null
-                            );
-                        } catch (Throwable ignored) {
-                            // Ignore scanner error
-                        }
-                    }
                 }
                 JSObject ret = new JSObject();
                 ret.put("ok", true);

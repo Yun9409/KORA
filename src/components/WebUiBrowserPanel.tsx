@@ -766,7 +766,7 @@ export const WebUiBrowserPanel: React.FC<WebUiBrowserPanelProps> = ({
             />
             <div className="kora-glass-bar px-3.5 py-2 border-t border-white/40 dark:border-white/[0.08] flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
               <span className="truncate font-mono">{activeUrl}</span>
-              <span className="shrink-0">Download/KoraStudio</span>
+              <span className="shrink-0">KORA 비공개 보관함</span>
             </div>
           </>
         ) : (
