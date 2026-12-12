@@ -23,6 +23,7 @@ import {
   speakWithMlKitTts,
   startMlKitSpeechTranslation,
   startMlKitStt,
+  stopMlKitSpeechTranslation,
   stopMlKitStt,
   stopMlKitTts,
   subscribeMlKitCapabilities,
@@ -77,11 +78,14 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
   const [, setCapVersion] = useState<MlKitCapabilitiesSnapshot | null>(null);
   const [busyAction, setBusyAction] = useState<MlKitTextAssistAction | null>(null);
   const [listening, setListening] = useState(false);
+  const [translating, setTranslating] = useState(false);
   const [showRewriteMenu, setShowRewriteMenu] = useState(false);
   const [undoText, setUndoText] = useState<string | null>(null);
   const [inlineMsg, setInlineMsg] = useState<string | null>(null);
   const sttBaseTextRef = useRef('');
   const sttAccumulatedFinalRef = useRef('');
+  const translateBaseTextRef = useRef('');
+  const translateAccumulatedRef = useRef('');
 
   useEffect(() => {
     ensureMlKitCapabilitiesChecked();
@@ -95,8 +99,11 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
       if (listening) {
         void stopMlKitStt();
       }
+      if (translating) {
+        void stopMlKitSpeechTranslation();
+      }
     };
-  }, [listening]);
+  }, [listening, translating]);
 
   const canStt = actions.includes('stt') && isMlKitFeatureUsable('speech_recognition', settings);
   const canTranslate =
@@ -165,17 +172,51 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
   };
 
   const handleSpeechTranslate = async () => {
-    if (disabled || busyAction) return;
-    setBusyAction('speech_translate');
+    if (disabled) return;
+    if (translating) {
+      await stopMlKitSpeechTranslation();
+      setTranslating(false);
+      return;
+    }
+    if (listening) {
+      await stopMlKitStt();
+      setListening(false);
+    }
+    if (busyAction) return;
+    setShowRewriteMenu(false);
+    setInlineMsg(null);
+    translateBaseTextRef.current = value;
+    translateAccumulatedRef.current = '';
+    setTranslating(true);
     try {
+      const sourceLocale = settings.mlKitGenAi?.preferredSpeechLocale || 'ko-KR';
+      const targetLocale = sourceLocale.toLowerCase().startsWith('en') ? 'ko-KR' : 'en-US';
       await startMlKitSpeechTranslation({
-        sourceLocale: settings.mlKitGenAi?.preferredSpeechLocale || 'ko-KR',
-        targetLocale: 'en-US',
+        settings,
+        models,
+        sourceLocale,
+        targetLocale,
+        onText: (translated) => {
+          const base = translateBaseTextRef.current;
+          translateAccumulatedRef.current = [translateAccumulatedRef.current, translated]
+            .filter((p) => p.trim().length > 0)
+            .join(' ');
+          const combined = [base, translateAccumulatedRef.current]
+            .filter((p) => p.trim().length > 0)
+            .join(' ');
+          onChange(combined);
+        },
+        onCompleted: () => {
+          setTranslating(false);
+        },
+        onError: (msg) => {
+          setTranslating(false);
+          notify(msg);
+        },
       });
     } catch (err) {
+      setTranslating(false);
       notify(formatMlKitError(err));
-    } finally {
-      setBusyAction(null);
     }
   };
 
@@ -288,16 +329,16 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
         <button
           type="button"
           onClick={() => void handleSpeechTranslate()}
-          disabled={disabled || busyAction !== null}
-          className={neutralBtn}
+          disabled={disabled || (busyAction !== null && !translating)}
+          className={`${btnBase} border ${
+            translating
+              ? 'bg-sky-500/20 border-sky-500/40 text-sky-600 dark:text-sky-300 animate-pulse'
+              : 'bg-black/[0.045] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.11] text-zinc-700 dark:text-zinc-200 border-black/[0.05] dark:border-white/[0.08]'
+          }`}
           title="ML Kit 실시간 음성 번역"
         >
-          {busyAction === 'speech_translate' ? (
-            <Loader2 className="w-3 h-3 animate-spin" />
-          ) : (
-            <Languages className="w-3 h-3" />
-          )}
-          <span>음성 번역</span>
+          <Languages className="w-3 h-3" />
+          <span>{translating ? '음성 번역 중지' : '음성 번역'}</span>
         </button>
       )}
 

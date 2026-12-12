@@ -332,6 +332,16 @@ export interface MlKitSpeechEvent {
   message?: string;
 }
 
+export interface MlKitSpeechTranslationEvent {
+  requestId?: string;
+  type: 'text' | 'audio' | 'completed' | 'error';
+  text?: string;
+  locale?: string;
+  audioBase64?: string;
+  errorCode?: string;
+  message?: string;
+}
+
 export interface MlKitTtsEvent {
   requestId?: string;
   type: 'status' | 'range' | 'error';
@@ -586,6 +596,7 @@ export interface KoraOnDevicePlugin {
   startMlKitSpeechTranslation(options?: {
     sourceLocale?: string;
     targetLocale?: string;
+    requestId?: string;
   }): Promise<{ ok: boolean }>;
   stopMlKitSpeechTranslation(): Promise<{ ok: boolean }>;
   synthesizeMlKitTts(options: {
@@ -855,6 +866,10 @@ export interface KoraOnDevicePlugin {
   addListener?(
     eventName: 'mlKitSpeechEvent',
     listenerFunc: (event: MlKitSpeechEvent) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener?(
+    eventName: 'mlKitSpeechTranslationEvent',
+    listenerFunc: (event: MlKitSpeechTranslationEvent) => void
   ): Promise<{ remove: () => Promise<void> }>;
   addListener?(
     eventName: 'mlKitTtsEvent',

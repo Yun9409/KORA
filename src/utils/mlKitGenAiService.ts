@@ -14,6 +14,7 @@ import {
   type MlKitDownloadEvent,
   type MlKitFeatureCapabilityInfo,
   type MlKitSpeechEvent,
+  type MlKitSpeechTranslationEvent,
   type MlKitTtsEvent,
 } from './nativeBridge';
 import { runWithMlKitCoordinator } from './onDeviceLifecycle';
@@ -55,12 +56,8 @@ function buildInitialFeatureMap(): Record<MlKitGenAiFeatureId, MlKitFeatureCapab
       id: item.id,
       group: item.group,
       label: item.label,
-      status: item.id === 'speech_translation' ? 'sdk_unavailable' : 'unavailable',
-      reason: !native
-        ? 'Android APK 전용 기능'
-        : item.id === 'speech_translation'
-          ? 'Kotlin 2.4.0 메타데이터 호환 대기 (안전 스텁)'
-          : '상태 확인 전',
+      status: 'unavailable',
+      reason: !native ? 'Android APK 전용 기능' : '상태 확인 전',
       errorCode: '',
       loaded: false,
     };
@@ -440,16 +437,77 @@ export async function startMlKitStt(options: {
   });
 }
 
-export async function startMlKitSpeechTranslation(options?: {
-  sourceLocale?: string;
-  targetLocale?: string;
-}): Promise<void> {
-  await KoraOnDevice.startMlKitSpeechTranslation(options);
-}
+let activeSpeechTranslationListenerHandle: { remove: () => Promise<void> } | null = null;
+let activeSpeechTranslationRequestId = '';
 
 export async function stopMlKitSpeechTranslation(): Promise<void> {
+  activeSpeechTranslationRequestId = '';
+  if (activeSpeechTranslationListenerHandle) {
+    await activeSpeechTranslationListenerHandle.remove().catch(() => {});
+    activeSpeechTranslationListenerHandle = null;
+  }
   if (isNativeAndroidApp()) {
     await KoraOnDevice.stopMlKitSpeechTranslation().catch(() => {});
+  }
+}
+
+export async function startMlKitSpeechTranslation(options?: {
+  settings?: EngineSettings;
+  models?: LocalModel[];
+  sourceLocale?: string;
+  targetLocale?: string;
+  onText?: (text: string, locale?: string) => void;
+  onAudio?: (audioBase64: string, locale?: string) => void;
+  onCompleted?: () => void;
+  onError?: (msg: string) => void;
+}): Promise<void> {
+  await stopMlKitSpeechTranslation();
+  const reqId = `st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  activeSpeechTranslationRequestId = reqId;
+
+  const launch = async () => {
+    if (typeof KoraOnDevice.addListener === 'function') {
+      activeSpeechTranslationListenerHandle = await KoraOnDevice.addListener(
+        'mlKitSpeechTranslationEvent',
+        (ev: MlKitSpeechTranslationEvent) => {
+          if (ev.requestId !== activeSpeechTranslationRequestId) return;
+          if (ev.type === 'text' && ev.text) {
+            options?.onText?.(ev.text, ev.locale);
+          } else if (ev.type === 'audio' && ev.audioBase64) {
+            options?.onAudio?.(ev.audioBase64, ev.locale);
+          } else if (ev.type === 'completed') {
+            void stopMlKitSpeechTranslation();
+            options?.onCompleted?.();
+          } else if (ev.type === 'error') {
+            void stopMlKitSpeechTranslation();
+            options?.onError?.(
+              formatMlKitError({ code: ev.errorCode, message: ev.message })
+            );
+          }
+        }
+      );
+    }
+    await KoraOnDevice.startMlKitSpeechTranslation({
+      sourceLocale:
+        options?.sourceLocale ||
+        options?.settings?.mlKitGenAi?.preferredSpeechLocale ||
+        'ko-KR',
+      targetLocale: options?.targetLocale || 'en-US',
+      requestId: reqId,
+    });
+  };
+
+  if (options?.settings) {
+    await runWithMlKitCoordinator({
+      feature: 'speech_translation',
+      settings: options.settings,
+      models: options.models,
+      activityLabel: '온디바이스 실시간 음성 번역 중…',
+      keepResident: true,
+      task: launch,
+    });
+  } else {
+    await launch();
   }
 }
 

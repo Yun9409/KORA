@@ -6772,17 +6772,87 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @PluginMethod
     public void startMlKitSpeechTranslation(PluginCall call) {
-        call.reject(
-            "Speech Translation SDK(1.0.0-alpha1)는 Kotlin 2.4.0 메타데이터 의존성으로 인해 현재 빌드에서 안전 스텁(sdk_unavailable) 상태입니다.",
-            "SDK_UNAVAILABLE"
-        );
+        if (getPermissionState("microphone") != PermissionState.GRANTED) {
+            requestPermissionForAlias("microphone", call, "speechTranslationMicrophonePermissionCallback");
+            return;
+        }
+        launchMlKitSpeechTranslationInternal(call);
+    }
+
+    @PermissionCallback
+    private void speechTranslationMicrophonePermissionCallback(PluginCall call) {
+        if (getPermissionState("microphone") == PermissionState.GRANTED) {
+            launchMlKitSpeechTranslationInternal(call);
+        } else {
+            call.reject("마이크(RECORD_AUDIO) 권한이 필요합니다.", "PERMISSION_DENIED");
+        }
+    }
+
+    private void launchMlKitSpeechTranslationInternal(PluginCall call) {
+        final String sourceLocale = call.getString("sourceLocale", "ko-KR");
+        final String targetLocale = call.getString("targetLocale", "en-US");
+        final String requestId = call.getString("requestId", "");
+        IO_EXECUTOR.execute(() -> {
+            try {
+                getMlKitBridge().startSpeechTranslation(sourceLocale, targetLocale, new KoraMlKitGenAiBridge.SpeechTranslationListener() {
+                    @Override
+                    public void onText(String translatedText, String localeTag) {
+                        JSObject ev = new JSObject();
+                        ev.put("requestId", requestId);
+                        ev.put("type", "text");
+                        ev.put("text", translatedText);
+                        ev.put("locale", localeTag);
+                        notifyListeners("mlKitSpeechTranslationEvent", ev);
+                    }
+
+                    @Override
+                    public void onAudio(String audioBase64, String localeTag) {
+                        JSObject ev = new JSObject();
+                        ev.put("requestId", requestId);
+                        ev.put("type", "audio");
+                        ev.put("audioBase64", audioBase64);
+                        ev.put("locale", localeTag);
+                        notifyListeners("mlKitSpeechTranslationEvent", ev);
+                    }
+
+                    @Override
+                    public void onCompleted() {
+                        JSObject ev = new JSObject();
+                        ev.put("requestId", requestId);
+                        ev.put("type", "completed");
+                        notifyListeners("mlKitSpeechTranslationEvent", ev);
+                    }
+
+                    @Override
+                    public void onError(String errorCode, String message) {
+                        JSObject ev = new JSObject();
+                        ev.put("requestId", requestId);
+                        ev.put("type", "error");
+                        ev.put("errorCode", errorCode);
+                        ev.put("message", message);
+                        notifyListeners("mlKitSpeechTranslationEvent", ev);
+                    }
+                });
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (KoraMlKitGenAiBridge.BridgeException e) {
+                call.reject(e.getMessage(), e.getErrorCode());
+            } catch (Throwable t) {
+                KoraMlKitGenAiBridge.BridgeException mapped = getMlKitBridge().mapAnyException(t, "실시간 음성 번역 시작 오류");
+                call.reject(mapped.getMessage(), mapped.getErrorCode());
+            }
+        });
     }
 
     @PluginMethod
     public void stopMlKitSpeechTranslation(PluginCall call) {
-        JSObject ret = new JSObject();
-        ret.put("ok", true);
-        call.resolve(ret);
+        IO_EXECUTOR.execute(() -> {
+            getMlKitBridge().stopSpeechTranslation();
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        });
     }
 
     @PluginMethod

@@ -1,11 +1,18 @@
 package com.korastudio.app
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.net.Uri
 import android.util.Base64
+import androidx.core.content.ContextCompat
 import com.google.mlkit.genai.agent.Agent
 import com.google.mlkit.genai.agent.AgentCompactionConfig
 import com.google.mlkit.genai.agent.AgentEvent
@@ -56,6 +63,12 @@ import com.google.mlkit.genai.speechrecognition.SpeechRecognizer
 import com.google.mlkit.genai.speechrecognition.SpeechRecognizerOptions
 import com.google.mlkit.genai.speechrecognition.SpeechRecognizerRequest
 import com.google.mlkit.genai.speechrecognition.SpeechRecognizerResponse
+import com.google.mlkit.genai.speechtranslation.SpeechTranslation
+import com.google.mlkit.genai.speechtranslation.SpeechTranslator
+import com.google.mlkit.genai.speechtranslation.SpeechTranslatorOptions
+import com.google.mlkit.genai.speechtranslation.SpeechTranslatorRequest
+import com.google.mlkit.genai.speechtranslation.SpeechTranslatorResponse
+import com.google.mlkit.genai.speechtranslation.TranslationAudio
 import com.google.mlkit.genai.summarization.Summarization
 import com.google.mlkit.genai.summarization.SummarizationRequest
 import com.google.mlkit.genai.summarization.Summarizer
@@ -71,7 +84,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -88,8 +105,6 @@ import kotlin.math.roundToInt
 
 /**
  * Unified Kotlin bridge for Android ML Kit GenAI APIs.
- * Note: `genai-speech-translation` (1.0.0-alpha1) requires Kotlin 2.4.0 metadata and is
- * safely stubbed as `sdk_unavailable` to protect KORA's Kotlin 2.2.10 CI APK build.
  */
 internal class KoraMlKitGenAiBridge(
     private val context: Context,
@@ -137,6 +152,13 @@ internal class KoraMlKitGenAiBridge(
         fun onError(errorCode: String, message: String)
     }
 
+    interface SpeechTranslationListener {
+        fun onText(translatedText: String, localeTag: String)
+        fun onAudio(audioBase64: String, localeTag: String)
+        fun onCompleted()
+        fun onError(errorCode: String, message: String)
+    }
+
     interface TtsListener {
         fun onStatus(status: String)
         fun onRange(start: Int, end: Int, frame: Int)
@@ -156,6 +178,11 @@ internal class KoraMlKitGenAiBridge(
     @Volatile private var speechRecognizerMode: Int = SpeechRecognizerOptions.Mode.MODE_ADVANCED
     @Volatile private var speechJob: Job? = null
 
+    @Volatile private var speechTranslator: SpeechTranslator? = null
+    @Volatile private var speechTranslatorKey: String = ""
+    @Volatile private var speechTranslationJob: Job? = null
+    @Volatile private var speechTranslationRecorder: AudioRecord? = null
+
     @Volatile private var speechSynthesizer: SpeechSynthesizer? = null
     @Volatile private var ttsJob: Job? = null
 
@@ -170,6 +197,7 @@ internal class KoraMlKitGenAiBridge(
 
     // ==================== Capability Inspection ====================
 
+    @OptIn(ExperimentalGenAiApi::class)
     fun checkAllCapabilities(): CapabilitiesSnapshot {
         val promptInfo = aiCoreBridge.checkStatus()
         val promptFeatures = if (promptInfo.status == "available") {
@@ -209,15 +237,7 @@ internal class KoraMlKitGenAiBridge(
         )
 
         val sttCap = checkSpeechRecognitionCapability()
-        val speechTranslationCap = FeatureCapability(
-            id = "speech_translation",
-            group = "audio",
-            label = "Speech Translation (실시간 음성 번역)",
-            status = "sdk_unavailable",
-            reason = "genai-speech-translation:1.0.0-alpha1은 Kotlin 2.4.0 메타데이터를 요구해 현재 앱 Kotlin 2.2.10(Compose/Nightmare CI)과 호환 대기 중입니다.",
-            errorCode = "SDK_UNAVAILABLE",
-            loaded = false
-        )
+        val speechTranslationCap = checkSpeechTranslationCapability()
         val ttsCap = checkTtsCapability(Locale.getDefault())
         val imgDescCap = checkImageDescriptionCapability()
         val sumCap = checkSummarizationCapability()
@@ -284,6 +304,57 @@ internal class KoraMlKitGenAiBridge(
                 reason = mapped.message,
                 errorCode = mapped.errorCode,
                 loaded = speechRecognizer != null
+            )
+        }
+    }
+
+    private fun checkSpeechTranslationCapability(): FeatureCapability {
+        return try {
+            val (srcLoc, dstLoc) = defaultSpeechTranslationLocales()
+            val primaryClient = getOrCreateSpeechTranslator(srcLoc, dstLoc)
+            val status = runBlocking { withTimeout(8_000L) { primaryClient.checkStatus() } }
+            if (status == FeatureStatus.UNAVAILABLE) {
+                val fallbackClient = getOrCreateSpeechTranslator(Locale.US, Locale.JAPAN)
+                val fallbackStatus = runBlocking { withTimeout(8_000L) { fallbackClient.checkStatus() } }
+                val mappedStatus = mapFeatureStatus(fallbackStatus)
+                FeatureCapability(
+                    id = "speech_translation",
+                    group = "audio",
+                    label = "Speech Translation (실시간 음성 번역)",
+                    status = mappedStatus,
+                    reason = if (fallbackStatus != FeatureStatus.UNAVAILABLE) {
+                        "기본 언어 쌍(${srcLoc.toLanguageTag()}→${dstLoc.toLanguageTag()}) 미지원 · 대체 언어 쌍(en-US→ja-JP) ${statusReason(fallbackStatus, "실시간 음성 번역")}"
+                    } else {
+                        statusReason(status, "실시간 음성 번역")
+                    },
+                    errorCode = if (fallbackStatus == FeatureStatus.UNAVAILABLE) "UNAVAILABLE" else "",
+                    loaded = speechTranslator != null
+                )
+            } else {
+                FeatureCapability(
+                    id = "speech_translation",
+                    group = "audio",
+                    label = "Speech Translation (실시간 음성 번역)",
+                    status = mapFeatureStatus(status),
+                    reason = if (status == FeatureStatus.AVAILABLE) {
+                        "실시간 온디바이스 음성 번역(${srcLoc.toLanguageTag()}→${dstLoc.toLanguageTag()}) 사용 가능"
+                    } else {
+                        statusReason(status, "실시간 음성 번역")
+                    },
+                    errorCode = "",
+                    loaded = speechTranslator != null
+                )
+            }
+        } catch (t: Throwable) {
+            val mapped = mapAnyException(t, "실시간 음성 번역 상태 확인 실패")
+            FeatureCapability(
+                id = "speech_translation",
+                group = "audio",
+                label = "Speech Translation (실시간 음성 번역)",
+                status = "unavailable",
+                reason = mapped.message,
+                errorCode = mapped.errorCode,
+                loaded = speechTranslator != null
             )
         }
     }
@@ -498,10 +569,26 @@ internal class KoraMlKitGenAiBridge(
     fun downloadFeature(feature: String, listener: DownloadListener): String {
         val clean = feature.trim().lowercase(Locale.ROOT)
         if (clean == "speech_translation") {
-            throw BridgeException(
-                "SDK_UNAVAILABLE",
-                "Speech Translation SDK는 현재 앱 Kotlin 버전 호환 대기로 인해 비활성 스텁 상태입니다."
-            )
+            val (srcLoc, dstLoc) = defaultSpeechTranslationLocales()
+            var client = getOrCreateSpeechTranslator(srcLoc, dstLoc)
+            var status = runBlocking { withTimeout(10_000L) { client.checkStatus() } }
+            if (status == FeatureStatus.UNAVAILABLE) {
+                val fallbackClient = getOrCreateSpeechTranslator(Locale.US, Locale.JAPAN)
+                val fallbackStatus = runBlocking { withTimeout(10_000L) { fallbackClient.checkStatus() } }
+                if (fallbackStatus != FeatureStatus.UNAVAILABLE) {
+                    client = fallbackClient
+                    status = fallbackStatus
+                }
+            }
+            if (status == FeatureStatus.AVAILABLE) {
+                listener.onCompleted()
+                return "available"
+            }
+            if (status == FeatureStatus.UNAVAILABLE) {
+                throw BridgeException("UNAVAILABLE", "이 기기에서 ML Kit 실시간 음성 번역을 다운로드할 수 없습니다.")
+            }
+            collectDownloadFlow(client.download(), listener)
+            return "available"
         }
         if (clean == "prompt" || clean == "agent") {
             aiCoreBridge.downloadModel(object : KoraAiCoreBridge.DownloadListener {
@@ -655,6 +742,17 @@ internal class KoraMlKitGenAiBridge(
                     runCatching { it.close() }
                     speechRecognizer = null
                     released.add("speech_recognition")
+                }
+            }
+        }
+        if (all || clean == "speech_translation") {
+            stopSpeechTranslation()
+            synchronized(lock) {
+                speechTranslator?.let {
+                    runCatching { it.close() }
+                    speechTranslator = null
+                    speechTranslatorKey = ""
+                    released.add("speech_translation")
                 }
             }
         }
@@ -967,6 +1065,155 @@ internal class KoraMlKitGenAiBridge(
         val client = speechRecognizer ?: return
         runCatching {
             runBlocking { withTimeout(3_000L) { client.stopRecognition() } }
+        }
+    }
+
+    // ==================== 2b. Speech Translation ====================
+
+    @SuppressLint("MissingPermission")
+    @Throws(BridgeException::class)
+    fun startSpeechTranslation(
+        sourceLocaleTag: String?,
+        targetLocaleTag: String?,
+        listener: SpeechTranslationListener
+    ) {
+        stopSpeechTranslation()
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            throw BridgeException("PERMISSION_DENIED", "마이크(RECORD_AUDIO) 권한이 필요합니다.")
+        }
+
+        val sourceLocale = parseLocale(sourceLocaleTag)
+        val rawTarget = if (targetLocaleTag.isNullOrBlank()) Locale.US else parseLocale(targetLocaleTag)
+        val targetLocale = if (sourceLocale.language.equals(rawTarget.language, ignoreCase = true)) {
+            if (sourceLocale.language.equals("en", ignoreCase = true)) Locale.KOREA else Locale.US
+        } else {
+            rawTarget
+        }
+
+        val client = getOrCreateSpeechTranslator(sourceLocale, targetLocale)
+        val status = runBlocking { withTimeout(10_000L) { client.checkStatus() } }
+        if (status != FeatureStatus.AVAILABLE) {
+            val msg = when (status) {
+                FeatureStatus.DOWNLOADABLE -> "실시간 음성 번역 모델 다운로드가 필요합니다. [설정 → ML Kit GenAI]에서 다운로드해 주세요."
+                FeatureStatus.DOWNLOADING -> "실시간 음성 번역 모델이 현재 다운로드 중입니다."
+                else -> "이 기기에서는 ML Kit 실시간 음성 번역(${sourceLocale.toLanguageTag()}→${targetLocale.toLanguageTag()})을 사용할 수 없습니다."
+            }
+            throw BridgeException("UNAVAILABLE", msg)
+        }
+
+        val sampleRate = 16_000
+        val channelConfig = AudioFormat.CHANNEL_IN_MONO
+        val audioFormat = AudioFormat.ENCODING_PCM_16BIT
+        val chunkBytes = 3_200 // 100ms @ 16kHz 16-bit mono
+        val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
+        val bufferSize = max(if (minBuf > 0) minBuf * 2 else 6_400, chunkBytes * 2)
+
+        var recorder = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            sampleRate,
+            channelConfig,
+            audioFormat,
+            bufferSize
+        )
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            runCatching { recorder.release() }
+            recorder = AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                sampleRate,
+                channelConfig,
+                audioFormat,
+                bufferSize
+            )
+        }
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            runCatching { recorder.release() }
+            throw BridgeException("REQUEST_PROCESSING_ERROR", "마이크 오디오 녹음 장치를 초기화할 수 없습니다.")
+        }
+        speechTranslationRecorder = recorder
+
+        val audioFlow = flow {
+            val buf = ByteArray(chunkBytes)
+            try {
+                recorder.startRecording()
+                while (currentCoroutineContext().isActive) {
+                    val read = recorder.read(buf, 0, buf.size)
+                    if (read > 0) {
+                        emit(TranslationAudio(sourceLocale, buf.copyOf(read)))
+                    } else if (read < 0) {
+                        break
+                    }
+                }
+            } finally {
+                runCatching {
+                    if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        recorder.stop()
+                    }
+                }
+                runCatching { recorder.release() }
+                if (speechTranslationRecorder === recorder) {
+                    speechTranslationRecorder = null
+                }
+            }
+        }.flowOn(Dispatchers.IO)
+
+        val req = SpeechTranslatorRequest.Builder(audioFlow).build()
+        speechTranslationJob = scope.launch {
+            try {
+                client.startTranslation(req).collect { resp ->
+                    when (resp) {
+                        is SpeechTranslatorResponse.Text -> {
+                            listener.onText(resp.translatedText, resp.locale.toLanguageTag())
+                        }
+                        is SpeechTranslatorResponse.Audio -> {
+                            val b64 = Base64.encodeToString(resp.audioBytes, Base64.NO_WRAP)
+                            listener.onAudio(b64, resp.locale.toLanguageTag())
+                        }
+                        is SpeechTranslatorResponse.CompletedResponse -> {
+                            listener.onCompleted()
+                        }
+                        is SpeechTranslatorResponse.ErrorResponse -> {
+                            val mapped = mapAnyException(resp.e, "실시간 음성 번역 오류")
+                            listener.onError(mapped.errorCode, mapped.message)
+                        }
+                    }
+                }
+            } catch (_: CancellationException) {
+                // normal stop
+            } catch (t: Throwable) {
+                val mapped = mapAnyException(t, "실시간 음성 번역 중 오류가 발생했습니다")
+                listener.onError(mapped.errorCode, mapped.message)
+            } finally {
+                val activeRec = speechTranslationRecorder
+                if (activeRec === recorder) {
+                    speechTranslationRecorder = null
+                    runCatching {
+                        if (activeRec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                            activeRec.stop()
+                        }
+                    }
+                    runCatching { activeRec.release() }
+                }
+            }
+        }
+    }
+
+    fun stopSpeechTranslation() {
+        val job = speechTranslationJob
+        speechTranslationJob = null
+        val rec = speechTranslationRecorder
+        speechTranslationRecorder = null
+        if (rec != null) {
+            runCatching {
+                if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    rec.stop()
+                }
+            }
+            runCatching { rec.release() }
+        }
+        job?.cancel()
+        val client = speechTranslator ?: return
+        runCatching {
+            runBlocking { withTimeout(3_000L) { client.stopTranslation() } }
         }
     }
 
@@ -1306,6 +1553,31 @@ internal class KoraMlKitGenAiBridge(
             val created = SpeechRecognition.getClient(options)
             speechRecognizer = created
             speechRecognizerMode = mode
+            return created
+        }
+    }
+
+    private fun defaultSpeechTranslationLocales(): Pair<Locale, Locale> {
+        val sys = Locale.getDefault()
+        return if (sys.language.equals("en", ignoreCase = true)) {
+            Locale.US to Locale.KOREA
+        } else {
+            sys to Locale.US
+        }
+    }
+
+    private fun getOrCreateSpeechTranslator(sourceLocale: Locale, targetLocale: Locale): SpeechTranslator {
+        val key = "${sourceLocale.toLanguageTag()}->${targetLocale.toLanguageTag()}"
+        synchronized(lock) {
+            val existing = speechTranslator
+            if (existing != null && speechTranslatorKey == key) {
+                return existing
+            }
+            runCatching { existing?.close() }
+            val options = SpeechTranslatorOptions.Builder(sourceLocale, targetLocale).build()
+            val created = SpeechTranslation.getClient(options)
+            speechTranslator = created
+            speechTranslatorKey = key
             return created
         }
     }

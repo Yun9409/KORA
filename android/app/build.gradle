@@ -49,11 +49,6 @@ android {
         sourceCompatibility JavaVersion.VERSION_21
         targetCompatibility JavaVersion.VERSION_21
     }
-    tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
-        compilerOptions {
-            freeCompilerArgs.add("-Xskip-metadata-version-check")
-        }
-    }
     packaging {
         jniLibs {
             useLegacyPackaging = true
@@ -88,6 +83,7 @@ dependencies {
     implementation "com.google.mlkit:genai-prompt:1.0.0"
     implementation "com.google.mlkit:genai-agent:1.0.0-alpha2"
     implementation "com.google.mlkit:genai-speech-recognition:1.0.0-beta1"
+    implementation "com.google.mlkit:genai-speech-translation:1.0.0-alpha1"
     implementation "com.google.mlkit:genai-text-to-speech:1.0.0-alpha2"
     implementation "com.google.mlkit:genai-image-description:1.0.0-beta2"
     implementation "com.google.mlkit:genai-summarization:1.0.0-beta1"
