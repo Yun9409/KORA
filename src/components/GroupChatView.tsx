@@ -56,11 +56,13 @@ import {
   getEffectiveContextSizeForRuntime,
   isMmprojModelFile,
   registerBackgroundLlmController,
+  runWithAuxiliaryRouting,
   runWithLocalLlmLifecycle,
   scheduleLocalLlmIdleUnload,
   unloadAllLocalLlm,
   unregisterBackgroundLlmController,
 } from '../utils/onDeviceLifecycle';
+import { isNativeAndroidApp } from '../utils/nativeBridge';
 import { appLanguageToTargetName } from '../utils/i18n';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { CharacterAvatar } from './CharacterAvatar';
@@ -290,6 +292,9 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   );
 
   const activeModelChipLabel = useMemo(() => {
+    if (settings.activeLlmRuntime === 'aicore') {
+      return 'Gemini Nano (AICore)';
+    }
     if (
       (settings.activeLlmRuntime === 'llama_native' ||
         settings.activeLlmRuntime === 'litert_native') &&
@@ -404,7 +409,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       const latestSettings = latestSettingsRef.current;
       if (
         (latestSettings.activeLlmRuntime === 'llama_native' ||
-          latestSettings.activeLlmRuntime === 'litert_native') &&
+          latestSettings.activeLlmRuntime === 'litert_native' ||
+          latestSettings.activeLlmRuntime === 'aicore') &&
         latestSettings.llmIdleUnloadSec === 0
       ) {
         scheduleLocalLlmIdleUnload(0);
@@ -434,6 +440,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   }, [activeGroupId]);
 
   const hasLlmReady =
+    settings.activeLlmRuntime === 'aicore' ||
     settings.activeLlmRuntime === 'litert_native' ||
     settings.activeLlmRuntime === 'llama_native' ||
     Boolean(settings.llmBaseUrl.trim());
@@ -620,10 +627,13 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     ltmAbortRef.current = ltmController;
     registerBackgroundLlmController(ltmController);
     try {
-      const node = await runWithLocalLlmLifecycle(
-        settings,
+      const node = await runWithAuxiliaryRouting({
+        baseSettings: settings,
         models,
-        () =>
+        taskKind: 'ltm',
+        signal: ltmController.signal,
+        activityLabel: 'LTM 요약 중…',
+        task: (routedSettings, auxSignal, meta) =>
           summarizeTurnsToLtmNode({
             turns,
             scope: 'group',
@@ -632,12 +642,12 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             turnRange: [turnStart, turnEnd],
             participants: [...participantMap.values()],
             userName,
-            settings,
+            settings: routedSettings,
             activePreset,
-            signal: ltmController.signal,
+            signal: auxSignal,
+            rethrowOnLlmError: meta.usedAuxModel,
           }),
-        { activityKind: 'ltm', activityLabel: 'LTM 요약 중…' }
-      );
+      });
       if (ltmController.signal.aborted) return;
       onAddLtmMemory(node);
       patchGroup(
@@ -778,7 +788,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
     const isLocalRuntime =
       settings.activeLlmRuntime === 'llama_native' ||
-      settings.activeLlmRuntime === 'litert_native';
+      settings.activeLlmRuntime === 'litert_native' ||
+      settings.activeLlmRuntime === 'aicore';
 
     // Static prefix blocks FIRST, dynamic LTM & RAG lore blocks LAST for KV prefix cache efficiency
     const systemPrompt = [
@@ -887,16 +898,18 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     const isLocalGroupRuntime =
       effectiveSettings.activeLlmRuntime === 'llama_native' ||
       effectiveSettings.activeLlmRuntime === 'litert_native';
-    const activeGroupLocalModel = isLocalGroupRuntime
-      ? localLlms.find((m) => m.id === effectiveSettings.activeLocalModelId) ||
-        localLlms.find((m) => {
-          const isL =
-            (m.format || '').toUpperCase() === 'LITERT' ||
-            /\.(litertlm|task)$/i.test(m.fileName);
-          return effectiveSettings.activeLlmRuntime === 'litert_native' ? isL : !isL;
-        }) ||
-        localLlms[0]
-      : undefined;
+    const activeGroupLocalModel =
+      effectiveSettings.activeLlmRuntime === 'llama_native' ||
+      effectiveSettings.activeLlmRuntime === 'litert_native'
+        ? localLlms.find((m) => m.id === effectiveSettings.activeLocalModelId) ||
+          localLlms.find((m) => {
+            const isL =
+              (m.format || '').toUpperCase() === 'LITERT' ||
+              /\.(litertlm|task)$/i.test(m.fileName);
+            return effectiveSettings.activeLlmRuntime === 'litert_native' ? isL : !isL;
+          }) ||
+          localLlms[0]
+        : undefined;
     const activeGroupLocalName = activeGroupLocalModel
       ? activeGroupLocalModel.name || activeGroupLocalModel.fileName
       : undefined;
@@ -2180,6 +2193,31 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                       );
                     })()}
                   </div>
+                </div>
+              )}
+              {isNativeAndroidApp() && (
+                <div className="space-y-1.5">
+                  <p className="px-2 text-[11px] font-semibold text-slate-500 dark:text-[#9AA0A6]">
+                    Android 시스템 온디바이스
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateSettings?.({ activeLlmRuntime: 'aicore' });
+                      setModelSheetOpen(false);
+                    }}
+                    className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl text-left flex items-center justify-between gap-2 transition-colors ${
+                      settings.activeLlmRuntime === 'aicore'
+                        ? 'bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] font-semibold'
+                        : 'bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-slate-800 dark:text-[#E3E3E3]'
+                    }`}
+                  >
+                    <div className="min-w-0 flex items-center gap-2">
+                      <Sparkles className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                      <span className="text-xs sm:text-sm truncate">Android AICore (Gemini Nano)</span>
+                    </div>
+                    {settings.activeLlmRuntime === 'aicore' && <Check className="w-4 h-4 shrink-0" />}
+                  </button>
                 </div>
               )}
               {localLlms.length > 0 && (

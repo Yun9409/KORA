@@ -19,7 +19,7 @@ export type UnifiedRagSourceType =
 
 export type UnifiedRagTier = 1 | 2 | 3;
 export type UnifiedRagMode = 'solo' | 'group' | 'workshop';
-export type UnifiedRagRuntimeProfile = 'litert' | 'llama' | 'api';
+export type UnifiedRagRuntimeProfile = 'litert' | 'llama' | 'aicore' | 'api';
 
 export interface UnifiedRagChunk {
   id: string;
@@ -417,11 +417,13 @@ export function computeAdaptiveRagBudget(
   override?: number
 ): { runtimeProfile: UnifiedRagRuntimeProfile; tokenBudget: number } {
   const runtimeProfile: UnifiedRagRuntimeProfile =
-    settings?.activeLlmRuntime === 'litert_native'
-      ? 'litert'
-      : settings?.activeLlmRuntime === 'llama_native'
-        ? 'llama'
-        : 'api';
+    settings?.activeLlmRuntime === 'aicore'
+      ? 'aicore'
+      : settings?.activeLlmRuntime === 'litert_native'
+        ? 'litert'
+        : settings?.activeLlmRuntime === 'llama_native'
+          ? 'llama'
+          : 'api';
 
   if (typeof override === 'number' && Number.isFinite(override) && override > 0) {
     return { runtimeProfile, tokenBudget: Math.max(256, Math.round(override)) };
@@ -429,31 +431,38 @@ export function computeAdaptiveRagBudget(
 
   const ctx = settings
     ? getEffectiveContextSizeForRuntime(settings)
-    : runtimeProfile === 'litert'
-      ? 4096
-      : runtimeProfile === 'llama'
-        ? 8192
-        : 16384;
+    : runtimeProfile === 'aicore'
+      ? 3584
+      : runtimeProfile === 'litert'
+        ? 4096
+        : runtimeProfile === 'llama'
+          ? 8192
+          : 16384;
 
   let computed =
-    runtimeProfile === 'litert'
-      ? ctx <= 4096
-        ? clamp(Math.floor(ctx * 0.14), 320, 560)
-        : clamp(Math.floor(ctx * 0.24), 1000, 3200)
-      : runtimeProfile === 'llama'
+    runtimeProfile === 'aicore'
+      ? clamp(Math.floor(ctx * 0.14), 280, 520)
+      : runtimeProfile === 'litert'
         ? ctx <= 4096
-          ? clamp(Math.floor(ctx * 0.22), 450, 960)
-          : clamp(Math.floor(ctx * 0.25), 700, 2800)
-        : clamp(Math.floor(ctx * 0.28), 1200, 4800);
+          ? clamp(Math.floor(ctx * 0.14), 320, 560)
+          : clamp(Math.floor(ctx * 0.24), 1000, 3200)
+        : runtimeProfile === 'llama'
+          ? ctx <= 4096
+            ? clamp(Math.floor(ctx * 0.22), 450, 960)
+            : clamp(Math.floor(ctx * 0.25), 700, 2800)
+          : clamp(Math.floor(ctx * 0.28), 1200, 4800);
 
   if (loreSettings?.tokenBudget && loreSettings.tokenBudget > 0) {
     const capFloor =
-      runtimeProfile === 'litert' && ctx <= 4096
-        ? 320
-        : runtimeProfile === 'litert' && ctx > 4096
-          ? 1000
-          : 420;
-    const budgetPad = runtimeProfile === 'litert' && ctx <= 4096 ? 300 : 600;
+      runtimeProfile === 'aicore'
+        ? 280
+        : runtimeProfile === 'litert' && ctx <= 4096
+          ? 320
+          : runtimeProfile === 'litert' && ctx > 4096
+            ? 1000
+            : 420;
+    const budgetPad =
+      runtimeProfile === 'aicore' || (runtimeProfile === 'litert' && ctx <= 4096) ? 300 : 600;
     computed = Math.min(computed, Math.max(capFloor, loreSettings.tokenBudget + budgetPad));
   }
 

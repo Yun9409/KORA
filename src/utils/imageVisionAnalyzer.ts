@@ -8,6 +8,7 @@ import type {
 import { sendVisionLlmPrompt } from './localBackends';
 import { isNativeAndroidApp } from './nativeBridge';
 import {
+  getActiveAiCoreRuntimeInfo,
   resolveMmprojPathForModel,
   runWithLocalLlmLifecycle,
 } from './onDeviceLifecycle';
@@ -92,6 +93,17 @@ export function checkActiveLlmVisionSupport(
   settings: EngineSettings,
   models: LocalModel[]
 ): { supported: boolean; reason?: string; modelLabel?: string } {
+  if (settings.activeLlmRuntime === 'aicore') {
+    if (!isNativeAndroidApp()) {
+      return { supported: false, reason: VISION_UNSUPPORTED_MESSAGE };
+    }
+    const aiInfo = getActiveAiCoreRuntimeInfo();
+    if (aiInfo && !aiInfo.supportsVision) {
+      return { supported: false, reason: VISION_UNSUPPORTED_MESSAGE };
+    }
+    return { supported: true, modelLabel: aiInfo?.modelName || 'Gemini Nano (AICore)' };
+  }
+
   if (settings.activeLlmRuntime === 'llama_native') {
     if (!isNativeAndroidApp()) {
       return { supported: false, reason: VISION_UNSUPPORTED_MESSAGE };

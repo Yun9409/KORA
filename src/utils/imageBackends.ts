@@ -3547,6 +3547,7 @@ export async function buildScenePromptFromChat(
     selectedOutfitPrompt?: string;
     recentDialogue: string;
     signal?: AbortSignal;
+    rethrowOnLlmError?: boolean;
   }
 ): Promise<string> {
   const cleanDialogue = options.recentDialogue
@@ -3557,6 +3558,7 @@ export async function buildScenePromptFromChat(
 
   const hasLlmConfigured =
     (settings.activeLlmRuntime === 'api' && Boolean(settings.llmBaseUrl.trim() && settings.llmModelName.trim())) ||
+    settings.activeLlmRuntime === 'aicore' ||
     ((settings.activeLlmRuntime === 'llama_native' || settings.activeLlmRuntime === 'litert_native') &&
       Boolean(settings.activeLocalModelId));
 
@@ -3613,7 +3615,7 @@ export async function buildScenePromptFromChat(
         .trim();
       if (cleaned) return cleaned;
     } catch (err) {
-      if ((err instanceof Error && err.name === 'AbortError') || options.signal?.aborted) {
+      if ((err instanceof Error && err.name === 'AbortError') || options.signal?.aborted || options.rethrowOnLlmError) {
         throw err;
       }
       // Fall back smoothly if LLM is busy or unreachable

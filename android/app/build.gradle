@@ -80,6 +80,7 @@ dependencies {
     def defaultLiteRtLmVersion = JavaVersion.current().majorVersion.toInteger() >= 25 ? '0.20.1' : '0.19.1'
     def liteRtLmVersion = project.findProperty('liteRtLmVersion') ?: defaultLiteRtLmVersion
     implementation "com.google.ai.edge.litertlm:litertlm-android:${liteRtLmVersion}"
+    implementation "com.google.mlkit:genai-prompt:1.0.0"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

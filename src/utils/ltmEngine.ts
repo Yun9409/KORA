@@ -354,6 +354,7 @@ export async function summarizeTurnsToLtmNode(params: {
   settings: EngineSettings;
   activePreset?: RisuPreset | null;
   signal?: AbortSignal;
+  rethrowOnLlmError?: boolean;
 }): Promise<LtmMemoryNode> {
   const {
     turns,
@@ -370,6 +371,7 @@ export async function summarizeTurnsToLtmNode(params: {
   } = params;
 
   const hasLlmReady =
+    settings.activeLlmRuntime === 'aicore' ||
     settings.activeLlmRuntime === 'litert_native' ||
     settings.activeLlmRuntime === 'llama_native' ||
     Boolean(settings.llmBaseUrl.trim());
@@ -480,7 +482,7 @@ export async function summarizeTurnsToLtmNode(params: {
       interactions: interactions.length > 0 ? interactions : fallback.interactions,
     };
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
+    if ((err instanceof Error && err.name === 'AbortError') || params.rethrowOnLlmError) {
       throw err;
     }
     return fallback;

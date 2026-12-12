@@ -79,6 +79,9 @@ export interface OnDeviceEngineStatus {
   liteRtContextFallbackReason?: string;
   liteRtHasVision?: boolean;
   liteRtSpeculative?: boolean;
+  aiCoreLoaded?: boolean;
+  aiCoreModelName?: string;
+  aiCoreTokenLimit?: number;
   localApiToken?: string;
   freeStorageGB: number;
   totalStorageGB: number;
@@ -227,6 +230,56 @@ export interface ChatLiteRtResult {
   text: string;
   model: string;
   backend: string;
+}
+
+export type AiCoreAvailabilityStatus =
+  | 'available'
+  | 'downloadable'
+  | 'downloading'
+  | 'unavailable';
+
+export interface AiCoreStatusResult {
+  ok: boolean;
+  status: AiCoreAvailabilityStatus;
+  reason?: string;
+  errorCode?: string;
+  modelName?: string;
+  tokenLimit?: number;
+  supportsSystemPrompt?: boolean;
+  loaded?: boolean;
+}
+
+export interface AiCoreDownloadEvent {
+  status: 'downloading' | 'available' | 'error';
+  downloadedBytes?: number;
+  totalBytes?: number;
+  percent?: number;
+  errorCode?: string;
+  message?: string;
+}
+
+export interface AiCoreChunkEvent {
+  requestId?: string;
+  delta?: string;
+  thought?: string;
+}
+
+export interface GenerateAiCoreParams {
+  systemInstruction?: string;
+  messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string; images?: string[] }>;
+  temperature?: number;
+  topP?: number;
+  topK?: number;
+  seed?: number;
+  maxOutputTokens?: number;
+  requestId?: string;
+}
+
+export interface GenerateAiCoreResult {
+  ok: boolean;
+  text: string;
+  thinking?: string;
+  model: string;
 }
 
 let cachedLocalLlmAuthToken = '';
@@ -388,7 +441,10 @@ export interface KoraOnDevicePlugin {
   }>;
   startLlamaServer(options: StartLlamaParams): Promise<StartLlamaResult>;
   stopLlamaServer(): Promise<{ ok: boolean }>;
-  unloadAllLocalEngines(options?: { excludeNightmare?: boolean }): Promise<
+  unloadAllLocalEngines(options?: {
+    excludeNightmare?: boolean;
+    excludeAiCore?: boolean;
+  }): Promise<
     DeviceHardwareMetrics & {
       ok: boolean;
       unloadedEngines: string[];
@@ -407,6 +463,16 @@ export interface KoraOnDevicePlugin {
   unloadLiteRtModel(): Promise<{ ok: boolean }>;
   chatLiteRt(options: ChatLiteRtParams): Promise<ChatLiteRtResult>;
   cancelLiteRtChat(): Promise<{ ok: boolean }>;
+  checkAiCoreStatus(): Promise<AiCoreStatusResult>;
+  downloadAiCoreModel(): Promise<{
+    ok: boolean;
+    status: AiCoreAvailabilityStatus;
+    modelName?: string;
+    tokenLimit?: number;
+  }>;
+  unloadAiCoreModel(): Promise<{ ok: boolean; unloaded: boolean }>;
+  generateAiCoreStream(options: GenerateAiCoreParams): Promise<GenerateAiCoreResult>;
+  cancelAiCoreGeneration(): Promise<{ ok: boolean }>;
   clearAppCache(): Promise<{ ok: boolean; freedBytes: number; freedMB: number }>;
   getInstalledAppVersion(): Promise<InstalledAppVersionInfo>;
   getComponentUpdateProgress(): Promise<ComponentUpdateProgress>;
@@ -619,6 +685,14 @@ export interface KoraOnDevicePlugin {
   addListener?(
     eventName: 'liteRtChunk',
     listenerFunc: (event: { requestId?: string; delta?: string; replace?: boolean; text?: string }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener?(
+    eventName: 'aiCoreChunk',
+    listenerFunc: (event: AiCoreChunkEvent) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener?(
+    eventName: 'aiCoreDownload',
+    listenerFunc: (event: AiCoreDownloadEvent) => void
   ): Promise<{ remove: () => Promise<void> }>;
 }
 

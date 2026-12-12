@@ -120,13 +120,16 @@ import {
   getEffectiveContextSizeForRuntime,
   isMmprojModelFile,
   registerBackgroundLlmController,
+  runWithAuxiliaryRouting,
   runWithImageBackendLifecycle,
   runWithLocalLlmLifecycle,
   scheduleLocalLlmIdleUnload,
   subscribeLiteRtRuntimeInfo,
   subscribeLlamaRuntimeInfo,
+  subscribeLocalEngineActivity,
   unloadAllLocalLlm,
   unregisterBackgroundLlmController,
+  type LocalEngineActivitySnapshot,
 } from '../utils/onDeviceLifecycle';
 import {
   detectMaxFirstMsgIndex,
@@ -440,6 +443,18 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [llmStatusMsg, setLlmStatusMsg] = useState<string | null>(null);
+  const [engineActivitySnap, setEngineActivitySnap] = useState<LocalEngineActivitySnapshot>({
+    busy: false,
+    kind: 'idle',
+    label: '',
+    activeLlmRequests: 0,
+    activeImageRequests: 0,
+    backgroundLlmCount: 0,
+  });
+
+  useEffect(() => {
+    return subscribeLocalEngineActivity(setEngineActivitySnap);
+  }, []);
 
   // Chat Scene Image Generation ("현재 대화 이미지 생성")
   const [generatingSceneMsgId, setGeneratingSceneMsgId] = useState<string | null>(null);
@@ -537,6 +552,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
   const activeModelChipLabel = useMemo(() => {
+    if (settings.activeLlmRuntime === 'aicore') {
+      return 'Gemini Nano (AICore)';
+    }
     if (
       (settings.activeLlmRuntime === 'llama_native' ||
         settings.activeLlmRuntime === 'litert_native') &&
@@ -568,7 +586,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       const latestSettings = latestSettingsRef.current;
       if (
         (latestSettings.activeLlmRuntime === 'llama_native' ||
-          latestSettings.activeLlmRuntime === 'litert_native') &&
+          latestSettings.activeLlmRuntime === 'litert_native' ||
+          latestSettings.activeLlmRuntime === 'aicore') &&
         latestSettings.llmIdleUnloadSec === 0
       ) {
         scheduleLocalLlmIdleUnload(0);
@@ -781,7 +800,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const effectiveRuntimeCtx = getEffectiveContextSizeForRuntime(settings);
     const isTightLocalCtx =
       (settings.activeLlmRuntime === 'litert_native' ||
-        settings.activeLlmRuntime === 'llama_native') &&
+        settings.activeLlmRuntime === 'llama_native' ||
+        settings.activeLlmRuntime === 'aicore') &&
       effectiveRuntimeCtx <= 4096;
     const baseLoreSettings = activeChar.loreSettings || linkedWorldview?.loreSettings;
     const effectiveLoreSettings =
@@ -881,12 +901,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const greetingIdxForHistory = historySource[0]?.greetingIndex ?? firstMsgGreetingIdx;
     const effectiveRuntimeCtx = getEffectiveContextSizeForRuntime(settings);
     const activeCbsModelName =
-      settings.activeLlmRuntime === 'llama_native' ||
-      settings.activeLlmRuntime === 'litert_native'
-        ? activeModelChipLabel !== '모델 선택'
-          ? activeModelChipLabel
-          : settings.llmModelName
-        : settings.llmModelName;
+      settings.activeLlmRuntime === 'aicore'
+        ? 'Gemini Nano (AICore)'
+        : settings.activeLlmRuntime === 'llama_native' ||
+            settings.activeLlmRuntime === 'litert_native'
+          ? activeModelChipLabel !== '모델 선택'
+            ? activeModelChipLabel
+            : settings.llmModelName
+          : settings.llmModelName;
     const evalPromptCbs = (raw: string) =>
       evaluateRisuCbs(raw, {
         charName: effectiveCharName,
@@ -1011,7 +1033,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
     const isLocalRuntime =
       settings.activeLlmRuntime === 'llama_native' ||
-      settings.activeLlmRuntime === 'litert_native';
+      settings.activeLlmRuntime === 'litert_native' ||
+      settings.activeLlmRuntime === 'aicore';
 
     // Keep static character/preset/always-active lore prefix intact so llama.cpp (cache_prompt:true)
     // and LiteRT-LM (cached conversation) reuse KV cache across turns without full re-prefill.
@@ -1518,12 +1541,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     const targetSnap = pendingTargetRef.current;
     const stoppedModelBadge =
       pendingModelLabelRef.current ||
-      (settings.activeLlmRuntime === 'llama_native' ||
-      settings.activeLlmRuntime === 'litert_native'
-        ? activeModelChipLabel !== '모델 선택'
-          ? activeModelChipLabel
-          : '로컬 모델'
-        : settings.llmModelName) ||
+      (settings.activeLlmRuntime === 'aicore'
+        ? 'Gemini Nano (AICore)'
+        : settings.activeLlmRuntime === 'llama_native' ||
+            settings.activeLlmRuntime === 'litert_native'
+          ? activeModelChipLabel !== '모델 선택'
+            ? activeModelChipLabel
+            : '로컬 모델'
+          : settings.llmModelName) ||
       '중단됨';
 
     if ((partialContent || partialThinking) && historySnap && targetSnap) {
@@ -1654,17 +1679,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       const effectiveChatSettings = applyPresetSampling(settings, activePreset);
       const isLocalRuntimeForRun =
         effectiveChatSettings.activeLlmRuntime === 'llama_native' ||
-        effectiveChatSettings.activeLlmRuntime === 'litert_native';
-      const activeLocalModelObj = isLocalRuntimeForRun
-        ? localLlms.find((m) => m.id === effectiveChatSettings.activeLocalModelId) ||
-          localLlms.find((m) => {
-            const isL =
-              (m.format || '').toUpperCase() === 'LITERT' ||
-              /\.(litertlm|task)$/i.test(m.fileName);
-            return effectiveChatSettings.activeLlmRuntime === 'litert_native' ? isL : !isL;
-          }) ||
-          localLlms[0]
-        : undefined;
+        effectiveChatSettings.activeLlmRuntime === 'litert_native' ||
+        effectiveChatSettings.activeLlmRuntime === 'aicore';
+      const activeLocalModelObj =
+        effectiveChatSettings.activeLlmRuntime === 'llama_native' ||
+        effectiveChatSettings.activeLlmRuntime === 'litert_native'
+          ? localLlms.find((m) => m.id === effectiveChatSettings.activeLocalModelId) ||
+            localLlms.find((m) => {
+              const isL =
+                (m.format || '').toUpperCase() === 'LITERT' ||
+                /\.(litertlm|task)$/i.test(m.fileName);
+              return effectiveChatSettings.activeLlmRuntime === 'litert_native' ? isL : !isL;
+            }) ||
+            localLlms[0]
+          : undefined;
       const activeLocalDisplayName = activeLocalModelObj
         ? activeLocalModelObj.name || activeLocalModelObj.fileName
         : '';
@@ -1914,12 +1942,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           speakerKind: m.role === 'user' ? 'user' : 'char',
           content: m.content,
         }));
-        void runWithLocalLlmLifecycle(
-          effectiveChatSettings,
+        void runWithAuxiliaryRouting({
+          baseSettings: effectiveChatSettings,
           models,
-          () =>
+          taskKind: 'ltm',
+          signal: ltmAbortCtrl.signal,
+          activityLabel: 'LTM 요약 중…',
+          task: (routedSettings, auxSignal, meta) =>
             summarizeTurnsToLtmNode({
-              settings: effectiveChatSettings,
+              settings: routedSettings,
               activePreset,
               scope: 'solo',
               sessionId: sessionIdSnap,
@@ -1936,10 +1967,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 },
               ],
               userName: effectiveUserName,
-              signal: ltmAbortCtrl.signal,
+              signal: auxSignal,
+              rethrowOnLlmError: meta.usedAuxModel,
             }),
-          { activityKind: 'ltm', activityLabel: 'LTM 요약 중…' }
-        )
+        })
           .then((node) => {
             if (ltmAbortCtrl.signal.aborted) return;
             ltmSummarizedCountRef.current[sessionIdSnap] = Math.max(
@@ -2036,12 +2067,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         content: m.content,
       }));
       const manualSettings = applyPresetSampling(settings, activePreset);
-      const node = await runWithLocalLlmLifecycle(
-        manualSettings,
+      const node = await runWithAuxiliaryRouting({
+        baseSettings: manualSettings,
         models,
-        () =>
+        taskKind: 'ltm',
+        signal: controller.signal,
+        onStatus: (msg) => setImportNotice(msg),
+        activityLabel: 'LTM 요약 중…',
+        task: (routedSettings, auxSignal, meta) =>
           summarizeTurnsToLtmNode({
-            settings: manualSettings,
+            settings: routedSettings,
             activePreset,
             scope: 'solo',
             sessionId: targetSessionId,
@@ -2058,14 +2093,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               },
             ],
             userName: effectiveUserName,
-            signal: controller.signal,
+            signal: auxSignal,
+            rethrowOnLlmError: meta.usedAuxModel,
           }),
-        {
-          onStatus: (msg) => setImportNotice(msg),
-          activityKind: 'ltm',
-          activityLabel: 'LTM 요약 중…',
-        }
-      );
+      });
       if (controller.signal.aborted) return;
       ltmSummarizedCountRef.current[targetSessionId] = Math.max(
         ltmSummarizedCountRef.current[targetSessionId] ?? 0,
@@ -2323,12 +2354,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             activeChar.visualOutfits?.[0] ||
             null;
 
-      // Ensure local LLM is loaded if prompt extraction will use local LLM, then schedule idle unload
-      const scenePrompt = await runWithLocalLlmLifecycle(
-        settings,
+      // Ensure local/auxiliary LLM is loaded if prompt extraction needs it, then schedule idle unload
+      const scenePrompt = await runWithAuxiliaryRouting({
+        baseSettings: settings,
         models,
-        () =>
-          buildScenePromptFromChat(settings, {
+        taskKind: 'scene_prompt',
+        signal: controller.signal,
+        onStatus: (msg) => setSceneGenStatus(msg),
+        activityLabel: '이미지 프롬프트 작성 중…',
+        task: (routedSettings, auxSignal, meta) =>
+          buildScenePromptFromChat(routedSettings, {
             charName: effectiveCharName,
             charAppearance: [activeChar.description, activeChar.personality]
               .filter(Boolean)
@@ -2337,10 +2372,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             selectedOutfitName: activeOutfit?.name,
             selectedOutfitPrompt: activeOutfit?.prompt?.trim() || undefined,
             recentDialogue: recentSlice || targetMsg.content.slice(0, 400),
-            signal: controller.signal,
+            signal: auxSignal,
+            rethrowOnLlmError: meta.usedAuxModel,
           }),
-        { onStatus: (msg) => setSceneGenStatus(msg) }
-      );
+      });
 
       if (controller.signal.aborted) return;
 
@@ -3781,7 +3816,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               />
             </div>
           )}
-          <div className="kora-composer-bar max-w-3xl mx-auto rounded-[28px] px-2 py-1.5 flex items-end gap-1.5">
+          <div className="relative kora-composer-bar max-w-3xl mx-auto rounded-[28px] px-2 py-1.5 flex items-end gap-1.5">
+            {engineActivitySnap.busy &&
+              !isSending &&
+              !generatingSceneMsgId &&
+              (engineActivitySnap.label.includes('전환 중') ||
+                engineActivitySnap.label.includes('복귀 중') ||
+                engineActivitySnap.kind === 'ltm') && (
+                <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-30">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium bg-zinc-900/85 dark:bg-zinc-800/90 text-white shadow-lg backdrop-blur-md border border-white/10 whitespace-nowrap">
+                    <RefreshCw className="w-3 h-3 animate-spin text-sky-400 shrink-0" />
+                    <span>{engineActivitySnap.label}</span>
+                  </div>
+                </div>
+              )}
             <input
               ref={chatImageInputRef}
               type="file"
@@ -5183,6 +5231,31 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       );
                     })()}
                   </div>
+                </div>
+              )}
+              {isNativeAndroidApp() && (
+                <div className="space-y-1.5">
+                  <p className="px-2 text-[11px] font-semibold text-slate-500 dark:text-[#9AA0A6]">
+                    Android 시스템 온디바이스
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateSettings({ activeLlmRuntime: 'aicore' });
+                      setModelSheetOpen(false);
+                    }}
+                    className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl text-left flex items-center justify-between gap-2 transition-colors ${
+                      settings.activeLlmRuntime === 'aicore'
+                        ? 'bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] font-semibold'
+                        : 'bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-slate-800 dark:text-[#E3E3E3]'
+                    }`}
+                  >
+                    <div className="min-w-0 flex items-center gap-2">
+                      <Sparkles className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                      <span className="text-xs sm:text-sm truncate">Android AICore (Gemini Nano)</span>
+                    </div>
+                    {settings.activeLlmRuntime === 'aicore' && <Check className="w-4 h-4 shrink-0" />}
+                  </button>
                 </div>
               )}
               {localLlms.length > 0 && (

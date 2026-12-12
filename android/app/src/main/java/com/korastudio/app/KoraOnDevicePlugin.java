@@ -132,6 +132,7 @@ public class KoraOnDevicePlugin extends Plugin {
     private static volatile WeakReference<KoraOnDevicePlugin> sActivePlugin = null;
     private final Object gameDirMigrationLock = new Object();
     private final Map<String, NativeFileSaveSession> nativeFileSaveSessions = new ConcurrentHashMap<>();
+    private final KoraAiCoreBridge aiCoreBridge = new KoraAiCoreBridge();
 
     private static final class NativeFileSaveSession {
         final String id;
@@ -1507,6 +1508,9 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("liteRtContextFallbackReason", liteRtReady ? liteRtContextFallbackReason : "");
                 ret.put("liteRtHasVision", liteRtReady && liteRtHasVision);
                 ret.put("liteRtSpeculative", liteRtReady && liteRtSpeculativeEnabled);
+                ret.put("aiCoreLoaded", aiCoreBridge.isLoaded());
+                ret.put("aiCoreModelName", aiCoreBridge.getCachedModelName());
+                ret.put("aiCoreTokenLimit", aiCoreBridge.getCachedTokenLimit());
                 ret.put("localApiToken", getOrCreateLocalLlmApiToken());
 
                 if (!light) {
@@ -3131,9 +3135,15 @@ public class KoraOnDevicePlugin extends Plugin {
 
     @PluginMethod
     public void unloadAllLocalEngines(PluginCall call) {
-        boolean excludeNightmare = safeBool(call, "excludeNightmare", false);
+        final boolean excludeNightmare = safeBool(call, "excludeNightmare", false);
+        final boolean excludeAiCore = safeBool(call, "excludeAiCore", false);
         IO_EXECUTOR.execute(() -> {
-            List<String> unloaded = ensureAllLocalEnginesUnloadedInternal("plugin.unloadAllLocalEngines", excludeNightmare);
+            List<String> unloaded = ensureAllLocalEnginesUnloadedInternal(
+                "plugin.unloadAllLocalEngines",
+                excludeNightmare,
+                excludeAiCore,
+                null
+            );
             MemoryStats after = readRealMemoryStats();
             JSArray arr = new JSArray();
             for (String s : unloaded) arr.put(s);
@@ -3165,10 +3175,19 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private List<String> ensureAllLocalEnginesUnloadedInternal(String reason, boolean excludeNightmare) {
-        return ensureAllLocalEnginesUnloadedInternal(reason, excludeNightmare, null);
+        return ensureAllLocalEnginesUnloadedInternal(reason, excludeNightmare, false, null);
     }
 
     private List<String> ensureAllLocalEnginesUnloadedInternal(String reason, boolean excludeNightmare, Context ctxOverride) {
+        return ensureAllLocalEnginesUnloadedInternal(reason, excludeNightmare, false, ctxOverride);
+    }
+
+    private List<String> ensureAllLocalEnginesUnloadedInternal(
+        String reason,
+        boolean excludeNightmare,
+        boolean excludeAiCore,
+        Context ctxOverride
+    ) {
         List<String> unloaded = new ArrayList<>();
         synchronized (engineSwitchLock) {
             String prevLlamaName = llamaLoadedModel;
@@ -3178,6 +3197,9 @@ public class KoraOnDevicePlugin extends Plugin {
             String prevLiteRtName = liteRtLoadedModel;
             if (unloadLiteRtInternal()) {
                 unloaded.add(prevLiteRtName.isEmpty() ? "LiteRT-LM" : prevLiteRtName);
+            }
+            if (!excludeAiCore && aiCoreBridge.unload()) {
+                unloaded.add("AICore (" + aiCoreBridge.getCachedModelName() + ")");
             }
             if (!excludeNightmare && unloadNightmareInternal(ctxOverride)) {
                 unloaded.add("Nightmare");
@@ -6257,6 +6279,166 @@ public class KoraOnDevicePlugin extends Plugin {
                 // ignore if already finished
             }
         }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void checkAiCoreStatus(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            KoraAiCoreBridge.StatusInfo info = aiCoreBridge.checkStatus();
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("status", info.status);
+            ret.put("reason", info.reason);
+            ret.put("errorCode", info.errorCode);
+            ret.put("modelName", info.modelName);
+            ret.put("tokenLimit", info.tokenLimit);
+            ret.put("supportsSystemPrompt", info.supportsSystemPrompt);
+            ret.put("loaded", info.loaded);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void downloadAiCoreModel(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                aiCoreBridge.downloadModel(new KoraAiCoreBridge.DownloadListener() {
+                    @Override
+                    public void onStarted(long totalBytes) {
+                        JSObject ev = new JSObject();
+                        ev.put("status", "downloading");
+                        ev.put("downloadedBytes", 0);
+                        ev.put("totalBytes", totalBytes);
+                        ev.put("percent", 0);
+                        notifyListeners("aiCoreDownload", ev);
+                    }
+
+                    @Override
+                    public void onProgress(long downloadedBytes, long totalBytes, int percent) {
+                        JSObject ev = new JSObject();
+                        ev.put("status", "downloading");
+                        ev.put("downloadedBytes", downloadedBytes);
+                        ev.put("totalBytes", totalBytes);
+                        ev.put("percent", percent);
+                        notifyListeners("aiCoreDownload", ev);
+                    }
+
+                    @Override
+                    public void onCompleted() {
+                        JSObject ev = new JSObject();
+                        ev.put("status", "available");
+                        ev.put("percent", 100);
+                        notifyListeners("aiCoreDownload", ev);
+                    }
+
+                    @Override
+                    public void onFailed(String errorCode, String message) {
+                        JSObject ev = new JSObject();
+                        ev.put("status", "error");
+                        ev.put("errorCode", errorCode);
+                        ev.put("message", message);
+                        notifyListeners("aiCoreDownload", ev);
+                    }
+                });
+                KoraAiCoreBridge.StatusInfo info = aiCoreBridge.checkStatus();
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("status", info.status);
+                ret.put("modelName", info.modelName);
+                ret.put("tokenLimit", info.tokenLimit);
+                call.resolve(ret);
+            } catch (KoraAiCoreBridge.AiCoreBridgeException e) {
+                call.reject(e.getMessage(), e.errorCode);
+            } catch (Throwable t) {
+                call.reject("AICore 모델 다운로드 실패: " + t.getMessage(), "UNKNOWN");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void unloadAiCoreModel(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            boolean unloaded = aiCoreBridge.unload();
+            if (unloaded) {
+                System.runFinalization();
+                System.gc();
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("unloaded", unloaded);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void generateAiCoreStream(PluginCall call) {
+        final String systemInstruction = call.getString("systemInstruction", "");
+        final JSArray messagesArr = call.getArray("messages");
+        final String requestId = call.getString("requestId", "");
+        final double temperature = Math.max(0.0, Math.min(2.0, safeDouble(call, "temperature", 0.7)));
+        final int topK = safeInt(call, "topK", 40);
+        final double topP = Math.max(0.05, Math.min(1.0, safeDouble(call, "topP", 0.95)));
+        final int seed = safeInt(call, "seed", -1);
+        final int maxOutputTokens = safeInt(call, "maxOutputTokens", 1024);
+
+        if (messagesArr == null || messagesArr.length() == 0) {
+            call.reject("전송할 메시지가 비어 있습니다.", "REQUEST_PROCESSING_ERROR");
+            return;
+        }
+
+        IO_EXECUTOR.execute(() -> {
+            try {
+                KoraAiCoreBridge.GenerateResult res = aiCoreBridge.generateStream(
+                    systemInstruction,
+                    messagesArr,
+                    temperature,
+                    topK,
+                    topP,
+                    seed,
+                    maxOutputTokens,
+                    new KoraAiCoreBridge.StreamListener() {
+                        @Override
+                        public void onDelta(String delta) {
+                            if (requestId == null || requestId.isEmpty()) return;
+                            JSObject ev = new JSObject();
+                            ev.put("requestId", requestId);
+                            ev.put("delta", delta);
+                            notifyListeners("aiCoreChunk", ev);
+                        }
+
+                        @Override
+                        public void onThought(String thought) {
+                            if (requestId == null || requestId.isEmpty()) return;
+                            JSObject ev = new JSObject();
+                            ev.put("requestId", requestId);
+                            ev.put("thought", thought);
+                            notifyListeners("aiCoreChunk", ev);
+                        }
+                    }
+                );
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("text", res.text);
+                ret.put("thinking", res.thinking);
+                ret.put("model", res.modelName);
+                call.resolve(ret);
+            } catch (KoraAiCoreBridge.AiCoreBridgeException e) {
+                call.reject(e.getMessage(), e.errorCode);
+            } catch (Throwable t) {
+                call.reject(
+                    "AICore 추론 오류: " + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName()),
+                    "UNKNOWN"
+                );
+            }
+        });
+    }
+
+    @PluginMethod
+    public void cancelAiCoreGeneration(PluginCall call) {
+        aiCoreBridge.cancelGeneration();
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);

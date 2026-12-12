@@ -551,7 +551,29 @@ export interface ChatTextColorSettings {
   applyToUserMessages: boolean;
 }
 
-export type ActiveLlmRuntime = 'api' | 'llama_native' | 'litert_native';
+export type ActiveLlmRuntime = 'api' | 'llama_native' | 'litert_native' | 'aicore';
+export type AuxiliaryTaskKind = 'ltm' | 'scene_prompt' | 'utility';
+export type AuxiliaryEngineChoice = 'main' | 'aicore' | 'local_model' | 'api';
+
+export interface AuxiliaryRouteSlot {
+  engine: AuxiliaryEngineChoice;
+  localModelId?: string;
+}
+
+export interface AuxiliaryModelRouting {
+  ltm: AuxiliaryRouteSlot;
+  scenePrompt: AuxiliaryRouteSlot;
+  utility: AuxiliaryRouteSlot;
+  /** Automatically unload main local LLM when RAM is tight or below threshold (default: true) */
+  autoRamGuard: boolean;
+  /** Free RAM threshold in GB below which exclusive unload is enforced (default: 3.5) */
+  ramThresholdGB: number;
+  /** Idle seconds before auxiliary model is automatically unloaded from RAM (default: 15, 0 = immediate) */
+  auxIdleUnloadSec: number;
+  /** Allow keeping main local model loaded when calling system AICore if free RAM >= threshold (default: true) */
+  allowAiCoreCoexistWhenRamHigh: boolean;
+}
+
 export type AppThemeMode = 'system' | 'dark' | 'light';
 export type AppLanguage = 'ko' | 'en' | 'ja' | 'zh' | 'fr';
 
@@ -577,6 +599,8 @@ export interface EngineSettings {
   liteRtSpeculativeDecoding?: boolean;
   /** Automatically unload resident local LLM weights from RAM when switching to remote API (default: true) */
   unloadLocalOnApiSwitch?: boolean;
+  /** Task-specific auxiliary model routing & RAM-safe auto-swap preferences */
+  auxiliaryModelRouting?: AuxiliaryModelRouting;
 
   // OpenRouter / Custom OpenAI-compatible LLM API
   llmBaseUrl: string;

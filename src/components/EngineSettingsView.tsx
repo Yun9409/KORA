@@ -92,6 +92,7 @@ import {
   reloadLocalLlmWithLifecycle,
   subscribeLlamaRuntimeInfo,
   subscribeLiteRtRuntimeInfo,
+  syncActiveAiCoreRuntimeFromStatus,
   syncActiveLlamaRuntimeFromStatus,
   syncActiveLiteRtRuntimeFromStatus,
   unloadAllLocalLlm,
@@ -99,6 +100,7 @@ import {
   type ActiveLlamaRuntimeInfo,
   type ActiveLiteRtRuntimeInfo,
 } from '../utils/onDeviceLifecycle';
+import { AuxiliaryRoutingSettingsCard } from './AiCoreAndRoutingPanel';
 import {
   APP_LANGUAGE_OPTIONS,
   normalizeAppLanguage,
@@ -297,6 +299,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
 
   const [openBlocks, setOpenBlocks] = useState({
     localModels: true,
+    auxRouting: true,
     api: true,
     imageApi: true,
     updates: true,
@@ -564,7 +567,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   }, [isNative]);
 
   const sectionBlockKeys: Record<SettingsSectionTab, Array<keyof typeof openBlocks>> = {
-    inference: ['localModels', 'api', 'imageApi'],
+    inference: ['localModels', 'auxRouting', 'api', 'imageApi'],
     system: ['updates', 'systemPrefs', 'chatDisplay', 'personas', 'chatColors', 'risuPreset', 'backup'],
     advanced: ['samplingBasic', 'loader', 'streamDiag', 'template', 'samplingAdv'],
   };
@@ -608,7 +611,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const fallbackSwitchLocalModel = activeLocalModel || registeredLocalLlms[0] || null;
   const isLocalRuntimeActive =
     settings.activeLlmRuntime === 'llama_native' ||
-    settings.activeLlmRuntime === 'litert_native';
+    settings.activeLlmRuntime === 'litert_native' ||
+    settings.activeLlmRuntime === 'aicore';
 
   const enginePulseRef = useRef<HTMLSpanElement | null>(null);
   useEffect(() => {
@@ -629,7 +633,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const isRemoteApiConfigured = Boolean(settings.llmBaseUrl.trim());
   const isRemoteApiActive = settings.activeLlmRuntime === 'api';
   const isAnyLocalLoadedInRam = Boolean(
-    engineStatus?.llamaRunning || engineStatus?.liteRtLoaded
+    engineStatus?.llamaRunning || engineStatus?.liteRtLoaded || engineStatus?.aiCoreLoaded
   );
 
   const handleActivateRemoteApi = () => {
@@ -682,6 +686,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       const s = await KoraOnDevice.getEngineStatus().catch(() => null);
       if (s) {
         setEngineStatus(s);
+        syncActiveAiCoreRuntimeFromStatus(s);
         syncActiveLiteRtRuntimeFromStatus(s);
         syncActiveLlamaRuntimeFromStatus(s);
       }
@@ -1165,15 +1170,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   )}
                 </div>
                 <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                  {isLocalRuntimeActive
-                    ? activeLocalModel
-                      ? activeLocalModel.name || activeLocalModel.fileName
-                      : '로컬 모델 선택 필요'
-                    : isRemoteApiConfigured
-                      ? `${settings.llmModelName || '모델 미선택'} · ${settings.llmBaseUrl
-                          .replace(/^https?:\/\//, '')
-                          .split('/')[0]}`
-                      : '원격 API 미설정'}
+                  {settings.activeLlmRuntime === 'aicore'
+                    ? 'Android AICore (Gemini Nano)'
+                    : isLocalRuntimeActive
+                      ? activeLocalModel
+                        ? activeLocalModel.name || activeLocalModel.fileName
+                        : '로컬 모델 선택 필요'
+                      : isRemoteApiConfigured
+                        ? `${settings.llmModelName || '모델 미선택'} · ${settings.llmBaseUrl
+                            .replace(/^https?:\/\//, '')
+                            .split('/')[0]}`
+                        : '원격 API 미설정'}
                 </p>
               </div>
 
@@ -1244,6 +1251,30 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 onUpdateSettings={onUpdateSettings}
                 onOpenChat={onOpenChat}
                 onOpenImageStudio={onOpenImageStudio}
+              />
+            </div>
+          </CollapsibleBlock>
+        )}
+
+        {/* INFERENCE TAB — Task-Specific Auxiliary Model Routing & RAM Guard */}
+        {activeSection === 'inference' && (
+          <CollapsibleBlock
+            title="보조 모델 · RAM 자동 전환"
+            subtitle={
+              settings.auxiliaryModelRouting?.autoRamGuard === false
+                ? '수동 RAM 관리'
+                : `RAM 보호 ON (${settings.auxiliaryModelRouting?.ramThresholdGB ?? 3.5}GB)`
+            }
+            open={openBlocks.auxRouting}
+            onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, auxRouting: v }))}
+          >
+            <div className="pt-2">
+              <AuxiliaryRoutingSettingsCard
+                settings={settings}
+                models={models}
+                onUpdateRouting={(next) =>
+                  onUpdateSettings({ auxiliaryModelRouting: next })
+                }
               />
             </div>
           </CollapsibleBlock>

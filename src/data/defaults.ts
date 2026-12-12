@@ -1,10 +1,21 @@
 import type {
+  AuxiliaryModelRouting,
   CharacterCard,
   EngineSettings,
   ImagePrefixPreset,
   LocalModel,
   RisuPreset,
 } from '../types/studio';
+
+export const DEFAULT_AUXILIARY_MODEL_ROUTING: AuxiliaryModelRouting = {
+  ltm: { engine: 'main' },
+  scenePrompt: { engine: 'main' },
+  utility: { engine: 'main' },
+  autoRamGuard: true,
+  ramThresholdGB: 3.5,
+  auxIdleUnloadSec: 15,
+  allowAiCoreCoexistWhenRamHigh: true,
+};
 
 export const GENERATED_ASSETS = {
   charAria: '/src/assets/images/char_aria_portrait_1795584847344.jpg',
@@ -299,4 +310,6 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   contextReserveTokens: 1024,
   contextOverflowStrategy: 'smart_trim',
   contextKeepFirstMessage: false,
+
+  auxiliaryModelRouting: DEFAULT_AUXILIARY_MODEL_ROUTING,
 };

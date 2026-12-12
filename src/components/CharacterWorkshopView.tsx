@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type {
+  AuxiliaryTaskKind,
   CharacterCard,
   CharxAsset,
   EngineSettings,
@@ -63,6 +64,7 @@ import {
   resolveTranslationTargetLang,
 } from '../utils/i18n';
 import {
+  runWithAuxiliaryRouting,
   runWithImageBackendLifecycle,
   runWithLocalLlmLifecycle,
   scheduleLocalLlmIdleUnload,
@@ -526,7 +528,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       workshopImgAbortRef.current?.abort();
       if (
         (settings.activeLlmRuntime === 'llama_native' ||
-          settings.activeLlmRuntime === 'litert_native') &&
+          settings.activeLlmRuntime === 'litert_native' ||
+          settings.activeLlmRuntime === 'aicore') &&
         settings.llmIdleUnloadSec === 0
       ) {
         scheduleLocalLlmIdleUnload(0);
@@ -940,6 +943,9 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
 
   const activeModelSummary = useMemo(() => {
     const localModel = models.find((m) => m.id === settings.activeLocalModelId);
+    if (settings.activeLlmRuntime === 'aicore') {
+      return 'Android AICore · Gemini Nano';
+    }
     if (settings.activeLlmRuntime === 'litert_native') {
       return `LiteRT-LM · ${localModel?.fileName || '로컬 모델 미선택'}`;
     }
@@ -953,6 +959,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   }, [settings, models]);
 
   const hasLlmReady =
+    settings.activeLlmRuntime === 'aicore' ||
     ((settings.activeLlmRuntime === 'litert_native' ||
       settings.activeLlmRuntime === 'llama_native') &&
       models.some((m) => m.category === 'llm' && Boolean(m.filePath))) ||
@@ -1242,6 +1249,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       onStatus?: (msg: string) => void;
       minOutputTokens?: number;
       jsonMode?: boolean;
+      auxiliaryTaskKind?: AuxiliaryTaskKind;
     }
   ): Promise<string> => {
     const { effectiveSettings, combinedSystem } = buildEffectiveAiRequest(
@@ -1268,23 +1276,40 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         }
       }
     }
-    const runCall = () =>
+    const runCall = (cfg: EngineSettings, s: AbortSignal) =>
       sendLocalLlmChat(
-        requestSettings,
+        cfg,
         combinedSystem,
         [{ role: 'user', content: userPrompt }],
-        signal,
+        s,
         settings.userPersonaName || '사용자',
         undefined,
         opts?.jsonMode ? { jsonMode: true } : undefined
       );
 
+    if (opts?.auxiliaryTaskKind) {
+      const auxRes = await runWithAuxiliaryRouting({
+        baseSettings: requestSettings,
+        models,
+        taskKind: opts.auxiliaryTaskKind,
+        signal,
+        onStatus: opts.onStatus,
+        activityLabel: opts.auxiliaryTaskKind === 'utility' ? '보조 모델 전환 중…' : undefined,
+        task: (routedSettings, auxSignal) => runCall(routedSettings, auxSignal),
+      });
+      return auxRes.text;
+    }
+
     const res =
-      settings.activeLlmRuntime !== 'api' && models.length > 0
-        ? await runWithLocalLlmLifecycle(requestSettings, models, runCall, {
-            onStatus: opts?.onStatus,
-          })
-        : await runCall();
+      settings.activeLlmRuntime !== 'api' &&
+      (settings.activeLlmRuntime === 'aicore' || models.length > 0)
+        ? await runWithLocalLlmLifecycle(
+            requestSettings,
+            models,
+            () => runCall(requestSettings, signal),
+            { onStatus: opts?.onStatus }
+          )
+        : await runCall(requestSettings, signal);
     return res.text;
   };
 
@@ -1958,6 +1983,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             skipPreset: true,
             minOutputTokens: 8192,
             jsonMode: true,
+            auxiliaryTaskKind: 'utility',
             onStatus: (m) => setAiStatusText(m),
           }
         );
@@ -2011,7 +2037,12 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           loreSys,
           JSON.stringify(loreInput, null, 2),
           controller.signal,
-          { skipPreset: true, minOutputTokens: 4096, onStatus: (m) => setAiStatusText(m) }
+          {
+            skipPreset: true,
+            minOutputTokens: 4096,
+            auxiliaryTaskKind: 'utility',
+            onStatus: (m) => setAiStatusText(m),
+          }
         );
         if (controller.signal.aborted) return;
 

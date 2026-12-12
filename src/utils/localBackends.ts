@@ -15,10 +15,74 @@ import {
   normalizeTopP,
 } from './presetUtils';
 import {
+  getActiveAiCoreRuntimeInfo,
   getActiveLlamaRuntimeInfo,
   getActiveLiteRtRuntimeInfo,
   getEffectiveContextSizeForRuntime,
 } from './onDeviceLifecycle';
+
+export type AiCoreErrorCode =
+  | 'BACKGROUND_USE_BLOCKED'
+  | 'BUSY'
+  | 'PER_APP_BATTERY_USE_QUOTA_EXCEEDED'
+  | 'SAFETY'
+  | 'UNAVAILABLE'
+  | 'REQUEST_TOO_LARGE'
+  | 'NOT_ENOUGH_DISK_SPACE'
+  | 'CANCELLED'
+  | 'RESPONSE_ERROR'
+  | 'INVALID_INPUT_IMAGE'
+  | 'UNKNOWN';
+
+export class AiCoreError extends Error {
+  readonly code: AiCoreErrorCode;
+  constructor(code: AiCoreErrorCode, message: string) {
+    super(message);
+    this.name = 'AiCoreError';
+    this.code = code;
+  }
+}
+
+export function extractAiCoreErrorCode(err: unknown): AiCoreErrorCode {
+  if (err instanceof AiCoreError) return err.code;
+  const rawCode =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code || '').toUpperCase()
+      : '';
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  if (rawCode === 'BACKGROUND_USE_BLOCKED' || msg.includes('포그라운드') || msg.includes('background_use_blocked')) {
+    return 'BACKGROUND_USE_BLOCKED';
+  }
+  if (rawCode === 'PER_APP_BATTERY_USE_QUOTA_EXCEEDED' || msg.includes('배터리 사용 할당량') || msg.includes('quota')) {
+    return 'PER_APP_BATTERY_USE_QUOTA_EXCEEDED';
+  }
+  if (rawCode === 'BUSY' || msg.includes('다른 요청을 처리 중') || msg.includes('busy')) {
+    return 'BUSY';
+  }
+  if (rawCode === 'SAFETY' || msg.includes('안전 필터') || msg.includes('safety')) {
+    return 'SAFETY';
+  }
+  if (rawCode === 'REQUEST_TOO_LARGE' || msg.includes('토큰 한도') || msg.includes('request_too_large')) {
+    return 'REQUEST_TOO_LARGE';
+  }
+  if (rawCode === 'NOT_ENOUGH_DISK_SPACE' || msg.includes('저장 공간')) {
+    return 'NOT_ENOUGH_DISK_SPACE';
+  }
+  if (rawCode === 'CANCELLED' || (err instanceof Error && err.name === 'AbortError')) {
+    return 'CANCELLED';
+  }
+  if (
+    rawCode === 'UNAVAILABLE' ||
+    msg.includes('사용할 수 없습니다') ||
+    msg.includes('다운로드되지 않았습니다') ||
+    msg.includes('aicore')
+  ) {
+    return 'UNAVAILABLE';
+  }
+  if (rawCode === 'INVALID_INPUT_IMAGE') return 'INVALID_INPUT_IMAGE';
+  if (rawCode === 'RESPONSE_ERROR') return 'RESPONSE_ERROR';
+  return 'UNKNOWN';
+}
 
 export interface BackendConnectionResult {
   ok: boolean;
@@ -1019,20 +1083,33 @@ export function fitMessagesToContextBudget(
     liteRtContextSize: settings.liteRtContextSize,
   });
   const isLiteRtRuntime = settings.activeLlmRuntime === 'litert_native';
-  const tokenEstimator = isLiteRtRuntime ? estimateLiteRtTextTokens : estimateTextTokens;
+  const isAiCoreRuntime = settings.activeLlmRuntime === 'aicore';
+  const isCompactNative = isLiteRtRuntime || isAiCoreRuntime;
+  const tokenEstimator = isCompactNative ? estimateLiteRtTextTokens : estimateTextTokens;
   const rawReserve = Math.max(
-    isLiteRtRuntime && effectiveContextSize <= 4096 ? 1650 : 256,
+    isAiCoreRuntime
+      ? 1024
+      : isLiteRtRuntime && effectiveContextSize <= 4096
+        ? 1650
+        : 256,
     Math.round(settings.contextReserveTokens ?? 1024)
   );
   const reserveTokens = Math.min(rawReserve, Math.floor(effectiveContextSize * 0.55));
-  const liteRtSafetyScale = isLiteRtRuntime ? (effectiveContextSize <= 4096 ? 0.94 : 0.9) : 1;
-  const scale = (options?.budgetScale ?? 1) * liteRtSafetyScale;
+  const nativeSafetyScale = isAiCoreRuntime
+    ? 0.92
+    : isLiteRtRuntime
+      ? effectiveContextSize <= 4096
+        ? 0.94
+        : 0.9
+      : 1;
+  const scale = (options?.budgetScale ?? 1) * nativeSafetyScale;
   const computedInputBudget = Math.max(
     512,
     Math.floor((effectiveContextSize - reserveTokens - 96) * scale)
   );
-  const inputBudget =
-    isLiteRtRuntime && effectiveContextSize <= 4096
+  const inputBudget = isAiCoreRuntime
+    ? Math.min(2800, computedInputBudget)
+    : isLiteRtRuntime && effectiveContextSize <= 4096
       ? Math.min(2300, computedInputBudget)
       : computedInputBudget;
   const strategy = settings.contextOverflowStrategy || 'smart_trim';
@@ -1048,6 +1125,7 @@ export function fitMessagesToContextBudget(
   const bypassTrim =
     strategy === 'off' &&
     scale >= 1 &&
+    !isAiCoreRuntime &&
     !(isLiteRtRuntime && effectiveContextSize <= 4096);
   if (bypassTrim || totalRaw <= inputBudget || messages.length === 0) {
     return {
@@ -1216,6 +1294,11 @@ export function resolveLocalExecutionModelLabel(
             ? 'CPU'
             : '';
     return shortBackend ? `${base} (GGUF · ${shortBackend})` : `${base} (로컬 GGUF)`;
+  }
+  if (settings.activeLlmRuntime === 'aicore') {
+    const info = getActiveAiCoreRuntimeInfo();
+    const base = stripLocalModelExt(serverModel) || stripLocalModelExt(info?.modelName) || 'Gemini Nano';
+    return `${base} (AICore)`;
   }
   return (serverModel || settings.llmModelName || '').trim();
 }
@@ -1428,6 +1511,176 @@ export async function sendLocalLlmChat(
         res.model,
         options?.activeLocalModelName
       ),
+    };
+  }
+
+  // 1b. Android AICore (Gemini Nano / ML Kit GenAI Prompt API)
+  if (settings.activeLlmRuntime === 'aicore') {
+    if (!isNativeAndroidApp()) {
+      throw new AiCoreError(
+        'UNAVAILABLE',
+        'Android AICore (Gemini Nano) 온디바이스 추론은 Android APK에서만 실행됩니다.'
+      );
+    }
+    const aiCoreTimeoutMs =
+      Math.max(30, Math.min(300, Math.round(settings.requestTimeoutSec ?? 180))) * 1000;
+    const allowStream = settings.streamEnabled !== false;
+
+    const invokeAiCore = (fit: ContextBudgetFitResult) =>
+      new Promise<{ text: string; thinking?: string; model: string }>((resolve, reject) => {
+        const requestId = `aicore-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        let accText = '';
+        let accThought = '';
+        let listenerHandle: { remove: () => Promise<void> } | null = null;
+        let disposed = false;
+        let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+        const cleanup = () => {
+          if (disposed) return;
+          disposed = true;
+          if (timeoutId !== null) {
+            clearTimeout(timeoutId);
+            timeoutId = null;
+          }
+          if (signal) signal.removeEventListener('abort', onAbort);
+          if (listenerHandle) {
+            void listenerHandle.remove().catch(() => undefined);
+            listenerHandle = null;
+          }
+        };
+        const onAbort = () => {
+          cleanup();
+          void KoraOnDevice.cancelAiCoreGeneration().catch(() => undefined);
+          reject(createAbortError());
+        };
+        if (signal) {
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+        timeoutId = setTimeout(() => {
+          cleanup();
+          void KoraOnDevice.cancelAiCoreGeneration().catch(() => undefined);
+          reject(new AiCoreError('BUSY', `AICore 응답 시간 초과 (${Math.round(aiCoreTimeoutMs / 1000)}초)`));
+        }, aiCoreTimeoutMs);
+
+        const startCall = () => {
+          if (disposed || signal?.aborted) {
+            cleanup();
+            reject(createAbortError());
+            return;
+          }
+          const aiTemp = Number.isFinite(settings.temperature)
+            ? Math.max(0, Math.min(2.0, normalizeTemperature(settings.temperature) ?? 0.7))
+            : 0.7;
+          const aiTopP =
+            Number.isFinite(settings.topP) && settings.topP > 0
+              ? Math.max(0.05, Math.min(1.0, normalizeTopP(settings.topP) ?? 0.95))
+              : 0.95;
+          const aiTopK =
+            Number.isFinite(settings.topK) && settings.topK > 0
+              ? Math.max(1, Math.min(128, Math.round(settings.topK)))
+              : 40;
+          const aiMaxOut =
+            settings.maxTokens > 0
+              ? Math.max(64, Math.min(4096, Math.round(settings.maxTokens)))
+              : 1024;
+
+          KoraOnDevice.generateAiCoreStream({
+            systemInstruction: fit.systemInstruction.trim(),
+            messages: fit.messages,
+            temperature: aiTemp,
+            topP: aiTopP,
+            topK: aiTopK,
+            seed: settings.seed,
+            maxOutputTokens: aiMaxOut,
+            requestId: onStream && allowStream ? requestId : '',
+          })
+            .then((result) => {
+              cleanup();
+              if (signal?.aborted) {
+                reject(createAbortError());
+              } else {
+                resolve(result);
+              }
+            })
+            .catch((err) => {
+              cleanup();
+              if (signal?.aborted) {
+                reject(createAbortError());
+                return;
+              }
+              const code = extractAiCoreErrorCode(err);
+              if (code === 'CANCELLED') {
+                reject(createAbortError());
+                return;
+              }
+              const msg = err instanceof Error ? err.message : String(err || 'AICore 추론 오류');
+              reject(new AiCoreError(code, msg));
+            });
+        };
+
+        if (onStream && allowStream && typeof KoraOnDevice.addListener === 'function') {
+          let firstTokenAtMs: number | null = null;
+          let firstTokenEst = 0;
+          KoraOnDevice.addListener('aiCoreChunk', (ev) => {
+            if (disposed || ev?.requestId !== requestId) return;
+            if (ev.thought) accThought += ev.thought;
+            if (ev.delta) accText += ev.delta;
+            if (!ev.delta && !ev.thought) return;
+
+            if (firstTokenAtMs === null && accText.length > 0) {
+              firstTokenAtMs = performance.now();
+              firstTokenEst = estimateLiteRtTextTokens(accText);
+            }
+            let tokensPerSec: number | undefined;
+            if (firstTokenAtMs !== null) {
+              const elapsedSec = (performance.now() - firstTokenAtMs) / 1000;
+              if (elapsedSec >= 0.25) {
+                const decodedTok = Math.max(1, estimateLiteRtTextTokens(accText) - firstTokenEst);
+                tokensPerSec = Math.round((decodedTok / elapsedSec) * 10) / 10;
+              }
+            }
+            const parsed = extractThinkingAndContent(accText, accThought);
+            onStream({
+              content: parsed.content,
+              thinking: parsed.thinking,
+              isThinking: parsed.isThinking,
+              tokensPerSec,
+            });
+          })
+            .then((handle) => {
+              if (disposed) {
+                void handle.remove().catch(() => undefined);
+                return;
+              }
+              listenerHandle = handle;
+              startCall();
+            })
+            .catch(() => startCall());
+        } else {
+          startCall();
+        }
+      });
+
+    let aiRes: { text: string; thinking?: string; model: string };
+    try {
+      aiRes = await invokeAiCore(fitted);
+    } catch (err) {
+      const code = extractAiCoreErrorCode(err);
+      if (!signal?.aborted && code === 'REQUEST_TOO_LARGE') {
+        const tighter = fitMessagesToContextBudget(systemInstruction, messages, settings, {
+          budgetScale: 0.6,
+        });
+        aiRes = await invokeAiCore(tighter);
+      } else {
+        throw err;
+      }
+    }
+
+    const parsedAi = extractThinkingAndContent(aiRes.text || '', aiRes.thinking || '');
+    return {
+      text: parsedAi.content || aiRes.text || '',
+      thinking: parsedAi.thinking || undefined,
+      model: resolveLocalExecutionModelLabel(settings, aiRes.model),
     };
   }
 
@@ -2378,6 +2631,76 @@ export async function sendVisionLlmPrompt(
     return {
       text: parsed.content || (res.text || ''),
       model: `${res.model} (LiteRT ${res.backend})`,
+    };
+  }
+
+  if (settings.activeLlmRuntime === 'aicore') {
+    if (!isNativeAndroidApp()) {
+      throw new AiCoreError(
+        'UNAVAILABLE',
+        'Android AICore (Gemini Nano) 온디바이스 비전 추론은 Android APK에서만 실행됩니다.'
+      );
+    }
+    const res = await new Promise<{ text: string; thinking?: string; model: string }>(
+      (resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          void KoraOnDevice.cancelAiCoreGeneration().catch(() => {});
+          reject(createAbortError());
+        };
+        const timer = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
+          void KoraOnDevice.cancelAiCoreGeneration().catch(() => {});
+          reject(new AiCoreError('BUSY', 'AICore 비전 추론 시간이 초과되었습니다 (90초).'));
+        }, 90000);
+        if (signal) {
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+        KoraOnDevice.generateAiCoreStream({
+          systemInstruction: systemInstruction.trim(),
+          messages: [
+            {
+              role: 'user',
+              content: userPrompt,
+              images: [imageDataUrl],
+            },
+          ],
+          temperature: 0.15,
+          topP: 0.9,
+          topK: 40,
+          maxOutputTokens: 1024,
+        }).then(
+          (val) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', onAbort);
+            resolve(val);
+          },
+          (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', onAbort);
+            const code = extractAiCoreErrorCode(err);
+            reject(
+              code === 'CANCELLED'
+                ? createAbortError()
+                : new AiCoreError(code, err instanceof Error ? err.message : String(err))
+            );
+          }
+        );
+      }
+    );
+    const parsed = extractThinkingAndContent(res.text || '', res.thinking || '');
+    return {
+      text: parsed.content || (res.text || ''),
+      model: `${res.model || 'Gemini Nano'} (AICore)`,
     };
   }
 

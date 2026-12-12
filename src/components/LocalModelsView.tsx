@@ -27,11 +27,13 @@ import {
   type OnDeviceEngineStatus,
 } from '../utils/nativeBridge';
 import {
+  syncActiveAiCoreRuntimeFromStatus,
   syncActiveLiteRtRuntimeFromStatus,
   syncActiveLlamaRuntimeFromStatus,
   unloadAllLocalLlm,
 } from '../utils/onDeviceLifecycle';
 import { CollapsibleBlock } from './CollapsibleBlock';
+import { AiCoreStatusCard } from './AiCoreAndRoutingPanel';
 import { ModelHubPanel } from './ModelHubPanel';
 
 interface LocalModelsViewProps {
@@ -192,6 +194,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     try {
       const s = await KoraOnDevice.getEngineStatus();
       setEngineStatus(s);
+      syncActiveAiCoreRuntimeFromStatus(s);
       syncActiveLiteRtRuntimeFromStatus(s);
       syncActiveLlamaRuntimeFromStatus(s);
     } catch {
@@ -441,7 +444,8 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       await unloadAllLocalLlm({ includeNightmare: true });
       if (
         settings.activeLlmRuntime === 'llama_native' ||
-        settings.activeLlmRuntime === 'litert_native'
+        settings.activeLlmRuntime === 'litert_native' ||
+        settings.activeLlmRuntime === 'aicore'
       ) {
         onUpdateSettings({
           activeLlmRuntime: 'api',
@@ -582,7 +586,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                 .gguf (llama.cpp) · .litertlm / .task (LiteRT-LM)
               </p>
             </div>
-            {(engineStatus?.llamaRunning || engineStatus?.liteRtLoaded) && (
+            {(engineStatus?.llamaRunning || engineStatus?.liteRtLoaded || engineStatus?.aiCoreLoaded) && (
               <button
                 type="button"
                 onClick={onOpenChat}
@@ -649,6 +653,19 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
             </div>
           )}
         </section>
+
+        {/* Android AICore (Gemini Nano / ML Kit GenAI) */}
+        <AiCoreStatusCard
+          settings={settings}
+          compact={embedded}
+          onSelectAiCore={() => {
+            onUpdateSettings({ activeLlmRuntime: 'aicore' });
+            setNotice(
+              '채팅 모델 선택됨: Android AICore (Gemini Nano) — 별도 모델 파일 없이 시스템 엔진으로 동작합니다.'
+            );
+          }}
+          onStatusChange={(msg) => setNotice(msg)}
+        />
 
         {/* Collapsible Embedded Engines Status */}
         <CollapsibleBlock

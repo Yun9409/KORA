@@ -20,6 +20,7 @@ interface RagContextBadgeProps {
 const RUNTIME_LABELS: Record<UnifiedRagRuntimeProfile, string> = {
   litert: 'LiteRT-LM',
   llama: 'llama.cpp',
+  aicore: 'Gemini Nano',
   api: '원격 API',
 };
 

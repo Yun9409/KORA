@@ -1,9 +1,17 @@
-import type { ActiveLlmRuntime, EngineSettings, LocalModel } from '../types/studio';
+import type {
+  ActiveLlmRuntime,
+  AuxiliaryTaskKind,
+  EngineSettings,
+  LocalModel,
+} from '../types/studio';
+import { DEFAULT_AUXILIARY_MODEL_ROUTING } from '../data/defaults';
 import {
   buildStartLlamaParams,
   isNativeAndroidApp,
   KoraOnDevice,
   setLocalLlmAuthToken,
+  type AiCoreAvailabilityStatus,
+  type AiCoreStatusResult,
   type LoadLiteRtResult,
   type OnDeviceEngineStatus,
   type StartLlamaResult,
@@ -46,15 +54,21 @@ interface LocalActivityEntry {
 }
 
 let activeLlmRequests = 0;
+let activeAuxRequests = 0;
 let activeImageRequests = 0;
 let idleUnloadTimer: number | null = null;
+let auxIdleUnloadTimer: number | null = null;
 let lastIdleUnloadSec = 60;
 let lastLoadedSignature = '';
+let mainModelSwappedOutForAux = false;
+let activeAuxRuntimeKind: 'aicore' | 'llama' | 'litert' | 'api' | null = null;
+let activeAuxMainRuntimeKind: ActiveLlmRuntime | null = null;
 let visibilityHookInstalled = false;
 let nextActivityId = 1;
 const activeActivityEntries: LocalActivityEntry[] = [];
 const activityListeners = new Set<(snap: LocalEngineActivitySnapshot) => void>();
 const backgroundLlmControllers = new Set<AbortController>();
+const backgroundAuxControllers = new Set<AbortController>();
 
 // ==================== Active LiteRT-LM Context & Fallback State ====================
 
@@ -325,9 +339,141 @@ export function getRequestedLiteRtContextSize(
   return Math.max(1024, Math.round(settings.liteRtContextSize || settings.contextSize || 8192));
 }
 
+// ==================== Active Android AICore (Gemini Nano) State ====================
+
+export interface ActiveAiCoreRuntimeInfo {
+  status: AiCoreAvailabilityStatus;
+  available: boolean;
+  loaded: boolean;
+  modelName: string;
+  tokenLimit: number;
+  reason: string;
+  supportsVision: boolean;
+}
+
+let activeAiCoreRuntimeInfo: ActiveAiCoreRuntimeInfo | null = null;
+const aiCoreRuntimeListeners = new Set<(info: ActiveAiCoreRuntimeInfo | null) => void>();
+
+function emitAiCoreRuntimeInfo(): void {
+  for (const fn of Array.from(aiCoreRuntimeListeners)) {
+    try {
+      fn(activeAiCoreRuntimeInfo);
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('kora:aicore-runtime-updated', { detail: activeAiCoreRuntimeInfo })
+      );
+    }
+  } catch {
+    // Ignore event dispatch failure
+  }
+}
+
+function setActiveAiCoreRuntimeInfo(next: ActiveAiCoreRuntimeInfo | null): void {
+  const prev = activeAiCoreRuntimeInfo;
+  if (
+    prev?.status === next?.status &&
+    prev?.available === next?.available &&
+    prev?.loaded === next?.loaded &&
+    prev?.modelName === next?.modelName &&
+    prev?.tokenLimit === next?.tokenLimit &&
+    prev?.reason === next?.reason &&
+    prev?.supportsVision === next?.supportsVision
+  ) {
+    return;
+  }
+  activeAiCoreRuntimeInfo = next;
+  emitAiCoreRuntimeInfo();
+}
+
+export function getActiveAiCoreRuntimeInfo(): ActiveAiCoreRuntimeInfo | null {
+  return activeAiCoreRuntimeInfo;
+}
+
+export function subscribeAiCoreRuntimeInfo(
+  listener: (info: ActiveAiCoreRuntimeInfo | null) => void
+): () => void {
+  aiCoreRuntimeListeners.add(listener);
+  try {
+    listener(activeAiCoreRuntimeInfo);
+  } catch {
+    // Ignore initial emit error
+  }
+  return () => {
+    aiCoreRuntimeListeners.delete(listener);
+  };
+}
+
+export function syncActiveAiCoreRuntimeFromStatus(
+  status: OnDeviceEngineStatus | null | undefined
+): void {
+  if (!status) return;
+  const loaded = Boolean(status.aiCoreLoaded);
+  const tokenLimit =
+    typeof status.aiCoreTokenLimit === 'number' && status.aiCoreTokenLimit > 0
+      ? Math.round(status.aiCoreTokenLimit)
+      : activeAiCoreRuntimeInfo?.tokenLimit || 3584;
+  const modelName =
+    status.aiCoreModelName || activeAiCoreRuntimeInfo?.modelName || 'Gemini Nano (AICore)';
+  if (!activeAiCoreRuntimeInfo && !loaded) {
+    return;
+  }
+  setActiveAiCoreRuntimeInfo({
+    status: activeAiCoreRuntimeInfo?.status || (loaded ? 'available' : 'unavailable'),
+    available: activeAiCoreRuntimeInfo?.available ?? loaded,
+    loaded,
+    modelName,
+    tokenLimit,
+    reason: activeAiCoreRuntimeInfo?.reason || '',
+    supportsVision: activeAiCoreRuntimeInfo?.supportsVision ?? true,
+  });
+}
+
+export async function refreshAiCoreStatus(): Promise<AiCoreStatusResult | null> {
+  if (!isNativeAndroidApp()) return null;
+  try {
+    const res = await KoraOnDevice.checkAiCoreStatus();
+    setActiveAiCoreRuntimeInfo({
+      status: res.status,
+      available: res.status === 'available',
+      loaded: Boolean(res.loaded),
+      modelName: res.modelName || 'Gemini Nano (AICore)',
+      tokenLimit:
+        typeof res.tokenLimit === 'number' && res.tokenLimit > 0
+          ? Math.round(res.tokenLimit)
+          : 3584,
+      reason: res.reason || '',
+      supportsVision: res.status !== 'unavailable',
+    });
+    return res;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    setActiveAiCoreRuntimeInfo({
+      status: 'unavailable',
+      available: false,
+      loaded: false,
+      modelName: 'Gemini Nano (AICore)',
+      tokenLimit: 3584,
+      reason: msg || 'AICore 상태를 확인할 수 없습니다.',
+      supportsVision: false,
+    });
+    return null;
+  }
+}
+
 export function getEffectiveContextSizeForRuntime(
   settings: Pick<EngineSettings, 'activeLlmRuntime' | 'contextSize' | 'liteRtContextSize'>
 ): number {
+  if (settings.activeLlmRuntime === 'aicore') {
+    if (activeAiCoreRuntimeInfo && activeAiCoreRuntimeInfo.tokenLimit > 0) {
+      return Math.min(8192, Math.max(1024, Math.round(activeAiCoreRuntimeInfo.tokenLimit)));
+    }
+    return 3584;
+  }
   if (settings.activeLlmRuntime === 'litert_native') {
     if (activeLiteRtRuntimeInfo && activeLiteRtRuntimeInfo.effectiveMaxTokens > 0) {
       return activeLiteRtRuntimeInfo.effectiveMaxTokens;
@@ -419,6 +565,23 @@ export function abortBackgroundLlm(): number {
       aborted += 1;
     }
     backgroundLlmControllers.delete(ctrl);
+  }
+  for (const ctrl of Array.from(backgroundAuxControllers)) {
+    if (!ctrl.signal.aborted) {
+      ctrl.abort();
+      aborted += 1;
+    }
+    backgroundAuxControllers.delete(ctrl);
+  }
+  if (auxIdleUnloadTimer !== null) {
+    window.clearTimeout(auxIdleUnloadTimer);
+    auxIdleUnloadTimer = null;
+  }
+  if (isNativeAndroidApp() && (aborted > 0 || activeAuxRequests > 0)) {
+    void KoraOnDevice.cancelAiCoreGeneration().catch(() => {});
+    if (activeAuxRuntimeKind === 'litert') {
+      void KoraOnDevice.cancelLiteRtChat().catch(() => {});
+    }
   }
   if (aborted > 0) emitLocalEngineActivity();
   return aborted;
@@ -665,17 +828,29 @@ function dispatchEngineMemoryTrim(): void {
  */
 export async function unloadAllLocalLlm(options?: {
   includeNightmare?: boolean;
+  excludeAiCore?: boolean;
 }): Promise<void> {
   cancelLocalLlmIdleUnload();
+  if (auxIdleUnloadTimer !== null) {
+    window.clearTimeout(auxIdleUnloadTimer);
+    auxIdleUnloadTimer = null;
+  }
   lastLoadedSignature = '';
   setActiveLiteRtRuntimeInfo(null);
   setActiveLlamaRuntimeInfo(null);
+  if (!options?.excludeAiCore && activeAiCoreRuntimeInfo?.loaded) {
+    setActiveAiCoreRuntimeInfo({
+      ...activeAiCoreRuntimeInfo,
+      loaded: false,
+    });
+  }
   dispatchEngineMemoryTrim();
   if (!isNativeAndroidApp()) return;
   await withLocalEngineLock(async () => {
     try {
       await KoraOnDevice.unloadAllLocalEngines({
         excludeNightmare: !options?.includeNightmare,
+        excludeAiCore: Boolean(options?.excludeAiCore),
       });
       return;
     } catch {
@@ -688,6 +863,9 @@ export async function unloadAllLocalLlm(options?: {
       }
       if (status.liteRtLoaded) {
         await KoraOnDevice.unloadLiteRtModel().catch(() => {});
+      }
+      if (!options?.excludeAiCore && status.aiCoreLoaded) {
+        await KoraOnDevice.unloadAiCoreModel().catch(() => {});
       }
       if (options?.includeNightmare) {
         await KoraOnDevice.unloadNightmareEngine().catch(() => {});
@@ -709,7 +887,9 @@ export function handleRemoteApiSwitchMemoryCleanup(
   unloadEnabled = true
 ): void {
   if (
-    (prevRuntime === 'llama_native' || prevRuntime === 'litert_native') &&
+    (prevRuntime === 'llama_native' ||
+      prevRuntime === 'litert_native' ||
+      prevRuntime === 'aicore') &&
     nextRuntime === 'api' &&
     unloadEnabled !== false &&
     activeLlmRequests === 0 &&
@@ -731,10 +911,59 @@ export async function openEmbeddedNightmareWithLifecycle(): Promise<void> {
   await KoraOnDevice.openNightmareStudio();
 }
 
+async function readAvailableRamSnapshot(): Promise<{
+  freeRamGB: number | null;
+  lowMemory: boolean;
+}> {
+  if (!isNativeAndroidApp()) {
+    return { freeRamGB: null, lowMemory: false };
+  }
+  try {
+    const hw = await KoraOnDevice.getHardwareMetrics();
+    if (typeof hw?.freeRamGB === 'number' && hw.freeRamGB > 0) {
+      return {
+        freeRamGB: hw.freeRamGB,
+        lowMemory: Boolean(hw.lowMemory),
+      };
+    }
+  } catch {
+    // Fallback to light engine status
+  }
+  try {
+    const st = await KoraOnDevice.getEngineStatus({ light: true });
+    if (typeof st?.freeRamGB === 'number' && st.freeRamGB > 0) {
+      return {
+        freeRamGB: st.freeRamGB,
+        lowMemory: Boolean(st.lowMemory),
+      };
+    }
+  } catch {
+    // Ignore RAM query error
+  }
+  return { freeRamGB: null, lowMemory: false };
+}
+
+function getEffectiveRamGuard(settings: EngineSettings) {
+  const routing = settings.auxiliaryModelRouting ?? DEFAULT_AUXILIARY_MODEL_ROUTING;
+  return {
+    autoRamGuard: routing.autoRamGuard !== false,
+    ramThresholdGB:
+      typeof routing.ramThresholdGB === 'number' && Number.isFinite(routing.ramThresholdGB)
+        ? Math.max(1.5, Math.min(8, routing.ramThresholdGB))
+        : 3.5,
+    auxIdleUnloadSec:
+      typeof routing.auxIdleUnloadSec === 'number' && Number.isFinite(routing.auxIdleUnloadSec)
+        ? Math.max(0, Math.min(300, Math.round(routing.auxIdleUnloadSec)))
+        : 15,
+    allowAiCoreCoexistWhenRamHigh: routing.allowAiCoreCoexistWhenRamHigh !== false,
+  };
+}
+
 /**
- * Ensures the currently selected local LLM (.gguf or .litertlm) is loaded on demand
+ * Ensures the currently selected local LLM (.gguf, .litertlm, or Android AICore) is loaded on demand
  * without requiring the user to ever press a manual "Load" button.
- * Strictly enforces single-engine mutual exclusion: unloads Nightmare and any previous LLM first.
+ * Strictly enforces single-engine mutual exclusion: unloads Nightmare and any previous LLM first
+ * (with conditional RAM-checked coexistence when calling system AICore).
  */
 export async function ensureLocalLlmLoaded(
   settings: EngineSettings,
@@ -743,12 +972,14 @@ export async function ensureLocalLlmLoaded(
   options?: {
     requireVision?: boolean;
     explicitMmprojModelId?: string;
+    isAuxiliary?: boolean;
   }
 ): Promise<void> {
   if (!isNativeAndroidApp()) return;
   if (
     settings.activeLlmRuntime !== 'llama_native' &&
-    settings.activeLlmRuntime !== 'litert_native'
+    settings.activeLlmRuntime !== 'litert_native' &&
+    settings.activeLlmRuntime !== 'aicore'
   ) {
     return;
   }
@@ -759,6 +990,79 @@ export async function ensureLocalLlmLoaded(
   await withLocalEngineLock(async () => {
     if (activeImageRequests > 0) {
       throw new Error('현재 로컬 이미지 생성(Nightmare)이 진행 중입니다. 이미지 생성이 끝난 뒤 다시 시도해 주세요.');
+    }
+
+    if (settings.activeLlmRuntime === 'aicore') {
+      const status = await KoraOnDevice.getEngineStatus({ light: true });
+      syncActiveAiCoreRuntimeFromStatus(status);
+      syncActiveLiteRtRuntimeFromStatus(status);
+      syncActiveLlamaRuntimeFromStatus(status);
+
+      const guard = getEffectiveRamGuard(settings);
+      const hasCompetingLocal = Boolean(status.llamaRunning || status.liteRtLoaded);
+      let shouldUnloadCompeting = false;
+      if (hasCompetingLocal) {
+        if (!guard.autoRamGuard) {
+          shouldUnloadCompeting = !guard.allowAiCoreCoexistWhenRamHigh;
+        } else {
+          const ram = await readAvailableRamSnapshot();
+          const hasHighRam =
+            !ram.lowMemory && ram.freeRamGB !== null && ram.freeRamGB >= guard.ramThresholdGB;
+          shouldUnloadCompeting = !(guard.allowAiCoreCoexistWhenRamHigh && hasHighRam);
+        }
+      }
+
+      if (shouldUnloadCompeting) {
+        lastLoadedSignature = '';
+        setActiveLiteRtRuntimeInfo(null);
+        setActiveLlamaRuntimeInfo(null);
+        dispatchEngineMemoryTrim();
+        onStatus?.(options?.isAuxiliary ? '보조 모델 전환 중…' : '기존 로컬 엔진 메모리 해제 중...');
+        try {
+          await KoraOnDevice.unloadAllLocalEngines({
+            excludeNightmare: false,
+            excludeAiCore: true,
+          });
+        } catch {
+          if (status.llamaRunning) await KoraOnDevice.stopLlamaServer().catch(() => {});
+          if (status.liteRtLoaded) await KoraOnDevice.unloadLiteRtModel().catch(() => {});
+          await KoraOnDevice.unloadNightmareEngine().catch(() => {});
+        }
+        if (options?.isAuxiliary) {
+          mainModelSwappedOutForAux = true;
+        }
+      }
+
+      const aiStatus = await refreshAiCoreStatus();
+      if (!aiStatus) {
+        throw Object.assign(new Error('Android AICore 상태를 확인할 수 없습니다.'), {
+          code: 'UNAVAILABLE',
+        });
+      }
+      if (aiStatus.status === 'unavailable') {
+        throw Object.assign(
+          new Error(
+            aiStatus.reason || '이 기기에서는 Android AICore (Gemini Nano)를 사용할 수 없습니다.'
+          ),
+          { code: 'UNAVAILABLE' }
+        );
+      }
+      if (aiStatus.status === 'downloadable' || aiStatus.status === 'downloading') {
+        throw Object.assign(
+          new Error(
+            aiStatus.status === 'downloading'
+              ? 'Gemini Nano 모델이 백그라운드에서 다운로드 중입니다. 완료 후 다시 시도해 주세요.'
+              : 'Gemini Nano 모델이 아직 다운로드되지 않았습니다. [설정 → 모델 · API] 또는 [로컬 모델]에서 먼저 다운로드해 주세요.'
+          ),
+          { code: 'UNAVAILABLE' }
+        );
+      }
+      return;
+    }
+
+    if (!options?.isAuxiliary && mainModelSwappedOutForAux) {
+      onStatus?.('메인 모델 복귀 중…');
+      mainModelSwappedOutForAux = false;
     }
     const localLlms = models.filter(
       (m) =>
@@ -860,11 +1164,13 @@ export async function ensureLocalLlmLoaded(
       ? desiredMmprojPath.split('/').pop() || 'mmproj'
       : '';
     onStatus?.(
-      desiredMmprojPath
-        ? `로컬 비전 모델 로드 중: ${target.fileName} + ${mmprojName}`
-        : wantLiteRtVision
-          ? `로컬 비전(LiteRT-LM) 모델 로드 중: ${target.fileName}`
-          : `로컬 모델 자동 로드 중: ${target.fileName}`
+      options?.isAuxiliary
+        ? `보조 모델 전환 중… (${target.fileName})`
+        : desiredMmprojPath
+          ? `로컬 비전 모델 로드 중: ${target.fileName} + ${mmprojName}`
+          : wantLiteRtVision
+            ? `로컬 비전(LiteRT-LM) 모델 로드 중: ${target.fileName}`
+            : `로컬 모델 자동 로드 중: ${target.fileName}`
     );
 
     if (isLiteRt) {
@@ -913,6 +1219,43 @@ export async function ensureLocalLlmLoaded(
  * - Automatically schedules idle unload (`settings.llmIdleUnloadSec`) once all requests complete
  * - Transparently reloads again on the next user input
  */
+export async function preemptAuxiliaryTasksForMainChat(): Promise<void> {
+  if (auxIdleUnloadTimer !== null) {
+    window.clearTimeout(auxIdleUnloadTimer);
+    auxIdleUnloadTimer = null;
+  }
+  const hasRunningAux = activeAuxRequests > 0 || backgroundAuxControllers.size > 0;
+  if (hasRunningAux) {
+    for (const ctrl of Array.from(backgroundAuxControllers)) {
+      if (!ctrl.signal.aborted) {
+        ctrl.abort();
+      }
+      backgroundAuxControllers.delete(ctrl);
+    }
+    if (isNativeAndroidApp()) {
+      await KoraOnDevice.cancelAiCoreGeneration().catch(() => {});
+      if (activeAuxRuntimeKind === 'litert') {
+        await KoraOnDevice.cancelLiteRtChat().catch(() => {});
+      }
+    }
+    emitLocalEngineActivity();
+  }
+  if (isNativeAndroidApp() && activeAuxRuntimeKind && activeAuxRuntimeKind !== 'api') {
+    const auxKind = activeAuxRuntimeKind;
+    activeAuxRuntimeKind = null;
+    if (auxKind === 'aicore') {
+      await withLocalEngineLock(async () => {
+        await KoraOnDevice.unloadAiCoreModel().catch(() => {});
+        if (activeAiCoreRuntimeInfo?.loaded) {
+          setActiveAiCoreRuntimeInfo({ ...activeAiCoreRuntimeInfo, loaded: false });
+        }
+      });
+    } else if (mainModelSwappedOutForAux) {
+      await unloadAllLocalLlm({ includeNightmare: false });
+    }
+  }
+}
+
 export async function runWithLocalLlmLifecycle<T>(
   settings: EngineSettings,
   models: LocalModel[],
@@ -928,7 +1271,16 @@ export async function runWithLocalLlmLifecycle<T>(
   const isLocal =
     isNativeAndroidApp() &&
     (settings.activeLlmRuntime === 'llama_native' ||
-      settings.activeLlmRuntime === 'litert_native');
+      settings.activeLlmRuntime === 'litert_native' ||
+      settings.activeLlmRuntime === 'aicore');
+
+  // Preempt active background/auxiliary tasks on explicit user chat/generation turn
+  if (options?.activityKind !== 'ltm' && (activeAuxRequests > 0 || activeAuxRuntimeKind !== null)) {
+    if (mainModelSwappedOutForAux) {
+      options?.onStatus?.('메인 모델 복귀 중…');
+    }
+    await preemptAuxiliaryTasksForMainChat().catch(() => undefined);
+  }
 
   if (!isLocal) {
     return await task();
@@ -940,7 +1292,7 @@ export async function runWithLocalLlmLifecycle<T>(
   const kind = options?.activityKind || 'llm';
   const label =
     options?.activityLabel ||
-    (kind === 'ltm' ? 'LTM 요약 중…' : '로컬 LLM 실행 중…');
+    (kind === 'ltm' ? 'LTM 요약 중…' : mainModelSwappedOutForAux ? '메인 모델 복귀 중…' : '로컬 LLM 실행 중…');
   const activityId = pushLocalActivity(kind, label);
 
   try {
@@ -958,6 +1310,409 @@ export async function runWithLocalLlmLifecycle<T>(
           ? settings.llmIdleUnloadSec
           : 60;
       scheduleLocalLlmIdleUnload(idleSec);
+    }
+  }
+}
+
+export interface ResolvedAuxiliaryRoute {
+  routeKind: 'main' | 'aicore' | 'local_model' | 'api';
+  effectiveSettings: EngineSettings;
+  usedAuxModel: boolean;
+  executionLabel: string;
+  targetModel?: LocalModel;
+}
+
+function getMainModelExecutionLabel(
+  baseSettings: EngineSettings,
+  models: LocalModel[]
+): string {
+  return baseSettings.activeLlmRuntime === 'aicore'
+    ? activeAiCoreRuntimeInfo?.modelName || 'Gemini Nano (AICore)'
+    : baseSettings.activeLlmRuntime === 'api'
+      ? baseSettings.llmModelName.trim() || '원격 API'
+      : models.find((m) => m.id === baseSettings.activeLocalModelId)?.fileName || '로컬 모델';
+}
+
+export function resolveAuxiliaryRouteSettings(
+  baseSettings: EngineSettings,
+  models: LocalModel[],
+  taskKind: AuxiliaryTaskKind
+): ResolvedAuxiliaryRoute {
+  const routing = baseSettings.auxiliaryModelRouting ?? DEFAULT_AUXILIARY_MODEL_ROUTING;
+  const slot =
+    taskKind === 'ltm'
+      ? routing.ltm
+      : taskKind === 'scene_prompt'
+        ? routing.scenePrompt
+        : routing.utility;
+
+  const mainLabel = getMainModelExecutionLabel(baseSettings, models);
+
+  if (!slot || slot.engine === 'main') {
+    return {
+      routeKind: 'main',
+      effectiveSettings: baseSettings,
+      usedAuxModel: false,
+      executionLabel: mainLabel,
+    };
+  }
+
+  if (slot.engine === 'aicore') {
+    if (!isNativeAndroidApp()) {
+      return {
+        routeKind: 'main',
+        effectiveSettings: baseSettings,
+        usedAuxModel: false,
+        executionLabel: mainLabel,
+      };
+    }
+    return {
+      routeKind: 'aicore',
+      effectiveSettings: {
+        ...baseSettings,
+        activeLlmRuntime: 'aicore',
+      },
+      usedAuxModel: baseSettings.activeLlmRuntime !== 'aicore',
+      executionLabel: activeAiCoreRuntimeInfo?.modelName || 'Gemini Nano (AICore)',
+    };
+  }
+
+  if (slot.engine === 'api') {
+    if (!baseSettings.llmBaseUrl?.trim()) {
+      return {
+        routeKind: 'main',
+        effectiveSettings: baseSettings,
+        usedAuxModel: false,
+        executionLabel: mainLabel,
+      };
+    }
+    return {
+      routeKind: 'api',
+      effectiveSettings: {
+        ...baseSettings,
+        activeLlmRuntime: 'api',
+      },
+      usedAuxModel: baseSettings.activeLlmRuntime !== 'api',
+      executionLabel: baseSettings.llmModelName.trim() || '원격 API',
+    };
+  }
+
+  if (slot.engine === 'local_model') {
+    const localLlms = models.filter((m) => m.category === 'llm' && Boolean(m.filePath));
+    const target = localLlms.find((m) => m.id === slot.localModelId);
+    if (!target || !isNativeAndroidApp()) {
+      return {
+        routeKind: 'main',
+        effectiveSettings: baseSettings,
+        usedAuxModel: false,
+        executionLabel: mainLabel,
+      };
+    }
+    const isLiteRt =
+      (target.format || '').toUpperCase() === 'LITERT' ||
+      /\.(litertlm|task)$/i.test(target.fileName);
+    const runtime: ActiveLlmRuntime = isLiteRt ? 'litert_native' : 'llama_native';
+    const sameAsMain =
+      baseSettings.activeLlmRuntime === runtime && baseSettings.activeLocalModelId === target.id;
+    return {
+      routeKind: sameAsMain ? 'main' : 'local_model',
+      effectiveSettings: sameAsMain
+        ? baseSettings
+        : {
+            ...baseSettings,
+            activeLlmRuntime: runtime,
+            activeLocalModelId: target.id,
+          },
+      usedAuxModel: !sameAsMain,
+      executionLabel: target.fileName,
+      targetModel: target,
+    };
+  }
+
+  return {
+    routeKind: 'main',
+    effectiveSettings: baseSettings,
+    usedAuxModel: false,
+    executionLabel: mainLabel,
+  };
+}
+
+function isRecoverableAuxiliaryError(err: unknown): boolean {
+  if (!err) return true;
+  if (err instanceof Error && err.name === 'AbortError') return false;
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '').toUpperCase()
+      : '';
+  if (code === 'CANCELLED') return false;
+  if (
+    code === 'SAFETY' ||
+    code === 'BACKGROUND_USE_BLOCKED' ||
+    code === 'BUSY' ||
+    code === 'PER_APP_BATTERY_USE_QUOTA_EXCEEDED' ||
+    code === 'UNAVAILABLE' ||
+    code === 'REQUEST_TOO_LARGE' ||
+    code === 'RESPONSE_ERROR' ||
+    code === 'NOT_ENOUGH_DISK_SPACE'
+  ) {
+    return true;
+  }
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes('aicore') ||
+    msg.includes('gemini nano') ||
+    msg.includes('안전 필터') ||
+    msg.includes('포그라운드') ||
+    msg.includes('배터리') ||
+    msg.includes('다른 요청') ||
+    msg.includes('사용할 수 없습니다') ||
+    msg.includes('모델 파일이 없습니다') ||
+    msg.includes('로드')
+  );
+}
+
+async function unloadAuxEngineNow(
+  auxKind: 'aicore' | 'llama' | 'litert' | 'api' | null,
+  mainWasLocalAndIntact: boolean
+): Promise<void> {
+  if (auxIdleUnloadTimer !== null) {
+    window.clearTimeout(auxIdleUnloadTimer);
+    auxIdleUnloadTimer = null;
+  }
+  if (!isNativeAndroidApp() || !auxKind || auxKind === 'api') {
+    activeAuxRuntimeKind = null;
+    activeAuxMainRuntimeKind = null;
+    return;
+  }
+  activeAuxRuntimeKind = null;
+  activeAuxMainRuntimeKind = null;
+  if (auxKind === 'aicore' && mainWasLocalAndIntact) {
+    await withLocalEngineLock(async () => {
+      await KoraOnDevice.unloadAiCoreModel().catch(() => {});
+      if (activeAiCoreRuntimeInfo?.loaded) {
+        setActiveAiCoreRuntimeInfo({ ...activeAiCoreRuntimeInfo, loaded: false });
+      }
+    });
+    return;
+  }
+  await unloadAllLocalLlm({ includeNightmare: false }).catch(() => undefined);
+}
+
+function scheduleAuxIdleUnload(
+  auxKind: 'aicore' | 'llama' | 'litert',
+  mainWasLocalAndIntact: boolean,
+  delaySec: number,
+  ramThresholdGB: number
+): void {
+  if (auxIdleUnloadTimer !== null) {
+    window.clearTimeout(auxIdleUnloadTimer);
+    auxIdleUnloadTimer = null;
+  }
+  if (!isNativeAndroidApp()) return;
+  const runUnload = async () => {
+    if (activeAuxRequests > 0) return;
+    await unloadAuxEngineNow(auxKind, mainWasLocalAndIntact);
+  };
+  if (delaySec <= 0) {
+    void runUnload();
+    return;
+  }
+  void readAvailableRamSnapshot().then((ram) => {
+    if (activeAuxRequests > 0) return;
+    if (ram.lowMemory || (ram.freeRamGB !== null && ram.freeRamGB < ramThresholdGB)) {
+      void runUnload();
+      return;
+    }
+    auxIdleUnloadTimer = window.setTimeout(() => {
+      auxIdleUnloadTimer = null;
+      void runUnload();
+    }, delaySec * 1000);
+  });
+}
+
+export interface AuxiliaryRoutingTaskMeta {
+  usedAuxModel: boolean;
+  fallbackUsed: boolean;
+  executionLabel: string;
+}
+
+/**
+ * Coordinates task-specific auxiliary model execution (LTM, scene prompts, utility):
+ * - Checks live available RAM before swapping and enforces exclusive single-slot swap on tight RAM
+ * - Optionally keeps resident main local LLM alive when calling system AICore if RAM >= threshold
+ * - Supports user-input preemption (aborts aux work + cancels native stream immediately)
+ * - Auto-unloads aux weights immediately on tight RAM or after short idle delay (`auxIdleUnloadSec`)
+ * - Falls back cleanly to the main engine on recoverable AICore/aux errors (SAFETY, BUSY, quota, etc.)
+ */
+export async function runWithAuxiliaryRouting<T>(options: {
+  baseSettings: EngineSettings;
+  models: LocalModel[];
+  taskKind: AuxiliaryTaskKind;
+  task: (
+    effectiveSettings: EngineSettings,
+    signal: AbortSignal,
+    meta: AuxiliaryRoutingTaskMeta
+  ) => Promise<T>;
+  signal?: AbortSignal;
+  onStatus?: (msg: string) => void;
+  activityLabel?: string;
+  requireVision?: boolean;
+  allowFallbackToMain?: boolean;
+}): Promise<T> {
+  const resolved = resolveAuxiliaryRouteSettings(
+    options.baseSettings,
+    options.models,
+    options.taskKind
+  );
+  const auxCtrl = new AbortController();
+  const onParentAbort = () => {
+    if (!auxCtrl.signal.aborted) auxCtrl.abort();
+  };
+  if (options.signal) {
+    if (options.signal.aborted) {
+      auxCtrl.abort();
+    } else {
+      options.signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+
+  const cleanupSignalLink = () => {
+    if (options.signal) {
+      options.signal.removeEventListener('abort', onParentAbort);
+    }
+  };
+
+  if (!resolved.usedAuxModel) {
+    try {
+      return await runWithLocalLlmLifecycle(
+        options.baseSettings,
+        options.models,
+        () =>
+          options.task(options.baseSettings, auxCtrl.signal, {
+            usedAuxModel: false,
+            fallbackUsed: false,
+            executionLabel: resolved.executionLabel,
+          }),
+        {
+          onStatus: options.onStatus,
+          requireVision: options.requireVision,
+          activityKind: options.taskKind === 'ltm' ? 'ltm' : 'llm',
+          activityLabel: options.activityLabel,
+        }
+      );
+    } finally {
+      cleanupSignalLink();
+    }
+  }
+
+  const guard = getEffectiveRamGuard(options.baseSettings);
+  const auxRuntime = resolved.effectiveSettings.activeLlmRuntime;
+  const auxKind: 'aicore' | 'llama' | 'litert' | 'api' =
+    auxRuntime === 'aicore'
+      ? 'aicore'
+      : auxRuntime === 'litert_native'
+        ? 'litert'
+        : auxRuntime === 'llama_native'
+          ? 'llama'
+          : 'api';
+
+  if (auxIdleUnloadTimer !== null) {
+    window.clearTimeout(auxIdleUnloadTimer);
+    auxIdleUnloadTimer = null;
+  }
+
+  activeAuxRequests += 1;
+  backgroundAuxControllers.add(auxCtrl);
+  const activityId = pushLocalActivity(
+    options.taskKind === 'ltm' ? 'ltm' : 'llm',
+    options.activityLabel || '보조 모델 전환 중…'
+  );
+
+  let usedFallback = false;
+  try {
+    if (auxCtrl.signal.aborted) {
+      const abortErr = new Error('보조 작업이 취소되었습니다.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+
+    if (auxKind !== 'api' && isNativeAndroidApp()) {
+      const mainWasLocal =
+        options.baseSettings.activeLlmRuntime === 'llama_native' ||
+        options.baseSettings.activeLlmRuntime === 'litert_native';
+      if (auxKind !== 'aicore' && mainWasLocal) {
+        mainModelSwappedOutForAux = true;
+      }
+      activeAuxRuntimeKind = auxKind;
+      activeAuxMainRuntimeKind = options.baseSettings.activeLlmRuntime;
+      if (auxKind !== 'aicore' || guard.autoRamGuard || !guard.allowAiCoreCoexistWhenRamHigh) {
+        options.onStatus?.('보조 모델 전환 중…');
+      }
+      await ensureLocalLlmLoaded(
+        resolved.effectiveSettings,
+        options.models,
+        options.onStatus,
+        {
+          requireVision: options.requireVision,
+          isAuxiliary: true,
+        }
+      );
+    }
+
+    return await options.task(resolved.effectiveSettings, auxCtrl.signal, {
+      usedAuxModel: true,
+      fallbackUsed: false,
+      executionLabel: resolved.executionLabel,
+    });
+  } catch (err) {
+    const canFallback =
+      options.allowFallbackToMain !== false &&
+      !auxCtrl.signal.aborted &&
+      !options.signal?.aborted &&
+      isRecoverableAuxiliaryError(err);
+
+    if (canFallback) {
+      usedFallback = true;
+      await unloadAuxEngineNow(
+        activeAuxRuntimeKind,
+        !mainModelSwappedOutForAux &&
+          (activeAuxMainRuntimeKind === 'llama_native' ||
+            activeAuxMainRuntimeKind === 'litert_native')
+      );
+      options.onStatus?.('보조 모델 사용 불가 — 메인 모델로 전환 중…');
+      return await runWithLocalLlmLifecycle(
+        options.baseSettings,
+        options.models,
+        () =>
+          options.task(options.baseSettings, auxCtrl.signal, {
+            usedAuxModel: false,
+            fallbackUsed: true,
+            executionLabel: getMainModelExecutionLabel(
+              options.baseSettings,
+              options.models
+            ),
+          }),
+        {
+          onStatus: options.onStatus,
+          requireVision: options.requireVision,
+          activityKind: options.taskKind === 'ltm' ? 'ltm' : 'llm',
+          activityLabel: mainModelSwappedOutForAux ? '메인 모델 복귀 중…' : options.activityLabel,
+        }
+      );
+    }
+    throw err;
+  } finally {
+    backgroundAuxControllers.delete(auxCtrl);
+    cleanupSignalLink();
+    activeAuxRequests = Math.max(0, activeAuxRequests - 1);
+    popLocalActivity(activityId);
+
+    if (!usedFallback && activeAuxRequests === 0 && auxKind !== 'api' && isNativeAndroidApp()) {
+      const mainStillIntact =
+        !mainModelSwappedOutForAux &&
+        (options.baseSettings.activeLlmRuntime === 'llama_native' ||
+          options.baseSettings.activeLlmRuntime === 'litert_native');
+      scheduleAuxIdleUnload(auxKind, mainStillIntact, guard.auxIdleUnloadSec, guard.ramThresholdGB);
     }
   }
 }
