@@ -321,6 +321,8 @@ export interface CharacterCard {
   comfyWorkflowJson?: string;
   comfyWorkflowName?: string;
   comfyPromptMode?: CharacterComfyPromptMode;
+  /** Non-destructive per-node overrides for model/CLIP/VAE loaders and LoRA nodes. */
+  comfyWorkflowOverrides?: ComfyWorkflowOverrides;
   largePortrait?: boolean;
   removedQuotes?: boolean;
   hideAllImages?: boolean;
@@ -338,6 +340,46 @@ export interface CharacterAvatarPosition {
 }
 
 export type CharacterComfyPromptMode = 'append' | 'replace';
+
+export interface ComfyPowerLoraSlotOverride {
+  id: string;
+  on: boolean;
+  lora: string;
+  /** Unlimited strength (never clamped; e.g. -15, +15) */
+  strength: number;
+  /** Optional separate CLIP strength (rgthree strengthTwo); omitted when unified */
+  strengthTwo?: number;
+}
+
+export interface ComfySingleLoraOverride {
+  enabled: boolean;
+  lora: string;
+  /** Remembered active model strength even when enabled === false (unlimited, never clamped) */
+  strength: number;
+  /** Remembered active CLIP strength if node has strength_clip (unlimited, never clamped) */
+  strengthClip?: number;
+}
+
+export interface ComfyStackLoraSlotOverride {
+  index: number;
+  enabled: boolean;
+  lora: string;
+  /** Unlimited model strength (never clamped) */
+  strength: number;
+  /** Unlimited CLIP strength when stack slot supports it (never clamped) */
+  strengthClip?: number;
+}
+
+export interface ComfyWorkflowOverrides {
+  /** Model / CLIP / VAE loader field overrides: nodeId -> inputKey -> verbatim filename */
+  modelInputs?: Record<string, Record<string, string>>;
+  /** Pattern (A): Dynamic object-slot LoRA nodes (Power Lora Loader (rgthree) etc.) */
+  powerLoras?: Record<string, ComfyPowerLoraSlotOverride[]>;
+  /** Pattern (B): Standard single LoRA nodes (LoraLoader, LoraLoaderModelOnly etc.) */
+  singleLoras?: Record<string, ComfySingleLoraOverride>;
+  /** Pattern (C): Multi-slot stack LoRA nodes (CR LoRA Stack, LoraLoaderStack etc.) */
+  stackLoras?: Record<string, Record<number, ComfyStackLoraSlotOverride>>;
+}
 
 export interface CharacterVisualOutfit {
   id: string;

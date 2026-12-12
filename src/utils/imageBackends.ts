@@ -2,10 +2,16 @@ import { CapacitorHttp } from '@capacitor/core';
 import { boundedUnzipBytes } from './fileParsers';
 import type {
   ActiveLoraItem,
+  ComfyWorkflowOverrides,
   CustomImageApiProtocol,
   EngineSettings,
   ImageBackendMode,
 } from '../types/studio';
+import {
+  applyComfyWorkflowOverridesToGraph,
+  loadCachedComfyWorkflowSchema,
+  type ComfyApiGraphLike,
+} from './comfyWorkflowControls';
 import {
   buildHttpFallbackUrl,
   buildHttpsUpgradeUrl,
@@ -52,6 +58,8 @@ export interface GenerateImageParams {
   overrideComfyWorkflowJson?: string;
   overrideComfyWorkflowName?: string;
   comfyPromptMode?: 'append' | 'replace';
+  /** Non-destructive node overrides (Model/CLIP/VAE & LoRA nodes) for per-character ComfyUI workflow */
+  overrideComfyWorkflowOverrides?: ComfyWorkflowOverrides;
   signal?: AbortSignal;
   onProgress?: (progress: ImageGenerationProgress) => void;
 }
@@ -2118,6 +2126,15 @@ async function generateViaComfyUi(
     positivePromptMode: isCharacterOverride ? params.comfyPromptMode || 'append' : 'replace',
   });
 
+  const finalPromptGraph =
+    isCharacterOverride && params.overrideComfyWorkflowOverrides
+      ? applyComfyWorkflowOverridesToGraph(
+          promptGraph as ComfyApiGraphLike,
+          params.overrideComfyWorkflowOverrides,
+          loadCachedComfyWorkflowSchema(base)
+        )
+      : promptGraph;
+
   const clientId = `kora-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
   // Live ComfyUI WebSocket for step progress & real-time binary preview JPEG frames
@@ -2201,7 +2218,7 @@ async function generateViaComfyUi(
       method: 'POST',
       token,
       extraHeaders,
-      payload: { prompt: promptGraph, client_id: clientId },
+      payload: { prompt: finalPromptGraph, client_id: clientId },
       timeoutMs: 30000,
       signal: params.signal,
     });

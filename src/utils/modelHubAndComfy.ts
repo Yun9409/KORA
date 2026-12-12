@@ -7,6 +7,37 @@ import {
   uint8ToBase64,
   type GenerateImageResult,
 } from './imageBackends';
+import {
+  buildComfyWorkflowSchemaCache,
+  saveCachedComfyWorkflowSchema,
+  type ComfyObjectInfoMap,
+  type ComfyPcWorkflowSchemaCache,
+} from './comfyWorkflowControls';
+
+export {
+  applyComfyWorkflowOverridesToGraph,
+  buildComfyWorkflowSchemaCache,
+  detectComfyWorkflowControls,
+  extractChoicesFromInputSpec,
+  getCandidateChoicesForModelField,
+  getCandidateLoraChoices,
+  getSchemaChoicesForNodeInput,
+  loadCachedComfyWorkflowSchema,
+  saveCachedComfyWorkflowSchema,
+  type ComfyModelFieldRole,
+  type ComfyObjectInfoMap,
+  type ComfyObjectInfoNode,
+  type ComfyPcWorkflowSchemaCache,
+  type DetectedComfyLoraNode,
+  type DetectedComfyModelField,
+  type DetectedComfyModelNode,
+  type DetectedComfyWorkflowControls,
+  type DetectedPowerLoraNode,
+  type DetectedPowerLoraSlot,
+  type DetectedSingleLoraNode,
+  type DetectedStackLoraNode,
+  type DetectedStackLoraSlot,
+} from './comfyWorkflowControls';
 
 // ============================================================================
 // 1. On-Device LLM Model Hub (Hugging Face · GGUF / LiteRT-LM Only)
@@ -1410,4 +1441,158 @@ export function validateAndSummarizeComfyWorkflow(
       typeof negFields[0]?.value === 'string' ? negFields[0].value.trim().slice(0, 140) : undefined,
     summary: summaryParts.join(' · '),
   };
+}
+
+async function fetchComfyModelsFolder(
+  base: string,
+  folder: string,
+  token: string,
+  signal?: AbortSignal
+): Promise<string[]> {
+  try {
+    const res = await resolveRemoteOrJsonCall({
+      targetUrl: `${base}/models/${encodeURIComponent(folder)}`,
+      method: 'GET',
+      token,
+      extraHeaders: {},
+      timeoutMs: 10000,
+      signal,
+    });
+    return Array.isArray(res.data)
+      ? res.data.filter((x): x is string => typeof x === 'string')
+      : [];
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') throw err;
+    return [];
+  }
+}
+
+/**
+ * Fetches PC ComfyUI `/object_info` (and `/models/loras`, with per-class & `/models/*` fallback),
+ * builds the schema/file cache, persists it to localStorage, and returns it.
+ */
+export async function fetchComfyWorkflowSchemaCatalog(
+  settings: EngineSettings,
+  graph?: ComfyApiGraph | null,
+  signal?: AbortSignal
+): Promise<ComfyPcWorkflowSchemaCache> {
+  const base = normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188');
+  const token = getEffectiveImageToken(settings, 'comfyui');
+  const graphClassTypes = graph
+    ? Array.from(
+        new Set(
+          Object.values(graph)
+            .map((n) => n?.class_type)
+            .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+        )
+      )
+    : [];
+
+  let objectInfo: ComfyObjectInfoMap = {};
+  let objInfoSucceeded = false;
+  let firstError: unknown = null;
+
+  const [objResult, lorasFromModels] = await Promise.all([
+    resolveRemoteOrJsonCall({
+      targetUrl: `${base}/object_info`,
+      method: 'GET',
+      token,
+      extraHeaders: {},
+      timeoutMs: 20000,
+      signal,
+    }).catch((err) => {
+      if (err instanceof Error && err.name === 'AbortError') throw err;
+      firstError = err;
+      return null;
+    }),
+    fetchComfyModelsFolder(base, 'loras', token, signal),
+  ]);
+
+  if (objResult?.data && typeof objResult.data === 'object' && !Array.isArray(objResult.data)) {
+    objectInfo = objResult.data as ComfyObjectInfoMap;
+    objInfoSucceeded = Object.keys(objectInfo).length > 0;
+  }
+
+  let extraFolders: Partial<ComfyPcWorkflowSchemaCache['folderFallbacks']> = {
+    loras: lorasFromModels,
+  };
+
+  if (!objInfoSucceeded) {
+    const fallbackClasses = Array.from(
+      new Set([
+        ...graphClassTypes,
+        'CheckpointLoaderSimple',
+        'UNETLoader',
+        'CLIPLoader',
+        'DualCLIPLoader',
+        'VAELoader',
+        'LoraLoader',
+        'LoraLoaderModelOnly',
+      ])
+    ).slice(0, 48);
+
+    const [perNodeResults, ckpts, diffModels, unets, textEnc, clips, vaes] = await Promise.all([
+      Promise.all(
+        fallbackClasses.map((cls) =>
+          resolveRemoteOrJsonCall({
+            targetUrl: `${base}/object_info/${encodeURIComponent(cls)}`,
+            method: 'GET',
+            token,
+            extraHeaders: {},
+            timeoutMs: 10000,
+            signal,
+          })
+            .then((res) =>
+              res.data && typeof res.data === 'object' ? (res.data as ComfyObjectInfoMap) : null
+            )
+            .catch((err) => {
+              if (err instanceof Error && err.name === 'AbortError') throw err;
+              return null;
+            })
+        )
+      ),
+      fetchComfyModelsFolder(base, 'checkpoints', token, signal),
+      fetchComfyModelsFolder(base, 'diffusion_models', token, signal),
+      fetchComfyModelsFolder(base, 'unet', token, signal),
+      fetchComfyModelsFolder(base, 'text_encoders', token, signal),
+      fetchComfyModelsFolder(base, 'clip', token, signal),
+      fetchComfyModelsFolder(base, 'vae', token, signal),
+    ]);
+
+    for (const part of perNodeResults) {
+      if (part) {
+        Object.assign(objectInfo, part);
+      }
+    }
+
+    extraFolders = {
+      checkpoints: ckpts,
+      unets: Array.from(new Set([...diffModels, ...unets])),
+      clips: Array.from(new Set([...textEnc, ...clips])),
+      vaes,
+      loras: lorasFromModels,
+    };
+
+    const hasAnyData =
+      Object.keys(objectInfo).length > 0 ||
+      ckpts.length > 0 ||
+      diffModels.length > 0 ||
+      unets.length > 0 ||
+      textEnc.length > 0 ||
+      clips.length > 0 ||
+      vaes.length > 0 ||
+      lorasFromModels.length > 0;
+
+    if (!hasAnyData) {
+      const msg =
+        firstError instanceof Error
+          ? firstError.message
+          : 'PC ComfyUI 서버에서 /object_info 및 모델 목록을 불러오지 못했습니다.';
+      throw new Error(msg);
+    }
+  }
+
+  const cache = buildComfyWorkflowSchemaCache(base, objectInfo, extraFolders, graphClassTypes);
+  saveCachedComfyWorkflowSchema(cache);
+  return cache;
 }

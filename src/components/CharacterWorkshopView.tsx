@@ -52,6 +52,7 @@ import {
   type ImageGenerationProgress,
 } from '../utils/imageBackends';
 import { validateAndSummarizeComfyWorkflow } from '../utils/modelHubAndComfy';
+import { CharComfyWorkflowEditor } from './CharComfyWorkflowEditor';
 import {
   probeImageDimensions,
   saveGalleryImageToIdb,
@@ -1035,6 +1036,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           comfyWorkflowJson: validation.normalizedJson,
           comfyWorkflowName: file.name,
           comfyPromptMode: activeChar.comfyPromptMode || 'append',
+          comfyWorkflowOverrides: undefined,
         },
         targetCharId
       );
@@ -2757,6 +2759,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             overrideComfyWorkflowJson: activeChar.comfyWorkflowJson?.trim() || undefined,
             overrideComfyWorkflowName: activeChar.comfyWorkflowName?.trim() || undefined,
             comfyPromptMode: activeChar.comfyPromptMode || 'append',
+            overrideComfyWorkflowOverrides: activeChar.comfyWorkflowOverrides,
             signal: controller.signal,
             onProgress: (prog) => {
               if (controller.signal.aborted) return;
@@ -3702,6 +3705,16 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                       </div>
                     </div>
 
+                    <CharComfyWorkflowEditor
+                      workflowJson={activeChar.comfyWorkflowJson}
+                      overrides={activeChar.comfyWorkflowOverrides}
+                      settings={settings}
+                      onChangeOverrides={(next) =>
+                        updateCharField({ comfyWorkflowOverrides: next })
+                      }
+                      onNotice={setNotice}
+                    />
+
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
@@ -3719,6 +3732,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                             comfyWorkflowJson: undefined,
                             comfyWorkflowName: undefined,
                             comfyPromptMode: undefined,
+                            comfyWorkflowOverrides: undefined,
                           });
                           setNotice('캐릭터 전용 ComfyUI 워크플로우를 제거했습니다.');
                         }}

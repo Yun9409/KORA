@@ -2315,6 +2315,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             overrideComfyWorkflowJson: activeChar.comfyWorkflowJson?.trim() || undefined,
             overrideComfyWorkflowName: activeChar.comfyWorkflowName?.trim() || undefined,
             comfyPromptMode: activeChar.comfyPromptMode || 'append',
+            overrideComfyWorkflowOverrides: activeChar.comfyWorkflowOverrides,
             signal: controller.signal,
             onProgress: handleSceneProgress,
           }),
