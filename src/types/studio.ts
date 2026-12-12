@@ -423,6 +423,67 @@ export interface RisuPreset {
   originalSamplingOverrides?: PresetSamplingOverrides;
 }
 
+export type ExtractedImageSourceFormat = 'comfyui' | 'a1111' | 'novelai' | 'unknown';
+
+export interface ExtractedImageModel {
+  name: string;
+  role: 'checkpoint' | 'unet' | 'clip' | 'vae' | 'model';
+  nodeId?: string;
+  inputKey?: string;
+  classType?: string;
+}
+
+export interface ExtractedImageLora {
+  name: string;
+  strength: number;
+  strengthClip?: number;
+  enabled: boolean;
+  hash?: string;
+}
+
+export interface ExtractedImageMeta {
+  hasMetadata: boolean;
+  sourceFormat: ExtractedImageSourceFormat;
+  positivePrompt: string;
+  rawPositivePrompt?: string;
+  negativePrompt: string;
+  model?: string;
+  models: ExtractedImageModel[];
+  loras: ExtractedImageLora[];
+  width?: number;
+  height?: number;
+  steps?: number;
+  cfgScale?: number;
+  sampler?: string;
+  scheduler?: string;
+  seed?: number;
+}
+
+export type VisionImageStyleCategory =
+  | 'photorealistic'
+  | '2d_anime'
+  | 'semi_realistic'
+  | '3d_cg'
+  | 'oil_painting'
+  | 'watercolor'
+  | 'pixel_art'
+  | 'other';
+
+export type VisionAspectRatio = 'portrait' | 'landscape' | 'square';
+
+export interface VisionReversePromptResult {
+  styleCategory: VisionImageStyleCategory;
+  styleLabel: string;
+  positivePrompt: string;
+  negativePrompt: string;
+  aspectRatio: VisionAspectRatio;
+  suggestedWidth: number;
+  suggestedHeight: number;
+  appliedUserHint?: string;
+  analyzedByModel?: string;
+  analyzedAt: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -433,6 +494,10 @@ export interface ChatMessage {
   modelUsed?: string;
   greetingIndex?: number;
   attachedImage?: string;
+  /** Extracted generation metadata from the original image file before any resizing */
+  imageMeta?: ExtractedImageMeta;
+  /** Vision LLM reverse-prompt analysis when metadata was absent */
+  visionAnalysis?: VisionReversePromptResult;
   /** PocketRisu per-message context exclusion (still shown in UI, skipped from LLM prompt) */
   disabled?: boolean;
   statusCard?: {

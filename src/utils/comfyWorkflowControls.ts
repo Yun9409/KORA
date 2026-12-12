@@ -1288,6 +1288,205 @@ export function applyComfyWorkflowOverridesToGraph<T extends ComfyApiGraphLike>(
   return cloned;
 }
 
+function normalizeAssetPathSlash(raw: string): string {
+  return raw.replace(/\\/g, '/').trim().toLowerCase();
+}
+
+function normalizeAssetBasename(raw: string): string {
+  const slash = normalizeAssetPathSlash(raw);
+  return slash.split('/').pop() || slash;
+}
+
+function stripAssetExtension(raw: string): string {
+  return raw.replace(/\.(safetensors|ckpt|pt|pth|bin|gguf|sft)$/i, '');
+}
+
+/**
+ * Matches a requested model/LoRA filename against a list of PC ComfyUI candidates
+ * (exact -> slash-insensitive -> basename -> extensionless stem), returning the verbatim PC string.
+ */
+export function matchComfyAssetInCache(
+  requestedName: string,
+  candidates: string[]
+): string | null {
+  const clean = (requestedName || '').trim();
+  if (!clean || candidates.length === 0) return null;
+
+  if (candidates.includes(clean)) return clean;
+
+  const targetSlash = normalizeAssetPathSlash(clean);
+  for (const cand of candidates) {
+    if (normalizeAssetPathSlash(cand) === targetSlash) return cand;
+  }
+
+  const targetBase = normalizeAssetBasename(clean);
+  for (const cand of candidates) {
+    if (normalizeAssetBasename(cand) === targetBase) return cand;
+  }
+
+  const targetStem = stripAssetExtension(targetBase);
+  if (targetStem) {
+    for (const cand of candidates) {
+      if (stripAssetExtension(normalizeAssetBasename(cand)) === targetStem) {
+        return cand;
+      }
+    }
+  }
+
+  return null;
+}
+
+export interface ComfyDynamicOverrideSpec {
+  models?: Array<{ role: ComfyModelFieldRole; name: string }>;
+  loras?: Array<{
+    name: string;
+    strength: number;
+    strengthClip?: number;
+    enabled: boolean;
+  }>;
+}
+
+/**
+ * Builds non-destructive `ComfyWorkflowOverrides` from an extracted/edited model+LoRA spec
+ * mapped onto the target ComfyUI API graph's detected Model/CLIP/VAE and LoRA nodes.
+ */
+export function buildComfyOverridesFromExtractedSpec(
+  graph: ComfyApiGraphLike,
+  schemaCache: ComfyPcWorkflowSchemaCache | null | undefined,
+  spec: ComfyDynamicOverrideSpec,
+  baseOverrides?: ComfyWorkflowOverrides | null
+): ComfyWorkflowOverrides | undefined {
+  const detected = detectComfyWorkflowControls(graph, schemaCache);
+  const nextModelInputs: Record<string, Record<string, string>> = {};
+  if (baseOverrides?.modelInputs) {
+    for (const [nodeId, fields] of Object.entries(baseOverrides.modelInputs)) {
+      nextModelInputs[nodeId] = { ...fields };
+    }
+  }
+
+  const requestedModels = (spec.models || []).filter((m) => m.name && m.name.trim());
+  if (requestedModels.length > 0 && detected.modelNodes.length > 0) {
+    const resolveForField = (
+      field: DetectedComfyModelField & { classType: string },
+      requested: string
+    ) => {
+      const choices = getCandidateChoicesForModelField(field, schemaCache);
+      return (choices.length > 0 ? matchComfyAssetInCache(requested, choices) : null) || requested;
+    };
+
+    // Match each detected model field by exact role first, or checkpoint <-> unet <-> model fallback
+    for (const mNode of detected.modelNodes) {
+      for (const field of mNode.fields) {
+        const directMatch = requestedModels.find((rm) => rm.role === field.role);
+        const primaryFallback =
+          field.role === 'checkpoint' || field.role === 'unet' || field.role === 'model'
+            ? requestedModels.find(
+                (rm) => rm.role === 'checkpoint' || rm.role === 'unet' || rm.role === 'model'
+              )
+            : undefined;
+        const chosen = directMatch || primaryFallback;
+        if (!chosen) continue;
+        const resolved = resolveForField(
+          { ...field, classType: mNode.classType },
+          chosen.name.trim()
+        );
+        if (!nextModelInputs[mNode.nodeId]) nextModelInputs[mNode.nodeId] = {};
+        nextModelInputs[mNode.nodeId][field.inputKey] = resolved;
+      }
+    }
+  }
+
+  const nextPowerLoras: Record<string, ComfyPowerLoraSlotOverride[]> = {
+    ...(baseOverrides?.powerLoras || {}),
+  };
+  const nextSingleLoras: Record<string, ComfySingleLoraOverride> = {
+    ...(baseOverrides?.singleLoras || {}),
+  };
+  const nextStackLoras: Record<string, Record<number, ComfyStackLoraSlotOverride>> = {
+    ...(baseOverrides?.stackLoras || {}),
+  };
+
+  if (spec.loras !== undefined && detected.loraNodes.length > 0) {
+    const enabledLoras = spec.loras.filter(
+      (l) => l.enabled && l.name && l.name.trim() && l.name.trim().toLowerCase() !== 'none'
+    );
+
+    const resolveLoraName = (node: DetectedComfyLoraNode, rawName: string, slotKey?: string) => {
+      const choices = getCandidateLoraChoices(node, schemaCache, slotKey);
+      return (choices.length > 0 ? matchComfyAssetInCache(rawName, choices) : null) || rawName;
+    };
+
+    const powerNode = detected.loraNodes.find((n) => n.kind === 'power_lora');
+    if (powerNode && powerNode.kind === 'power_lora') {
+      nextPowerLoras[powerNode.nodeId] = enabledLoras.map((l, idx) => ({
+        id: `ext-${idx}`,
+        on: true,
+        lora: resolveLoraName(powerNode, l.name.trim()),
+        strength: Number.isFinite(l.strength) ? l.strength : 1,
+        ...(l.strengthClip !== undefined && Number.isFinite(l.strengthClip)
+          ? { strengthTwo: l.strengthClip }
+          : {}),
+      }));
+    } else {
+      let cursor = 0;
+      for (const node of detected.loraNodes) {
+        if (node.kind === 'stack_lora') {
+          const slotMap: Record<number, ComfyStackLoraSlotOverride> = {};
+          for (const slot of node.slots) {
+            const item = enabledLoras[cursor++];
+            if (item) {
+              slotMap[slot.index] = {
+                index: slot.index,
+                enabled: true,
+                lora: resolveLoraName(node, item.name.trim(), slot.loraKey),
+                strength: Number.isFinite(item.strength) ? item.strength : 1,
+                ...(item.strengthClip !== undefined && Number.isFinite(item.strengthClip)
+                  ? { strengthClip: item.strengthClip }
+                  : {}),
+              };
+            } else {
+              slotMap[slot.index] = {
+                index: slot.index,
+                enabled: false,
+                lora: slot.defaultLora || 'None',
+                strength: 0,
+              };
+            }
+          }
+          nextStackLoras[node.nodeId] = slotMap;
+        } else if (node.kind === 'single_lora') {
+          const item = enabledLoras[cursor++];
+          if (item) {
+            nextSingleLoras[node.nodeId] = {
+              enabled: true,
+              lora: resolveLoraName(node, item.name.trim(), node.loraKey),
+              strength: Number.isFinite(item.strength) ? item.strength : 1,
+              ...(item.strengthClip !== undefined && Number.isFinite(item.strengthClip)
+                ? { strengthClip: item.strengthClip }
+                : {}),
+            };
+          } else {
+            nextSingleLoras[node.nodeId] = {
+              enabled: false,
+              lora: node.defaultLora || 'None',
+              strength: 0,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  const out: ComfyWorkflowOverrides = {
+    ...(Object.keys(nextModelInputs).length > 0 ? { modelInputs: nextModelInputs } : {}),
+    ...(Object.keys(nextPowerLoras).length > 0 ? { powerLoras: nextPowerLoras } : {}),
+    ...(Object.keys(nextSingleLoras).length > 0 ? { singleLoras: nextSingleLoras } : {}),
+    ...(Object.keys(nextStackLoras).length > 0 ? { stackLoras: nextStackLoras } : {}),
+  };
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export type {
   ComfyPowerLoraSlotOverride,
   ComfySingleLoraOverride,

@@ -22,7 +22,6 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { unzlibSync } from 'fflate';
 import { AnimatePresence, motion } from 'motion/react';
 import type {
   CharacterCard,
@@ -35,6 +34,7 @@ import {
   generateStudioImage,
   type ImageGenerationProgress,
 } from '../utils/imageBackends';
+import { extractImageMetadataFromDataUrl } from '../utils/imageMetadataExtractor';
 import {
   clearAllGalleryItemsCompletely,
   computeDataUrlFingerprint,
@@ -143,256 +143,6 @@ function isPlaceholderOrFilenamePrompt(prompt: string, fileName?: string): boole
   return false;
 }
 
-function extractPngGenerationMetadata(
-  dataUrl?: string,
-): { prompt: string; negativePrompt: string; seed?: number } | null {
-  if (!dataUrl || typeof dataUrl !== 'string') return null;
-  const match = /^data:image\/png;base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
-  if (!match) return null;
-
-  try {
-    const bin = atob(match[1].replace(/\s+/g, ''));
-    if (bin.length < 16) return null;
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i += 1) {
-      bytes[i] = bin.charCodeAt(i);
-    }
-
-    const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-    for (let i = 0; i < sig.length; i += 1) {
-      if (bytes[i] !== sig[i]) return null;
-    }
-
-    const utf8 = new TextDecoder('utf-8', { fatal: false });
-    const textChunks: Record<string, string> = {};
-    let offset = 8;
-
-    while (offset + 8 <= bytes.length) {
-      const length =
-        ((bytes[offset] << 24) |
-          (bytes[offset + 1] << 16) |
-          (bytes[offset + 2] << 8) |
-          bytes[offset + 3]) >>>
-        0;
-      const type = String.fromCharCode(
-        bytes[offset + 4],
-        bytes[offset + 5],
-        bytes[offset + 6],
-        bytes[offset + 7],
-      );
-      const dataStart = offset + 8;
-      const dataEnd = dataStart + length;
-      if (dataEnd + 4 > bytes.length) break;
-      if (type === 'IEND') break;
-
-      if (type === 'tEXt' && length > 0) {
-        const chunk = bytes.subarray(dataStart, dataEnd);
-        const nullIdx = chunk.indexOf(0);
-        if (nullIdx > 0) {
-          const key = utf8.decode(chunk.subarray(0, nullIdx)).trim();
-          const lowerKey = key.toLowerCase();
-          if (
-            lowerKey === 'parameters' ||
-            lowerKey === 'prompt' ||
-            lowerKey === 'description' ||
-            lowerKey === 'comment'
-          ) {
-            textChunks[lowerKey] = utf8.decode(chunk.subarray(nullIdx + 1));
-          }
-        }
-      } else if (type === 'zTXt' && length > 2) {
-        const chunk = bytes.subarray(dataStart, dataEnd);
-        const nullIdx = chunk.indexOf(0);
-        if (nullIdx > 0 && nullIdx + 2 <= chunk.length) {
-          const key = utf8.decode(chunk.subarray(0, nullIdx)).trim().toLowerCase();
-          const compMethod = chunk[nullIdx + 1];
-          if (
-            compMethod === 0 &&
-            (key === 'parameters' ||
-              key === 'prompt' ||
-              key === 'description' ||
-              key === 'comment')
-          ) {
-            try {
-              const rawText = unzlibSync(chunk.subarray(nullIdx + 2));
-              textChunks[key] = utf8.decode(rawText);
-            } catch {
-              // Ignore corrupt zTXt chunk
-            }
-          }
-        }
-      } else if (type === 'iTXt' && length > 4) {
-        const chunk = bytes.subarray(dataStart, dataEnd);
-        const keyEnd = chunk.indexOf(0);
-        if (keyEnd > 0 && keyEnd + 2 < chunk.length) {
-          const key = utf8.decode(chunk.subarray(0, keyEnd)).trim().toLowerCase();
-          const compressionFlag = chunk[keyEnd + 1];
-          const compressionMethod = chunk[keyEnd + 2];
-          if (
-            (compressionFlag === 0 || (compressionFlag === 1 && compressionMethod === 0)) &&
-            (key === 'parameters' ||
-              key === 'prompt' ||
-              key === 'description' ||
-              key === 'comment')
-          ) {
-            const langEnd = chunk.indexOf(0, keyEnd + 3);
-            if (langEnd >= 0) {
-              const transEnd = chunk.indexOf(0, langEnd + 1);
-              if (transEnd >= 0) {
-                const payload = chunk.subarray(transEnd + 1);
-                try {
-                  const decodedBytes = compressionFlag === 1 ? unzlibSync(payload) : payload;
-                  textChunks[key] = utf8.decode(decodedBytes);
-                } catch {
-                  // Ignore corrupt compressed iTXt chunk
-                }
-              }
-            }
-          }
-        }
-      }
-
-      offset = dataEnd + 4;
-    }
-
-    // 1. A1111 / Forge / Nightmare `parameters`
-    if (textChunks.parameters) {
-      const raw = textChunks.parameters.trim();
-      const paramMatch = /\r?\n(?=(?:Steps|Sampler|Seed|CFG scale|Size|Model):)/i.exec(raw);
-      const header = paramMatch ? raw.slice(0, paramMatch.index) : raw;
-      const paramTail = paramMatch ? raw.slice(paramMatch.index) : '';
-      const seedMatch = /\bSeed:\s*(\d+)/i.exec(paramTail || raw);
-      const seed = seedMatch ? Number(seedMatch[1]) : undefined;
-
-      const negMatch = /(?:^|\r?\n)Negative prompt:\s*/i.exec(header);
-      const positive = (negMatch ? header.slice(0, negMatch.index) : header).trim();
-      const negative = negMatch
-        ? header.slice(negMatch.index + negMatch[0].length).trim()
-        : '';
-
-      if (positive) {
-        return {
-          prompt: positive,
-          negativePrompt: negative,
-          ...(seed !== undefined && Number.isFinite(seed) && seed >= 0 ? { seed } : {}),
-        };
-      }
-    }
-
-    // 2. ComfyUI `prompt` JSON graph
-    if (textChunks.prompt) {
-      try {
-        const graph = JSON.parse(textChunks.prompt) as Record<
-          string,
-          { class_type?: string; inputs?: Record<string, unknown> }
-        >;
-        if (graph && typeof graph === 'object') {
-          const resolveNodeText = (
-            ref: unknown,
-            visited = new Set<string>(),
-          ): string => {
-            if (!Array.isArray(ref) || ref.length === 0) return '';
-            const nodeId = String(ref[0]);
-            if (visited.has(nodeId)) return '';
-            visited.add(nodeId);
-            const node = graph[nodeId];
-            const inputs = node?.inputs;
-            if (!inputs || typeof inputs !== 'object') return '';
-            for (const key of ['text', 'text_g', 'text_l', 'string', 'prompt']) {
-              const val = inputs[key];
-              if (typeof val === 'string' && val.trim()) return val.trim();
-              if (Array.isArray(val)) {
-                const nested = resolveNodeText(val, visited);
-                if (nested) return nested;
-              }
-            }
-            for (const key of ['conditioning', 'conditioning_1', 'conditioning_to', 'positive']) {
-              if (Array.isArray(inputs[key])) {
-                const nested = resolveNodeText(inputs[key], visited);
-                if (nested) return nested;
-              }
-            }
-            return '';
-          };
-
-          let positive = '';
-          let negative = '';
-          let seed: number | undefined;
-
-          for (const node of Object.values(graph)) {
-            const inputs = node?.inputs;
-            if (!inputs || typeof inputs !== 'object') continue;
-            const ct = (node.class_type || '').toLowerCase();
-            if (
-              ct.includes('sampler') ||
-              ('positive' in inputs && ('seed' in inputs || 'noise_seed' in inputs))
-            ) {
-              const rawSeed = inputs.seed ?? inputs.noise_seed;
-              if (typeof rawSeed === 'number' && Number.isFinite(rawSeed) && rawSeed >= 0) {
-                seed = Math.floor(rawSeed);
-              }
-              if (!positive && inputs.positive) {
-                positive = resolveNodeText(inputs.positive);
-              }
-              if (!negative && inputs.negative) {
-                negative = resolveNodeText(inputs.negative);
-              }
-            }
-          }
-
-          if (!positive) {
-            for (const node of Object.values(graph)) {
-              const ct = (node?.class_type || '').toLowerCase();
-              if (!ct.includes('cliptextencode')) continue;
-              const txt = node?.inputs?.text;
-              if (typeof txt === 'string' && txt.trim()) {
-                positive = txt.trim();
-                break;
-              }
-            }
-          }
-
-          if (positive) {
-            return {
-              prompt: positive,
-              negativePrompt: negative,
-              ...(seed !== undefined ? { seed } : {}),
-            };
-          }
-        }
-      } catch {
-        // Ignore malformed ComfyUI prompt JSON
-      }
-    }
-
-    // 3. NovelAI `Description` + `Comment`
-    if (textChunks.description && textChunks.description.trim()) {
-      let negative = '';
-      let seed: number | undefined;
-      if (textChunks.comment) {
-        try {
-          const parsed = JSON.parse(textChunks.comment) as { uc?: string; seed?: number };
-          if (typeof parsed.uc === 'string') negative = parsed.uc.trim();
-          if (typeof parsed.seed === 'number' && Number.isFinite(parsed.seed) && parsed.seed >= 0) {
-            seed = Math.floor(parsed.seed);
-          }
-        } catch {
-          // Ignore malformed NovelAI Comment JSON
-        }
-      }
-      return {
-        prompt: textChunks.description.trim(),
-        negativePrompt: negative,
-        ...(seed !== undefined ? { seed } : {}),
-      };
-    }
-
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 function hasPngCharacterCardChunk(dataUrl?: string): boolean {
   if (!dataUrl || typeof dataUrl !== 'string') return false;
   const match = /^data:image\/png;base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
@@ -452,13 +202,14 @@ function resolveRemixMetadata(item: GeneratedImageItem | null): ResolvedRemixMet
     };
   }
 
-  const pngMeta = extractPngGenerationMetadata(item.dataUrl);
-  if (pngMeta && pngMeta.prompt.trim()) {
-    const resolvedSeed = pngMeta.seed ?? itemSeed;
+  const extracted = extractImageMetadataFromDataUrl(item.dataUrl);
+  const extractedPrompt = (extracted?.rawPositivePrompt || extracted?.positivePrompt || '').trim();
+  if (extracted?.hasMetadata && extractedPrompt) {
+    const resolvedSeed = extracted.seed ?? itemSeed;
     return {
       hasPrompt: true,
-      prompt: pngMeta.prompt.trim(),
-      negativePrompt: (pngMeta.negativePrompt || rawNegative).trim(),
+      prompt: extractedPrompt,
+      negativePrompt: (extracted.negativePrompt || rawNegative).trim(),
       ...(resolvedSeed !== undefined ? { seed: resolvedSeed } : {}),
     };
   }

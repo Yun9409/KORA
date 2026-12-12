@@ -9,8 +9,10 @@ import type {
 } from '../types/studio';
 import {
   applyComfyWorkflowOverridesToGraph,
+  buildComfyOverridesFromExtractedSpec,
   loadCachedComfyWorkflowSchema,
   type ComfyApiGraphLike,
+  type ComfyDynamicOverrideSpec,
 } from './comfyWorkflowControls';
 import {
   buildHttpFallbackUrl,
@@ -60,6 +62,10 @@ export interface GenerateImageParams {
   comfyPromptMode?: 'append' | 'replace';
   /** Non-destructive node overrides (Model/CLIP/VAE & LoRA nodes) for per-character ComfyUI workflow */
   overrideComfyWorkflowOverrides?: ComfyWorkflowOverrides;
+  /** Dynamic Model/CLIP/VAE & LoRA override extracted from image metadata or user modal */
+  comfyDynamicModelLoraOverride?: ComfyDynamicOverrideSpec;
+  /** When true, also injects resolution/steps/CFG/sampler/scheduler into ComfyUI workflow nodes */
+  comfyApplyGenerationParams?: boolean;
   signal?: AbortSignal;
   onProgress?: (progress: ImageGenerationProgress) => void;
 }
@@ -1767,6 +1773,9 @@ function injectParamsIntoComfyApiGraph(
     height: number;
     steps: number;
     cfg: number;
+    sampler?: string;
+    scheduler?: string;
+    applyGenerationParams?: boolean;
     manualPositiveNodeId?: string;
     preserveWorkflowNegative?: boolean;
     positivePromptMode?: 'append' | 'replace';
@@ -1902,6 +1911,37 @@ function injectParamsIntoComfyApiGraph(
       }
       if (typeof inputs.noise_seed === 'number') {
         inputs.noise_seed = options.seed;
+      }
+    }
+
+    // Optional explicit generation parameter injection (used when generating from image metadata / vision analysis)
+    if (options.applyGenerationParams) {
+      if (typeof inputs.steps === 'number' && options.steps > 0) {
+        inputs.steps = options.steps;
+      }
+      if (typeof inputs.cfg === 'number' && Number.isFinite(options.cfg) && options.cfg >= 0) {
+        inputs.cfg = options.cfg;
+      }
+      if (cls.includes('fluxguidance') && typeof inputs.guidance === 'number' && Number.isFinite(options.cfg) && options.cfg >= 0) {
+        inputs.guidance = options.cfg;
+      }
+      if (typeof inputs.sampler_name === 'string' && options.sampler && options.sampler !== 'default') {
+        inputs.sampler_name = options.sampler;
+      }
+      if (typeof inputs.scheduler === 'string' && options.scheduler && options.scheduler !== 'default') {
+        inputs.scheduler = options.scheduler;
+      }
+      if (
+        cls.includes('emptylatent') ||
+        cls.includes('emptysd3') ||
+        cls.includes('emptyflux')
+      ) {
+        if (typeof inputs.width === 'number' && options.width >= 64) {
+          inputs.width = options.width;
+        }
+        if (typeof inputs.height === 'number' && options.height >= 64) {
+          inputs.height = options.height;
+        }
       }
     }
   }
@@ -2109,6 +2149,16 @@ async function generateViaComfyUi(
   const width = Math.max(256, Math.round(settings.imgWidth / 8) * 8);
   const height = Math.max(256, Math.round(settings.imgHeight / 8) * 8);
 
+  const applyGenParams = Boolean(params.comfyApplyGenerationParams);
+  const mappedSampler =
+    applyGenParams && settings.imgSampler && settings.imgSampler !== 'default'
+      ? mapSamplerForBackend(settings.imgSampler, 'comfyui')
+      : undefined;
+  const mappedScheduler =
+    applyGenParams && settings.imgScheduler && settings.imgScheduler !== 'default'
+      ? mapSchedulerForBackend(settings.imgScheduler, 'comfyui')
+      : undefined;
+
   const promptGraph = injectParamsIntoComfyApiGraph(chosenWorkflowJson, {
     prompt: params.prompt.trim(),
     negativePrompt: negText,
@@ -2117,23 +2167,48 @@ async function generateViaComfyUi(
     height,
     steps: Math.max(1, settings.imgSteps),
     cfg: settings.imgCfgScale,
+    sampler: mappedSampler,
+    scheduler: mappedScheduler,
+    applyGenerationParams: applyGenParams,
     manualPositiveNodeId: isCharacterOverride
       ? ''
       : settings.comfyPositiveNodeId?.trim() || '',
-    preserveWorkflowNegative: isCharacterOverride
-      ? true
-      : settings.comfyPreserveWorkflowNegative !== false,
-    positivePromptMode: isCharacterOverride ? params.comfyPromptMode || 'append' : 'replace',
+    preserveWorkflowNegative: applyGenParams
+      ? !negText
+      : isCharacterOverride
+        ? true
+        : settings.comfyPreserveWorkflowNegative !== false,
+    positivePromptMode: applyGenParams
+      ? 'replace'
+      : isCharacterOverride
+        ? params.comfyPromptMode || 'append'
+        : 'replace',
   });
 
-  const finalPromptGraph =
+  const cachedSchema = loadCachedComfyWorkflowSchema(base);
+  let finalPromptGraph =
     isCharacterOverride && params.overrideComfyWorkflowOverrides
       ? applyComfyWorkflowOverridesToGraph(
           promptGraph as ComfyApiGraphLike,
           params.overrideComfyWorkflowOverrides,
-          loadCachedComfyWorkflowSchema(base)
+          cachedSchema
         )
       : promptGraph;
+
+  if (params.comfyDynamicModelLoraOverride) {
+    const dynOverrides = buildComfyOverridesFromExtractedSpec(
+      finalPromptGraph as ComfyApiGraphLike,
+      cachedSchema,
+      params.comfyDynamicModelLoraOverride
+    );
+    if (dynOverrides) {
+      finalPromptGraph = applyComfyWorkflowOverridesToGraph(
+        finalPromptGraph as ComfyApiGraphLike,
+        dynOverrides,
+        cachedSchema
+      );
+    }
+  }
 
   const clientId = `kora-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 

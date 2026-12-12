@@ -34,6 +34,7 @@ import {
   Trash2,
   Upload,
   User,
+  UserCheck,
   Users,
   Wand2,
   X,
@@ -44,6 +45,8 @@ import type {
   ChatMessage,
   ChatSession,
   EngineSettings,
+  ExtractedImageMeta,
+  GallerySourceType,
   GroupWorldview,
   LocalModel,
   LtmMemoryNode,
@@ -51,6 +54,7 @@ import type {
   PresetToggle,
   RisuPreset,
   UserPersona,
+  VisionReversePromptResult,
 } from '../types/studio';
 import {
   applyRegexScripts,
@@ -67,6 +71,7 @@ import {
   compressImageFileToDataUrl,
   extractThinkingAndContent,
   fitMessagesToContextBudget,
+  normalizeUrl,
   resolveLocalExecutionModelLabel,
   sendLocalLlmChat,
   testLocalLlmConnection,
@@ -93,6 +98,22 @@ import {
   probeImageDimensions,
   saveGalleryImageToIdb,
 } from '../utils/imageGalleryIdb';
+import {
+  buildExtractedMetaFromGalleryItem,
+  extractImageMetadata,
+  extractImageMetadataFromDataUrl,
+} from '../utils/imageMetadataExtractor';
+import {
+  buildComfyOverridesFromExtractedSpec,
+  loadCachedComfyWorkflowSchema,
+  parseComfyWorkflowJson,
+  type ComfyPcWorkflowSchemaCache,
+} from '../utils/modelHubAndComfy';
+import { ChatImageAnalysisCard } from './ChatImageAnalysisCard';
+import {
+  ImageMetaGenerateModal,
+  type MetaGenerateSubmission,
+} from './ImageMetaGenerateModal';
 import { CharacterAvatar, getAvatarImageStyle } from './CharacterAvatar';
 import {
   abortBackgroundLlm,
@@ -434,7 +455,35 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     prompt?: string;
   } | null>(null);
   const [pendingChatImage, setPendingChatImage] = useState<string | null>(null);
+  const [pendingChatImageMeta, setPendingChatImageMeta] = useState<ExtractedImageMeta | null>(
+    null
+  );
+  const [pendingChatVisionAnalysis, setPendingChatVisionAnalysis] =
+    useState<VisionReversePromptResult | null>(null);
+  const [metaGenerateModalState, setMetaGenerateModalState] = useState<{
+    meta: ExtractedImageMeta;
+    imageDataUrl: string;
+  } | null>(null);
+  const [applyToCharModalState, setApplyToCharModalState] = useState<{
+    positivePrompt: string;
+    meta?: ExtractedImageMeta;
+  } | null>(null);
+  const [applyAppearanceMode, setApplyAppearanceMode] = useState<'replace' | 'append' | 'skip'>(
+    'replace'
+  );
+  const [applyAddOutfit, setApplyAddOutfit] = useState(false);
+  const [applyOutfitName, setApplyOutfitName] = useState('참조 이미지 스타일');
+  const [applyComfyModelsLoras, setApplyComfyModelsLoras] = useState(true);
+  const [comfySchemaCache, setComfySchemaCache] = useState<ComfyPcWorkflowSchemaCache | null>(
+    () => loadCachedComfyWorkflowSchema(normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188'))
+  );
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+
+  useEffect(() => {
+    setComfySchemaCache(
+      loadCachedComfyWorkflowSchema(normalizeUrl(settings.comfyBaseUrl || 'http://127.0.0.1:8188'))
+    );
+  }, [settings.comfyBaseUrl]);
   const [chatGalleryPickerOpen, setChatGalleryPickerOpen] = useState(false);
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
@@ -541,6 +590,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   useOverlayBackHandler(attachMenuOpen, () => setAttachMenuOpen(false));
   useOverlayBackHandler(Boolean(previewAsset), () => setPreviewAsset(null));
   useOverlayBackHandler(Boolean(previewChatImage), () => setPreviewChatImage(null));
+  useOverlayBackHandler(Boolean(metaGenerateModalState), () => setMetaGenerateModalState(null));
+  useOverlayBackHandler(Boolean(applyToCharModalState), () => setApplyToCharModalState(null));
   useOverlayBackHandler(Boolean(editingMsgId), () => {
     setEditingMsgId(null);
     setEditingMsgDraft('');
@@ -2052,8 +2103,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     e.target.value = '';
     if (!file) return;
     try {
+      // Extract metadata from the raw file bytes BEFORE canvas resizing/re-encoding strips chunks/EXIF
+      const extractedMeta = await extractImageMetadata(file);
       const dataUrl = await compressImageFileToDataUrl(file, 1280, 0.86);
       setPendingChatImage(dataUrl);
+      setPendingChatImageMeta(extractedMeta);
+      setPendingChatVisionAnalysis(null);
       setAttachMenuOpen(false);
     } catch (err) {
       setChatError(
@@ -2077,11 +2132,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       'editinput'
     );
     const attachedForTurn = pendingChatImage || undefined;
+    const metaForTurn = attachedForTurn ? pendingChatImageMeta || undefined : undefined;
+    const visionForTurn = attachedForTurn ? pendingChatVisionAnalysis || undefined : undefined;
     const userMsg: ChatMessage = {
       id: `msg-${Date.now()}-u`,
       role: 'user',
       content: processedInput,
       ...(attachedForTurn ? { attachedImage: attachedForTurn } : {}),
+      ...(metaForTurn ? { imageMeta: metaForTurn } : {}),
+      ...(visionForTurn ? { visionAnalysis: visionForTurn } : {}),
       createdAt: new Date().toLocaleTimeString('ko-KR', {
         hour: '2-digit',
         minute: '2-digit',
@@ -2092,6 +2151,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     updateMessagesInActiveSession(nextHistory);
     setInputText('');
     setPendingChatImage(null);
+    setPendingChatImageMeta(null);
+    setPendingChatVisionAnalysis(null);
     await runCompletionForHistory(nextHistory);
   };
 
@@ -2372,6 +2433,271 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       } else {
         setChatError(
           err instanceof Error ? err.message : '대화 장면 이미지 생성에 실패했습니다.'
+        );
+      }
+    } finally {
+      sceneAbortRef.current = null;
+      setGeneratingSceneMsgId(null);
+      setSceneGenStatus(null);
+      setSceneProgress(null);
+    }
+  };
+
+  const openApplyToCharacterModal = (payload: {
+    positivePrompt: string;
+    meta?: ExtractedImageMeta;
+  }) => {
+    if (!activeChar) return;
+    setApplyAppearanceMode(payload.positivePrompt.trim() ? 'replace' : 'skip');
+    setApplyAddOutfit(false);
+    setApplyOutfitName('참조 이미지 스타일');
+    setApplyComfyModelsLoras(
+      Boolean(
+        activeChar.comfyWorkflowJson?.trim() &&
+          payload.meta &&
+          (payload.meta.models.length > 0 || payload.meta.loras.length > 0)
+      )
+    );
+    setApplyToCharModalState(payload);
+  };
+
+  const handleConfirmApplyToCharacter = () => {
+    if (!activeChar || !applyToCharModalState) return;
+    const { positivePrompt, meta } = applyToCharModalState;
+    const cleanPrompt = positivePrompt.trim();
+    const updatedChar: CharacterCard = { ...activeChar };
+    const appliedNotes: string[] = [];
+
+    if (cleanPrompt && applyAppearanceMode === 'replace') {
+      updatedChar.visualAppearance = cleanPrompt;
+      appliedNotes.push('고정 외형 덮어쓰기');
+    } else if (cleanPrompt && applyAppearanceMode === 'append') {
+      updatedChar.visualAppearance = assembleThreeStageImagePrompt({
+        prefix: activeChar.visualAppearance || '',
+        scenePrompt: cleanPrompt,
+      });
+      appliedNotes.push('고정 외형 추가');
+    }
+
+    if (cleanPrompt && applyAddOutfit) {
+      const outfitId = `outfit-${Date.now()}`;
+      const outfitName = applyOutfitName.trim() || '참조 스타일';
+      updatedChar.visualOutfits = [
+        ...(activeChar.visualOutfits || []),
+        { id: outfitId, name: outfitName, prompt: cleanPrompt },
+      ];
+      updatedChar.activeOutfitId = outfitId;
+      appliedNotes.push(`의상 "${outfitName}" 추가`);
+    }
+
+    if (
+      applyComfyModelsLoras &&
+      activeChar.comfyWorkflowJson?.trim() &&
+      meta &&
+      (meta.models.length > 0 || meta.loras.length > 0)
+    ) {
+      const parsed = parseComfyWorkflowJson(activeChar.comfyWorkflowJson);
+      if (parsed.apiGraph) {
+        const nextOverrides = buildComfyOverridesFromExtractedSpec(
+          parsed.apiGraph,
+          comfySchemaCache,
+          {
+            models: meta.models.map((m) => ({ role: m.role, name: m.name })),
+            loras: meta.loras,
+          },
+          activeChar.comfyWorkflowOverrides
+        );
+        if (nextOverrides) {
+          updatedChar.comfyWorkflowOverrides = nextOverrides;
+          appliedNotes.push('워크플로우 모델/LoRA 반영');
+        }
+      }
+    }
+
+    onUpdateCharacter(updatedChar);
+    setApplyToCharModalState(null);
+    setImportNotice(
+      appliedNotes.length > 0
+        ? `캐릭터 '${activeChar.name}'에 반영했습니다 (${appliedNotes.join(' · ')}).`
+        : '변경된 항목이 없습니다.'
+    );
+    setTimeout(() => setImportNotice(null), 3500);
+  };
+
+  const handleGenerateFromAnalysis = async (spec: {
+    prompt: string;
+    negativePrompt: string;
+    width: number;
+    height: number;
+    steps: number;
+    cfgScale: number;
+    sampler: string;
+    scheduler: string;
+    seed: number;
+    comfyOverride?: MetaGenerateSubmission['comfyOverride'];
+    sourceLabel?: string;
+  }) => {
+    if (!activeChar || !activeSession || generatingSceneMsgId) return;
+
+    const targetCharId = activeChar.id;
+    const targetSessionId = activeSession.id;
+    const controller = new AbortController();
+    sceneAbortRef.current = controller;
+    const syntheticRunId = `gen-ref-${Date.now()}`;
+    setGeneratingSceneMsgId(syntheticRunId);
+    setSceneProgress(null);
+
+    const toolLabelMap: Record<EngineSettings['imageBackend'], string> = {
+      nightmare: 'Nightmare',
+      comfyui: 'ComfyUI',
+      forge: 'WebUI Forge Neo',
+      openrouter: 'OpenRouter',
+      novelai: 'NovelAI V5',
+      custom_api: '커스텀 API',
+    };
+    const activeToolLabel = toolLabelMap[settings.imageBackend] || settings.imageBackend;
+    setSceneGenStatus(`${activeToolLabel}로 참조 기반 이미지 생성 중...`);
+    setChatError(null);
+
+    const genSettings: EngineSettings = {
+      ...settings,
+      imgWidth: spec.width,
+      imgHeight: spec.height,
+      imgSteps: spec.steps,
+      imgCfgScale: spec.cfgScale,
+      imgSampler: spec.sampler || settings.imgSampler,
+      imgScheduler: spec.scheduler || settings.imgScheduler,
+      imgSeed: spec.seed,
+      imgNegativePrompt: spec.negativePrompt,
+    };
+
+    try {
+      const res = await runWithImageBackendLifecycle(
+        genSettings,
+        () =>
+          generateStudioImage(genSettings, {
+            prompt: spec.prompt,
+            negativePrompt: spec.negativePrompt,
+            promptOnly: false,
+            overrideComfyWorkflowJson: activeChar.comfyWorkflowJson?.trim() || undefined,
+            overrideComfyWorkflowName: activeChar.comfyWorkflowName?.trim() || undefined,
+            overrideComfyWorkflowOverrides: activeChar.comfyWorkflowOverrides,
+            comfyDynamicModelLoraOverride: spec.comfyOverride,
+            comfyApplyGenerationParams: true,
+            signal: controller.signal,
+            onProgress: (p) => {
+              setSceneProgress((prev) => ({
+                ...prev,
+                ...p,
+                previewDataUrl: p.previewDataUrl || prev?.previewDataUrl,
+                accelerator: p.accelerator || prev?.accelerator,
+              }));
+            },
+          }),
+        {
+          onStatus: (msg) => setSceneGenStatus(`${activeToolLabel} · ${msg}`),
+          signal: controller.signal,
+          activityLabel: `${activeToolLabel} 생성 중…`,
+        }
+      );
+
+      if (controller.signal.aborted) return;
+
+      const dims = await probeImageDimensions(res.dataUrl);
+      const resultMetaRaw = extractImageMetadataFromDataUrl(res.dataUrl);
+      const fallbackResultMeta: ExtractedImageMeta =
+        resultMetaRaw && resultMetaRaw.hasMetadata
+          ? resultMetaRaw
+          : {
+              hasMetadata: true,
+              sourceFormat:
+                res.backend === 'comfyui'
+                  ? 'comfyui'
+                  : res.backend === 'novelai'
+                    ? 'novelai'
+                    : 'a1111',
+              positivePrompt: spec.prompt,
+              negativePrompt: spec.negativePrompt,
+              model: res.model,
+              models: res.model ? [{ name: res.model, role: 'model' }] : [],
+              loras: (spec.comfyOverride?.loras || [])
+                .filter((l) => l.enabled && l.name)
+                .map((l) => ({
+                  name: l.name,
+                  strength: l.strength,
+                  ...(l.strengthClip !== undefined ? { strengthClip: l.strengthClip } : {}),
+                  enabled: true,
+                })),
+              width: dims.width,
+              height: dims.height,
+              steps: spec.steps,
+              cfgScale: spec.cfgScale,
+              sampler: spec.sampler,
+              scheduler: spec.scheduler,
+              seed: res.seed,
+            };
+
+      const generatedMsg: ChatMessage = {
+        id: `msg-${Date.now()}-img`,
+        role: 'assistant',
+        content: spec.sourceLabel || `${activeToolLabel} 참조 설정으로 생성한 이미지입니다.`,
+        attachedImage: res.dataUrl,
+        imageMeta: fallbackResultMeta,
+        createdAt: new Date().toLocaleTimeString('ko-KR', {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+        modelUsed: res.model,
+      };
+
+      patchTargetSession(targetCharId, targetSessionId, (sess) => ({
+        ...sess,
+        messages: [...sess.messages, generatedMsg],
+        updatedAt: nowTimeStamp(),
+      }));
+
+      const resolvedGallerySource: GallerySourceType =
+        res.backend === 'nightmare'
+          ? 'nightmare'
+          : res.backend === 'comfyui' || res.backend === 'forge'
+            ? 'webui'
+            : 'chat';
+
+      await saveGalleryImageToIdb(
+        {
+          id: `chat-ref-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          dataUrl: res.dataUrl,
+          mediaType: 'image',
+          prompt: spec.prompt,
+          negativePrompt: spec.negativePrompt,
+          width: dims.width,
+          height: dims.height,
+          steps: spec.steps,
+          cfgScale: spec.cfgScale,
+          sampler: spec.sampler,
+          seed: res.seed,
+          model: res.model,
+          backend: res.backend,
+          source: resolvedGallerySource,
+          createdAt: new Date().toISOString(),
+        },
+        { force: true }
+      );
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('kora:gallery-updated', { detail: { addedCount: 1 } })
+        );
+      }
+
+      setImportNotice('참조 이미지 설정으로 생성하고 통합 갤러리에 저장했습니다.');
+      setTimeout(() => setImportNotice(null), 4000);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        setImportNotice('이미지 생성이 취소되었습니다.');
+        setTimeout(() => setImportNotice(null), 2500);
+      } else {
+        setChatError(
+          err instanceof Error ? err.message : '이미지 생성 중 오류가 발생했습니다.'
         );
       }
     } finally {
@@ -3088,7 +3414,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                 setPreviewChatImage({
                                   msgId: msg.id,
                                   dataUrl: msg.attachedImage!,
-                                  prompt: settings.imgPositivePrompt,
+                                  prompt:
+                                    msg.imageMeta?.positivePrompt || settings.imgPositivePrompt,
                                 })
                               }
                               className="block w-full overflow-hidden rounded-xl border border-slate-200/60 dark:border-white/[0.1] bg-black/5 dark:bg-black/30 hover:opacity-95 transition-opacity"
@@ -3100,6 +3427,59 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                 className="w-full max-h-[420px] object-contain mx-auto"
                               />
                             </button>
+                            {(isUser || Boolean(msg.imageMeta) || Boolean(msg.visionAnalysis)) && (
+                              <ChatImageAnalysisCard
+                                imageDataUrl={msg.attachedImage}
+                                meta={
+                                  msg.imageMeta ||
+                                  extractImageMetadataFromDataUrl(msg.attachedImage) || {
+                                    hasMetadata: false,
+                                    sourceFormat: 'unknown',
+                                    positivePrompt: '',
+                                    negativePrompt: '',
+                                    models: [],
+                                    loras: [],
+                                  }
+                                }
+                                visionAnalysis={msg.visionAnalysis}
+                                userContextText={isUser ? msg.content : ''}
+                                settings={settings}
+                                models={models}
+                                comfySchemaCache={comfySchemaCache}
+                                isGeneratingImage={Boolean(generatingSceneMsgId)}
+                                onOpenMetaGenerate={(targetMeta) =>
+                                  setMetaGenerateModalState({
+                                    meta: targetMeta,
+                                    imageDataUrl: msg.attachedImage!,
+                                  })
+                                }
+                                onGenerateFromVision={(analysis) => {
+                                  void handleGenerateFromAnalysis({
+                                    prompt: analysis.positivePrompt,
+                                    negativePrompt: analysis.negativePrompt,
+                                    width: analysis.suggestedWidth,
+                                    height: analysis.suggestedHeight,
+                                    steps: settings.imgSteps,
+                                    cfgScale: settings.imgCfgScale,
+                                    sampler: settings.imgSampler,
+                                    scheduler: settings.imgScheduler,
+                                    seed: -1,
+                                    sourceLabel: `비전 분석(${analysis.styleLabel}) 기반 유사 이미지`,
+                                  });
+                                }}
+                                onVisionAnalyzed={(analysis) => {
+                                  if (!activeChar || !activeSession) return;
+                                  patchTargetSession(activeChar.id, activeSession.id, (sess) => ({
+                                    ...sess,
+                                    messages: sess.messages.map((m) =>
+                                      m.id === msg.id ? { ...m, visionAnalysis: analysis } : m
+                                    ),
+                                  }));
+                                }}
+                                onApplyToCharacter={openApplyToCharacterModal}
+                                onOpenModelSheet={() => setModelSheetOpen(true)}
+                              />
+                            )}
                           </div>
                         )}
                       </div>
@@ -3326,30 +3706,79 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </span>
           </div>
           {pendingChatImage && (
-            <div className="max-w-3xl mx-auto flex items-center gap-2.5 pb-2 px-1">
-              <div className="relative shrink-0">
-                <img
-                  src={pendingChatImage}
-                  alt="첨부 이미지"
-                  className="w-12 h-12 rounded-xl object-cover border border-[#3B9EFF]/45 bg-black/20"
-                />
-                <button
-                  type="button"
-                  onClick={() => setPendingChatImage(null)}
-                  className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-500 text-white flex items-center justify-center shadow"
-                  aria-label="첨부 이미지 제거"
-                >
-                  <X className="w-3 h-3" />
-                </button>
+            <div className="max-w-3xl mx-auto pb-2 px-1 space-y-2">
+              <div className="flex items-center gap-2.5">
+                <div className="relative shrink-0">
+                  <img
+                    src={pendingChatImage}
+                    alt="첨부 이미지"
+                    className="w-12 h-12 rounded-xl object-cover border border-[#3B9EFF]/45 bg-black/20"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingChatImage(null);
+                      setPendingChatImageMeta(null);
+                      setPendingChatVisionAnalysis(null);
+                    }}
+                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-500 text-white flex items-center justify-center shadow"
+                    aria-label="첨부 이미지 제거"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+                <div className="min-w-0 text-[11px] text-slate-600 dark:text-slate-300">
+                  <p className="font-semibold text-[#1A7FE8] dark:text-[#7CC4FF]">
+                    이미지 첨부됨 · 비전(mmproj · LiteRT · API) &amp; 메타데이터 분석
+                  </p>
+                  <p className="text-slate-500 dark:text-slate-400 truncate">
+                    메시지와 함께 전송하거나 아래 카드에서 바로 이미지를 생성·적용할 수 있습니다.
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0 text-[11px] text-slate-600 dark:text-slate-300">
-                <p className="font-semibold text-[#1A7FE8] dark:text-[#7CC4FF]">
-                  이미지 첨부됨 · 비전(mmproj · LiteRT · API) 전송
-                </p>
-                <p className="text-slate-500 dark:text-slate-400 truncate">
-                  메시지와 함께 전송하면 모델이 이미지를 보고 답변합니다.
-                </p>
-              </div>
+              <ChatImageAnalysisCard
+                compact
+                imageDataUrl={pendingChatImage}
+                meta={
+                  pendingChatImageMeta || {
+                    hasMetadata: false,
+                    sourceFormat: 'unknown',
+                    positivePrompt: '',
+                    negativePrompt: '',
+                    models: [],
+                    loras: [],
+                  }
+                }
+                visionAnalysis={pendingChatVisionAnalysis}
+                userContextText={inputText}
+                settings={settings}
+                models={models}
+                comfySchemaCache={comfySchemaCache}
+                isGeneratingImage={Boolean(generatingSceneMsgId)}
+                onOpenMetaGenerate={(targetMeta) =>
+                  setMetaGenerateModalState({
+                    meta: targetMeta,
+                    imageDataUrl: pendingChatImage,
+                  })
+                }
+                onGenerateFromVision={(analysis) => {
+                  void handleGenerateFromAnalysis({
+                    prompt: analysis.positivePrompt,
+                    negativePrompt: analysis.negativePrompt,
+                    width: analysis.suggestedWidth,
+                    height: analysis.suggestedHeight,
+                    steps: settings.imgSteps,
+                    cfgScale: settings.imgCfgScale,
+                    sampler: settings.imgSampler,
+                    scheduler: settings.imgScheduler,
+                    seed: -1,
+                    sourceLabel: `비전 분석(${analysis.styleLabel}) 기반 유사 이미지`,
+                  });
+                }}
+                onVisionAnalyzed={(analysis) => setPendingChatVisionAnalysis(analysis)}
+                onApplyToCharacter={openApplyToCharacterModal}
+                onOpenModelSheet={() => setModelSheetOpen(true)}
+              />
             </div>
           )}
           <div className="kora-composer-bar max-w-3xl mx-auto rounded-[28px] px-2 py-1.5 flex items-end gap-1.5">
@@ -4459,6 +4888,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         onSelect={(item) => {
           if (item?.dataUrl) {
             setPendingChatImage(item.dataUrl);
+            setPendingChatImageMeta(buildExtractedMetaFromGalleryItem(item));
+            setPendingChatVisionAnalysis(null);
           }
           setChatGalleryPickerOpen(false);
         }}
@@ -4466,6 +4897,136 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         subtitle="Nightmare · WebUI 저장 이미지를 채팅에 첨부합니다"
         currentImageUrl={pendingChatImage || undefined}
       />
+
+      <ImageMetaGenerateModal
+        isOpen={Boolean(metaGenerateModalState)}
+        meta={metaGenerateModalState?.meta || null}
+        settings={settings}
+        onClose={() => setMetaGenerateModalState(null)}
+        onSchemaUpdated={(cache) => setComfySchemaCache(cache)}
+        onGenerate={(sub) => {
+          void handleGenerateFromAnalysis({
+            ...sub,
+            sourceLabel: '추출 메타데이터 설정으로 생성한 이미지',
+          });
+        }}
+      />
+
+      {applyToCharModalState && activeChar && (
+        <div
+          className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-md p-0 sm:p-4"
+          onClick={() => setApplyToCharModalState(null)}
+        >
+          <div
+            className="kora-glass-modal w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="kora-glass-bar flex items-center justify-between gap-2 px-5 py-3.5 border-b border-slate-200/60 dark:border-white/[0.08]">
+              <div className="flex items-center gap-2 min-w-0">
+                <UserCheck className="w-4 h-4 text-pink-500 shrink-0" />
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {activeChar.name} · 캐릭터 설정에 반영
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setApplyToCharModalState(null)}
+                className="kora-btn-glass h-8 w-8 rounded-xl flex items-center justify-center text-slate-500 dark:text-slate-300"
+                aria-label="닫기"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-xs">
+              {applyToCharModalState.positivePrompt.trim() && (
+                <div className="space-y-2">
+                  <p className="font-semibold text-slate-700 dark:text-slate-200">
+                    고정 외형 프롬프트 (visualAppearance)
+                  </p>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'replace', label: '덮어쓰기' },
+                        { id: 'append', label: '기존에 추가' },
+                        { id: 'skip', label: '반영 안 함' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setApplyAppearanceMode(opt.id)}
+                        className={`h-8 rounded-lg border text-[11px] font-semibold ${
+                          applyAppearanceMode === opt.id
+                            ? 'border-[#3B9EFF]/65 bg-[#3B9EFF]/18 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                            : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <label className="flex items-center gap-2 pt-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={applyAddOutfit}
+                      onChange={(e) => setApplyAddOutfit(e.target.checked)}
+                    />
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      새 의상 프리셋(visualOutfits)으로도 추가
+                    </span>
+                  </label>
+                  {applyAddOutfit && (
+                    <input
+                      type="text"
+                      value={applyOutfitName}
+                      onChange={(e) => setApplyOutfitName(e.target.value)}
+                      placeholder="의상 이름"
+                      className="kora-input w-full h-8 px-2.5 rounded-lg text-xs text-slate-900 dark:text-slate-100"
+                    />
+                  )}
+                </div>
+              )}
+
+              {activeChar.comfyWorkflowJson?.trim() &&
+                applyToCharModalState.meta &&
+                (applyToCharModalState.meta.models.length > 0 ||
+                  applyToCharModalState.meta.loras.length > 0) && (
+                  <label className="flex items-start gap-2 pt-2 border-t border-slate-200/60 dark:border-white/[0.08] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={applyComfyModelsLoras}
+                      onChange={(e) => setApplyComfyModelsLoras(e.target.checked)}
+                    />
+                    <span className="text-slate-700 dark:text-slate-200 leading-relaxed">
+                      캐릭터 전용 ComfyUI 워크플로우에 추출된 모델 · LoRA 오버라이드 반영
+                    </span>
+                  </label>
+                )}
+            </div>
+
+            <div className="kora-glass-bar px-4 py-3 pb-[max(0.75rem,var(--safe-bottom))] border-t border-slate-200/60 dark:border-white/[0.08] flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setApplyToCharModalState(null)}
+                className="kora-btn-glass h-9 px-3.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmApplyToCharacter}
+                className="kora-btn-primary h-9 px-4 rounded-xl text-xs font-semibold flex items-center gap-1"
+              >
+                <Check className="w-3.5 h-3.5" />
+                반영하기
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Compact Model Picker & Reload Sheet */}
       <AnimatePresence>

@@ -16,6 +16,7 @@ import {
 
 export {
   applyComfyWorkflowOverridesToGraph,
+  buildComfyOverridesFromExtractedSpec,
   buildComfyWorkflowSchemaCache,
   detectComfyWorkflowControls,
   extractChoicesFromInputSpec,
@@ -23,7 +24,9 @@ export {
   getCandidateLoraChoices,
   getSchemaChoicesForNodeInput,
   loadCachedComfyWorkflowSchema,
+  matchComfyAssetInCache,
   saveCachedComfyWorkflowSchema,
+  type ComfyDynamicOverrideSpec,
   type ComfyModelFieldRole,
   type ComfyObjectInfoMap,
   type ComfyObjectInfoNode,
