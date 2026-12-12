@@ -140,11 +140,24 @@ export const AiCoreStatusCard: React.FC<AiCoreStatusCardProps> = ({
     try {
       const res = await refreshAiCoreStatus();
       if (res) {
-        onStatusChange?.(
+        const baseName =
+          typeof res.baseModelName === 'string' && res.baseModelName.trim()
+            ? res.baseModelName.trim()
+            : null;
+        const tokenLimit =
+          typeof res.tokenLimit === 'number' && Number.isFinite(res.tokenLimit) && res.tokenLimit > 0
+            ? Math.round(res.tokenLimit)
+            : null;
+        const metaParts = [
+          baseName ? `모델 ${baseName}` : null,
+          tokenLimit !== null ? `토큰 한도 ${tokenLimit.toLocaleString()}` : null,
+        ].filter(Boolean);
+        const metaSuffix = metaParts.length > 0 ? ` · ${metaParts.join(' / ')}` : '';
+        const baseMsg =
           res.status === 'available'
             ? 'Android AICore (Gemini Nano) 사용 가능'
-            : res.reason || `AICore 상태: ${res.status}`
-        );
+            : res.reason || `AICore 상태: ${res.status}`;
+        onStatusChange?.(`${baseMsg}${metaSuffix}`);
       }
     } finally {
       setChecking(false);
@@ -226,6 +239,25 @@ export const AiCoreStatusCard: React.FC<AiCoreStatusCardProps> = ({
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
               별도 모델 파일(.gguf / .litertlm) 선택 없이 기기 시스템 AICore(Gemini Nano)로 동작합니다.
             </p>
+            <p className="text-[10.5px] text-zinc-500/90 dark:text-zinc-400/90 mt-0.5 leading-relaxed">
+              기기 시스템 AICore가 단말기 사양에 맞춰 모델을 자동 배정하므로 앱 내 수동 체급(Mini/Full) 변경은 불가합니다.
+            </p>
+            {isAndroid &&
+              (info?.baseModelName ||
+                (typeof info?.tokenLimit === 'number' && info.tokenLimit > 0)) && (
+                <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                  {info?.baseModelName && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-mono bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/15">
+                      모델: {info.baseModelName}
+                    </span>
+                  )}
+                  {typeof info?.tokenLimit === 'number' && info.tokenLimit > 0 && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-mono bg-black/[0.04] dark:bg-white/[0.06] text-zinc-700 dark:text-zinc-300 border border-black/[0.05] dark:border-white/[0.08]">
+                      토큰 한도: {info.tokenLimit.toLocaleString()}
+                    </span>
+                  )}
+                </div>
+              )}
           </div>
         </div>
       </div>

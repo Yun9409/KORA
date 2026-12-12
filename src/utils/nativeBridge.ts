@@ -244,7 +244,8 @@ export interface AiCoreStatusResult {
   reason?: string;
   errorCode?: string;
   modelName?: string;
-  tokenLimit?: number;
+  baseModelName?: string | null;
+  tokenLimit?: number | null;
   supportsSystemPrompt?: boolean;
   loaded?: boolean;
 }
@@ -468,7 +469,8 @@ export interface KoraOnDevicePlugin {
     ok: boolean;
     status: AiCoreAvailabilityStatus;
     modelName?: string;
-    tokenLimit?: number;
+    baseModelName?: string | null;
+    tokenLimit?: number | null;
   }>;
   unloadAiCoreModel(): Promise<{ ok: boolean; unloaded: boolean }>;
   generateAiCoreStream(options: GenerateAiCoreParams): Promise<GenerateAiCoreResult>;

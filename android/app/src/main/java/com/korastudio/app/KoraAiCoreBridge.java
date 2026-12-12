@@ -39,7 +39,8 @@ final class KoraAiCoreBridge {
         final String reason;
         final String errorCode;
         final String modelName;
-        final int tokenLimit;
+        final String baseModelName;
+        final Integer tokenLimit;
         final boolean supportsSystemPrompt;
         final boolean loaded;
 
@@ -48,7 +49,8 @@ final class KoraAiCoreBridge {
             String reason,
             String errorCode,
             String modelName,
-            int tokenLimit,
+            String baseModelName,
+            Integer tokenLimit,
             boolean supportsSystemPrompt,
             boolean loaded
         ) {
@@ -56,6 +58,7 @@ final class KoraAiCoreBridge {
             this.reason = reason;
             this.errorCode = errorCode;
             this.modelName = modelName;
+            this.baseModelName = baseModelName;
             this.tokenLimit = tokenLimit;
             this.supportsSystemPrompt = supportsSystemPrompt;
             this.loaded = loaded;
@@ -104,7 +107,9 @@ final class KoraAiCoreBridge {
     private volatile ListenableFuture<Void> activeDownload = null;
     private volatile boolean cancelRequested = false;
     private volatile String cachedModelName = "Gemini Nano";
+    private volatile String cachedBaseModelName = null;
     private volatile int cachedTokenLimit = 3584;
+    private volatile Integer cachedDetectedTokenLimit = null;
     private volatile Boolean cachedSystemPromptAvailable = null;
 
     boolean isLoaded() {
@@ -145,7 +150,8 @@ final class KoraAiCoreBridge {
                     "AICore (Gemini Nano) 사용 가능",
                     "",
                     cachedModelName,
-                    cachedTokenLimit,
+                    cachedBaseModelName,
+                    cachedDetectedTokenLimit,
                     Boolean.TRUE.equals(cachedSystemPromptAvailable),
                     model != null
                 );
@@ -156,7 +162,8 @@ final class KoraAiCoreBridge {
                     "Gemini Nano 온디바이스 모델을 다운로드할 수 있습니다.",
                     "",
                     cachedModelName,
-                    cachedTokenLimit,
+                    cachedBaseModelName,
+                    cachedDetectedTokenLimit,
                     Boolean.TRUE.equals(cachedSystemPromptAvailable),
                     model != null
                 );
@@ -167,7 +174,8 @@ final class KoraAiCoreBridge {
                     "Android AICore가 Gemini Nano 모델을 다운로드하는 중입니다.",
                     "",
                     cachedModelName,
-                    cachedTokenLimit,
+                    cachedBaseModelName,
+                    cachedDetectedTokenLimit,
                     Boolean.TRUE.equals(cachedSystemPromptAvailable),
                     model != null
                 );
@@ -177,7 +185,8 @@ final class KoraAiCoreBridge {
                 "이 기기에서는 Android AICore (Gemini Nano)를 사용할 수 없습니다.",
                 "UNAVAILABLE",
                 cachedModelName,
-                cachedTokenLimit,
+                null,
+                null,
                 false,
                 model != null
             );
@@ -188,7 +197,8 @@ final class KoraAiCoreBridge {
                 mapped.getMessage() != null ? mapped.getMessage() : "AICore 상태를 확인할 수 없습니다.",
                 mapped.errorCode,
                 cachedModelName,
-                cachedTokenLimit,
+                null,
+                null,
                 false,
                 model != null
             );
@@ -197,20 +207,27 @@ final class KoraAiCoreBridge {
 
     private void probeMetadataBestEffort(GenerativeModelFutures f) {
         try {
-            String baseName = f.getBaseModelName().get(3L, TimeUnit.SECONDS);
+            ListenableFuture<String> baseFuture = f.getBaseModelName();
+            String baseName = baseFuture != null ? baseFuture.get(3L, TimeUnit.SECONDS) : null;
             if (baseName != null && !baseName.trim().isEmpty()) {
-                cachedModelName = baseName.trim();
+                String trimmed = baseName.trim();
+                cachedBaseModelName = trimmed;
+                cachedModelName = trimmed;
             }
         } catch (Throwable ignored) {
-            // Keep default label
+            // Keep default label and null baseModelName
         }
         try {
-            Integer lim = f.getTokenLimit().get(3L, TimeUnit.SECONDS);
-            if (lim != null && lim > 256) {
-                cachedTokenLimit = lim;
+            ListenableFuture<Integer> limitFuture = f.getTokenLimit();
+            Integer lim = limitFuture != null ? limitFuture.get(3L, TimeUnit.SECONDS) : null;
+            if (lim != null && lim > 0) {
+                cachedDetectedTokenLimit = lim;
+                if (lim > 256) {
+                    cachedTokenLimit = lim;
+                }
             }
         } catch (Throwable ignored) {
-            // Keep conservative default token limit
+            // Keep conservative default token limit and null detected tokenLimit
         }
         if (cachedSystemPromptAvailable == null) {
             try {

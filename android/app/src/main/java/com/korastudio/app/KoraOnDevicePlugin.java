@@ -6294,7 +6294,8 @@ public class KoraOnDevicePlugin extends Plugin {
             ret.put("reason", info.reason);
             ret.put("errorCode", info.errorCode);
             ret.put("modelName", info.modelName);
-            ret.put("tokenLimit", info.tokenLimit);
+            ret.put("baseModelName", info.baseModelName != null ? info.baseModelName : JSONObject.NULL);
+            ret.put("tokenLimit", info.tokenLimit != null ? info.tokenLimit : JSONObject.NULL);
             ret.put("supportsSystemPrompt", info.supportsSystemPrompt);
             ret.put("loaded", info.loaded);
             call.resolve(ret);
@@ -6348,7 +6349,8 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("ok", true);
                 ret.put("status", info.status);
                 ret.put("modelName", info.modelName);
-                ret.put("tokenLimit", info.tokenLimit);
+                ret.put("baseModelName", info.baseModelName != null ? info.baseModelName : JSONObject.NULL);
+                ret.put("tokenLimit", info.tokenLimit != null ? info.tokenLimit : JSONObject.NULL);
                 call.resolve(ret);
             } catch (KoraAiCoreBridge.AiCoreBridgeException e) {
                 call.reject(e.getMessage(), e.errorCode);

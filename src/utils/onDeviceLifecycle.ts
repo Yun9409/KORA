@@ -346,7 +346,8 @@ export interface ActiveAiCoreRuntimeInfo {
   available: boolean;
   loaded: boolean;
   modelName: string;
-  tokenLimit: number;
+  baseModelName: string | null;
+  tokenLimit: number | null;
   reason: string;
   supportsVision: boolean;
 }
@@ -380,6 +381,7 @@ function setActiveAiCoreRuntimeInfo(next: ActiveAiCoreRuntimeInfo | null): void 
     prev?.available === next?.available &&
     prev?.loaded === next?.loaded &&
     prev?.modelName === next?.modelName &&
+    prev?.baseModelName === next?.baseModelName &&
     prev?.tokenLimit === next?.tokenLimit &&
     prev?.reason === next?.reason &&
     prev?.supportsVision === next?.supportsVision
@@ -413,20 +415,23 @@ export function syncActiveAiCoreRuntimeFromStatus(
 ): void {
   if (!status) return;
   const loaded = Boolean(status.aiCoreLoaded);
-  const tokenLimit =
-    typeof status.aiCoreTokenLimit === 'number' && status.aiCoreTokenLimit > 0
-      ? Math.round(status.aiCoreTokenLimit)
-      : activeAiCoreRuntimeInfo?.tokenLimit || 3584;
-  const modelName =
-    status.aiCoreModelName || activeAiCoreRuntimeInfo?.modelName || 'Gemini Nano (AICore)';
   if (!activeAiCoreRuntimeInfo && !loaded) {
     return;
   }
+  const tokenLimit = activeAiCoreRuntimeInfo
+    ? activeAiCoreRuntimeInfo.tokenLimit
+    : typeof status.aiCoreTokenLimit === 'number' && status.aiCoreTokenLimit > 0
+      ? Math.round(status.aiCoreTokenLimit)
+      : null;
+  const baseModelName = activeAiCoreRuntimeInfo?.baseModelName ?? null;
+  const modelName =
+    status.aiCoreModelName || activeAiCoreRuntimeInfo?.modelName || 'Gemini Nano (AICore)';
   setActiveAiCoreRuntimeInfo({
     status: activeAiCoreRuntimeInfo?.status || (loaded ? 'available' : 'unavailable'),
     available: activeAiCoreRuntimeInfo?.available ?? loaded,
     loaded,
     modelName,
+    baseModelName,
     tokenLimit,
     reason: activeAiCoreRuntimeInfo?.reason || '',
     supportsVision: activeAiCoreRuntimeInfo?.supportsVision ?? true,
@@ -437,15 +442,23 @@ export async function refreshAiCoreStatus(): Promise<AiCoreStatusResult | null> 
   if (!isNativeAndroidApp()) return null;
   try {
     const res = await KoraOnDevice.checkAiCoreStatus();
+    const baseModelName =
+      typeof res.baseModelName === 'string' && res.baseModelName.trim()
+        ? res.baseModelName.trim()
+        : null;
+    const tokenLimit =
+      typeof res.tokenLimit === 'number' &&
+      Number.isFinite(res.tokenLimit) &&
+      res.tokenLimit > 0
+        ? Math.round(res.tokenLimit)
+        : null;
     setActiveAiCoreRuntimeInfo({
       status: res.status,
       available: res.status === 'available',
       loaded: Boolean(res.loaded),
-      modelName: res.modelName || 'Gemini Nano (AICore)',
-      tokenLimit:
-        typeof res.tokenLimit === 'number' && res.tokenLimit > 0
-          ? Math.round(res.tokenLimit)
-          : 3584,
+      modelName: res.modelName || baseModelName || 'Gemini Nano (AICore)',
+      baseModelName,
+      tokenLimit,
       reason: res.reason || '',
       supportsVision: res.status !== 'unavailable',
     });
@@ -457,7 +470,8 @@ export async function refreshAiCoreStatus(): Promise<AiCoreStatusResult | null> 
       available: false,
       loaded: false,
       modelName: 'Gemini Nano (AICore)',
-      tokenLimit: 3584,
+      baseModelName: null,
+      tokenLimit: null,
       reason: msg || 'AICore 상태를 확인할 수 없습니다.',
       supportsVision: false,
     });
@@ -469,7 +483,11 @@ export function getEffectiveContextSizeForRuntime(
   settings: Pick<EngineSettings, 'activeLlmRuntime' | 'contextSize' | 'liteRtContextSize'>
 ): number {
   if (settings.activeLlmRuntime === 'aicore') {
-    if (activeAiCoreRuntimeInfo && activeAiCoreRuntimeInfo.tokenLimit > 0) {
+    if (
+      activeAiCoreRuntimeInfo &&
+      typeof activeAiCoreRuntimeInfo.tokenLimit === 'number' &&
+      activeAiCoreRuntimeInfo.tokenLimit > 0
+    ) {
       return Math.min(8192, Math.max(1024, Math.round(activeAiCoreRuntimeInfo.tokenLimit)));
     }
     return 3584;
