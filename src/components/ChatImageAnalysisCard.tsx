@@ -29,6 +29,7 @@ import {
   analyzeImageWithVisionLlm,
   getVisionAspectDimensions,
 } from '../utils/imageVisionAnalyzer';
+import { MlKitImageDescribeButton } from './MlKitAssistWidgets';
 
 interface ChatImageAnalysisCardProps {
   imageDataUrl: string;
@@ -152,6 +153,7 @@ export const ChatImageAnalysisCard: React.FC<ChatImageAnalysisCardProps> = ({
   const [draftAnalysis, setDraftAnalysis] = useState<VisionReversePromptResult | null>(
     visionAnalysis || null
   );
+  const [mlKitDesc, setMlKitDesc] = useState<string>('');
   const analyzeAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -490,6 +492,21 @@ export const ChatImageAnalysisCard: React.FC<ChatImageAnalysisCardProps> = ({
           </button>
         )}
 
+        {!analyzing && (
+          <MlKitImageDescribeButton
+            imageDataUrl={imageDataUrl}
+            settings={settings}
+            models={models}
+            compact
+            label="온디바이스 1차 묘사"
+            onDescribed={(desc) => {
+              setMlKitDesc(desc);
+              setAnalyzeError(null);
+            }}
+            onNotice={(msg) => setAnalyzeError(msg)}
+          />
+        )}
+
         {analyzing && (
           <button
             type="button"
@@ -536,6 +553,71 @@ export const ChatImageAnalysisCard: React.FC<ChatImageAnalysisCardProps> = ({
               비전 지원 모델로 전환
             </button>
           )}
+        </div>
+      )}
+
+      {mlKitDesc && (
+        <div className="rounded-xl border border-sky-500/25 bg-sky-500/10 p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10.5px] font-bold text-sky-700 dark:text-sky-300">
+              ML Kit 온디바이스 이미지 묘사 (mmproj 불필요)
+            </span>
+            <button
+              type="button"
+              onClick={() => setMlKitDesc('')}
+              className="text-[10px] text-slate-500 hover:text-slate-700 dark:hover:text-slate-200"
+            >
+              닫기
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-800 dark:text-slate-100 leading-relaxed whitespace-pre-wrap">
+            {mlKitDesc}
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleCopy('positive', mlKitDesc)}
+              className="kora-btn-glass h-7 px-2 rounded-md text-[10.5px] font-medium flex items-center gap-1"
+            >
+              <Copy className="w-3 h-3 text-[#3B9EFF]" />
+              묘사 복사
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setHintManuallyEdited(true);
+                setHintDraft(mlKitDesc);
+                const dims = getVisionAspectDimensions('portrait');
+                const nextAnalysis: VisionReversePromptResult = draftAnalysis
+                  ? { ...draftAnalysis, positivePrompt: mlKitDesc }
+                  : {
+                      styleCategory: 'other',
+                      positivePrompt: mlKitDesc,
+                      negativePrompt: settings.imgNegativePrompt || 'lowres, bad anatomy, blurry',
+                      styleLabel: 'ML Kit 온디바이스 묘사',
+                      aspectRatio: 'portrait',
+                      suggestedWidth: dims.width,
+                      suggestedHeight: dims.height,
+                      analyzedByModel: 'ML Kit Image Description',
+                      analyzedAt: new Date().toISOString(),
+                    };
+                setDraftAnalysis(nextAnalysis);
+                onVisionAnalyzed(nextAnalysis);
+              }}
+              className="kora-btn-glass h-7 px-2 rounded-md text-[10.5px] font-medium flex items-center gap-1"
+            >
+              <Wand2 className="w-3 h-3 text-sky-500" />
+              생성 프롬프트로 채우기
+            </button>
+            <button
+              type="button"
+              onClick={() => onApplyToCharacter({ positivePrompt: mlKitDesc })}
+              className="kora-btn-glass h-7 px-2 rounded-md text-[10.5px] font-medium flex items-center gap-1"
+            >
+              <UserCheck className="w-3 h-3 text-pink-500" />
+              캐릭터 외형에 반영
+            </button>
+          </div>
         </div>
       )}
 

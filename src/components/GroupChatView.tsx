@@ -80,6 +80,13 @@ import {
 import { ChatFormattedText } from './ChatFormattedText';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { RagContextBadge } from './RagContextBadge';
+import { MlKitTextAssistBar, MlKitTtsButton } from './MlKitAssistWidgets';
+import {
+  formatMlKitError,
+  isMlKitFeatureUsable,
+  runMlKitAgentWithTools,
+  summarizeWithMlKit,
+} from '../utils/mlKitGenAiService';
 import {
   createStreamingChannel,
   StreamingAssistantBubble,
@@ -190,6 +197,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   const userName = activePersona?.name?.trim() || settings.userPersonaName || '사용자';
 
   const [inputText, setInputText] = useState('');
+  const [quickGroupSummary, setQuickGroupSummary] = useState<string | null>(null);
+  const [isQuickSummarizing, setIsQuickSummarizing] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [speakingCharName, setSpeakingCharName] = useState<string | null>(null);
   const [streamingSpeakerId, setStreamingSpeakerId] = useState<string | null>(null);
@@ -643,6 +652,8 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             participants: [...participantMap.values()],
             userName,
             settings: routedSettings,
+            ltmSettings,
+            models,
             activePreset,
             signal: auxSignal,
             rethrowOnLlmError: meta.usedAuxModel,
@@ -913,35 +924,163 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     const activeGroupLocalName = activeGroupLocalModel
       ? activeGroupLocalModel.name || activeGroupLocalModel.fileName
       : undefined;
-    const res = await sendLocalLlmChat(
-      effectiveSettings,
-      systemPrompt,
-      apiMessages,
-      controller.signal,
-      userName,
-      (upd) => {
-        if (controller.signal.aborted) return;
-        streamChannelRef.current?.push(upd);
-        const nextPhase = upd.isThinking
-          ? 'thinking'
-          : upd.content
-            ? 'writing'
-            : 'preparing';
-        setStreamPhase((prev) => (prev === nextPhase ? prev : nextPhase));
-        if (
-          typeof upd.tokensPerSec === 'number' &&
-          Number.isFinite(upd.tokensPerSec) &&
-          upd.tokensPerSec > 0
-        ) {
-          const now = performance.now();
-          if (lastTpsUpdateAtRef.current === 0 || now - lastTpsUpdateAtRef.current >= 300) {
-            lastTpsUpdateAtRef.current = now;
-            setStreamTps(upd.tokensPerSec);
+    let res: { text: string; thinking?: string; model: string } | null = null;
+    if (
+      effectiveSettings.activeLlmRuntime === 'aicore' &&
+      effectiveSettings.mlKitGenAi?.enableAgentToolsInChat !== false &&
+      isMlKitFeatureUsable('agent', effectiveSettings)
+    ) {
+      try {
+        const lastTurnText =
+          [...apiMessages].reverse().find((m) => m.role === 'user')?.content || '';
+        if (lastTurnText.trim()) {
+          let streamedAgent = '';
+          const agentOut = await runMlKitAgentWithTools({
+            sessionId: `group:${groupSnapshot.id}:${speaker.id}`,
+            systemInstruction: systemPrompt,
+            userMessage: lastTurnText,
+            settings: effectiveSettings,
+            models,
+            temperature: effectiveSettings.temperature,
+            signal: controller.signal,
+            onToolActivity: (lbl) => setStatusMsg(lbl),
+            onDelta: (delta) => {
+              if (controller.signal.aborted) return;
+              streamedAgent += delta;
+              streamChannelRef.current?.push({
+                content: streamedAgent,
+                thinking: '',
+                isThinking: false,
+              });
+              setStreamPhase('writing');
+            },
+            tools: [
+              {
+                definition: {
+                  name: 'search_lorebook',
+                  description: 'Search shared worldview and character lorebook entries',
+                  parameters: {
+                    type: 'object',
+                    properties: {
+                      query: { type: 'string', description: 'Search keyword or lore topic' },
+                    },
+                    required: ['query'],
+                  },
+                },
+                execute: async (args) => {
+                  const q = String(args.query || '').trim();
+                  const ragRes = getUnifiedRagEngine().search({
+                    caller: 'aicore-group-agent-lore',
+                    mode: 'group',
+                    query: q,
+                    activeCharacterId: speaker.id,
+                    participantCharacterIds: groupSnapshot.memberCharIds,
+                    worldviewId: groupSnapshot.worldviewId,
+                    sessionId: groupSnapshot.id,
+                    includeLtm: false,
+                    includeLore: true,
+                    silentPreview: true,
+                    settings: effectiveSettings,
+                  });
+                  return ragRes.promptBlock || '관련 로어북 항목 없음';
+                },
+              },
+              {
+                definition: {
+                  name: 'search_ltm',
+                  description: 'Search long-term group memories',
+                  parameters: {
+                    type: 'object',
+                    properties: {
+                      query: { type: 'string', description: 'Memory topic' },
+                    },
+                    required: ['query'],
+                  },
+                },
+                execute: async (args) => {
+                  const q = String(args.query || '').trim();
+                  const ragRes = getUnifiedRagEngine().search({
+                    caller: 'aicore-group-agent-ltm',
+                    mode: 'group',
+                    query: q,
+                    activeCharacterId: speaker.id,
+                    participantCharacterIds: groupSnapshot.memberCharIds,
+                    sessionId: groupSnapshot.id,
+                    includeLtm: true,
+                    includeLore: false,
+                    silentPreview: true,
+                    settings: effectiveSettings,
+                  });
+                  return ragRes.promptBlock || '관련 장기기억 없음';
+                },
+              },
+              {
+                definition: {
+                  name: 'get_world_info',
+                  description: 'Get active shared worldview and scenario details',
+                  parameters: { type: 'object', properties: {} },
+                },
+                execute: async () => ({
+                  worldName: world?.name || '기본 시나리오',
+                  description: world?.description || '',
+                  scenario: groupSnapshot.customScenario || world?.scenario || '',
+                }),
+              },
+            ],
+          });
+          if (agentOut.text.trim()) {
+            res = {
+              text: agentOut.text,
+              thinking: '',
+              model: 'Gemini Nano (Agent)',
+            };
           }
         }
-      },
-      { activeLocalModelName: activeGroupLocalName }
-    );
+      } catch (agentErr) {
+        if ((agentErr instanceof Error && agentErr.name === 'AbortError') || controller.signal.aborted) {
+          throw agentErr;
+        }
+        res = null;
+      }
+    }
+
+    if (!res) {
+      res = await sendLocalLlmChat(
+        effectiveSettings,
+        systemPrompt,
+        apiMessages,
+        controller.signal,
+        userName,
+        (upd) => {
+          if (controller.signal.aborted) return;
+          streamChannelRef.current?.push(upd);
+          const nextPhase = upd.isThinking
+            ? 'thinking'
+            : upd.content
+              ? 'writing'
+              : 'preparing';
+          setStreamPhase((prev) => (prev === nextPhase ? prev : nextPhase));
+          if (
+            typeof upd.tokensPerSec === 'number' &&
+            Number.isFinite(upd.tokensPerSec) &&
+            upd.tokensPerSec > 0
+          ) {
+            const now = performance.now();
+            if (lastTpsUpdateAtRef.current === 0 || now - lastTpsUpdateAtRef.current >= 300) {
+              lastTpsUpdateAtRef.current = now;
+              setStreamTps(upd.tokensPerSec);
+            }
+          }
+        },
+        {
+          activeLocalModelName: activeGroupLocalName,
+          aiCoreSessionId:
+            effectiveSettings.activeLlmRuntime === 'aicore'
+              ? `group:${groupSnapshot.id}`
+              : undefined,
+        }
+      );
+    }
 
     // Strip accidental leading speaker prefix if model emitted "Name: " & apply editoutput regex
     const postRegexText = applyRegexScripts(res.text, speakerRegexScripts, 'editoutput');
@@ -1864,6 +2003,18 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                           )}
                         </div>
                       )}
+                      {!isUser && editingMsgId !== msg.id && (
+                        <div className="mt-1.5 flex items-center justify-end gap-1.5">
+                          <MlKitTtsButton
+                            text={extractThinkingAndContent(msg.content).content}
+                            itemId={msg.id}
+                            settings={settings}
+                            models={models}
+                            compact
+                            onNotice={(m) => setStatusMsg(m)}
+                          />
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -1952,6 +2103,64 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 </span>
               </div>
             )}
+            {quickGroupSummary && (
+              <div className="rounded-2xl border border-sky-500/25 bg-sky-500/10 backdrop-blur-md px-3 py-2 text-[11.5px] text-slate-800 dark:text-slate-100 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-sky-700 dark:text-sky-300">
+                    ML Kit 다자 대화 핵심 요약
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setQuickGroupSummary(null)}
+                    className="text-[10.5px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                  >
+                    닫기
+                  </button>
+                </div>
+                <p className="whitespace-pre-wrap leading-relaxed">{quickGroupSummary}</p>
+              </div>
+            )}
+            <div className="px-1 flex flex-wrap items-center justify-between gap-1.5">
+              <MlKitTextAssistBar
+                value={inputText}
+                onChange={setInputText}
+                settings={settings}
+                models={models}
+                actions={['stt', 'speech_translate', 'proofread', 'rewrite']}
+                compact
+                disabled={isSending}
+                onNotice={(m) => setStatusMsg(m)}
+              />
+              {activeGroup.messages.length >= 4 &&
+                isMlKitFeatureUsable('summarization', settings) && (
+                  <button
+                    type="button"
+                    disabled={isQuickSummarizing}
+                    onClick={() => {
+                      setIsQuickSummarizing(true);
+                      const transcript = activeGroup.messages
+                        .filter((m) => !m.disabled && m.role !== 'system')
+                        .slice(-18)
+                        .map((m) => `${m.speakerName}: ${m.content.slice(0, 360)}`)
+                        .join('\n');
+                      void summarizeWithMlKit({
+                        text: transcript,
+                        settings,
+                        models,
+                        inputType: 'conversation',
+                        outputType: 'three_bullets',
+                      })
+                        .then((s) => setQuickGroupSummary(s || '요약 결과가 비어 있습니다.'))
+                        .catch((e) => setStatusMsg(formatMlKitError(e)))
+                        .finally(() => setIsQuickSummarizing(false));
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-medium bg-black/[0.045] dark:bg-white/[0.06] hover:bg-black/[0.08] text-zinc-700 dark:text-zinc-200 border border-black/[0.05] dark:border-white/[0.08] disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3 h-3 text-sky-500" />
+                    <span>{isQuickSummarizing ? '요약 중…' : '다자 대화 요약'}</span>
+                  </button>
+                )}
+            </div>
             <div className="kora-composer-bar rounded-[28px] px-2 py-1.5 flex items-end gap-1.5">
               <input
                 ref={groupImageInputRef}
@@ -2500,6 +2709,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
         title="비전 첨부 이미지 선택"
         subtitle="Nightmare · WebUI 저장 이미지를 그룹 채팅에 첨부합니다"
         currentImageUrl={pendingImage || undefined}
+        settings={settings}
       />
     </div>
   );

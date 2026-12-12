@@ -59,6 +59,8 @@ import {
   saveGalleryImageToIdb,
 } from '../utils/imageGalleryIdb';
 import { sendLocalLlmChat } from '../utils/localBackends';
+import { MlKitImageDescribeButton, MlKitTextAssistBar } from './MlKitAssistWidgets';
+import { isMlKitFeatureUsable, runMlKitAgentWithTools } from '../utils/mlKitGenAiService';
 import {
   appLanguageToTargetName,
   resolveTranslationTargetLang,
@@ -1276,16 +1278,75 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         }
       }
     }
-    const runCall = (cfg: EngineSettings, s: AbortSignal) =>
-      sendLocalLlmChat(
+    const runCall = async (cfg: EngineSettings, s: AbortSignal) => {
+      if (
+        cfg.activeLlmRuntime === 'aicore' &&
+        cfg.mlKitGenAi?.enableAgentToolsInChat !== false &&
+        isMlKitFeatureUsable('agent', cfg) &&
+        !opts?.jsonMode
+      ) {
+        try {
+          const agentOut = await runMlKitAgentWithTools({
+            sessionId: `workshop:${activeChar?.id || 'draft'}`,
+            systemInstruction: combinedSystem,
+            userMessage: userPrompt,
+            settings: cfg,
+            models,
+            signal: s,
+            onToolActivity: (m) => opts?.onStatus?.(m),
+            tools: [
+              {
+                definition: {
+                  name: 'search_worldview_lore',
+                  description: 'Search existing shared worldview descriptions and lorebook entries',
+                  parameters: {
+                    type: 'object',
+                    properties: {
+                      query: { type: 'string', description: 'Keyword or world topic' },
+                    },
+                    required: ['query'],
+                  },
+                },
+                execute: async (args) => {
+                  const q = String(args.query || '').trim();
+                  const ragRes = getUnifiedRagEngine().search({
+                    caller: 'aicore-workshop-agent',
+                    mode: 'workshop',
+                    query: q,
+                    activeCharacterId: activeChar?.id,
+                    worldviewId: activeChar?.worldviewId || activeWorldview?.id,
+                    silentPreview: true,
+                    settings: cfg,
+                  });
+                  return ragRes.promptBlock || '연결된 세계관/로어북 항목 없음';
+                },
+              },
+            ],
+          });
+          if (agentOut.text.trim()) {
+            return { text: agentOut.text, thinking: '', model: 'Gemini Nano (Agent)' };
+          }
+        } catch (agentErr) {
+          if ((agentErr instanceof Error && agentErr.name === 'AbortError') || s.aborted) {
+            throw agentErr;
+          }
+        }
+      }
+      return sendLocalLlmChat(
         cfg,
         combinedSystem,
         [{ role: 'user', content: userPrompt }],
         s,
         settings.userPersonaName || '사용자',
         undefined,
-        opts?.jsonMode ? { jsonMode: true } : undefined
+        {
+          ...(opts?.jsonMode ? { jsonMode: true } : {}),
+          ...(cfg.activeLlmRuntime === 'aicore'
+            ? { aiCoreSessionId: `workshop:${activeChar?.id || 'draft'}` }
+            : {}),
+        }
       );
+    };
 
     if (opts?.auxiliaryTaskKind) {
       const auxRes = await runWithAuxiliaryRouting({
@@ -3122,6 +3183,16 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   </button>
                 )}
               </div>
+              <MlKitTextAssistBar
+                value={aiRequest}
+                onChange={setAiRequest}
+                settings={settings}
+                models={models}
+                actions={['stt', 'proofread', 'rewrite']}
+                compact
+                disabled={Boolean(aiBusyKey)}
+                onNotice={(m) => setNotice(m)}
+              />
 
               <div className="grid grid-cols-3 gap-2">
                 <button
@@ -3224,6 +3295,29 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                         <Sliders className="w-3 h-3 text-[#3B9EFF] shrink-0" />
                         위치 조정
                       </button>
+                    )}
+                    {activeChar.avatar && (
+                      <MlKitImageDescribeButton
+                        imageDataUrl={activeChar.avatar}
+                        settings={settings}
+                        models={models}
+                        compact
+                        label="아바타 외형 추출"
+                        onDescribed={(desc) => {
+                          const prevDesc = (activeChar.description || '').trim();
+                          const nextDesc = prevDesc
+                            ? `${prevDesc}\n\n[외형 · 의상 묘사]\n${desc}`
+                            : `[외형 · 의상 묘사]\n${desc}`;
+                          updateCharField({
+                            description: nextDesc,
+                            ...(activeChar.visualAppearance?.trim()
+                              ? {}
+                              : { visualAppearance: desc }),
+                          });
+                          setNotice('아바타 이미지에서 온디바이스 외형 묘사를 추출해 설정에 반영했습니다.');
+                        }}
+                        onNotice={(m) => setErrorMsg(m)}
+                      />
                     )}
                   </div>
                 </div>
@@ -3431,6 +3525,16 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   onChange={(e) => updateCharField({ [sec.key]: e.target.value })}
                   placeholder={sec.placeholder}
                   className="kora-input w-full rounded-xl p-3 text-sm text-slate-900 dark:text-slate-100 leading-relaxed"
+                />
+                <MlKitTextAssistBar
+                  value={activeChar[sec.key] || ''}
+                  onChange={(next) => updateCharField({ [sec.key]: next })}
+                  settings={settings}
+                  models={models}
+                  actions={['stt', 'proofread', 'rewrite', 'summarize']}
+                  summarizeInputType="article"
+                  compact
+                  onNotice={(m) => setNotice(m)}
                 />
               </section>
             ))}
@@ -4181,6 +4285,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             onAiEntryAction={handleAiLoreEntryAction}
             aiBusyKey={aiBusyKey}
             aiTopicPlaceholder="예: 주요 인물, 배경 장소, 소속 세력, 핵심 규칙..."
+            settings={settings}
+            models={models}
           />
         )}
 
@@ -4290,6 +4396,16 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                       rows={3}
                       placeholder="시대 배경, 장소, 공통 규칙, 세력 관계 등 모든 참가 인물이 알아야 할 핵심 설정을 적어 주세요."
                       className="kora-input w-full p-3 rounded-2xl text-xs sm:text-sm text-slate-900 dark:text-[#E3E3E3] leading-relaxed"
+                    />
+                    <MlKitTextAssistBar
+                      value={activeWorldview.description}
+                      onChange={(next) => updateWorldviewField({ description: next })}
+                      settings={settings}
+                      models={models}
+                      actions={['stt', 'proofread', 'rewrite', 'summarize']}
+                      summarizeInputType="article"
+                      compact
+                      onNotice={(m) => setNotice(m)}
                     />
                   </label>
 
@@ -4413,6 +4529,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 contentPlaceholder="연결된 캐릭터 대화 및 그룹 채팅에서 키워드가 등장하거나 항상 포함일 때 주입되는 공유 설정"
                 searchPlaceholder="공유 로어북 제목 · 키워드 · 별칭 · 내용 검색..."
                 aiTopicPlaceholder="예: 주요 거점, 공동 규약, 지역 역사, 주요 세력..."
+                settings={settings}
+                models={models}
               />
             )}
           </div>
@@ -4503,6 +4621,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         currentImageUrl={
           galleryPickerMode === 'avatar' ? activeChar.avatar : undefined
         }
+        settings={settings}
       />
 
       {/* Interactive Character Avatar Focal Position Editor */}

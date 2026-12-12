@@ -33,7 +33,7 @@ import {
   unloadAllLocalLlm,
 } from '../utils/onDeviceLifecycle';
 import { CollapsibleBlock } from './CollapsibleBlock';
-import { AiCoreStatusCard } from './AiCoreAndRoutingPanel';
+import { AiCoreStatusCard, MlKitGenAiHubCard } from './AiCoreAndRoutingPanel';
 import { ModelHubPanel } from './ModelHubPanel';
 
 interface LocalModelsViewProps {
@@ -664,6 +664,14 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
               '채팅 모델 선택됨: Android AICore (Gemini Nano) — 별도 모델 파일 없이 시스템 엔진으로 동작합니다.'
             );
           }}
+          onStatusChange={(msg) => setNotice(msg)}
+        />
+
+        {/* ML Kit GenAI Feature Hub */}
+        <MlKitGenAiHubCard
+          settings={settings}
+          compact={embedded}
+          onUpdateMlKitSettings={(next) => onUpdateSettings({ mlKitGenAi: next })}
           onStatusChange={(msg) => setNotice(msg)}
         />
 

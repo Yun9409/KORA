@@ -19,6 +19,8 @@ import {
 } from 'lucide-react';
 import type {
   CharacterCard,
+  EngineSettings,
+  LocalModel,
   LtmEntityRef,
   LtmInteractionLink,
   LtmMemoryNode,
@@ -32,10 +34,13 @@ import {
 } from '../utils/ltmEngine';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { downloadBlobCrossPlatform } from '../utils/nativeFileDownload';
+import { MlKitTextAssistBar, MlKitTtsButton } from './MlKitAssistWidgets';
 
 interface LtmConstellationViewProps {
   memories: LtmMemoryNode[];
   ltmSettings: LtmSettings;
+  settings?: EngineSettings;
+  models?: LocalModel[];
   characters: CharacterCard[];
   userName: string;
   initialFilterSessionId?: string | null;
@@ -62,6 +67,8 @@ const BG_STARS = Array.from({ length: 54 }, (_, i) => ({
 export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
   memories,
   ltmSettings,
+  settings,
+  models,
   characters,
   userName,
   initialFilterSessionId,
@@ -560,6 +567,26 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
           {/* LTM Engine Controls */}
           <div className="pt-2.5 border-t border-slate-200/70 dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  요약 엔진
+                </span>
+                <select
+                  value={ltmSettings.summarizerEngine ?? 'auto'}
+                  onChange={(e) =>
+                    onUpdateLtmSettings({
+                      summarizerEngine: e.target.value as LtmSettings['summarizerEngine'],
+                    })
+                  }
+                  aria-label="LTM 요약 엔진"
+                  className="kora-input h-7 px-1.5 rounded-lg text-[11px] text-slate-800 dark:text-slate-100"
+                >
+                  <option value="auto">자동 (보조/메인)</option>
+                  <option value="mlkit_summarization">ML Kit 요약 전용 API</option>
+                  <option value="llm">기존 LLM</option>
+                </select>
+              </div>
+
               <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200 whitespace-nowrap">
                 <input
                   type="checkbox"
@@ -569,6 +596,26 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                 />
                 대화에 LTM 기억 주입
               </label>
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  요약 엔진
+                </span>
+                <select
+                  value={ltmSettings.summarizerEngine ?? 'auto'}
+                  onChange={(e) =>
+                    onUpdateLtmSettings({
+                      summarizerEngine: e.target.value as LtmSettings['summarizerEngine'],
+                    })
+                  }
+                  aria-label="LTM 요약 엔진"
+                  className="kora-input h-7 px-1.5 rounded-lg text-[11px] text-slate-800 dark:text-slate-100"
+                >
+                  <option value="auto">자동 (보조/메인)</option>
+                  <option value="mlkit_summarization">ML Kit 요약 전용 API</option>
+                  <option value="llm">기존 LLM</option>
+                </select>
+              </div>
 
               <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200 whitespace-nowrap">
                 <input
@@ -623,6 +670,26 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                       최대 {n}개
                     </option>
                   ))}
+                </select>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  요약 엔진
+                </span>
+                <select
+                  value={ltmSettings.summarizerEngine ?? 'auto'}
+                  onChange={(e) =>
+                    onUpdateLtmSettings({
+                      summarizerEngine: e.target.value as LtmSettings['summarizerEngine'],
+                    })
+                  }
+                  aria-label="LTM 요약 엔진"
+                  className="kora-input h-7 px-1.5 rounded-lg text-[11px] text-slate-800 dark:text-slate-100"
+                >
+                  <option value="auto">자동 (보조/메인)</option>
+                  <option value="mlkit_summarization">ML Kit 요약 전용 API</option>
+                  <option value="llm">기존 LLM</option>
                 </select>
               </div>
 
@@ -1250,6 +1317,17 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                   placeholder="핵심 요약"
                   className="kora-input w-full rounded-xl p-2.5 text-xs text-slate-900 dark:text-white leading-relaxed"
                 />
+                {settings && (
+                  <MlKitTextAssistBar
+                    value={editSummary}
+                    onChange={setEditSummary}
+                    settings={settings}
+                    models={models}
+                    actions={['stt', 'proofread', 'rewrite', 'summarize']}
+                    summarizeInputType="conversation"
+                    compact
+                  />
+                )}
                 <textarea
                   rows={4}
                   value={editDetail}
@@ -1257,6 +1335,17 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                   placeholder="상세 기록"
                   className="kora-input w-full rounded-xl p-2.5 text-xs text-slate-900 dark:text-white leading-relaxed"
                 />
+                {settings && (
+                  <MlKitTextAssistBar
+                    value={editDetail}
+                    onChange={setEditDetail}
+                    settings={settings}
+                    models={models}
+                    actions={['stt', 'proofread', 'rewrite', 'summarize']}
+                    summarizeInputType="article"
+                    compact
+                  />
+                )}
                 <button
                   type="button"
                   onClick={handleSaveEdit}
@@ -1284,6 +1373,19 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                         {'☆'.repeat(5 - selectedMemory.importance)} · {selectedMemory.createdAt}
                       </p>
                     </div>
+                    {settings && (
+                      <MlKitTtsButton
+                        text={`${selectedMemory.title}. ${selectedMemory.summary}${
+                          selectedMemory.detail && selectedMemory.detail !== selectedMemory.summary
+                            ? `. ${selectedMemory.detail}`
+                            : ''
+                        }`}
+                        itemId={`ltm-${selectedMemory.id}`}
+                        settings={settings}
+                        models={models}
+                        compact
+                      />
+                    )}
                   </div>
 
                   {/* Summary */}

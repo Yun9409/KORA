@@ -1,0 +1,560 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  CheckCheck,
+  FileText,
+  Languages,
+  Loader2,
+  Mic,
+  MicOff,
+  RotateCcw,
+  Sparkles,
+  Square,
+  Volume2,
+  Wand2,
+} from 'lucide-react';
+import type { EngineSettings, LocalModel, MlKitRewriteTone } from '../types/studio';
+import {
+  describeImageWithMlKit,
+  ensureMlKitCapabilitiesChecked,
+  formatMlKitError,
+  isMlKitFeatureUsable,
+  proofreadWithMlKit,
+  rewriteWithMlKit,
+  speakWithMlKitTts,
+  startMlKitSpeechTranslation,
+  startMlKitStt,
+  stopMlKitStt,
+  stopMlKitTts,
+  subscribeMlKitCapabilities,
+  subscribeMlKitTtsState,
+  summarizeWithMlKit,
+  type MlKitCapabilitiesSnapshot,
+} from '../utils/mlKitGenAiService';
+
+export type MlKitTextAssistAction =
+  | 'stt'
+  | 'speech_translate'
+  | 'proofread'
+  | 'rewrite'
+  | 'summarize';
+
+const REWRITE_TONE_OPTIONS: Array<{ value: MlKitRewriteTone; label: string }> = [
+  { value: 'rephrase', label: '자연스럽게' },
+  { value: 'friendly', label: '친근하게' },
+  { value: 'professional', label: '전문적으로' },
+  { value: 'shorten', label: '짧게 요약' },
+  { value: 'elaborate', label: '풍부하게' },
+  { value: 'emojify', label: '이모지 추가' },
+];
+
+interface MlKitTextAssistBarProps {
+  value: string;
+  onChange: (next: string) => void;
+  settings: EngineSettings;
+  models?: LocalModel[];
+  actions?: MlKitTextAssistAction[];
+  summarizeInputType?: 'conversation' | 'article';
+  onSummarizeResult?: (summary: string) => void;
+  compact?: boolean;
+  disabled?: boolean;
+  onNotice?: (msg: string) => void;
+  className?: string;
+}
+
+export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
+  value,
+  onChange,
+  settings,
+  models,
+  actions = ['stt', 'speech_translate', 'proofread', 'rewrite', 'summarize'],
+  summarizeInputType = 'conversation',
+  onSummarizeResult,
+  compact = false,
+  disabled = false,
+  onNotice,
+  className = '',
+}) => {
+  const [, setCapVersion] = useState<MlKitCapabilitiesSnapshot | null>(null);
+  const [busyAction, setBusyAction] = useState<MlKitTextAssistAction | null>(null);
+  const [listening, setListening] = useState(false);
+  const [showRewriteMenu, setShowRewriteMenu] = useState(false);
+  const [undoText, setUndoText] = useState<string | null>(null);
+  const [inlineMsg, setInlineMsg] = useState<string | null>(null);
+  const sttBaseTextRef = useRef('');
+  const sttAccumulatedFinalRef = useRef('');
+
+  useEffect(() => {
+    ensureMlKitCapabilitiesChecked();
+    return subscribeMlKitCapabilities((snap) => {
+      setCapVersion(snap);
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (listening) {
+        void stopMlKitStt();
+      }
+    };
+  }, [listening]);
+
+  const canStt = actions.includes('stt') && isMlKitFeatureUsable('speech_recognition', settings);
+  const canTranslate =
+    actions.includes('speech_translate') && isMlKitFeatureUsable('speech_translation', settings);
+  const canProofread = actions.includes('proofread') && isMlKitFeatureUsable('proofreading', settings);
+  const canRewrite = actions.includes('rewrite') && isMlKitFeatureUsable('rewriting', settings);
+  const canSummarize =
+    actions.includes('summarize') && isMlKitFeatureUsable('summarization', settings);
+
+  if (!canStt && !canTranslate && !canProofread && !canRewrite && !canSummarize) {
+    return null;
+  }
+
+  const notify = (msg: string) => {
+    setInlineMsg(msg);
+    onNotice?.(msg);
+    window.setTimeout(() => {
+      setInlineMsg((cur) => (cur === msg ? null : cur));
+    }, 3600);
+  };
+
+  const handleToggleStt = async () => {
+    if (disabled) return;
+    if (listening) {
+      await stopMlKitStt();
+      setListening(false);
+      return;
+    }
+    setShowRewriteMenu(false);
+    setInlineMsg(null);
+    sttBaseTextRef.current = value;
+    sttAccumulatedFinalRef.current = '';
+    setListening(true);
+    try {
+      await startMlKitStt({
+        settings,
+        models,
+        onPartial: (partial) => {
+          const base = sttBaseTextRef.current;
+          const finals = sttAccumulatedFinalRef.current;
+          const combined = [base, finals, partial].filter((p) => p.trim().length > 0).join(' ');
+          onChange(combined);
+        },
+        onFinal: (finalText) => {
+          const base = sttBaseTextRef.current;
+          sttAccumulatedFinalRef.current = [sttAccumulatedFinalRef.current, finalText]
+            .filter((p) => p.trim().length > 0)
+            .join(' ');
+          const combined = [base, sttAccumulatedFinalRef.current]
+            .filter((p) => p.trim().length > 0)
+            .join(' ');
+          onChange(combined);
+        },
+        onCompleted: () => {
+          setListening(false);
+        },
+        onError: (msg) => {
+          setListening(false);
+          notify(msg);
+        },
+      });
+    } catch (err) {
+      setListening(false);
+      notify(formatMlKitError(err));
+    }
+  };
+
+  const handleSpeechTranslate = async () => {
+    if (disabled || busyAction) return;
+    setBusyAction('speech_translate');
+    try {
+      await startMlKitSpeechTranslation({
+        sourceLocale: settings.mlKitGenAi?.preferredSpeechLocale || 'ko-KR',
+        targetLocale: 'en-US',
+      });
+    } catch (err) {
+      notify(formatMlKitError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleProofread = async () => {
+    if (disabled || busyAction || !value.trim()) return;
+    setShowRewriteMenu(false);
+    setBusyAction('proofread');
+    const prev = value;
+    try {
+      const res = await proofreadWithMlKit({
+        text: prev,
+        settings,
+        models,
+      });
+      if (res.text && res.text !== prev) {
+        setUndoText(prev);
+        onChange(res.text);
+        notify('온디바이스 문장 교정을 적용했습니다.');
+      } else {
+        notify('교정할 부분이 없거나 원문과 동일합니다.');
+      }
+    } catch (err) {
+      notify(formatMlKitError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRewrite = async (tone: MlKitRewriteTone) => {
+    setShowRewriteMenu(false);
+    if (disabled || busyAction || !value.trim()) return;
+    setBusyAction('rewrite');
+    const prev = value;
+    try {
+      const res = await rewriteWithMlKit({
+        text: prev,
+        tone,
+        settings,
+        models,
+      });
+      if (res.text) {
+        setUndoText(prev);
+        onChange(res.text);
+        const toneLabel = REWRITE_TONE_OPTIONS.find((t) => t.value === tone)?.label || tone;
+        notify(`어조 변환(${toneLabel})을 적용했습니다.`);
+      }
+    } catch (err) {
+      notify(formatMlKitError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSummarize = async () => {
+    if (disabled || busyAction || !value.trim()) return;
+    setShowRewriteMenu(false);
+    setBusyAction('summarize');
+    const prev = value;
+    try {
+      const summary = await summarizeWithMlKit({
+        text: prev,
+        settings,
+        models,
+        inputType: summarizeInputType,
+        outputType: 'three_bullets',
+      });
+      if (summary) {
+        if (onSummarizeResult) {
+          onSummarizeResult(summary);
+        } else {
+          setUndoText(prev);
+          onChange(summary);
+        }
+        notify('온디바이스 요약을 완료했습니다.');
+      }
+    } catch (err) {
+      notify(formatMlKitError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const btnBase = compact
+    ? 'inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-medium transition disabled:opacity-40'
+    : 'inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-medium transition disabled:opacity-40';
+
+  const neutralBtn =
+    `${btnBase} bg-black/[0.045] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.11] text-zinc-700 dark:text-zinc-200 border border-black/[0.05] dark:border-white/[0.08]`;
+
+  return (
+    <div className={`relative flex flex-wrap items-center gap-1.5 ${className}`}>
+      {canStt && (
+        <button
+          type="button"
+          onClick={() => void handleToggleStt()}
+          disabled={disabled || (busyAction !== null && !listening)}
+          className={`${btnBase} border ${
+            listening
+              ? 'bg-rose-500/20 border-rose-500/40 text-rose-600 dark:text-rose-300 animate-pulse'
+              : 'bg-black/[0.045] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.11] text-zinc-700 dark:text-zinc-200 border-black/[0.05] dark:border-white/[0.08]'
+          }`}
+          title="ML Kit 음성 입력 (STT)"
+        >
+          {listening ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
+          <span>{listening ? '음성 중지' : '음성 입력'}</span>
+        </button>
+      )}
+
+      {canTranslate && (
+        <button
+          type="button"
+          onClick={() => void handleSpeechTranslate()}
+          disabled={disabled || busyAction !== null}
+          className={neutralBtn}
+          title="ML Kit 실시간 음성 번역"
+        >
+          {busyAction === 'speech_translate' ? (
+            <Loader2 className="w-3 h-3 animate-spin" />
+          ) : (
+            <Languages className="w-3 h-3" />
+          )}
+          <span>음성 번역</span>
+        </button>
+      )}
+
+      {canProofread && (
+        <button
+          type="button"
+          onClick={() => void handleProofread()}
+          disabled={disabled || busyAction !== null || !value.trim()}
+          className={neutralBtn}
+          title="ML Kit 맞춤법 · 문장 교정"
+        >
+          {busyAction === 'proofread' ? (
+            <Loader2 className="w-3 h-3 animate-spin" />
+          ) : (
+            <CheckCheck className="w-3 h-3" />
+          )}
+          <span>교정</span>
+        </button>
+      )}
+
+      {canRewrite && (
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setShowRewriteMenu((p) => !p)}
+            disabled={disabled || busyAction !== null || !value.trim()}
+            className={neutralBtn}
+            title="ML Kit 어조 · 스타일 다시 작성"
+          >
+            {busyAction === 'rewrite' ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Wand2 className="w-3 h-3" />
+            )}
+            <span>다시 작성</span>
+          </button>
+          {showRewriteMenu && (
+            <div className="absolute left-0 bottom-full mb-1.5 z-40 min-w-[132px] rounded-xl border border-black/[0.08] dark:border-white/[0.12] bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xl shadow-xl p-1 flex flex-col gap-0.5">
+              {REWRITE_TONE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => void handleRewrite(opt.value)}
+                  className="text-left px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-zinc-700 dark:text-zinc-200 hover:bg-sky-500/15 hover:text-sky-600 dark:hover:text-sky-300 transition"
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {canSummarize && (
+        <button
+          type="button"
+          onClick={() => void handleSummarize()}
+          disabled={disabled || busyAction !== null || !value.trim()}
+          className={neutralBtn}
+          title="ML Kit 온디바이스 요약"
+        >
+          {busyAction === 'summarize' ? (
+            <Loader2 className="w-3 h-3 animate-spin" />
+          ) : (
+            <FileText className="w-3 h-3" />
+          )}
+          <span>요약</span>
+        </button>
+      )}
+
+      {undoText !== null && (
+        <button
+          type="button"
+          onClick={() => {
+            onChange(undoText);
+            setUndoText(null);
+          }}
+          className={`${btnBase} bg-amber-500/12 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/25`}
+          title="이전 텍스트로 되돌리기"
+        >
+          <RotateCcw className="w-3 h-3" />
+          <span>되돌리기</span>
+        </button>
+      )}
+
+      {inlineMsg && (
+        <span className="text-[10.5px] text-sky-600 dark:text-sky-300 px-1.5 py-0.5 rounded-md bg-sky-500/10">
+          {inlineMsg}
+        </span>
+      )}
+    </div>
+  );
+};
+
+interface MlKitTtsButtonProps {
+  text: string;
+  itemId: string;
+  settings: EngineSettings;
+  models?: LocalModel[];
+  locale?: string;
+  compact?: boolean;
+  onNotice?: (msg: string) => void;
+  className?: string;
+}
+
+export const MlKitTtsButton: React.FC<MlKitTtsButtonProps> = ({
+  text,
+  itemId,
+  settings,
+  models,
+  locale,
+  compact = false,
+  onNotice,
+  className = '',
+}) => {
+  const [, setCapSnap] = useState<MlKitCapabilitiesSnapshot | null>(null);
+  const [ttsState, setTtsState] = useState(() => ({
+    activeItemId: null as string | null,
+    speaking: false,
+  }));
+  const [starting, setStarting] = useState(false);
+
+  useEffect(() => {
+    ensureMlKitCapabilitiesChecked();
+    const unsubCap = subscribeMlKitCapabilities(setCapSnap);
+    const unsubTts = subscribeMlKitTtsState(setTtsState);
+    return () => {
+      unsubCap();
+      unsubTts();
+    };
+  }, []);
+
+  if (!text.trim() || !isMlKitFeatureUsable('text_to_speech', settings)) {
+    return null;
+  }
+
+  const isPlayingThis = ttsState.speaking && ttsState.activeItemId === itemId;
+
+  const handleToggle = async () => {
+    if (isPlayingThis) {
+      await stopMlKitTts();
+      return;
+    }
+    setStarting(true);
+    try {
+      await speakWithMlKitTts({
+        itemId,
+        text,
+        settings,
+        models,
+        locale,
+      });
+    } catch (err) {
+      onNotice?.(formatMlKitError(err));
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={() => void handleToggle()}
+      disabled={starting}
+      className={`inline-flex items-center gap-1 ${
+        compact ? 'px-1.5 py-0.5 text-[10.5px] rounded-md' : 'px-2 py-1 text-[11px] rounded-lg'
+      } font-medium transition border ${
+        isPlayingThis
+          ? 'bg-sky-500/20 border-sky-500/40 text-sky-600 dark:text-sky-300'
+          : 'bg-black/[0.04] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.11] text-zinc-600 dark:text-zinc-300 border-black/[0.05] dark:border-white/[0.08]'
+      } ${className}`}
+      title={isPlayingThis ? '음성 읽기 중지' : 'ML Kit 온디바이스 음성으로 듣기'}
+    >
+      {starting ? (
+        <Loader2 className="w-3 h-3 animate-spin" />
+      ) : isPlayingThis ? (
+        <Square className="w-3 h-3 fill-current" />
+      ) : (
+        <Volume2 className="w-3 h-3" />
+      )}
+      <span>{isPlayingThis ? '중지' : '읽기'}</span>
+    </button>
+  );
+};
+
+interface MlKitImageDescribeButtonProps {
+  imageDataUrl?: string;
+  imageUri?: string;
+  settings: EngineSettings;
+  models?: LocalModel[];
+  label?: string;
+  compact?: boolean;
+  disabled?: boolean;
+  onDescribed: (description: string) => void;
+  onNotice?: (msg: string) => void;
+  className?: string;
+}
+
+export const MlKitImageDescribeButton: React.FC<MlKitImageDescribeButtonProps> = ({
+  imageDataUrl,
+  imageUri,
+  settings,
+  models,
+  label = '온디바이스 묘사 추출',
+  compact = false,
+  disabled = false,
+  onDescribed,
+  onNotice,
+  className = '',
+}) => {
+  const [, setCapSnap] = useState<MlKitCapabilitiesSnapshot | null>(null);
+  const [running, setRunning] = useState(false);
+
+  useEffect(() => {
+    ensureMlKitCapabilitiesChecked();
+    return subscribeMlKitCapabilities(setCapSnap);
+  }, []);
+
+  const hasImage = Boolean((imageDataUrl && imageDataUrl.trim()) || (imageUri && imageUri.trim()));
+  if (!hasImage || !isMlKitFeatureUsable('image_description', settings)) {
+    return null;
+  }
+
+  const handleClick = async () => {
+    if (disabled || running) return;
+    setRunning(true);
+    try {
+      const desc = await describeImageWithMlKit({
+        imageDataUrl,
+        imageUri,
+        settings,
+        models,
+      });
+      if (desc) {
+        onDescribed(desc);
+      } else {
+        onNotice?.('이미지에서 추출된 설명이 비어 있습니다.');
+      }
+    } catch (err) {
+      onNotice?.(formatMlKitError(err));
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={() => void handleClick()}
+      disabled={disabled || running}
+      className={`inline-flex items-center gap-1.5 ${
+        compact ? 'px-2.5 py-1 text-[11px] rounded-lg' : 'px-3 py-1.5 text-[11.5px] rounded-xl'
+      } font-semibold bg-sky-500/12 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/25 transition disabled:opacity-50 ${className}`}
+      title="ML Kit Image Description API로 mmproj 없이 즉시 묘사 추출"
+    >
+      {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+      <span>{running ? '묘사 추출 중…' : label}</span>
+    </button>
+  );
+};

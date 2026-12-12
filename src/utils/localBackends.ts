@@ -1250,6 +1250,10 @@ export function fitMessagesToContextBudget(
 export interface SendLlmChatOptions {
   /** Request structured JSON object output when supported by the endpoint/model */
   jsonMode?: boolean;
+  /** Optional JSON schema string for structured output guidance */
+  responseJsonSchema?: string;
+  /** Optional multi-turn session ID for Android AICore Prompt API */
+  aiCoreSessionId?: string;
   /** Display name of the currently active local model (so remote settings.llmModelName never leaks) */
   activeLocalModelName?: string;
 }
@@ -1593,6 +1597,10 @@ export async function sendLocalLlmChat(
             seed: settings.seed,
             maxOutputTokens: aiMaxOut,
             requestId: onStream && allowStream ? requestId : '',
+            sessionId: options?.aiCoreSessionId || undefined,
+            enableSessionCacheWrite: Boolean(options?.aiCoreSessionId),
+            jsonMode: Boolean(options?.jsonMode),
+            responseJsonSchema: options?.responseJsonSchema || undefined,
           })
             .then((result) => {
               cleanup();

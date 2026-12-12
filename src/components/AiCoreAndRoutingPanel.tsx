@@ -16,8 +16,14 @@ import type {
   AuxiliaryRouteSlot,
   EngineSettings,
   LocalModel,
+  MlKitFeatureAvailabilityStatus,
+  MlKitGenAiFeatureId,
+  MlKitGenAiSettings,
 } from '../types/studio';
-import { DEFAULT_AUXILIARY_MODEL_ROUTING } from '../data/defaults';
+import {
+  DEFAULT_AUXILIARY_MODEL_ROUTING,
+  DEFAULT_MLKIT_GENAI_SETTINGS,
+} from '../data/defaults';
 import {
   isNativeAndroidApp,
   KoraOnDevice,
@@ -29,6 +35,14 @@ import {
   refreshAiCoreStatus,
   subscribeAiCoreRuntimeInfo,
 } from '../utils/onDeviceLifecycle';
+import {
+  downloadMlKitFeature,
+  formatMlKitError,
+  refreshMlKitCapabilities,
+  releaseMlKitFeature,
+  subscribeMlKitCapabilities,
+  type MlKitCapabilitiesSnapshot,
+} from '../utils/mlKitGenAiService';
 
 interface AiCoreStatusCardProps {
   settings: EngineSettings;
@@ -344,6 +358,357 @@ export const AiCoreStatusCard: React.FC<AiCoreStatusCardProps> = ({
   );
 };
 
+interface MlKitGenAiHubCardProps {
+  settings: EngineSettings;
+  onUpdateMlKitSettings: (next: MlKitGenAiSettings) => void;
+  onStatusChange?: (msg: string) => void;
+  compact?: boolean;
+}
+
+const MLKIT_HUB_GROUPS: Array<{
+  id: 'generation' | 'audio' | 'vision_text';
+  title: string;
+  items: MlKitGenAiFeatureId[];
+}> = [
+  {
+    id: 'generation',
+    title: '커스텀 생성 · 에이전트',
+    items: ['prompt', 'agent'],
+  },
+  {
+    id: 'audio',
+    title: '음성 · 오디오',
+    items: ['speech_recognition', 'speech_translation', 'text_to_speech'],
+  },
+  {
+    id: 'vision_text',
+    title: '텍스트 · 이미지 · 시맨틱 검색',
+    items: ['image_description', 'summarization', 'proofreading', 'rewriting', 'embedding'],
+  },
+];
+
+function getMlKitHubBadge(
+  status: MlKitFeatureAvailabilityStatus | undefined,
+  isAndroid: boolean
+): { label: string; badgeClass: string } {
+  if (!isAndroid) {
+    return {
+      label: 'Android APK 전용',
+      badgeClass: 'bg-zinc-500/15 text-zinc-600 dark:text-zinc-300',
+    };
+  }
+  switch (status) {
+    case 'available':
+      return {
+        label: '사용 가능',
+        badgeClass: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
+      };
+    case 'downloadable':
+      return {
+        label: '다운로드 필요',
+        badgeClass: 'bg-amber-500/15 text-amber-600 dark:text-amber-300',
+      };
+    case 'downloading':
+      return {
+        label: '다운로드 중',
+        badgeClass: 'bg-sky-500/15 text-sky-600 dark:text-sky-300',
+      };
+    case 'sdk_unavailable':
+      return {
+        label: 'SDK 호환 대기',
+        badgeClass: 'bg-violet-500/15 text-violet-600 dark:text-violet-300',
+      };
+    default:
+      return {
+        label: '미지원 기기',
+        badgeClass: 'bg-rose-500/15 text-rose-600 dark:text-rose-300',
+      };
+  }
+}
+
+export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
+  settings,
+  onUpdateMlKitSettings,
+  onStatusChange,
+  compact = false,
+}) => {
+  const isAndroid = isNativeAndroidApp();
+  const cfg: MlKitGenAiSettings = settings.mlKitGenAi ?? DEFAULT_MLKIT_GENAI_SETTINGS;
+  const [snap, setSnap] = useState<MlKitCapabilitiesSnapshot | null>(null);
+  const [downloadingFeature, setDownloadingFeature] = useState<MlKitGenAiFeatureId | null>(null);
+  const [downloadPct, setDownloadPct] = useState<number | null>(null);
+  const [releasingAll, setReleasingAll] = useState(false);
+
+  useEffect(() => {
+    const unsub = subscribeMlKitCapabilities(setSnap);
+    if (isAndroid) {
+      void refreshMlKitCapabilities();
+    }
+    return unsub;
+  }, [isAndroid]);
+
+  const toggleFeatureEnabled = (featureId: MlKitGenAiFeatureId) => {
+    const disabled = new Set(cfg.disabledFeatures || []);
+    if (disabled.has(featureId)) {
+      disabled.delete(featureId);
+    } else {
+      disabled.add(featureId);
+    }
+    onUpdateMlKitSettings({
+      ...cfg,
+      disabledFeatures: Array.from(disabled),
+    });
+  };
+
+  const handleDownloadFeature = async (featureId: MlKitGenAiFeatureId) => {
+    if (!isAndroid || downloadingFeature) return;
+    setDownloadingFeature(featureId);
+    setDownloadPct(0);
+    try {
+      await downloadMlKitFeature(featureId, (ev) => {
+        if (ev.status === 'downloading' && typeof ev.percent === 'number') {
+          setDownloadPct(ev.percent);
+        } else if (ev.status === 'error' && ev.message) {
+          onStatusChange?.(ev.message);
+        }
+      });
+      onStatusChange?.(`ML Kit 기능(${featureId}) 모델이 준비되었습니다.`);
+    } catch (err) {
+      onStatusChange?.(formatMlKitError(err));
+    } finally {
+      setDownloadingFeature(null);
+      setDownloadPct(null);
+    }
+  };
+
+  const handleReleaseAll = async () => {
+    if (!isAndroid || releasingAll) return;
+    setReleasingAll(true);
+    try {
+      const released = await releaseMlKitFeature('all');
+      onStatusChange?.(
+        released.length > 0
+          ? `ML Kit 세션 리소스 해제 완료 (${released.join(', ')})`
+          : '해제할 활성 ML Kit 세션이 없습니다.'
+      );
+    } finally {
+      setReleasingAll(false);
+    }
+  };
+
+  return (
+    <div
+      className={`rounded-2xl border border-black/[0.06] dark:border-white/[0.08] bg-white/60 dark:bg-zinc-900/50 backdrop-blur-md ${
+        compact ? 'p-3.5' : 'p-4'
+      } space-y-3.5`}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2.5">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Sparkles className="w-4 h-4 text-sky-500 shrink-0" />
+            <h4 className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
+              ML Kit GenAI 기능 허브
+            </h4>
+            <span
+              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                cfg.enabled !== false
+                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                  : 'bg-zinc-500/15 text-zinc-500 dark:text-zinc-400'
+              }`}
+            >
+              {cfg.enabled !== false ? '전역 활성' : '전역 비활성'}
+            </span>
+          </div>
+          <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400 mt-1 leading-relaxed">
+            시스템 AICore가 기기 사양에 맞춰 모델을 자동 배정하며(수동 Mini/Full 변경 불가), 각 온디바이스 기능은 여유 RAM을 확인한 뒤 안전하게 실행·해제됩니다.
+          </p>
+          {isAndroid && snap && (
+            <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+              {(snap.baseModelName || snap.modelName) && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-mono bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/15">
+                  베이스 모델: {snap.baseModelName || snap.modelName}
+                </span>
+              )}
+              {typeof snap.tokenLimit === 'number' && snap.tokenLimit > 0 && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-mono bg-black/[0.04] dark:bg-white/[0.06] text-zinc-700 dark:text-zinc-300 border border-black/[0.05] dark:border-white/[0.08]">
+                  토큰 한도: {snap.tokenLimit.toLocaleString()}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {isAndroid && (
+            <button
+              type="button"
+              onClick={() => void refreshMlKitCapabilities(true)}
+              disabled={snap?.loading}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-medium bg-black/[0.05] dark:bg-white/[0.07] hover:bg-black/[0.09] text-zinc-700 dark:text-zinc-200 transition"
+            >
+              <RefreshCw className={`w-3 h-3 ${snap?.loading ? 'animate-spin' : ''}`} />
+              스캔
+            </button>
+          )}
+          <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+            <input
+              type="checkbox"
+              checked={cfg.enabled !== false}
+              onChange={(e) =>
+                onUpdateMlKitSettings({
+                  ...cfg,
+                  enabled: e.target.checked,
+                })
+              }
+              className="w-4 h-4 accent-sky-500 rounded"
+            />
+            <span>사용</span>
+          </label>
+        </div>
+      </div>
+
+      <div className="space-y-2.5">
+        {MLKIT_HUB_GROUPS.map((grp) => (
+          <div
+            key={grp.id}
+            className="rounded-xl border border-black/[0.05] dark:border-white/[0.07] bg-black/[0.02] dark:bg-white/[0.025] p-2.5 space-y-2"
+          >
+            <div className="text-[11px] font-bold text-zinc-600 dark:text-zinc-300">
+              {grp.title}
+            </div>
+            <div className="space-y-1.5">
+              {grp.items.map((fid) => {
+                const cap = snap?.features?.[fid];
+                const badge = getMlKitHubBadge(cap?.status, isAndroid);
+                const enabledItem = !(cfg.disabledFeatures || []).includes(fid);
+                const isDlThis = downloadingFeature === fid;
+                return (
+                  <div
+                    key={fid}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 bg-white/70 dark:bg-zinc-900/60 border border-black/[0.04] dark:border-white/[0.05]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11.5px] font-semibold text-zinc-800 dark:text-zinc-100">
+                          {cap?.label || fid}
+                        </span>
+                        <span
+                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${badge.badgeClass}`}
+                        >
+                          {badge.label}
+                        </span>
+                        {cap?.loaded && (
+                          <span className="text-[9.5px] px-1.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+                            로드됨
+                          </span>
+                        )}
+                      </div>
+                      {cap?.reason && (
+                        <div className="text-[10px] text-zinc-500 dark:text-zinc-400 truncate">
+                          {cap.reason}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {isAndroid && cap?.status === 'downloadable' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadFeature(fid)}
+                          disabled={Boolean(downloadingFeature)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-semibold bg-sky-500 hover:bg-sky-600 text-white disabled:opacity-50"
+                        >
+                          {isDlThis ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Download className="w-3 h-3" />
+                          )}
+                          <span>
+                            {isDlThis && downloadPct !== null ? `${downloadPct}%` : '다운로드'}
+                          </span>
+                        </button>
+                      )}
+                      {cap?.status !== 'sdk_unavailable' && (
+                        <input
+                          type="checkbox"
+                          checked={cfg.enabled !== false && enabledItem}
+                          disabled={cfg.enabled === false}
+                          onChange={() => toggleFeatureEnabled(fid)}
+                          title="이 기능 UI/연동 활성화"
+                          className="w-3.5 h-3.5 accent-sky-500 rounded cursor-pointer"
+                        />
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="pt-1 border-t border-black/[0.06] dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-700 dark:text-zinc-300">
+          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={cfg.enableAgentToolsInChat !== false}
+              onChange={(e) =>
+                onUpdateMlKitSettings({
+                  ...cfg,
+                  enableAgentToolsInChat: e.target.checked,
+                })
+              }
+              className="w-3.5 h-3.5 accent-sky-500 rounded"
+            />
+            <span>채팅 Agent 도구 호출</span>
+          </label>
+          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={cfg.enableSemanticGallerySearch !== false}
+              onChange={(e) =>
+                onUpdateMlKitSettings({
+                  ...cfg,
+                  enableSemanticGallerySearch: e.target.checked,
+                })
+              }
+              className="w-3.5 h-3.5 accent-sky-500 rounded"
+            />
+            <span>시맨틱 갤러리 검색</span>
+          </label>
+          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={cfg.enableSemanticRagRerank !== false}
+              onChange={(e) =>
+                onUpdateMlKitSettings({
+                  ...cfg,
+                  enableSemanticRagRerank: e.target.checked,
+                })
+              }
+              className="w-3.5 h-3.5 accent-sky-500 rounded"
+            />
+            <span>RAG 임베딩 리랭킹</span>
+          </label>
+        </div>
+
+        {isAndroid && (
+          <button
+            type="button"
+            onClick={() => void handleReleaseAll()}
+            disabled={releasingAll}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-medium bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 transition disabled:opacity-50"
+          >
+            <Trash2 className="w-3 h-3" />
+            전체 세션 해제
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};
+
 interface AuxiliaryRoutingSettingsCardProps {
   settings: EngineSettings;
   models: LocalModel[];
@@ -355,6 +720,11 @@ const ENGINE_CHOICE_OPTIONS: Array<{ value: AuxiliaryEngineChoice; label: string
   { value: 'aicore', label: 'Android AICore (Gemini Nano)' },
   { value: 'local_model', label: '지정 로컬 모델 (GGUF/LiteRT-LM)' },
   { value: 'api', label: '원격 API' },
+];
+
+const LTM_ENGINE_CHOICE_OPTIONS: Array<{ value: AuxiliaryEngineChoice; label: string }> = [
+  ...ENGINE_CHOICE_OPTIONS,
+  { value: 'mlkit_summarization', label: 'ML Kit 요약 전용 API (Summarization)' },
 ];
 
 export const AuxiliaryRoutingSettingsCard: React.FC<AuxiliaryRoutingSettingsCardProps> = ({
@@ -410,7 +780,7 @@ export const AuxiliaryRoutingSettingsCard: React.FC<AuxiliaryRoutingSettingsCard
             }
             className="text-[12px] font-medium rounded-xl px-2.5 py-1.5 bg-white/80 dark:bg-zinc-800/90 border border-black/[0.08] dark:border-white/[0.1] text-zinc-900 dark:text-zinc-100 outline-none"
           >
-            {ENGINE_CHOICE_OPTIONS.map((opt) => (
+            {(key === 'ltm' ? LTM_ENGINE_CHOICE_OPTIONS : ENGINE_CHOICE_OPTIONS).map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>

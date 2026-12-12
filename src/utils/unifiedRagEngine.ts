@@ -9,6 +9,11 @@ import type {
 } from '../types/studio';
 import { estimateTextTokens } from './localBackends';
 import { getEffectiveContextSizeForRuntime } from './onDeviceLifecycle';
+import {
+  cosineSimilarity,
+  embedWithMlKit,
+  isMlKitFeatureUsable,
+} from './mlKitGenAiService';
 
 export type UnifiedRagSourceType =
   | 'char_profile'
@@ -175,6 +180,81 @@ function deterministicPercent(seed: string): number {
     h = Math.imul(h, 16777619);
   }
   return (h >>> 0) % 100;
+}
+
+const chunkEmbeddingCache = new Map<string, number[]>();
+const queryEmbeddingCache = new Map<string, number[]>();
+const embeddingInFlight = new Set<string>();
+let semanticCacheVersion = 0;
+
+function scheduleUnifiedRagEmbeddingWarm(
+  queryText: string,
+  chunks: UnifiedRagChunk[],
+  settings?: EngineSettings
+): void {
+  if (
+    !settings ||
+    settings.mlKitGenAi?.enableSemanticRagRerank === false ||
+    !isMlKitFeatureUsable('embedding', settings)
+  ) {
+    return;
+  }
+  const cleanQ = queryText.trim().slice(0, 500);
+  if (cleanQ.length >= 2) {
+    const qHash = fnv1aHash(cleanQ);
+    if (!queryEmbeddingCache.has(qHash) && !embeddingInFlight.has(`q:${qHash}`)) {
+      embeddingInFlight.add(`q:${qHash}`);
+      void embedWithMlKit({
+        text: cleanQ,
+        taskType: 'retrieval_query',
+        settings,
+        isBackground: true,
+      })
+        .then((res) => {
+          if (res.vector.length > 0) {
+            if (queryEmbeddingCache.size >= 40) {
+              const first = queryEmbeddingCache.keys().next().value;
+              if (first) queryEmbeddingCache.delete(first);
+            }
+            queryEmbeddingCache.set(qHash, res.vector);
+            semanticCacheVersion += 1;
+          }
+        })
+        .catch(() => {})
+        .finally(() => embeddingInFlight.delete(`q:${qHash}`));
+    }
+  }
+
+  let scheduled = 0;
+  for (const chunk of chunks) {
+    if (scheduled >= 10) break;
+    if (chunkEmbeddingCache.has(chunk.contentHash)) continue;
+    const inflightKey = `c:${chunk.contentHash}`;
+    if (embeddingInFlight.has(inflightKey)) continue;
+    const docText = `${chunk.title}\n${chunk.content}`.trim().slice(0, 700);
+    if (!docText) continue;
+    embeddingInFlight.add(inflightKey);
+    scheduled += 1;
+    void embedWithMlKit({
+      text: docText,
+      taskType: 'retrieval_document',
+      documentTitle: chunk.title,
+      settings,
+      isBackground: true,
+    })
+      .then((res) => {
+        if (res.vector.length > 0) {
+          if (chunkEmbeddingCache.size >= 400) {
+            const first = chunkEmbeddingCache.keys().next().value;
+            if (first) chunkEmbeddingCache.delete(first);
+          }
+          chunkEmbeddingCache.set(chunk.contentHash, res.vector);
+          semanticCacheVersion += 1;
+        }
+      })
+      .catch(() => {})
+      .finally(() => embeddingInFlight.delete(inflightKey));
+  }
 }
 
 function escapeRegExp(s: string): string {
@@ -1207,8 +1287,14 @@ export class UnifiedRagIndex {
 
     const scanDepth = Math.max(1, opts.loreSettings?.scanDepth ?? 6);
     const recentSlice = (opts.recentTurns || []).slice(-scanDepth);
+    const semanticRerankEnabled = Boolean(
+      opts.settings &&
+        opts.settings.mlKitGenAi?.enableSemanticRagRerank !== false &&
+        isMlKitFeatureUsable('embedding', opts.settings)
+    );
     const memoKey = [
       this.version,
+      semanticRerankEnabled ? semanticCacheVersion : 0,
       opts.mode,
       opts.activeCharacterId || '',
       (opts.participantCharacterIds || []).join(','),
@@ -1352,6 +1438,21 @@ export class UnifiedRagIndex {
       }
     }
 
+    const queryEmbedKey = fnv1aHash((cleanQuery || scanCorpus).trim().slice(0, 500));
+    const queryVec = semanticRerankEnabled ? queryEmbeddingCache.get(queryEmbedKey) : undefined;
+    if (semanticRerankEnabled) {
+      if (queryVec) {
+        for (const chunk of scopedChunks) {
+          if (chunkEmbeddingCache.has(chunk.contentHash)) {
+            candidateIds.add(chunk.id);
+          }
+        }
+      }
+      if (!opts.silentPreview) {
+        scheduleUnifiedRagEmbeddingWarm(cleanQuery || scanCorpus, scopedChunks, opts.settings);
+      }
+    }
+
     const droppedUpToTurn =
       opts.activeTurnCount && opts.sentHistoryWindow && opts.sentHistoryWindow > 0
         ? Math.max(0, opts.activeTurnCount - opts.sentHistoryWindow)
@@ -1418,7 +1519,19 @@ export class UnifiedRagIndex {
       }
       score += Math.round(bm25 * 14);
 
-      // 4. LTM importance, session affinity & seam bridging (preserves ltmEngine.ts semantics)
+      // 4. Hybrid ML Kit Embedding cosine similarity rerank boost (when enabled & cached)
+      if (queryVec) {
+        const chunkVec = chunkEmbeddingCache.get(chunk.contentHash);
+        if (chunkVec && chunkVec.length === queryVec.length) {
+          const cos = cosineSimilarity(queryVec, chunkVec);
+          if (cos > 0.25) {
+            score += Math.round((cos - 0.25) * 48);
+            matched.push('시맨틱');
+          }
+        }
+      }
+
+      // 5. LTM importance, session affinity & seam bridging (preserves ltmEngine.ts semantics)
       if (chunk.sourceType === 'ltm') {
         score += (chunk.ltmImportance ?? 3) * 6;
         if (opts.sessionId && chunk.ltmSessionId === opts.sessionId) score += 18;

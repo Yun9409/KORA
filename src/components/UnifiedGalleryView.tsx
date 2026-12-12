@@ -54,6 +54,12 @@ import {
   runWithImageBackendLifecycle,
 } from '../utils/onDeviceLifecycle';
 import { useOverlayBackHandler } from '../utils/backNavigation';
+import { MlKitImageDescribeButton } from './MlKitAssistWidgets';
+import {
+  getCachedGallerySemanticScores,
+  isMlKitFeatureUsable,
+  scheduleGallerySemanticSearch,
+} from '../utils/mlKitGenAiService';
 
 interface UnifiedGalleryViewProps {
   settings: EngineSettings;
@@ -329,6 +335,8 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   const [assetNameInput, setAssetNameInput] = useState('');
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [mlKitDescriptions, setMlKitDescriptions] = useState<Record<string, string>>({});
+  const [semanticTick, setSemanticTick] = useState(0);
 
   useEffect(() => {
     if (!confirmClearAll) return;
@@ -558,9 +566,25 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
     [items],
   );
 
+  useEffect(() => {
+    if (!query.trim()) return;
+    scheduleGallerySemanticSearch({
+      query,
+      items,
+      descriptions: mlKitDescriptions,
+      settings,
+      onUpdated: () => setSemanticTick((t) => t + 1),
+    });
+  }, [query, items, mlKitDescriptions, settings]);
+
+  const semanticResult = useMemo(() => {
+    void semanticTick;
+    return getCachedGallerySemanticScores(items, query);
+  }, [items, query, semanticTick]);
+
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return items.filter((item) => {
+    const list = items.filter((item) => {
       const cat = getGallerySourceCategory(item);
       if (sourceFilter !== 'all' && cat !== sourceFilter) return false;
       const isVid = isVideoGalleryItem(item);
@@ -568,14 +592,26 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       if (mediaFilter === 'video' && !isVid) return false;
       if (!q) return true;
       const meta = SOURCE_META[cat] || SOURCE_META.webui;
-      return (
+      const mlDesc = (mlKitDescriptions[item.id] || '').toLowerCase();
+      const lexicalMatch =
         (item.prompt || '').toLowerCase().includes(q) ||
         (item.model || '').toLowerCase().includes(q) ||
         (item.fileName || '').toLowerCase().includes(q) ||
-        meta.label.toLowerCase().includes(q)
-      );
+        mlDesc.includes(q) ||
+        meta.label.toLowerCase().includes(q);
+      if (lexicalMatch) return true;
+      const sim = semanticResult.scores.get(item.id) ?? 0;
+      return sim >= 0.42;
     });
-  }, [items, sourceFilter, mediaFilter, query]);
+    if (q && semanticResult.active) {
+      return [...list].sort((a, b) => {
+        const sa = semanticResult.scores.get(a.id) ?? 0;
+        const sb = semanticResult.scores.get(b.id) ?? 0;
+        return sb - sa;
+      });
+    }
+    return list;
+  }, [items, sourceFilter, mediaFilter, query, mlKitDescriptions, semanticResult]);
 
   useEffect(() => {
     setVisibleCount(60);
@@ -1194,10 +1230,20 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="프롬프트 · 파일명 검색"
+                placeholder={
+                  isMlKitFeatureUsable('embedding', settings) &&
+                  settings.mlKitGenAi?.enableSemanticGallerySearch !== false
+                    ? '시맨틱 · 프롬프트 · 파일명 검색'
+                    : '프롬프트 · 파일명 검색'
+                }
                 className="kora-input w-full h-8 pl-8 pr-2.5 rounded-xl text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
               />
             </div>
+            {query.trim() && semanticResult.active && (
+              <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-sky-500/15 text-sky-600 dark:text-sky-300 whitespace-nowrap shrink-0">
+                시맨틱 검색
+              </span>
+            )}
             {items.length > 0 && (
               confirmClearAll ? (
                 <div className="flex items-center gap-1 shrink-0">
@@ -1707,6 +1753,56 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                         프롬프트 메타데이터가 없는 이미지라 리믹스를 사용할 수 없습니다.
                       </p>
                     )}
+
+                    <div className="pt-1 space-y-1.5">
+                      <MlKitImageDescribeButton
+                        imageDataUrl={selectedItem.dataUrl || resolveGalleryPosterUrl(selectedItem)}
+                        imageUri={selectedItem.mediaUri || selectedItem.nativePath}
+                        settings={settings}
+                        compact
+                        label="온디바이스 이미지 묘사 추출"
+                        onDescribed={(desc) => {
+                          setMlKitDescriptions((prev) => ({
+                            ...prev,
+                            [selectedItem.id]: desc,
+                          }));
+                        }}
+                        onNotice={(m) => setStatusToast(m)}
+                      />
+                      {mlKitDescriptions[selectedItem.id] && (
+                        <div className="rounded-xl border border-sky-500/25 bg-sky-500/10 p-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10.5px] font-bold text-sky-700 dark:text-sky-300">
+                              ML Kit 이미지 묘사
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyPrompt(mlKitDescriptions[selectedItem.id])
+                              }
+                              className="text-[10.5px] text-sky-600 dark:text-sky-300 hover:underline"
+                            >
+                              복사
+                            </button>
+                          </div>
+                          <p className="text-[11px] text-slate-800 dark:text-slate-100 leading-relaxed">
+                            {mlKitDescriptions[selectedItem.id]}
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRemixPositiveDraft(mlKitDescriptions[selectedItem.id]);
+                                setRemixEditorOpen(true);
+                              }}
+                              className="px-2 py-1 rounded-lg bg-sky-500/20 text-sky-700 dark:text-sky-200 text-[10.5px] font-semibold"
+                            >
+                              리믹스 프롬프트로 사용
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
 
                     {remixEditorOpen && selectedRemixMeta.hasPrompt && (
                       <div className="rounded-xl border border-slate-200/80 dark:border-white/[0.1] bg-slate-900/[0.03] dark:bg-white/[0.04] p-2.5 space-y-2">

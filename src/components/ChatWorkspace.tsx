@@ -110,6 +110,13 @@ import {
   type ComfyPcWorkflowSchemaCache,
 } from '../utils/modelHubAndComfy';
 import { ChatImageAnalysisCard } from './ChatImageAnalysisCard';
+import { MlKitTextAssistBar, MlKitTtsButton } from './MlKitAssistWidgets';
+import {
+  formatMlKitError,
+  isMlKitFeatureUsable,
+  runMlKitAgentWithTools,
+  summarizeWithMlKit,
+} from '../utils/mlKitGenAiService';
 import {
   ImageMetaGenerateModal,
   type MetaGenerateSubmission,
@@ -372,6 +379,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   };
 
   const [inputText, setInputText] = useState('');
+  const [quickChatSummary, setQuickChatSummary] = useState<string | null>(null);
+  const [isQuickSummarizing, setIsQuickSummarizing] = useState(false);
   const [debouncedInputText, setDebouncedInputText] = useState('');
   useEffect(() => {
     if (!inputText) {
@@ -1729,13 +1738,137 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       const localRes = await runWithLocalLlmLifecycle(
         effectiveChatSettings,
         models,
-        () => {
+        async () => {
           if (runId !== generationRunIdRef.current || controller.signal.aborted) {
             const abortErr = new Error('생성이 중단되었습니다.');
             abortErr.name = 'AbortError';
             throw abortErr;
           }
           setLlmStatusMsg(null);
+          if (
+            effectiveChatSettings.activeLlmRuntime === 'aicore' &&
+            effectiveChatSettings.mlKitGenAi?.enableAgentToolsInChat !== false &&
+            isMlKitFeatureUsable('agent', effectiveChatSettings) &&
+            !hasVisionInput
+          ) {
+            try {
+              const lastUserText =
+                [...apiMessages].reverse().find((m) => m.role === 'user')?.content || '';
+              if (lastUserText.trim()) {
+                const agentOut = await runMlKitAgentWithTools({
+                  sessionId: `solo:${activeChar.id}:${targetSessionId}`,
+                  systemInstruction: systemPromptForRun,
+                  userMessage: lastUserText,
+                  settings: effectiveChatSettings,
+                  models,
+                  temperature: effectiveChatSettings.temperature,
+                  signal: controller.signal,
+                  onToolActivity: (lbl) => setLlmStatusMsg(lbl),
+                  onDelta: (delta) => {
+                    if (runId !== generationRunIdRef.current || controller.signal.aborted) return;
+                    streamingContentRef.current += delta;
+                    streamChannelRef.current?.push({
+                      content: streamingContentRef.current,
+                      thinking: streamingThinkingRef.current,
+                      isThinking: false,
+                    });
+                    setStreamPhase('writing');
+                  },
+                  tools: [
+                    {
+                      definition: {
+                        name: 'search_lorebook',
+                        description: 'Search character lorebook and worldview entries for facts',
+                        parameters: {
+                          type: 'object',
+                          properties: {
+                            query: { type: 'string', description: 'Search keyword or topic' },
+                          },
+                          required: ['query'],
+                        },
+                      },
+                      execute: async (args) => {
+                        const q = String(args.query || '').trim();
+                        const ragRes = getUnifiedRagEngine().search({
+                          caller: 'aicore-agent-lore',
+                          mode: 'solo',
+                          query: q,
+                          activeCharacterId: activeChar.id,
+                          worldviewId: activeChar.worldviewId,
+                          sessionId: targetSessionId,
+                          includeLtm: false,
+                          includeLore: true,
+                          silentPreview: true,
+                          settings: effectiveChatSettings,
+                        });
+                        return ragRes.promptBlock || '관련 로어북 항목 없음';
+                      },
+                    },
+                    {
+                      definition: {
+                        name: 'search_ltm',
+                        description: 'Search long-term episodic memories from past turns',
+                        parameters: {
+                          type: 'object',
+                          properties: {
+                            query: { type: 'string', description: 'Memory topic or character name' },
+                          },
+                          required: ['query'],
+                        },
+                      },
+                      execute: async (args) => {
+                        const q = String(args.query || '').trim();
+                        const ragRes = getUnifiedRagEngine().search({
+                          caller: 'aicore-agent-ltm',
+                          mode: 'solo',
+                          query: q,
+                          activeCharacterId: activeChar.id,
+                          sessionId: targetSessionId,
+                          includeLtm: true,
+                          includeLore: false,
+                          silentPreview: true,
+                          settings: effectiveChatSettings,
+                        });
+                        return ragRes.promptBlock || '관련 장기기억 없음';
+                      },
+                    },
+                    {
+                      definition: {
+                        name: 'prepare_scene_prompt',
+                        description: 'Prepare visual scene tags for image generation',
+                        parameters: {
+                          type: 'object',
+                          properties: {
+                            scene: { type: 'string', description: 'Scene summary' },
+                          },
+                          required: ['scene'],
+                        },
+                      },
+                      execute: async (args) => ({
+                        scenePromptDraft: `${activeChar.name}, ${String(args.scene || '').trim()}`,
+                      }),
+                    },
+                  ],
+                });
+                if (agentOut.text.trim()) {
+                  return {
+                    text: agentOut.text,
+                    thinking: '',
+                    model: `${pendingModelLabelRef.current || 'Gemini Nano'} (Agent)`,
+                  };
+                }
+              }
+            } catch (agentErr) {
+              if (
+                (agentErr instanceof Error && agentErr.name === 'AbortError') ||
+                controller.signal.aborted
+              ) {
+                throw agentErr;
+              }
+              streamingContentRef.current = '';
+            }
+          }
+
           return sendLocalLlmChat(
             effectiveChatSettings,
             systemPromptForRun,
@@ -1765,7 +1898,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 }
               }
             },
-            { activeLocalModelName: activeLocalDisplayName || undefined }
+            {
+              activeLocalModelName: activeLocalDisplayName || undefined,
+              aiCoreSessionId:
+                effectiveChatSettings.activeLlmRuntime === 'aicore'
+                  ? `solo:${activeChar.id}:${targetSessionId}`
+                  : undefined,
+            }
           );
         },
         {
@@ -1951,6 +2090,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           task: (routedSettings, auxSignal, meta) =>
             summarizeTurnsToLtmNode({
               settings: routedSettings,
+              ltmSettings,
+              models,
               activePreset,
               scope: 'solo',
               sessionId: sessionIdSnap,
@@ -2077,6 +2218,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         task: (routedSettings, auxSignal, meta) =>
           summarizeTurnsToLtmNode({
             settings: routedSettings,
+            ltmSettings,
+            models,
             activePreset,
             scope: 'solo',
             sessionId: targetSessionId,
@@ -3593,6 +3736,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           </button>
                         )}
 
+                        {!isUser && (
+                          <MlKitTtsButton
+                            text={extractThinkingAndContent(processed.plainText).content}
+                            itemId={msg.id}
+                            settings={settings}
+                            models={models}
+                            compact
+                            onNotice={(m) => setLlmStatusMsg(m)}
+                          />
+                        )}
+
                         {isUser && idx === messages.length - 1 && (
                           <button
                             type="button"
@@ -3816,6 +3970,68 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               />
             </div>
           )}
+          {quickChatSummary && (
+            <div className="max-w-3xl mx-auto mb-1.5 rounded-2xl border border-sky-500/25 bg-sky-500/10 backdrop-blur-md px-3 py-2 text-[11.5px] text-slate-800 dark:text-slate-100 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-sky-700 dark:text-sky-300">
+                  ML Kit 최근 대화 요약
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setQuickChatSummary(null)}
+                  className="text-[10.5px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                >
+                  닫기
+                </button>
+              </div>
+              <p className="whitespace-pre-wrap leading-relaxed">{quickChatSummary}</p>
+            </div>
+          )}
+
+          <div className="max-w-3xl mx-auto px-2 pb-1.5 flex flex-wrap items-center justify-between gap-1.5">
+            <MlKitTextAssistBar
+              value={inputText}
+              onChange={setInputText}
+              settings={settings}
+              models={models}
+              actions={['stt', 'speech_translate', 'proofread', 'rewrite']}
+              compact
+              disabled={isSending}
+              onNotice={(m) => setLlmStatusMsg(m)}
+            />
+            {messages.length >= 4 && isMlKitFeatureUsable('summarization', settings) && (
+              <button
+                type="button"
+                disabled={isQuickSummarizing}
+                onClick={() => {
+                  setIsQuickSummarizing(true);
+                  const transcript = messages
+                    .filter((m) => !m.disabled)
+                    .slice(-16)
+                    .map(
+                      (m) =>
+                        `${m.role === 'user' ? effectiveUserName : effectiveCharName}: ${m.content.slice(0, 400)}`
+                    )
+                    .join('\n');
+                  void summarizeWithMlKit({
+                    text: transcript,
+                    settings,
+                    models,
+                    inputType: 'conversation',
+                    outputType: 'three_bullets',
+                  })
+                    .then((s) => setQuickChatSummary(s || '요약 결과가 비어 있습니다.'))
+                    .catch((e) => setLlmStatusMsg(formatMlKitError(e)))
+                    .finally(() => setIsQuickSummarizing(false));
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-medium bg-black/[0.045] dark:bg-white/[0.06] hover:bg-black/[0.08] text-zinc-700 dark:text-zinc-200 border border-black/[0.05] dark:border-white/[0.08] disabled:opacity-50"
+              >
+                <Sparkles className="w-3 h-3 text-sky-500" />
+                <span>{isQuickSummarizing ? '요약 중…' : '대화 요약'}</span>
+              </button>
+            )}
+          </div>
+
           <div className="relative kora-composer-bar max-w-3xl mx-auto rounded-[28px] px-2 py-1.5 flex items-end gap-1.5">
             {engineActivitySnap.busy &&
               !isSending &&
@@ -4944,6 +5160,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         title="비전 첨부 이미지 선택"
         subtitle="Nightmare · WebUI 저장 이미지를 채팅에 첨부합니다"
         currentImageUrl={pendingChatImage || undefined}
+        settings={settings}
       />
 
       <ImageMetaGenerateModal

@@ -13,9 +13,10 @@ import {
   Upload,
   Wand2,
 } from 'lucide-react';
-import type { LorebookCategory, LorebookEntry } from '../types/studio';
+import type { EngineSettings, LocalModel, LorebookCategory, LorebookEntry } from '../types/studio';
 import { inferLoreCategory } from '../utils/unifiedRagEngine';
 import { CommaTokenInput } from './CommaTokenInput';
+import { MlKitTextAssistBar } from './MlKitAssistWidgets';
 
 export type LorebookFilterKey = 'all' | LorebookCategory | 'always';
 
@@ -76,6 +77,8 @@ interface WorkshopLorebookListProps {
   contentPlaceholder?: string;
   searchPlaceholder?: string;
   aiTopicPlaceholder?: string;
+  settings?: EngineSettings;
+  models?: LocalModel[];
 }
 
 export const WorkshopLorebookList: React.FC<WorkshopLorebookListProps> = ({
@@ -95,6 +98,8 @@ export const WorkshopLorebookList: React.FC<WorkshopLorebookListProps> = ({
   contentPlaceholder = '키워드가 대화에 등장할 때 AI 컨텍스트에 주입될 설정 내용을 입력하세요.',
   searchPlaceholder = '제목 · 키워드 · 별칭 · 내용 검색...',
   aiTopicPlaceholder = '예: 주요 인물, 배경 지역, 핵심 규칙, 주변 세력...',
+  settings,
+  models,
 }) => {
   const [activeFilter, setActiveFilter] = useState<LorebookFilterKey>('all');
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
@@ -510,6 +515,17 @@ export const WorkshopLorebookList: React.FC<WorkshopLorebookListProps> = ({
                       placeholder={contentPlaceholder}
                       className="kora-input w-full rounded-2xl p-3 text-xs sm:text-sm text-slate-900 dark:text-[#E3E3E3] leading-relaxed"
                     />
+                    {settings && (
+                      <MlKitTextAssistBar
+                        value={entry.content}
+                        onChange={(next) => onUpdateEntry(entry.id, { content: next })}
+                        settings={settings}
+                        models={models}
+                        actions={['stt', 'proofread', 'rewrite', 'summarize']}
+                        summarizeInputType="article"
+                        compact
+                      />
+                    )}
 
                     {/* Single-Row Card Action Bar */}
                     <div className="flex items-center justify-between gap-1.5 pt-0.5 relative">

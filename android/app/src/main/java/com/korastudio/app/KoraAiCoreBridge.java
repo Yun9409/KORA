@@ -124,6 +124,30 @@ final class KoraAiCoreBridge {
         return cachedTokenLimit;
     }
 
+    GenerativeModel getOrCreateModel() {
+        getOrCreateFutures();
+        return this.model;
+    }
+
+    List<Integer> getAvailableFeaturesBestEffort() {
+        try {
+            GenerativeModelFutures f = getOrCreateFutures();
+            List<Integer> feats = f.getAvailableFeatures().get(3L, TimeUnit.SECONDS);
+            return feats != null ? feats : new ArrayList<>();
+        } catch (Throwable ignored) {
+            return new ArrayList<>();
+        }
+    }
+
+    void clearSessionTurnState(String sessionId) {
+        if (sessionId == null || sessionId.trim().isEmpty()) return;
+        try {
+            Generation.INSTANCE.clearSessionTurnCount(sessionId.trim());
+        } catch (Throwable ignored) {
+            // ignore
+        }
+    }
+
     private GenerativeModelFutures getOrCreateFutures() {
         synchronized (lock) {
             if (futures != null && model != null) {
@@ -365,6 +389,36 @@ final class KoraAiCoreBridge {
         int maxOutputTokens,
         StreamListener listener
     ) throws AiCoreBridgeException {
+        return generateStream(
+            systemInstruction,
+            messagesArr,
+            temperature,
+            topK,
+            topP,
+            seed,
+            maxOutputTokens,
+            null,
+            false,
+            false,
+            null,
+            listener
+        );
+    }
+
+    GenerateResult generateStream(
+        String systemInstruction,
+        JSArray messagesArr,
+        double temperature,
+        int topK,
+        double topP,
+        int seed,
+        int maxOutputTokens,
+        String sessionId,
+        boolean enableSessionCacheWrite,
+        boolean jsonMode,
+        String responseJsonSchema,
+        StreamListener listener
+    ) throws AiCoreBridgeException {
         if (messagesArr == null || messagesArr.length() == 0) {
             throw new AiCoreBridgeException("REQUEST_PROCESSING_ERROR", "전송할 메시지가 비어 있습니다.", 0, null);
         }
@@ -435,6 +489,17 @@ final class KoraAiCoreBridge {
                 throw new AiCoreBridgeException("REQUEST_PROCESSING_ERROR", "전송할 대화 내용이 비어 있습니다.", 0, null);
             }
 
+            if (jsonMode || (responseJsonSchema != null && !responseJsonSchema.trim().isEmpty())) {
+                String lowerSys = sysBuilder.toString().toLowerCase(Locale.ROOT);
+                if (!lowerSys.contains("json")) {
+                    if (sysBuilder.length() > 0) sysBuilder.append("\n\n");
+                    sysBuilder.append("Respond ONLY with a single valid JSON object. Do not include markdown fences or extra prose.");
+                }
+                if (responseJsonSchema != null && !responseJsonSchema.trim().isEmpty()) {
+                    sysBuilder.append("\nTarget JSON schema: ").append(responseJsonSchema.trim());
+                }
+            }
+
             String effectiveSys = sysBuilder.toString().trim();
             boolean useNativeSys = Boolean.TRUE.equals(cachedSystemPromptAvailable);
             if (!effectiveSys.isEmpty() && !useNativeSys) {
@@ -464,6 +529,10 @@ final class KoraAiCoreBridge {
             GenerateContentRequest.Builder reqBuilder = new GenerateContentRequest.Builder(contents);
             if (!effectiveSys.isEmpty() && useNativeSys) {
                 reqBuilder.setSystemInstruction(new SystemInstruction(effectiveSys));
+            }
+            if (sessionId != null && !sessionId.trim().isEmpty()) {
+                reqBuilder.setSessionId(sessionId.trim());
+                reqBuilder.setEnableSessionCacheWrite(enableSessionCacheWrite);
             }
             if (temperature >= 0.0) {
                 reqBuilder.setTemperature((float) Math.max(0.0, Math.min(2.0, temperature)));

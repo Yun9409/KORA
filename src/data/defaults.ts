@@ -4,6 +4,7 @@ import type {
   EngineSettings,
   ImagePrefixPreset,
   LocalModel,
+  MlKitGenAiSettings,
   RisuPreset,
 } from '../types/studio';
 
@@ -15,6 +16,16 @@ export const DEFAULT_AUXILIARY_MODEL_ROUTING: AuxiliaryModelRouting = {
   ramThresholdGB: 3.5,
   auxIdleUnloadSec: 15,
   allowAiCoreCoexistWhenRamHigh: true,
+};
+
+export const DEFAULT_MLKIT_GENAI_SETTINGS: MlKitGenAiSettings = {
+  enabled: true,
+  disabledFeatures: [],
+  enableAgentToolsInChat: true,
+  enableSemanticGallerySearch: true,
+  enableSemanticRagRerank: true,
+  preferredSpeechLocale: 'ko-KR',
+  preferredTtsVoice: '',
 };
 
 export const GENERATED_ASSETS = {
@@ -312,4 +323,5 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   contextKeepFirstMessage: false,
 
   auxiliaryModelRouting: DEFAULT_AUXILIARY_MODEL_ROUTING,
+  mlKitGenAi: DEFAULT_MLKIT_GENAI_SETTINGS,
 };

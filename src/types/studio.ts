@@ -553,7 +553,49 @@ export interface ChatTextColorSettings {
 
 export type ActiveLlmRuntime = 'api' | 'llama_native' | 'litert_native' | 'aicore';
 export type AuxiliaryTaskKind = 'ltm' | 'scene_prompt' | 'utility';
-export type AuxiliaryEngineChoice = 'main' | 'aicore' | 'local_model' | 'api';
+export type AuxiliaryEngineChoice =
+  | 'main'
+  | 'aicore'
+  | 'local_model'
+  | 'api'
+  | 'mlkit_summarization';
+
+export type MlKitGenAiFeatureId =
+  | 'prompt'
+  | 'agent'
+  | 'speech_recognition'
+  | 'speech_translation'
+  | 'text_to_speech'
+  | 'image_description'
+  | 'summarization'
+  | 'proofreading'
+  | 'rewriting'
+  | 'embedding';
+
+export type MlKitFeatureAvailabilityStatus =
+  | 'available'
+  | 'downloadable'
+  | 'downloading'
+  | 'unavailable'
+  | 'sdk_unavailable';
+
+export type MlKitRewriteTone =
+  | 'rephrase'
+  | 'friendly'
+  | 'professional'
+  | 'shorten'
+  | 'elaborate'
+  | 'emojify';
+
+export interface MlKitGenAiSettings {
+  enabled: boolean;
+  disabledFeatures: MlKitGenAiFeatureId[];
+  enableAgentToolsInChat: boolean;
+  enableSemanticGallerySearch: boolean;
+  enableSemanticRagRerank: boolean;
+  preferredSpeechLocale?: string;
+  preferredTtsVoice?: string;
+}
 
 export interface AuxiliaryRouteSlot {
   engine: AuxiliaryEngineChoice;
@@ -601,6 +643,8 @@ export interface EngineSettings {
   unloadLocalOnApiSwitch?: boolean;
   /** Task-specific auxiliary model routing & RAM-safe auto-swap preferences */
   auxiliaryModelRouting?: AuxiliaryModelRouting;
+  /** Global toggles and feature controls for Android ML Kit GenAI APIs */
+  mlKitGenAi?: MlKitGenAiSettings;
 
   // OpenRouter / Custom OpenAI-compatible LLM API
   llmBaseUrl: string;
@@ -869,6 +913,8 @@ export interface LtmSettings {
   /** Max retrieved LTM nodes injected into prompt context */
   maxInjectedMemories: number;
   includeCharToCharInSolo: boolean;
+  /** Summarizer engine override: 'auto' uses auxiliary routing/main LLM; 'mlkit_summarization' prefers ML Kit Summarization API with fallback */
+  summarizerEngine?: 'auto' | 'mlkit_summarization' | 'llm';
 }
 
 export type RpgMakerEngine =

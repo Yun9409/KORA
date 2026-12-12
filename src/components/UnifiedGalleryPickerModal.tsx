@@ -1,12 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Images, RefreshCw, Search, X } from 'lucide-react';
-import type { GeneratedImageItem, ImageBackendMode } from '../types/studio';
+import type { EngineSettings, GeneratedImageItem, ImageBackendMode } from '../types/studio';
 import {
   isVideoGalleryItem,
   loadGalleryImagesFromIdb,
   syncUnifiedGalleryFromNative,
 } from '../utils/imageGalleryIdb';
 import { useOverlayBackHandler } from '../utils/backNavigation';
+import {
+  getCachedGallerySemanticScores,
+  isMlKitFeatureUsable,
+  scheduleGallerySemanticSearch,
+} from '../utils/mlKitGenAiService';
 
 interface UnifiedGalleryPickerModalProps {
   isOpen: boolean;
@@ -15,6 +20,7 @@ interface UnifiedGalleryPickerModalProps {
   title?: string;
   subtitle?: string;
   currentImageUrl?: string;
+  settings?: EngineSettings;
 }
 
 const BACKEND_LABELS: Record<ImageBackendMode, string> = {
@@ -33,6 +39,7 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
   title = '통합 갤러리',
   subtitle = 'Nightmare · WebUI 저장 이미지',
   currentImageUrl,
+  settings,
 }) => {
   useOverlayBackHandler(isOpen, onClose);
 
@@ -41,6 +48,7 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
   const [query, setQuery] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(40);
   const [brokenIds, setBrokenIds] = useState<Set<string>>(() => new Set());
+  const [semanticTick, setSemanticTick] = useState(0);
   const mountedRef = useRef(true);
   const fetchSeqRef = useRef(0);
 
@@ -92,18 +100,40 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
     [images]
   );
 
+  useEffect(() => {
+    if (!isOpen || !query.trim() || !settings) return;
+    scheduleGallerySemanticSearch({
+      query,
+      items: imageOnly,
+      settings,
+      onUpdated: () => setSemanticTick((t) => t + 1),
+    });
+  }, [isOpen, query, imageOnly, settings]);
+
+  const semanticResult = useMemo(() => {
+    void semanticTick;
+    return getCachedGallerySemanticScores(imageOnly, query);
+  }, [imageOnly, query, semanticTick]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return imageOnly;
-    return imageOnly.filter((item) => {
+    const list = imageOnly.filter((item) => {
       const backendLabel = BACKEND_LABELS[item.backend] || item.backend || '';
-      return (
+      const lexical =
         (item.prompt || '').toLowerCase().includes(q) ||
         (item.model || '').toLowerCase().includes(q) ||
-        backendLabel.toLowerCase().includes(q)
-      );
+        backendLabel.toLowerCase().includes(q);
+      if (lexical) return true;
+      return (semanticResult.scores.get(item.id) ?? 0) >= 0.42;
     });
-  }, [imageOnly, query]);
+    if (semanticResult.active) {
+      return [...list].sort(
+        (a, b) => (semanticResult.scores.get(b.id) ?? 0) - (semanticResult.scores.get(a.id) ?? 0)
+      );
+    }
+    return list;
+  }, [imageOnly, query, semanticResult]);
 
   if (!isOpen) return null;
 
@@ -162,7 +192,13 @@ export const UnifiedGalleryPickerModal: React.FC<UnifiedGalleryPickerModalProps>
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="프롬프트, 모델명, 엔진으로 검색..."
+              placeholder={
+                settings &&
+                isMlKitFeatureUsable('embedding', settings) &&
+                settings.mlKitGenAi?.enableSemanticGallerySearch !== false
+                  ? '시맨틱 · 프롬프트, 모델명, 엔진으로 검색...'
+                  : '프롬프트, 모델명, 엔진으로 검색...'
+              }
               className="kora-input w-full h-10 pl-9 pr-3 rounded-xl text-xs text-slate-900 dark:text-white"
             />
           </div>

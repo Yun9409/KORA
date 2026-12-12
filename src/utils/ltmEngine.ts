@@ -2,6 +2,7 @@ import type {
   CharacterCard,
   EngineSettings,
   GroupWorldview,
+  LocalModel,
   LtmEntityRef,
   LtmInteractionLink,
   LtmMemoryNode,
@@ -10,6 +11,7 @@ import type {
   RisuPreset,
 } from '../types/studio';
 import { sendLocalLlmChat } from './localBackends';
+import { isMlKitFeatureUsable, summarizeWithMlKit } from './mlKitGenAiService';
 import { applyPresetSampling, extractJsonFromLlm } from './presetUtils';
 
 export const DEFAULT_LTM_SETTINGS: LtmSettings = {
@@ -18,6 +20,7 @@ export const DEFAULT_LTM_SETTINGS: LtmSettings = {
   turnInterval: 4,
   maxInjectedMemories: 6,
   includeCharToCharInSolo: true,
+  summarizerEngine: 'auto',
 };
 
 export const INITIAL_GROUP_WORLDVIEWS: GroupWorldview[] = [
@@ -352,6 +355,8 @@ export async function summarizeTurnsToLtmNode(params: {
   participants: LtmEntityRef[];
   userName: string;
   settings: EngineSettings;
+  ltmSettings?: LtmSettings;
+  models?: LocalModel[];
   activePreset?: RisuPreset | null;
   signal?: AbortSignal;
   rethrowOnLlmError?: boolean;
@@ -394,6 +399,43 @@ export async function summarizeTurnsToLtmNode(params: {
   const transcript = turns
     .map((t, i) => `[턴 ${turnRange[0] + i}] ${t.speakerName}: ${t.content.slice(0, 700)}`)
     .join('\n');
+
+  const preferMlKitSummarizer =
+    params.ltmSettings?.summarizerEngine === 'mlkit_summarization' ||
+    (params.ltmSettings?.summarizerEngine !== 'llm' &&
+      settings.auxiliaryModelRouting?.ltm?.engine === 'mlkit_summarization');
+
+  if (preferMlKitSummarizer && isMlKitFeatureUsable('summarization', settings)) {
+    try {
+      const mlSummary = await summarizeWithMlKit({
+        text: transcript,
+        settings,
+        models: params.models,
+        inputType: 'conversation',
+        outputType: 'three_bullets',
+        signal,
+        isBackground: true,
+      });
+      if (mlSummary.trim()) {
+        const cleanLines = mlSummary
+          .split(/\r?\n/)
+          .map((l) => l.replace(/^[-*•]\s*/, '').trim())
+          .filter(Boolean);
+        const titleCand = (cleanLines[0] || fallback.title).slice(0, 48);
+        return {
+          ...fallback,
+          title: titleCand,
+          summary: mlSummary.trim(),
+          detail: `${mlSummary.trim()}\n\n${fallback.detail}`.trim(),
+        };
+      }
+    } catch (mlErr) {
+      if ((mlErr instanceof Error && mlErr.name === 'AbortError') || signal?.aborted) {
+        throw mlErr;
+      }
+      // On SAFETY / REQUEST_TOO_LARGE / UNAVAILABLE / quota -> fall back seamlessly to LLM
+    }
+  }
 
   const participantList = participants
     .map((p) => `${p.name}(${p.kind === 'user' ? '사용자' : '캐릭터'})`)

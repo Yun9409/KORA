@@ -3,6 +3,7 @@ import type {
   AuxiliaryTaskKind,
   EngineSettings,
   LocalModel,
+  MlKitGenAiFeatureId,
 } from '../types/studio';
 import { DEFAULT_AUXILIARY_MODEL_ROUTING } from '../data/defaults';
 import {
@@ -1731,6 +1732,144 @@ export async function runWithAuxiliaryRouting<T>(options: {
         (options.baseSettings.activeLlmRuntime === 'llama_native' ||
           options.baseSettings.activeLlmRuntime === 'litert_native');
       scheduleAuxIdleUnload(auxKind, mainStillIntact, guard.auxIdleUnloadSec, guard.ramThresholdGB);
+    }
+  }
+}
+
+const mlKitReleaseTimers = new Map<string, number>();
+let activeMlKitRequests = 0;
+
+function cancelMlKitFeatureReleaseTimer(feature: MlKitGenAiFeatureId): void {
+  const existing = mlKitReleaseTimers.get(feature);
+  if (existing !== undefined) {
+    window.clearTimeout(existing);
+    mlKitReleaseTimers.delete(feature);
+  }
+}
+
+function scheduleMlKitFeatureRelease(
+  feature: MlKitGenAiFeatureId,
+  delaySec: number,
+  ramThresholdGB: number,
+  keepResident?: boolean
+): void {
+  if (!isNativeAndroidApp() || keepResident) return;
+  cancelMlKitFeatureReleaseTimer(feature);
+  const runRelease = () => {
+    mlKitReleaseTimers.delete(feature);
+    if (activeMlKitRequests > 0) return;
+    void KoraOnDevice.releaseMlKitGenAiFeature({ feature }).catch(() => {});
+  };
+  if (delaySec <= 0) {
+    runRelease();
+    return;
+  }
+  void readAvailableRamSnapshot().then((ram) => {
+    if (activeMlKitRequests > 0) return;
+    if (ram.lowMemory || (ram.freeRamGB !== null && ram.freeRamGB < ramThresholdGB)) {
+      runRelease();
+      return;
+    }
+    const tid = window.setTimeout(runRelease, delaySec * 1000);
+    mlKitReleaseTimers.set(feature, tid);
+  });
+}
+
+/**
+ * Single RAM-guarded coordinator for ALL ML Kit GenAI feature invocations across KORA.
+ * - Checks live available RAM against `ramThresholdGB` and unloads competing local GGUF/LiteRT weights when tight.
+ * - Registers background tasks so user chat input (`abortBackgroundLlm` / `preemptAuxiliaryTasksForMainChat`) preempts them.
+ * - Releases unused ML Kit feature clients via `close()` automatically on idle or low RAM.
+ */
+export async function runWithMlKitCoordinator<T>(options: {
+  feature: MlKitGenAiFeatureId;
+  settings: EngineSettings;
+  models?: LocalModel[];
+  task: (signal: AbortSignal) => Promise<T>;
+  signal?: AbortSignal;
+  isBackground?: boolean;
+  keepResident?: boolean;
+  activityLabel?: string;
+  onStatus?: (msg: string) => void;
+}): Promise<T> {
+  if (!isNativeAndroidApp()) {
+    const err = new Error('Android ML Kit GenAI 기능은 Android APK 환경에서만 실행됩니다.');
+    Object.assign(err, { code: 'UNAVAILABLE' });
+    throw err;
+  }
+
+  const ctrl = new AbortController();
+  const onParentAbort = () => {
+    if (!ctrl.signal.aborted) ctrl.abort();
+  };
+  if (options.signal) {
+    if (options.signal.aborted) {
+      ctrl.abort();
+    } else {
+      options.signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+
+  const cleanupSignal = () => {
+    if (options.signal) {
+      options.signal.removeEventListener('abort', onParentAbort);
+    }
+  };
+
+  if (options.isBackground) {
+    backgroundAuxControllers.add(ctrl);
+  } else if (activeAuxRequests > 0 || backgroundAuxControllers.size > 0) {
+    await preemptAuxiliaryTasksForMainChat().catch(() => undefined);
+  }
+
+  cancelMlKitFeatureReleaseTimer(options.feature);
+  activeMlKitRequests += 1;
+  const activityId = pushLocalActivity(
+    options.feature === 'summarization' ? 'ltm' : 'llm',
+    options.activityLabel || 'ML Kit GenAI 실행 중…'
+  );
+
+  const guard = getEffectiveRamGuard(options.settings);
+  try {
+    if (ctrl.signal.aborted) {
+      const abortErr = new Error('ML Kit 작업이 취소되었습니다.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+
+    const status = await KoraOnDevice.getEngineStatus({ light: true }).catch(() => null);
+    const hasCompetingLocal = Boolean(status?.llamaRunning || status?.liteRtLoaded);
+    if (hasCompetingLocal) {
+      let shouldUnload = false;
+      if (!guard.autoRamGuard) {
+        shouldUnload = !guard.allowAiCoreCoexistWhenRamHigh;
+      } else {
+        const ram = await readAvailableRamSnapshot();
+        const highRam =
+          !ram.lowMemory && ram.freeRamGB !== null && ram.freeRamGB >= guard.ramThresholdGB;
+        shouldUnload = !(guard.allowAiCoreCoexistWhenRamHigh && highRam);
+      }
+      if (shouldUnload) {
+        options.onStatus?.('여유 RAM 확보를 위해 기존 로컬 엔진을 안전 해제 중…');
+        await unloadAllLocalLlm({ includeNightmare: false, excludeAiCore: true }).catch(() => {});
+      }
+    }
+
+    return await options.task(ctrl.signal);
+  } finally {
+    if (options.isBackground) {
+      backgroundAuxControllers.delete(ctrl);
+    }
+    cleanupSignal();
+    activeMlKitRequests = Math.max(0, activeMlKitRequests - 1);
+    popLocalActivity(activityId);
+    if (activeMlKitRequests === 0) {
+      scheduleMlKitFeatureRelease(
+        options.feature,
+        guard.auxIdleUnloadSec,
+        guard.ramThresholdGB,
+        options.keepResident
+      );
     }
   }
 }

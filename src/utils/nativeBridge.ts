@@ -1,5 +1,10 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import type { EngineSettings } from '../types/studio';
+import type {
+  EngineSettings,
+  MlKitFeatureAvailabilityStatus,
+  MlKitGenAiFeatureId,
+  MlKitRewriteTone,
+} from '../types/studio';
 
 export interface ThermalSensorReading {
   name: string;
@@ -274,6 +279,10 @@ export interface GenerateAiCoreParams {
   seed?: number;
   maxOutputTokens?: number;
   requestId?: string;
+  sessionId?: string;
+  enableSessionCacheWrite?: boolean;
+  jsonMode?: boolean;
+  responseJsonSchema?: string;
 }
 
 export interface GenerateAiCoreResult {
@@ -281,6 +290,80 @@ export interface GenerateAiCoreResult {
   text: string;
   thinking?: string;
   model: string;
+}
+
+export interface MlKitFeatureCapabilityInfo {
+  id: MlKitGenAiFeatureId;
+  group: 'generation' | 'audio' | 'vision_text';
+  label: string;
+  status: MlKitFeatureAvailabilityStatus;
+  reason: string;
+  errorCode: string;
+  loaded: boolean;
+}
+
+export interface MlKitCapabilitiesResult {
+  ok: boolean;
+  baseModelName?: string | null;
+  modelName: string;
+  tokenLimit?: number | null;
+  supportsSystemPrompt: boolean;
+  supportsStructuredOutput: boolean;
+  supportsFunctionCalling: boolean;
+  features: MlKitFeatureCapabilityInfo[];
+}
+
+export interface MlKitDownloadEvent {
+  feature: MlKitGenAiFeatureId;
+  status: 'downloading' | 'available' | 'error';
+  downloadedBytes?: number;
+  totalBytes?: number;
+  percent?: number;
+  errorCode?: string;
+  message?: string;
+}
+
+export interface MlKitSpeechEvent {
+  requestId?: string;
+  type: 'partial' | 'final' | 'audio_level' | 'completed' | 'error';
+  text?: string;
+  level?: number;
+  errorCode?: string;
+  message?: string;
+}
+
+export interface MlKitTtsEvent {
+  requestId?: string;
+  type: 'status' | 'range' | 'error';
+  status?: 'start' | 'stop' | 'done' | string;
+  start?: number;
+  end?: number;
+  frame?: number;
+  errorCode?: string;
+  message?: string;
+}
+
+export interface MlKitAgentEvent {
+  requestId?: string;
+  type: 'delta' | 'tool_call' | 'tool_response';
+  delta?: string;
+  name?: string;
+  argsJson?: string;
+  responseJson?: string;
+}
+
+export interface MlKitAgentToolDefinition {
+  name: string;
+  description: string;
+  parameters?: Record<string, unknown>;
+}
+
+export interface MlKitAgentTurnResult {
+  ok: boolean;
+  text: string;
+  toolCalls: Array<{ id?: string; name: string; args: Record<string, unknown> }>;
+  usedNativeTools: boolean;
+  sessionId: string;
 }
 
 let cachedLocalLlmAuthToken = '';
@@ -475,6 +558,75 @@ export interface KoraOnDevicePlugin {
   unloadAiCoreModel(): Promise<{ ok: boolean; unloaded: boolean }>;
   generateAiCoreStream(options: GenerateAiCoreParams): Promise<GenerateAiCoreResult>;
   cancelAiCoreGeneration(): Promise<{ ok: boolean }>;
+  checkMlKitGenAiCapabilities(): Promise<MlKitCapabilitiesResult>;
+  downloadMlKitGenAiFeature(options: {
+    feature: MlKitGenAiFeatureId;
+  }): Promise<{ ok: boolean; feature: MlKitGenAiFeatureId; status: MlKitFeatureAvailabilityStatus }>;
+  releaseMlKitGenAiFeature(options?: {
+    feature?: MlKitGenAiFeatureId | 'all';
+  }): Promise<{ ok: boolean; released: string[] }>;
+  runMlKitAgentTurn(options: {
+    sessionId?: string;
+    systemInstruction?: string;
+    userMessage: string;
+    tools?: MlKitAgentToolDefinition[];
+    toolResults?: Array<{ id?: string; name: string; response?: Record<string, unknown>; result?: string }>;
+    temperature?: number;
+    topK?: number;
+    maxOutputTokens?: number;
+    requestId?: string;
+  }): Promise<MlKitAgentTurnResult>;
+  resetMlKitAgentSession(options: { sessionId: string }): Promise<{ ok: boolean }>;
+  startMlKitSpeechRecognition(options?: {
+    locale?: string;
+    preferAdvanced?: boolean;
+    requestId?: string;
+  }): Promise<{ ok: boolean }>;
+  stopMlKitSpeechRecognition(): Promise<{ ok: boolean }>;
+  startMlKitSpeechTranslation(options?: {
+    sourceLocale?: string;
+    targetLocale?: string;
+  }): Promise<{ ok: boolean }>;
+  stopMlKitSpeechTranslation(): Promise<{ ok: boolean }>;
+  synthesizeMlKitTts(options: {
+    text: string;
+    locale?: string;
+    voiceName?: string;
+    requestId?: string;
+  }): Promise<{ ok: boolean; voiceName?: string }>;
+  stopMlKitTts(): Promise<{ ok: boolean }>;
+  describeImageWithMlKit(options: {
+    image?: string;
+    imageUri?: string;
+    imageDataUrl?: string;
+  }): Promise<{ ok: boolean; description: string }>;
+  summarizeWithMlKit(options: {
+    text: string;
+    inputType?: 'conversation' | 'article';
+    outputType?: 'one_bullet' | 'two_bullets' | 'three_bullets';
+    language?: 'ko' | 'en' | 'ja';
+  }): Promise<{ ok: boolean; summary: string }>;
+  proofreadWithMlKit(options: {
+    text: string;
+    inputType?: 'keyboard' | 'voice';
+    language?: string;
+  }): Promise<{ ok: boolean; text: string; suggestions: string[] }>;
+  rewriteWithMlKit(options: {
+    text: string;
+    tone?: MlKitRewriteTone;
+    language?: string;
+  }): Promise<{ ok: boolean; text: string; suggestions: string[] }>;
+  embedWithMlKit(options: {
+    text?: string;
+    image?: string;
+    taskType?:
+      | 'retrieval_query'
+      | 'retrieval_document'
+      | 'semantic_similarity'
+      | 'classification'
+      | 'clustering';
+    documentTitle?: string;
+  }): Promise<{ ok: boolean; vector: number[]; dimension: number; modelSignature: string }>;
   clearAppCache(): Promise<{ ok: boolean; freedBytes: number; freedMB: number }>;
   getInstalledAppVersion(): Promise<InstalledAppVersionInfo>;
   getComponentUpdateProgress(): Promise<ComponentUpdateProgress>;
@@ -695,6 +847,22 @@ export interface KoraOnDevicePlugin {
   addListener?(
     eventName: 'aiCoreDownload',
     listenerFunc: (event: AiCoreDownloadEvent) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener?(
+    eventName: 'mlKitDownload',
+    listenerFunc: (event: MlKitDownloadEvent) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener?(
+    eventName: 'mlKitSpeechEvent',
+    listenerFunc: (event: MlKitSpeechEvent) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener?(
+    eventName: 'mlKitTtsEvent',
+    listenerFunc: (event: MlKitTtsEvent) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener?(
+    eventName: 'mlKitAgentEvent',
+    listenerFunc: (event: MlKitAgentEvent) => void
   ): Promise<{ remove: () => Promise<void> }>;
 }
 

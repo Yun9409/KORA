@@ -2350,6 +2350,8 @@ export default function App() {
               <LtmConstellationView
                 memories={ltmMemories}
                 ltmSettings={ltmSettings}
+                settings={settings}
+                models={models}
                 characters={characters}
                 userName={effectiveUserName}
                 initialFilterSessionId={ltmInitialSessionId}

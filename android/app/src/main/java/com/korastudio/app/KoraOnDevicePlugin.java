@@ -48,11 +48,14 @@ import androidx.core.content.FileProvider;
 import androidx.core.os.LocaleListCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 import com.google.ai.edge.litertlm.Backend;
 import com.google.ai.edge.litertlm.Contents;
 import com.google.ai.edge.litertlm.Conversation;
@@ -124,7 +127,12 @@ import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-@CapacitorPlugin(name = "KoraOnDevice")
+@CapacitorPlugin(
+    name = "KoraOnDevice",
+    permissions = {
+        @Permission(alias = "microphone", strings = { Manifest.permission.RECORD_AUDIO })
+    }
+)
 public class KoraOnDevicePlugin extends Plugin {
     private static final ExecutorService IO_EXECUTOR = Executors.newCachedThreadPool();
     private static final ExecutorService FILE_SAVE_EXECUTOR = Executors.newSingleThreadExecutor();
@@ -133,6 +141,14 @@ public class KoraOnDevicePlugin extends Plugin {
     private final Object gameDirMigrationLock = new Object();
     private final Map<String, NativeFileSaveSession> nativeFileSaveSessions = new ConcurrentHashMap<>();
     private final KoraAiCoreBridge aiCoreBridge = new KoraAiCoreBridge();
+    private volatile KoraMlKitGenAiBridge mlKitBridge = null;
+
+    private synchronized KoraMlKitGenAiBridge getMlKitBridge() {
+        if (mlKitBridge == null) {
+            mlKitBridge = new KoraMlKitGenAiBridge(getContext().getApplicationContext(), aiCoreBridge);
+        }
+        return mlKitBridge;
+    }
 
     private static final class NativeFileSaveSession {
         final String id;
@@ -3200,6 +3216,14 @@ public class KoraOnDevicePlugin extends Plugin {
             }
             if (!excludeAiCore && aiCoreBridge.unload()) {
                 unloaded.add("AICore (" + aiCoreBridge.getCachedModelName() + ")");
+            }
+            if (!excludeAiCore && mlKitBridge != null) {
+                List<String> relMlKit = mlKitBridge.releaseFeature("all");
+                for (String rf : relMlKit) {
+                    if (!"prompt".equals(rf)) {
+                        unloaded.add("MLKit:" + rf);
+                    }
+                }
             }
             if (!excludeNightmare && unloadNightmareInternal(ctxOverride)) {
                 unloaded.add("Nightmare");
@@ -6385,6 +6409,10 @@ public class KoraOnDevicePlugin extends Plugin {
         final double topP = Math.max(0.05, Math.min(1.0, safeDouble(call, "topP", 0.95)));
         final int seed = safeInt(call, "seed", -1);
         final int maxOutputTokens = safeInt(call, "maxOutputTokens", 1024);
+        final String sessionId = call.getString("sessionId", "");
+        final boolean enableSessionCacheWrite = safeBool(call, "enableSessionCacheWrite", false);
+        final boolean jsonMode = safeBool(call, "jsonMode", false);
+        final String responseJsonSchema = call.getString("responseJsonSchema", "");
 
         if (messagesArr == null || messagesArr.length() == 0) {
             call.reject("전송할 메시지가 비어 있습니다.", "REQUEST_PROCESSING_ERROR");
@@ -6401,6 +6429,10 @@ public class KoraOnDevicePlugin extends Plugin {
                     topP,
                     seed,
                     maxOutputTokens,
+                    sessionId,
+                    enableSessionCacheWrite,
+                    jsonMode,
+                    responseJsonSchema,
                     new KoraAiCoreBridge.StreamListener() {
                         @Override
                         public void onDelta(String delta) {
@@ -6444,6 +6476,498 @@ public class KoraOnDevicePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void checkMlKitGenAiCapabilities(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                KoraMlKitGenAiBridge.CapabilitiesSnapshot snap = getMlKitBridge().checkAllCapabilities();
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("baseModelName", snap.getBaseModelName() != null ? snap.getBaseModelName() : JSONObject.NULL);
+                ret.put("modelName", snap.getModelName());
+                ret.put("tokenLimit", snap.getTokenLimit() != null ? snap.getTokenLimit() : JSONObject.NULL);
+                ret.put("supportsSystemPrompt", snap.getSupportsSystemPrompt());
+                ret.put("supportsStructuredOutput", snap.getSupportsStructuredOutput());
+                ret.put("supportsFunctionCalling", snap.getSupportsFunctionCalling());
+                JSArray featuresArr = new JSArray();
+                for (KoraMlKitGenAiBridge.FeatureCapability cap : snap.getFeatures()) {
+                    JSObject item = new JSObject();
+                    item.put("id", cap.getId());
+                    item.put("group", cap.getGroup());
+                    item.put("label", cap.getLabel());
+                    item.put("status", cap.getStatus());
+                    item.put("reason", cap.getReason());
+                    item.put("errorCode", cap.getErrorCode());
+                    item.put("loaded", cap.getLoaded());
+                    featuresArr.put(item);
+                }
+                ret.put("features", featuresArr);
+                call.resolve(ret);
+            } catch (Throwable t) {
+                call.reject("ML Kit GenAI 기능 확인 실패: " + t.getMessage(), "UNKNOWN");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void downloadMlKitGenAiFeature(PluginCall call) {
+        final String feature = call.getString("feature", "");
+        if (feature == null || feature.trim().isEmpty()) {
+            call.reject("다운로드할 기능 ID가 비어 있습니다.", "REQUEST_PROCESSING_ERROR");
+            return;
+        }
+        final String cleanFeature = feature.trim();
+        IO_EXECUTOR.execute(() -> {
+            try {
+                String finalStatus = getMlKitBridge().downloadFeature(cleanFeature, new KoraMlKitGenAiBridge.DownloadListener() {
+                    @Override
+                    public void onStarted(long totalBytes) {
+                        JSObject ev = new JSObject();
+                        ev.put("feature", cleanFeature);
+                        ev.put("status", "downloading");
+                        ev.put("downloadedBytes", 0);
+                        ev.put("totalBytes", totalBytes);
+                        ev.put("percent", 0);
+                        notifyListeners("mlKitDownload", ev);
+                    }
+
+                    @Override
+                    public void onProgress(long downloadedBytes, long totalBytes, int percent) {
+                        JSObject ev = new JSObject();
+                        ev.put("feature", cleanFeature);
+                        ev.put("status", "downloading");
+                        ev.put("downloadedBytes", downloadedBytes);
+                        ev.put("totalBytes", totalBytes);
+                        ev.put("percent", percent);
+                        notifyListeners("mlKitDownload", ev);
+                    }
+
+                    @Override
+                    public void onCompleted() {
+                        JSObject ev = new JSObject();
+                        ev.put("feature", cleanFeature);
+                        ev.put("status", "available");
+                        ev.put("percent", 100);
+                        notifyListeners("mlKitDownload", ev);
+                    }
+
+                    @Override
+                    public void onFailed(String errorCode, String message) {
+                        JSObject ev = new JSObject();
+                        ev.put("feature", cleanFeature);
+                        ev.put("status", "error");
+                        ev.put("errorCode", errorCode);
+                        ev.put("message", message);
+                        notifyListeners("mlKitDownload", ev);
+                    }
+                });
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("feature", cleanFeature);
+                ret.put("status", finalStatus);
+                call.resolve(ret);
+            } catch (KoraMlKitGenAiBridge.BridgeException e) {
+                call.reject(e.getMessage(), e.getErrorCode());
+            } catch (Throwable t) {
+                KoraMlKitGenAiBridge.BridgeException mapped = getMlKitBridge().mapAnyException(t, "ML Kit 기능 다운로드 실패");
+                call.reject(mapped.getMessage(), mapped.getErrorCode());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void releaseMlKitGenAiFeature(PluginCall call) {
+        final String feature = call.getString("feature", "all");
+        IO_EXECUTOR.execute(() -> {
+            List<String> released = getMlKitBridge().releaseFeature(feature);
+            if (!released.isEmpty()) {
+                System.gc();
+            }
+            JSArray arr = new JSArray();
+            for (String r : released) arr.put(r);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("released", arr);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void runMlKitAgentTurn(PluginCall call) {
+        final String sessionId = call.getString("sessionId", "kora-agent-default");
+        final String systemInstruction = call.getString("systemInstruction", "");
+        final String userMessage = call.getString("userMessage", "");
+        final JSArray toolsArr = call.getArray("tools");
+        final JSArray toolResultsArr = call.getArray("toolResults");
+        final String requestId = call.getString("requestId", "");
+        final double temperature = Math.max(0.0, Math.min(1.5, safeDouble(call, "temperature", 0.2)));
+        final int topK = safeInt(call, "topK", 32);
+        final int maxOutputTokens = safeInt(call, "maxOutputTokens", 1024);
+
+        IO_EXECUTOR.execute(() -> {
+            try {
+                KoraMlKitGenAiBridge.AgentTurnResult res = getMlKitBridge().runAgentTurn(
+                    sessionId,
+                    systemInstruction,
+                    userMessage,
+                    toolsArr,
+                    toolResultsArr,
+                    temperature,
+                    topK,
+                    maxOutputTokens,
+                    new KoraMlKitGenAiBridge.AgentListener() {
+                        @Override
+                        public void onDelta(String delta) {
+                            if (requestId == null || requestId.isEmpty()) return;
+                            JSObject ev = new JSObject();
+                            ev.put("requestId", requestId);
+                            ev.put("type", "delta");
+                            ev.put("delta", delta);
+                            notifyListeners("mlKitAgentEvent", ev);
+                        }
+
+                        @Override
+                        public void onToolCall(String name, String argsJson) {
+                            if (requestId == null || requestId.isEmpty()) return;
+                            JSObject ev = new JSObject();
+                            ev.put("requestId", requestId);
+                            ev.put("type", "tool_call");
+                            ev.put("name", name);
+                            ev.put("argsJson", argsJson);
+                            notifyListeners("mlKitAgentEvent", ev);
+                        }
+
+                        @Override
+                        public void onToolResponse(String name, String responseJson) {
+                            if (requestId == null || requestId.isEmpty()) return;
+                            JSObject ev = new JSObject();
+                            ev.put("requestId", requestId);
+                            ev.put("type", "tool_response");
+                            ev.put("name", name);
+                            ev.put("responseJson", responseJson);
+                            notifyListeners("mlKitAgentEvent", ev);
+                        }
+                    }
+                );
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("text", res.getText());
+                ret.put("toolCalls", res.getToolCallsJson());
+                ret.put("usedNativeTools", res.getUsedNativeTools());
+                ret.put("sessionId", res.getSessionId());
+                call.resolve(ret);
+            } catch (KoraMlKitGenAiBridge.BridgeException e) {
+                call.reject(e.getMessage(), e.getErrorCode());
+            } catch (Throwable t) {
+                KoraMlKitGenAiBridge.BridgeException mapped = getMlKitBridge().mapAnyException(t, "Agent 실행 오류");
+                call.reject(mapped.getMessage(), mapped.getErrorCode());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void resetMlKitAgentSession(PluginCall call) {
+        final String sessionId = call.getString("sessionId", "");
+        IO_EXECUTOR.execute(() -> {
+            getMlKitBridge().resetAgentSession(sessionId);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void startMlKitSpeechRecognition(PluginCall call) {
+        if (getPermissionState("microphone") != PermissionState.GRANTED) {
+            requestPermissionForAlias("microphone", call, "microphonePermissionCallback");
+            return;
+        }
+        launchMlKitSpeechRecognitionInternal(call);
+    }
+
+    @PermissionCallback
+    private void microphonePermissionCallback(PluginCall call) {
+        if (getPermissionState("microphone") == PermissionState.GRANTED) {
+            launchMlKitSpeechRecognitionInternal(call);
+        } else {
+            call.reject("마이크(RECORD_AUDIO) 권한이 필요합니다.", "PERMISSION_DENIED");
+        }
+    }
+
+    private void launchMlKitSpeechRecognitionInternal(PluginCall call) {
+        final String localeTag = call.getString("locale", "ko-KR");
+        final boolean preferAdvanced = safeBool(call, "preferAdvanced", true);
+        final String requestId = call.getString("requestId", "");
+        IO_EXECUTOR.execute(() -> {
+            try {
+                getMlKitBridge().startSpeechRecognition(localeTag, preferAdvanced, new KoraMlKitGenAiBridge.SpeechListener() {
+                    @Override
+                    public void onPartial(String text) {
+                        JSObject ev = new JSObject();
+                        ev.put("requestId", requestId);
+                        ev.put("type", "partial");
+                        ev.put("text", text);
+                        notifyListeners("mlKitSpeechEvent", ev);
+                    }
+
+                    @Override
+                    public void onFinal(String text) {
+                        JSObject ev = new JSObject();
+                        ev.put("requestId", requestId);
+                        ev.put("type", "final");
+                        ev.put("text", text);
+                        notifyListeners("mlKitSpeechEvent", ev);
+                    }
+
+                    @Override
+                    public void onAudioLevel(int level) {
+                        JSObject ev = new JSObject();
+                        ev.put("requestId", requestId);
+                        ev.put("type", "audio_level");
+                        ev.put("level", level);
+                        notifyListeners("mlKitSpeechEvent", ev);
+                    }
+
+                    @Override
+                    public void onCompleted() {
+                        JSObject ev = new JSObject();
+                        ev.put("requestId", requestId);
+                        ev.put("type", "completed");
+                        notifyListeners("mlKitSpeechEvent", ev);
+                    }
+
+                    @Override
+                    public void onError(String errorCode, String message) {
+                        JSObject ev = new JSObject();
+                        ev.put("requestId", requestId);
+                        ev.put("type", "error");
+                        ev.put("errorCode", errorCode);
+                        ev.put("message", message);
+                        notifyListeners("mlKitSpeechEvent", ev);
+                    }
+                });
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (KoraMlKitGenAiBridge.BridgeException e) {
+                call.reject(e.getMessage(), e.getErrorCode());
+            } catch (Throwable t) {
+                KoraMlKitGenAiBridge.BridgeException mapped = getMlKitBridge().mapAnyException(t, "음성 인식 시작 오류");
+                call.reject(mapped.getMessage(), mapped.getErrorCode());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void stopMlKitSpeechRecognition(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            getMlKitBridge().stopSpeechRecognition();
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void startMlKitSpeechTranslation(PluginCall call) {
+        call.reject(
+            "Speech Translation SDK(1.0.0-alpha1)는 Kotlin 2.4.0 메타데이터 의존성으로 인해 현재 빌드에서 안전 스텁(sdk_unavailable) 상태입니다.",
+            "SDK_UNAVAILABLE"
+        );
+    }
+
+    @PluginMethod
+    public void stopMlKitSpeechTranslation(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void synthesizeMlKitTts(PluginCall call) {
+        final String text = call.getString("text", "");
+        final String localeTag = call.getString("locale", "ko-KR");
+        final String voiceName = call.getString("voiceName", "");
+        final String requestId = call.getString("requestId", "");
+        IO_EXECUTOR.execute(() -> {
+            try {
+                String usedVoice = getMlKitBridge().synthesizeTts(text, localeTag, voiceName, new KoraMlKitGenAiBridge.TtsListener() {
+                    @Override
+                    public void onStatus(String status) {
+                        JSObject ev = new JSObject();
+                        ev.put("requestId", requestId);
+                        ev.put("type", "status");
+                        ev.put("status", status);
+                        notifyListeners("mlKitTtsEvent", ev);
+                    }
+
+                    @Override
+                    public void onRange(int start, int end, int frame) {
+                        JSObject ev = new JSObject();
+                        ev.put("requestId", requestId);
+                        ev.put("type", "range");
+                        ev.put("start", start);
+                        ev.put("end", end);
+                        ev.put("frame", frame);
+                        notifyListeners("mlKitTtsEvent", ev);
+                    }
+
+                    @Override
+                    public void onError(String errorCode, String message) {
+                        JSObject ev = new JSObject();
+                        ev.put("requestId", requestId);
+                        ev.put("type", "error");
+                        ev.put("errorCode", errorCode);
+                        ev.put("message", message);
+                        notifyListeners("mlKitTtsEvent", ev);
+                    }
+                });
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("voiceName", usedVoice);
+                call.resolve(ret);
+            } catch (KoraMlKitGenAiBridge.BridgeException e) {
+                call.reject(e.getMessage(), e.getErrorCode());
+            } catch (Throwable t) {
+                KoraMlKitGenAiBridge.BridgeException mapped = getMlKitBridge().mapAnyException(t, "TTS 음성 합성 오류");
+                call.reject(mapped.getMessage(), mapped.getErrorCode());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void stopMlKitTts(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            getMlKitBridge().stopTts();
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void describeImageWithMlKit(PluginCall call) {
+        final String imageInput = call.getString("image", call.getString("imageUri", call.getString("imageDataUrl", "")));
+        IO_EXECUTOR.execute(() -> {
+            try {
+                String description = getMlKitBridge().describeImage(imageInput != null ? imageInput : "");
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("description", description);
+                call.resolve(ret);
+            } catch (KoraMlKitGenAiBridge.BridgeException e) {
+                call.reject(e.getMessage(), e.getErrorCode());
+            } catch (Throwable t) {
+                KoraMlKitGenAiBridge.BridgeException mapped = getMlKitBridge().mapAnyException(t, "이미지 설명 오류");
+                call.reject(mapped.getMessage(), mapped.getErrorCode());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void summarizeWithMlKit(PluginCall call) {
+        final String text = call.getString("text", "");
+        final String inputType = call.getString("inputType", "conversation");
+        final String outputType = call.getString("outputType", "three_bullets");
+        final String language = call.getString("language", "ko");
+        IO_EXECUTOR.execute(() -> {
+            try {
+                String summary = getMlKitBridge().summarizeText(text, inputType, outputType, language);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("summary", summary);
+                call.resolve(ret);
+            } catch (KoraMlKitGenAiBridge.BridgeException e) {
+                call.reject(e.getMessage(), e.getErrorCode());
+            } catch (Throwable t) {
+                KoraMlKitGenAiBridge.BridgeException mapped = getMlKitBridge().mapAnyException(t, "요약 오류");
+                call.reject(mapped.getMessage(), mapped.getErrorCode());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void proofreadWithMlKit(PluginCall call) {
+        final String text = call.getString("text", "");
+        final String inputType = call.getString("inputType", "keyboard");
+        final String language = call.getString("language", "ko");
+        IO_EXECUTOR.execute(() -> {
+            try {
+                List<String> suggestions = getMlKitBridge().proofreadText(text, inputType, language);
+                JSArray arr = new JSArray();
+                for (String s : suggestions) arr.put(s);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("text", suggestions.isEmpty() ? text : suggestions.get(0));
+                ret.put("suggestions", arr);
+                call.resolve(ret);
+            } catch (KoraMlKitGenAiBridge.BridgeException e) {
+                call.reject(e.getMessage(), e.getErrorCode());
+            } catch (Throwable t) {
+                KoraMlKitGenAiBridge.BridgeException mapped = getMlKitBridge().mapAnyException(t, "문장 교정 오류");
+                call.reject(mapped.getMessage(), mapped.getErrorCode());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void rewriteWithMlKit(PluginCall call) {
+        final String text = call.getString("text", "");
+        final String tone = call.getString("tone", "rephrase");
+        final String language = call.getString("language", "ko");
+        IO_EXECUTOR.execute(() -> {
+            try {
+                List<String> suggestions = getMlKitBridge().rewriteText(text, tone, language);
+                JSArray arr = new JSArray();
+                for (String s : suggestions) arr.put(s);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("text", suggestions.isEmpty() ? text : suggestions.get(0));
+                ret.put("suggestions", arr);
+                call.resolve(ret);
+            } catch (KoraMlKitGenAiBridge.BridgeException e) {
+                call.reject(e.getMessage(), e.getErrorCode());
+            } catch (Throwable t) {
+                KoraMlKitGenAiBridge.BridgeException mapped = getMlKitBridge().mapAnyException(t, "다시 작성 오류");
+                call.reject(mapped.getMessage(), mapped.getErrorCode());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void embedWithMlKit(PluginCall call) {
+        final String text = call.getString("text", "");
+        final String imageInput = call.getString("image", "");
+        final String taskType = call.getString("taskType", "retrieval_query");
+        final String documentTitle = call.getString("documentTitle", "");
+        IO_EXECUTOR.execute(() -> {
+            try {
+                KoraMlKitGenAiBridge.EmbeddingOutput out = getMlKitBridge().generateEmbedding(
+                    text,
+                    imageInput,
+                    taskType,
+                    documentTitle
+                );
+                JSArray vecArr = new JSArray();
+                float[] vec = out.getVector();
+                for (float v : vec) {
+                    vecArr.put((double) v);
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("vector", vecArr);
+                ret.put("dimension", out.getDimension());
+                ret.put("modelSignature", out.getModelSignature());
+                call.resolve(ret);
+            } catch (KoraMlKitGenAiBridge.BridgeException e) {
+                call.reject(e.getMessage(), e.getErrorCode());
+            } catch (Throwable t) {
+                KoraMlKitGenAiBridge.BridgeException mapped = getMlKitBridge().mapAnyException(t, "임베딩 생성 오류");
+                call.reject(mapped.getMessage(), mapped.getErrorCode());
+            }
+        });
     }
 
     @PluginMethod
