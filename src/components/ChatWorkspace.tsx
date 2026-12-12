@@ -2782,7 +2782,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => setModelSheetOpen(true)}
-                className="kora-press h-9 max-w-[148px] sm:max-w-[210px] px-3 rounded-full bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-1.5"
+                className="kora-btn-glass kora-press h-9 max-w-[148px] sm:max-w-[210px] px-3 rounded-full text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-1.5"
                 title="모델 선택 및 1탭 전환"
               >
                 {settings.activeLlmRuntime === 'api' && settings.llmBaseUrl.trim() ? (
@@ -2801,7 +2801,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => setToolsMenuOpen(true)}
-                className="kora-press touch-target rounded-full bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] flex items-center justify-center text-slate-700 dark:text-[#E3E3E3]"
+                className="kora-btn-glass kora-press touch-target rounded-full flex items-center justify-center text-slate-700 dark:text-[#E3E3E3]"
                 aria-label="채팅 도구 메뉴"
                 title="채팅 도구 및 설정"
               >
@@ -3006,8 +3006,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           isUser
                             ? settings.chatTextColors?.enabled &&
                               settings.chatTextColors?.applyToUserMessages
-                              ? 'px-4 py-3 bg-[#3B9EFF]/14 border border-[#3B9EFF]/45 backdrop-blur-md text-slate-900 dark:text-white whitespace-pre-wrap'
-                              : 'px-4 py-3 bg-[#3B9EFF] text-white shadow-[0_6px_18px_rgba(59,158,255,0.28)] whitespace-pre-wrap'
+                              ? 'kora-bubble-user-tinted px-4 py-3 text-slate-900 dark:text-white whitespace-pre-wrap'
+                              : 'kora-bubble-user-solid px-4 py-3 whitespace-pre-wrap'
                             : useRisuFrame
                               ? 'kora-surface p-1.5 sm:p-2 text-slate-800 dark:text-slate-100'
                               : 'kora-surface px-4 py-3 text-slate-800 dark:text-slate-100'
@@ -3344,7 +3344,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               </div>
             </div>
           )}
-          <div className="max-w-3xl mx-auto rounded-[28px] bg-[var(--kora-surface-1)] px-2 py-1.5 flex items-end gap-1.5">
+          <div className="kora-composer-bar max-w-3xl mx-auto rounded-[28px] px-2 py-1.5 flex items-end gap-1.5">
             <input
               ref={chatImageInputRef}
               type="file"
@@ -4752,7 +4752,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   setToolsMenuOpen(false);
                   setSessionsModalOpen(true);
                 }}
-                className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
               >
                 <MessageSquarePlus className="w-4 h-4 text-[var(--kora-accent-text)] shrink-0" />
                 <span>채팅방 전환 · 분기 ({activeSession?.name || '채팅 #1'})</span>
@@ -4764,7 +4764,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   setToolsMenuOpen(false);
                   setCharConfigOpen(true);
                 }}
-                className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
               >
                 <Settings2 className="w-4 h-4 text-[var(--kora-accent-text)] shrink-0" />
                 <span>캐릭터 · 채팅 설정</span>
@@ -4777,7 +4777,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   setEditingPersonaId(null);
                   setPersonaModalOpen(true);
                 }}
-                className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
               >
                 <User className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span>페르소나 ({effectiveUserName})</span>
@@ -4789,7 +4789,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   setToolsMenuOpen(false);
                   setPresetModalOpen(true);
                 }}
-                className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
               >
                 <Layers className="w-4 h-4 text-amber-400 shrink-0" />
                 <span>프리셋 · 모듈</span>
@@ -4802,7 +4802,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     setToolsMenuOpen(false);
                     setAssetsModalOpen(true);
                   }}
-                  className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                  className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
                 >
                   <ImageIcon className="w-4 h-4 text-sky-400 shrink-0" />
                   <span>에셋 ({activeChar.assets.length})</span>
@@ -4817,7 +4817,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     setToolsMenuOpen(false);
                     void handleManualSoloLtmSummarize();
                   }}
-                  className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left disabled:opacity-50"
+                  className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left disabled:opacity-50"
                 >
                   <Sparkles className={`w-4 h-4 text-violet-400 shrink-0 ${ltmSummarizing ? 'animate-spin' : ''}`} />
                   <span>{ltmSummarizing ? '기억 요약 중...' : '기억 요약'}</span>
@@ -4831,7 +4831,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     setToolsMenuOpen(false);
                     onOpenLtm(activeSession?.id);
                   }}
-                  className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                  className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
                 >
                   <Database className="w-4 h-4 text-violet-400 shrink-0" />
                   <span>기억 그래프 {ltmCountForChar > 0 ? `(${ltmCountForChar})` : ''}</span>
@@ -4845,7 +4845,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     setToolsMenuOpen(false);
                     onOpenGroupChat();
                   }}
-                  className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                  className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
                 >
                   <Users className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span>그룹</span>
@@ -4859,7 +4859,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     setToolsMenuOpen(false);
                     onOpenWorkshop();
                   }}
-                  className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                  className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
                 >
                   <BookOpen className="w-4 h-4 text-amber-400 shrink-0" />
                   <span>공방에서 편집</span>

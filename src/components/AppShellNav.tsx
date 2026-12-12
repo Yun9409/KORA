@@ -175,7 +175,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
                       onClose();
                       onOpenSettings('system');
                     }}
-                    className="kora-press rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] p-3.5 text-left flex flex-col gap-3 transition-colors"
+                    className="kora-press kora-glass-tile rounded-2xl p-3.5 text-left flex flex-col gap-3 transition-colors"
                   >
                     <span
                       className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0"
@@ -199,7 +199,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
                       onClose();
                       onOpenSettings('inference');
                     }}
-                    className="kora-press rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] p-3.5 text-left flex flex-col gap-3 transition-colors"
+                    className="kora-press kora-glass-tile rounded-2xl p-3.5 text-left flex flex-col gap-3 transition-colors"
                   >
                     <span
                       className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0"
@@ -223,7 +223,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
                       onClose();
                       onOpenVault();
                     }}
-                    className="kora-press rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] p-3.5 text-left flex flex-col gap-3 transition-colors"
+                    className="kora-press kora-glass-tile rounded-2xl p-3.5 text-left flex flex-col gap-3 transition-colors"
                   >
                     <span
                       className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0"
@@ -244,7 +244,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
                   <button
                     type="button"
                     onClick={onCycleTheme}
-                    className="kora-press rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] p-3.5 text-left flex flex-col gap-3 transition-colors"
+                    className="kora-press kora-glass-tile rounded-2xl p-3.5 text-left flex flex-col gap-3 transition-colors"
                   >
                     <span
                       className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0"
@@ -284,7 +284,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
                     aria-current={activeTab === 'home' ? 'page' : undefined}
                     className={`kora-press w-full min-h-[48px] px-3 py-2 rounded-2xl flex items-center gap-3 text-left transition-colors ${
                       activeTab === 'home'
-                        ? 'bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] font-semibold'
+                        ? 'kora-glass-pill bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] font-semibold'
                         : 'text-slate-800 dark:text-[#E3E3E3] hover:bg-[var(--kora-surface-1)]'
                     }`}
                   >
@@ -316,7 +316,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
                         aria-current={active ? 'page' : undefined}
                         className={`kora-press w-full min-h-[48px] px-3 py-2 rounded-2xl flex items-center gap-3 text-left transition-colors ${
                           active
-                            ? 'bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] font-semibold'
+                            ? 'kora-glass-pill bg-[var(--kora-accent-soft)] text-[var(--kora-accent-text)] font-semibold'
                             : 'text-slate-800 dark:text-[#E3E3E3] hover:bg-[var(--kora-surface-1)]'
                         }`}
                       >

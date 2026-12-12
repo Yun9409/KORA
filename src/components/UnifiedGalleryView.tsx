@@ -1321,7 +1321,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       />
 
       {/* Top Toolbar */}
-      <div className="shrink-0 px-3 sm:px-5 pt-3 pb-2.5 border-b border-slate-200/60 dark:border-white/[0.08] space-y-2.5">
+      <div className="kora-glass-bar shrink-0 px-3 sm:px-5 pt-3 pb-2.5 border-b border-slate-200/60 dark:border-white/[0.08] space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-[#3B9EFF]/15 border border-[#3B9EFF]/35 flex items-center justify-center shrink-0">
@@ -1394,8 +1394,8 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                   onClick={() => setSourceFilter(chip.id)}
                   className={`h-8 px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 ${
                     active
-                      ? 'bg-[#3B9EFF] text-white shadow-sm'
-                      : 'bg-slate-900/[0.05] dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.11]'
+                      ? 'kora-btn-primary bg-[#3B9EFF] text-white shadow-sm'
+                      : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                   }`}
                 >
                   <span>{chip.label}</span>
@@ -1422,8 +1422,8 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                       onClick={() => setMediaFilter(m.id)}
                       className={`h-8 px-2.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap flex items-center justify-center gap-1 ${
                         active
-                          ? 'bg-indigo-500 text-white shadow-sm'
-                          : 'bg-slate-900/[0.05] dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.09] dark:hover:bg-white/[0.11]'
+                          ? 'kora-glass-pill bg-indigo-500 text-white shadow-sm'
+                          : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                       }`}
                     >
                       {m.id === 'video' && <Film className="w-3 h-3 shrink-0" />}
@@ -1443,7 +1443,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="프롬프트 · 파일명 검색"
-                className="w-full h-8 pl-8 pr-2.5 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.06] border border-slate-200/70 dark:border-white/[0.08] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#3B9EFF]/60"
+                className="kora-input w-full h-8 pl-8 pr-2.5 rounded-xl text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
               />
             </div>
             {items.length > 0 && (
@@ -1789,7 +1789,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedId(filteredItems[selectedIndex - 1].id)}
-                  className="absolute left-2.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/55 hover:bg-black/75 text-white flex items-center justify-center"
+                  className="kora-glass-dark kora-press absolute left-2.5 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full text-white flex items-center justify-center"
                   aria-label="이전 이미지"
                 >
                   <ChevronLeft className="w-5 h-5" />
@@ -1799,7 +1799,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedId(filteredItems[selectedIndex + 1].id)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/55 hover:bg-black/75 text-white flex items-center justify-center"
+                  className="kora-glass-dark kora-press absolute right-2.5 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full text-white flex items-center justify-center"
                   aria-label="다음 이미지"
                 >
                   <ChevronRight className="w-5 h-5" />
@@ -1808,7 +1808,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
             </div>
 
             {/* Detail & Actions Pane */}
-            <div className="w-full md:w-80 shrink-0 md:min-h-0 flex flex-col border-t md:border-t-0 md:border-l border-slate-200/60 dark:border-white/[0.08] bg-white/90 dark:bg-[#11151d]/95">
+            <div className="kora-glass-bar w-full md:w-80 shrink-0 md:min-h-0 flex flex-col border-t md:border-t-0 md:border-l border-slate-200/60 dark:border-white/[0.08]">
               <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200/60 dark:border-white/[0.08]">
                 <div className="flex items-center gap-2 min-w-0">
                   {(() => {

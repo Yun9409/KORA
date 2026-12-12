@@ -1249,7 +1249,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             <button
               type="button"
               onClick={() => setModelSheetOpen(true)}
-              className="kora-press h-9 max-w-[144px] sm:max-w-[200px] px-3 rounded-full bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-1.5"
+              className="kora-btn-glass kora-press h-9 max-w-[144px] sm:max-w-[200px] px-3 rounded-full text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-1.5"
               title="모델 선택 및 1탭 전환"
             >
               {settings.activeLlmRuntime === 'api' && settings.llmBaseUrl.trim() ? (
@@ -1264,7 +1264,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             <button
               type="button"
               onClick={() => setToolsMenuOpen(true)}
-              className="kora-press touch-target rounded-full bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] flex items-center justify-center text-slate-700 dark:text-[#E3E3E3]"
+              className="kora-btn-glass kora-press touch-target rounded-full flex items-center justify-center text-slate-700 dark:text-[#E3E3E3]"
               aria-label="그룹 도구 메뉴"
               title="그룹 도구 및 설정"
             >
@@ -1287,7 +1287,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                   disabled={isSending}
                   onClick={() => void runCharacterTurns(activeGroup, char.id, 1)}
                   title={`${char.name} 바로 발언시키기`}
-                  className="kora-press h-8 pl-1.5 pr-2.5 rounded-full bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-45"
+                  className="kora-btn-glass kora-press h-8 pl-1.5 pr-2.5 rounded-full text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-45"
                 >
                   {char.avatar ? (
                     <img
@@ -1936,7 +1936,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 </span>
               </div>
             )}
-            <div className="rounded-[28px] bg-[var(--kora-surface-1)] px-2 py-1.5 flex items-end gap-1.5">
+            <div className="kora-composer-bar rounded-[28px] px-2 py-1.5 flex items-end gap-1.5">
               <input
                 ref={groupImageInputRef}
                 type="file"
@@ -2339,7 +2339,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     setToolsMenuOpen(false);
                     setCreatePanelOpen((v) => !v);
                   }}
-                  className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                  className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
                 >
                   <Plus className="w-4 h-4 text-[var(--kora-accent-text)] shrink-0" />
                   <span>새 그룹방 만들기</span>
@@ -2354,7 +2354,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                         setRosterOpen((v) => !v);
                         setRoomConfigOpen(false);
                       }}
-                      className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                      className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
                     >
                       <UserPlus className="w-4 h-4 text-emerald-400 shrink-0" />
                       <span>참여자 관리 ({activeMembers.length}명)</span>
@@ -2367,7 +2367,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                         setRoomConfigOpen((v) => !v);
                         setRosterOpen(false);
                       }}
-                      className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                      className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
                     >
                       <Sliders className="w-4 h-4 text-[var(--kora-accent-text)] shrink-0" />
                       <span>세계관 · 규칙 · 프리셋</span>
@@ -2380,7 +2380,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                         setToolsMenuOpen(false);
                         void triggerLtmSummaryForGroup(activeGroup, true);
                       }}
-                      className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left disabled:opacity-45"
+                      className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left disabled:opacity-45"
                     >
                       <Sparkles className="w-4 h-4 text-violet-400 shrink-0" />
                       <span>
@@ -2396,7 +2396,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                         setToolsMenuOpen(false);
                         onOpenLtmView(activeGroup.id);
                       }}
-                      className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                      className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
                     >
                       <Sparkles className="w-4 h-4 text-indigo-400 shrink-0" />
                       <span>기억 그래프 ({roomLtmCount})</span>
@@ -2411,7 +2411,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                       setToolsMenuOpen(false);
                       onOpenWorkshop();
                     }}
-                    className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                    className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
                   >
                     <BookOpen className="w-4 h-4 text-amber-400 shrink-0" />
                     <span>공방에서 편집</span>

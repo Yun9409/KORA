@@ -607,6 +607,7 @@ export interface EngineSettings {
   autoExpandThinking?: boolean;
   confirmBeforeDelete?: boolean;
   uiGlassOpacity?: 'crystal' | 'balanced' | 'solid';
+  liquidGlassEnabled?: boolean;
 
   // Granular Streaming, Connection & llama.cpp Diagnostics (Advanced Settings)
   streamEnabled?: boolean;

@@ -184,7 +184,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                     key={pack.id}
                     type="button"
                     onClick={(e) => onLaunchCartridge(pack, getClickOrigin(e))}
-                    className="kora-surface-interactive rounded-3xl p-4 sm:p-5 flex items-center gap-4 text-left"
+                    className="kora-surface-interactive kora-liquid-t1 rounded-3xl p-4 sm:p-5 flex items-center gap-4 text-left"
                   >
                     <div
                       className="w-12 h-12 rounded-2xl flex items-center justify-center text-white shrink-0"
@@ -226,8 +226,8 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                   onClick={() => setEditMode((v) => !v)}
                   className={`kora-press min-h-[36px] px-3 rounded-full text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap ${
                     editMode
-                      ? 'bg-[var(--kora-accent)] text-[var(--kora-accent-ink)]'
-                      : 'bg-[var(--kora-surface-1)] hover:bg-[var(--kora-surface-2)] text-slate-700 dark:text-[#C4C7C5]'
+                      ? 'kora-btn-primary'
+                      : 'kora-btn-glass text-slate-700 dark:text-[#C4C7C5]'
                   }`}
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -237,7 +237,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               <button
                 type="button"
                 onClick={onOpenVault}
-                className="kora-press min-h-[36px] px-3.5 rounded-full text-xs font-semibold bg-[var(--kora-tonal-bg)] text-[var(--kora-tonal-text)] flex items-center justify-center gap-1.5 whitespace-nowrap"
+                className="kora-btn-tonal kora-press min-h-[36px] px-3.5 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
                 <PackagePlus className="w-3.5 h-3.5" />
                 {t('home.packVault')}

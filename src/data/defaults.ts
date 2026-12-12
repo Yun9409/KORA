@@ -283,6 +283,7 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   autoExpandThinking: false,
   confirmBeforeDelete: false,
   uiGlassOpacity: 'crystal',
+  liquidGlassEnabled: true,
 
   // Granular Streaming, Connection & llama.cpp Diagnostics
   streamEnabled: true,

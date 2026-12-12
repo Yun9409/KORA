@@ -1470,7 +1470,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       onClick={() => onUpdateSettings({ theme: 'system' })}
                       className={`min-h-[42px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                         settings.theme === 'system'
-                          ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                          ? 'kora-glass-pill border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
                           : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                       }`}
                     >
@@ -1482,7 +1482,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       onClick={() => onUpdateSettings({ theme: 'light' })}
                       className={`min-h-[42px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                         settings.theme === 'light'
-                          ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                          ? 'kora-glass-pill border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
                           : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                       }`}
                     >
@@ -1494,7 +1494,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                       onClick={() => onUpdateSettings({ theme: 'dark' })}
                       className={`min-h-[42px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                         settings.theme === 'dark'
-                          ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                          ? 'kora-glass-pill border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
                           : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                       }`}
                     >
@@ -1729,6 +1729,37 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 </div>
               )}
 
+              {/* Global Liquid Glass UI Toggle */}
+              <div className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl min-h-[56px]">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    리퀴드 글래스 UI
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    반투명 유리 굴절 · 스페큘러 림 하이라이트 · 앰비언트 배경 적용
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="리퀴드 글래스 UI"
+                  aria-checked={settings.liquidGlassEnabled !== false}
+                  data-checked={settings.liquidGlassEnabled !== false ? 'true' : 'false'}
+                  onClick={() =>
+                    onUpdateSettings({
+                      liquidGlassEnabled: settings.liquidGlassEnabled === false,
+                    })
+                  }
+                  className="kora-toggle shrink-0"
+                >
+                  <span
+                    className={`inline-block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                      settings.liquidGlassEnabled !== false ? 'translate-x-5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
               {/* Liquid Glass Surface Opacity Mode */}
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -1750,7 +1781,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                         onClick={() => onUpdateSettings({ uiGlassOpacity: mode.v })}
                         className={`min-h-[38px] px-2 rounded-xl text-xs font-semibold flex items-center justify-center whitespace-nowrap transition-colors ${
                           active
-                            ? 'border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                            ? 'kora-glass-pill border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
                             : 'kora-btn-glass text-slate-600 dark:text-slate-300'
                         }`}
                       >

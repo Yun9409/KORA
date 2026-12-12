@@ -28,6 +28,10 @@ import {
 } from './data/koreanTagCsv';
 import { HomeLauncher, type LaunchOrigin } from './components/HomeLauncher';
 import { KoraLogo } from './components/KoraLogo';
+import {
+  detectLiquidGlassRefractionSupport,
+  LiquidGlassDefs,
+} from './components/LiquidGlass';
 import { NavigationDrawer } from './components/AppShellNav';
 import type { WorkshopTab } from './components/CharacterWorkshopView';
 import type { SettingsSectionTab } from './components/EngineSettingsView';
@@ -1391,8 +1395,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const glassOn = settings.liquidGlassEnabled !== false;
     document.documentElement.dataset.glassMode = settings.uiGlassOpacity || 'crystal';
-  }, [settings.uiGlassOpacity]);
+    document.documentElement.dataset.liquidGlass = glassOn ? 'on' : 'off';
+    document.documentElement.dataset.liquidRefract = glassOn
+      ? detectLiquidGlassRefractionSupport()
+      : 'css';
+  }, [settings.uiGlassOpacity, settings.liquidGlassEnabled]);
 
   const updateSettings = useCallback((patch: Partial<EngineSettings>) => {
     const prev = latestSettingsRef.current;
@@ -1992,6 +2001,7 @@ export default function App() {
 
   return (
     <div className="relative flex flex-col h-[100dvh] w-full overflow-hidden text-[#1F1F1F] dark:text-[#E3E3E3]">
+      <LiquidGlassDefs enabled={settings.liquidGlassEnabled !== false} />
       {/* Fixed Ambient Backdrop or Custom Wallpaper Layer */}
       {wallpaper.dataUrl ? (
         <div aria-hidden="true" className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-[#F8F9FA] dark:bg-[#0E1014]">
@@ -2621,7 +2631,7 @@ export default function App() {
             aria-live="polite"
             className="pointer-events-none fixed inset-x-0 bottom-[max(1.5rem,var(--safe-bottom))] z-[60] flex justify-center px-4"
           >
-            <div className="px-4 py-2.5 rounded-full bg-[#242832] text-[#E3E3E3] text-xs sm:text-sm font-medium shadow-lg">
+            <div className="kora-glass-dark px-4 py-2.5 rounded-full text-[#E3E3E3] text-xs sm:text-sm font-medium shadow-lg">
               뒤로 버튼을 한 번 더 누르면 앱이 종료됩니다
             </div>
           </motion.div>
