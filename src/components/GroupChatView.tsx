@@ -63,6 +63,7 @@ import {
 } from '../utils/onDeviceLifecycle';
 import { appLanguageToTargetName } from '../utils/i18n';
 import { useOverlayBackHandler } from '../utils/backNavigation';
+import { CharacterAvatar } from './CharacterAvatar';
 import {
   applyPresetSampling,
   buildChatStyleRuleBlocks,
@@ -1291,11 +1292,11 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                   className="kora-btn-glass kora-press h-8 pl-1.5 pr-2.5 rounded-full text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-45"
                 >
                   {char.avatar ? (
-                    <img
+                    <CharacterAvatar
                       src={char.avatar}
                       alt={char.name}
-                      referrerPolicy="no-referrer"
-                      className="w-5 h-5 rounded-full object-cover shrink-0"
+                      position={char.avatarPosition}
+                      className="w-5 h-5 rounded-full shrink-0"
                     />
                   ) : (
                     <span className="w-5 h-5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px] font-bold flex items-center justify-center shrink-0">
@@ -1691,11 +1692,11 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     {!isUser && (
                       <div className="shrink-0 mt-0.5">
                         {speakerCard?.avatar ? (
-                          <img
+                          <CharacterAvatar
                             src={speakerCard.avatar}
                             alt={msg.speakerName}
-                            referrerPolicy="no-referrer"
-                            className="w-9 h-9 rounded-xl object-cover border border-white/40 dark:border-white/15"
+                            position={speakerCard.avatarPosition}
+                            className="w-9 h-9 rounded-xl border border-white/40 dark:border-white/15"
                           />
                         ) : (
                           <div className="w-9 h-9 rounded-xl bg-teal-500/18 border border-teal-400/35 text-teal-700 dark:text-teal-200 text-xs font-bold flex items-center justify-center">
@@ -1865,6 +1866,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     channel={streamChannelRef.current}
                     speakerName={speakerLabel}
                     avatar={liveSpeaker?.avatar}
+                    avatarPosition={liveSpeaker?.avatarPosition}
                     avatarFallbackText={speakerLabel.slice(0, 2)}
                     modelBadge={
                       settings.showModelBadge !== false

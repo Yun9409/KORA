@@ -29,7 +29,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import type {
   CharacterCard,
   CharxAsset,
@@ -43,6 +43,7 @@ import type {
 } from '../types/studio';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { CommaTokenInput } from './CommaTokenInput';
+import { getAvatarImageStyle, normalizeAvatarPosition } from './CharacterAvatar';
 import { loadSingleCharAssetsFromIdb } from '../utils/assetStore';
 import { parseCharacterFile, parseRisuPresetFile } from '../utils/fileParsers';
 import {
@@ -50,6 +51,7 @@ import {
   generateStudioImage,
   type ImageGenerationProgress,
 } from '../utils/imageBackends';
+import { validateAndSummarizeComfyWorkflow } from '../utils/modelHubAndComfy';
 import {
   probeImageDimensions,
   saveGalleryImageToIdb,
@@ -663,6 +665,27 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   const loreImportRef = useRef<HTMLInputElement>(null);
   const worldLoreImportRef = useRef<HTMLInputElement>(null);
   const presetImportRef = useRef<HTMLInputElement>(null);
+  const charComfyInputRef = useRef<HTMLInputElement>(null);
+
+  const [charComfyError, setCharComfyError] = useState<string | null>(null);
+  const [avatarPosModalOpen, setAvatarPosModalOpen] = useState(false);
+  useOverlayBackHandler(avatarPosModalOpen, () => setAvatarPosModalOpen(false));
+  const [avatarPreviewCircle, setAvatarPreviewCircle] = useState(true);
+  const avatarDragRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startX: number;
+    startY: number;
+  } | null>(null);
+
+  const charComfySummary = useMemo(
+    () =>
+      activeChar?.comfyWorkflowJson?.trim()
+        ? validateAndSummarizeComfyWorkflow(activeChar.comfyWorkflowJson)
+        : null,
+    [activeChar?.comfyWorkflowJson]
+  );
 
   // Clear undo snapshot & visual draft when switching to a different character card
   useEffect(() => {
@@ -671,6 +694,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     setLastVisualComposition(null);
     setWorkshopImgPreview(null);
     setLastGlobalRagSync(null);
+    setCharComfyError(null);
+    setAvatarPosModalOpen(false);
   }, [activeChar?.id]);
 
   const updateWorldviewField = (patch: Partial<GroupWorldview>, targetId?: string) => {
@@ -985,6 +1010,41 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       setNotice(`전역 프리셋 "${preset.name}"을 불러와 적용했습니다.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '프리셋 파일을 읽지 못했습니다.');
+    }
+  };
+
+  const handleCharComfyUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeChar) return;
+    const targetCharId = activeChar.id;
+    setCharComfyError(null);
+    try {
+      const text = await file.text();
+      const validation = validateAndSummarizeComfyWorkflow(text);
+      if (!validation.ok || !validation.normalizedJson) {
+        const msg =
+          validation.error ||
+          "ComfyUI에서 'Export (API)'로 내보낸 JSON 파일을 선택해 주세요.";
+        setCharComfyError(msg);
+        setErrorMsg(msg);
+        return;
+      }
+      updateCharField(
+        {
+          comfyWorkflowJson: validation.normalizedJson,
+          comfyWorkflowName: file.name,
+          comfyPromptMode: activeChar.comfyPromptMode || 'append',
+        },
+        targetCharId
+      );
+      setErrorMsg(null);
+      setNotice(`캐릭터 전용 ComfyUI 워크플로우 "${file.name}"을 등록했습니다.`);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : '워크플로우 JSON 파일을 읽지 못했습니다.';
+      setCharComfyError(msg);
+      setErrorMsg(msg);
     }
   };
 
@@ -2694,6 +2754,9 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
             prompt: finalPrompt,
             negativePrompt: settings.imgNegativePrompt,
             promptOnly: true,
+            overrideComfyWorkflowJson: activeChar.comfyWorkflowJson?.trim() || undefined,
+            overrideComfyWorkflowName: activeChar.comfyWorkflowName?.trim() || undefined,
+            comfyPromptMode: activeChar.comfyPromptMode || 'append',
             signal: controller.signal,
             onProgress: (prog) => {
               if (controller.signal.aborted) return;
@@ -2818,6 +2881,13 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         ref={presetImportRef}
         type="file"
         onChange={(e) => void handleImportPresetFile(e)}
+        className="hidden"
+      />
+      <input
+        ref={charComfyInputRef}
+        type="file"
+        accept=".json,application/json"
+        onChange={(e) => void handleCharComfyUpload(e)}
         className="hidden"
       />
 
@@ -3071,6 +3141,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                       <img
                         src={activeChar.avatar}
                         alt={activeChar.name}
+                        style={getAvatarImageStyle(activeChar.avatarPosition)}
                         className="w-full h-full object-cover"
                       />
                     ) : (
@@ -3101,13 +3172,25 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                       {activeChar.avatar && (
                         <button
                           type="button"
-                          onClick={() => updateCharField({ avatar: '' })}
+                          onClick={() =>
+                            updateCharField({ avatar: '', avatarPosition: undefined })
+                          }
                           className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] text-slate-500 hover:text-rose-500 flex items-center justify-center whitespace-nowrap"
                         >
                           제거
                         </button>
                       )}
                     </div>
+                    {activeChar.avatar && (
+                      <button
+                        type="button"
+                        onClick={() => setAvatarPosModalOpen(true)}
+                        className="kora-btn-glass h-9 px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap"
+                      >
+                        <Sliders className="w-3 h-3 text-[#3B9EFF] shrink-0" />
+                        위치 조정
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -3540,6 +3623,126 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                         </div>
                       );
                     })}
+                  </div>
+                )}
+              </div>
+
+              {/* Per-Character ComfyUI Workflow (.json) */}
+              <div className="kora-glass-tile rounded-2xl p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Sliders className="w-3.5 h-3.5 text-[#3B9EFF] shrink-0" />
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                      캐릭터 전용 ComfyUI 워크플로우 (.json)
+                    </span>
+                  </div>
+                  <span
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                      activeChar.comfyWorkflowJson?.trim()
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                        : 'bg-slate-500/10 text-slate-500 dark:text-slate-400 border-slate-300/40 dark:border-white/10'
+                    }`}
+                  >
+                    {activeChar.comfyWorkflowJson?.trim()
+                      ? '우선 적용 중'
+                      : '미등록 · 글로벌 폴백'}
+                  </span>
+                </div>
+
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  ComfyUI로 이미지를 생성할 때 글로벌 워크플로우보다 이 캐릭터의 API JSON을
+                  최우선으로 실행합니다. (Negative 노드는 원본 그대로 보호)
+                </p>
+
+                {activeChar.comfyWorkflowJson?.trim() ? (
+                  <div className="space-y-2.5">
+                    <div className="rounded-xl bg-black/5 dark:bg-black/25 border border-slate-200/60 dark:border-white/[0.08] px-3 py-2 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {activeChar.comfyWorkflowName || 'workflow-api.json'}
+                        </span>
+                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-sky-500/12 text-sky-700 dark:text-sky-300">
+                          부정(Negative) 보호됨
+                        </span>
+                      </div>
+                      {charComfySummary?.ok && charComfySummary.summary && (
+                        <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                          {charComfySummary.summary}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block">
+                        Positive 프롬프트 주입 방식
+                      </span>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => updateCharField({ comfyPromptMode: 'append' })}
+                          className={`min-h-[36px] px-2.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                            (activeChar.comfyPromptMode || 'append') === 'append'
+                              ? 'kora-glass-pill border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                              : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          원본 유지 + 이어붙이기
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateCharField({ comfyPromptMode: 'replace' })}
+                          className={`min-h-[36px] px-2.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                            activeChar.comfyPromptMode === 'replace'
+                              ? 'kora-glass-pill border border-[#3B9EFF]/55 bg-[#3B9EFF]/14 text-[#1A7FE8] dark:text-[#7CC4FF]'
+                              : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          KORA 프롬프트로 덮어쓰기
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => charComfyInputRef.current?.click()}
+                        className="kora-btn-glass flex-1 min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                        워크플로우 교체
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCharComfyError(null);
+                          updateCharField({
+                            comfyWorkflowJson: undefined,
+                            comfyWorkflowName: undefined,
+                            comfyPromptMode: undefined,
+                          });
+                          setNotice('캐릭터 전용 ComfyUI 워크플로우를 제거했습니다.');
+                        }}
+                        className="min-h-[38px] px-3 rounded-xl border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-center justify-center gap-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        제거
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => charComfyInputRef.current?.click()}
+                    className="kora-btn-glass w-full min-h-[40px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                    ComfyUI API JSON 불러오기
+                  </button>
+                )}
+
+                {charComfyError && (
+                  <div className="rounded-xl border border-rose-500/40 bg-rose-500/12 px-3 py-2 text-[11px] text-rose-600 dark:text-rose-300">
+                    {charComfyError}
                   </div>
                 )}
               </div>
@@ -4256,6 +4459,240 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           galleryPickerMode === 'avatar' ? activeChar.avatar : undefined
         }
       />
+
+      {/* Interactive Character Avatar Focal Position Editor */}
+      <AnimatePresence>
+      {avatarPosModalOpen && activeChar.avatar && (
+        <motion.div
+          key="avatar-pos-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          onClick={() => setAvatarPosModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <motion.div
+            key="avatar-pos-modal"
+            initial={{ opacity: 0, y: 20, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.98 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+            onClick={(e) => e.stopPropagation()}
+            className="kora-glass-modal w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-5 pb-[max(1.25rem,var(--safe-bottom))] space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                  프로필 이미지 위치 조정
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  사진을 드래그하거나 슬라이더로 얼굴 등 중심 위치를 맞추세요.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAvatarPosModalOpen(false)}
+                className="kora-press touch-target -mr-2 rounded-full flex items-center justify-center text-slate-500 dark:text-[#C4C7C5]"
+                aria-label="닫기"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {(() => {
+              const pos = normalizeAvatarPosition(activeChar.avatarPosition);
+              const updatePos = (patch: Partial<{ x: number; y: number; scale: number }>) => {
+                const merged = normalizeAvatarPosition({ ...pos, ...patch });
+                updateCharField({
+                  avatarPosition: {
+                    x: Math.round(merged.x * 10) / 10,
+                    y: Math.round(merged.y * 10) / 10,
+                    scale: Math.round(merged.scale * 100) / 100,
+                  },
+                });
+              };
+              return (
+                <>
+                  <div className="flex flex-col items-center gap-2.5">
+                    <div
+                      onPointerDown={(e) => {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        avatarDragRef.current = {
+                          pointerId: e.pointerId,
+                          startClientX: e.clientX,
+                          startClientY: e.clientY,
+                          startX: pos.x,
+                          startY: pos.y,
+                        };
+                      }}
+                      onPointerMove={(e) => {
+                        const drag = avatarDragRef.current;
+                        if (!drag || drag.pointerId !== e.pointerId) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        if (!rect.width || !rect.height) return;
+                        const dx = e.clientX - drag.startClientX;
+                        const dy = e.clientY - drag.startClientY;
+                        const factor = 100 / Math.max(1, pos.scale);
+                        updatePos({
+                          x: drag.startX - (dx / rect.width) * factor,
+                          y: drag.startY - (dy / rect.height) * factor,
+                        });
+                      }}
+                      onPointerUp={(e) => {
+                        if (avatarDragRef.current?.pointerId === e.pointerId) {
+                          avatarDragRef.current = null;
+                        }
+                      }}
+                      onPointerCancel={() => {
+                        avatarDragRef.current = null;
+                      }}
+                      className={`relative w-56 h-56 overflow-hidden touch-none select-none cursor-grab active:cursor-grabbing border-2 border-white/40 dark:border-white/25 bg-black/25 shadow-xl ${
+                        avatarPreviewCircle ? 'rounded-full' : 'rounded-2xl'
+                      }`}
+                    >
+                      <img
+                        src={activeChar.avatar}
+                        alt={activeChar.name}
+                        draggable={false}
+                        style={getAvatarImageStyle(pos)}
+                        className="w-full h-full object-cover pointer-events-none"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 border border-white/25"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute left-1/2 top-0 bottom-0 w-px bg-white/20"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute top-1/2 left-0 right-0 h-px bg-white/20"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setAvatarPreviewCircle(true)}
+                        className={`h-7 px-2.5 rounded-full text-[11px] font-semibold ${
+                          avatarPreviewCircle ? 'kora-btn-primary' : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        원형 미리보기
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAvatarPreviewCircle(false)}
+                        className={`h-7 px-2.5 rounded-full text-[11px] font-semibold ${
+                          !avatarPreviewCircle ? 'kora-btn-primary' : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        정사각형 미리보기
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                          가로 위치 (X)
+                        </span>
+                        <span className="font-mono tabular-nums text-[#3B9EFF]">
+                          {Math.round(pos.x)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={pos.x}
+                        onChange={(e) => updatePos({ x: Number(e.target.value) })}
+                        className="studio-slider w-full"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                          세로 위치 (Y)
+                        </span>
+                        <span className="font-mono tabular-nums text-[#3B9EFF]">
+                          {Math.round(pos.y)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={pos.y}
+                        onChange={(e) => updatePos({ y: Number(e.target.value) })}
+                        className="studio-slider w-full"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                          확대 (Scale)
+                        </span>
+                        <span className="font-mono tabular-nums text-[#3B9EFF]">
+                          {pos.scale.toFixed(2)}x
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1}
+                        max={2.5}
+                        step={0.05}
+                        value={pos.scale}
+                        onChange={(e) => updatePos({ scale: Number(e.target.value) })}
+                        className="studio-slider w-full"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => updatePos({ x: 50, y: 18, scale: 1 })}
+                      className="kora-btn-glass min-h-[38px] px-2 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      상단(얼굴)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updatePos({ x: 50, y: 50, scale: 1 })}
+                      className="kora-btn-glass min-h-[38px] px-2 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      중앙
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updatePos({ x: 50, y: 50, scale: 1 })}
+                      className="kora-btn-glass min-h-[38px] px-2 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      초기화
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAvatarPosModalOpen(false)}
+                      className="kora-btn-primary min-h-[38px] px-2 rounded-xl text-[11px] font-semibold"
+                    >
+                      완료
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
+          </motion.div>
+        </motion.div>
+      )}
+      </AnimatePresence>
 
       {/* Unified Workshop Management Sheet (Import / Export / Translate / Preset / RAG) */}
       {manageMenuOpen && (

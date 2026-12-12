@@ -1331,3 +1331,83 @@ export function buildComfyWorkflowTemplate(
     2
   );
 }
+
+export interface ComfyCharacterWorkflowValidation {
+  ok: boolean;
+  format: 'api' | 'ui_graph' | 'invalid';
+  normalizedJson?: string;
+  nodeCount: number;
+  positiveCount: number;
+  negativeCount: number;
+  hasPlaceholder: boolean;
+  positivePreview?: string;
+  negativePreview?: string;
+  summary?: string;
+  error?: string;
+}
+
+/**
+ * Validates and summarizes a per-character ComfyUI workflow JSON.
+ * Rejects non-API UI graph files with explicit Export (API) guidance rather than failing silently.
+ */
+export function validateAndSummarizeComfyWorkflow(
+  rawJson: string
+): ComfyCharacterWorkflowValidation {
+  const parsed = parseComfyWorkflowJson(rawJson);
+  if (parsed.format === 'ui_graph') {
+    return {
+      ok: false,
+      format: 'ui_graph',
+      nodeCount: 0,
+      positiveCount: 0,
+      negativeCount: 0,
+      hasPlaceholder: false,
+      error: "ComfyUI에서 'Export (API)'로 내보낸 JSON 파일을 선택해 주세요.",
+    };
+  }
+  if (parsed.format !== 'api' || !parsed.apiGraph) {
+    return {
+      ok: false,
+      format: 'invalid',
+      nodeCount: 0,
+      positiveCount: 0,
+      negativeCount: 0,
+      hasPlaceholder: false,
+      error: parsed.error || '올바른 ComfyUI API JSON 파일이 아닙니다.',
+    };
+  }
+
+  const graph = parsed.apiGraph;
+  const fields = extractComfyEditableFields(graph);
+  const posFields = fields.filter((f) => f.kind === 'positive');
+  const negFields = fields.filter((f) => f.kind === 'negative');
+  const modelField = fields.find((f) => f.kind === 'model');
+  const samplerField = fields.find((f) => f.kind === 'sampler');
+  const nodeCount = Object.keys(graph).length;
+  const hasPlaceholder = /\{\{(positive|prompt)\}\}/.test(rawJson);
+
+  const summaryParts = [`노드 ${nodeCount}개`];
+  if (posFields.length > 0 || negFields.length > 0) {
+    summaryParts.push(`긍정 ${posFields.length} · 부정 ${negFields.length}`);
+  }
+  if (modelField && typeof modelField.value === 'string' && modelField.value.trim()) {
+    summaryParts.push(modelField.value.replace(/\\/g, '/').split('/').pop() || modelField.value);
+  } else if (samplerField && typeof samplerField.value === 'string' && samplerField.value.trim()) {
+    summaryParts.push(samplerField.value);
+  }
+
+  return {
+    ok: true,
+    format: 'api',
+    normalizedJson: JSON.stringify(graph),
+    nodeCount,
+    positiveCount: posFields.length,
+    negativeCount: negFields.length,
+    hasPlaceholder,
+    positivePreview:
+      typeof posFields[0]?.value === 'string' ? posFields[0].value.trim().slice(0, 140) : undefined,
+    negativePreview:
+      typeof negFields[0]?.value === 'string' ? negFields[0].value.trim().slice(0, 140) : undefined,
+    summary: summaryParts.join(' · '),
+  };
+}

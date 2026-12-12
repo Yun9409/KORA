@@ -48,6 +48,10 @@ export interface GenerateImageParams {
   initImageDataUrl?: string;
   /** When true (e.g. Chat scene generation), pass ONLY prompt (+ negative if non-empty + seed) and preserve external tool's model/LoRA/parameter settings */
   promptOnly?: boolean;
+  /** Per-character ComfyUI API workflow JSON override (highest priority when set) */
+  overrideComfyWorkflowJson?: string;
+  overrideComfyWorkflowName?: string;
+  comfyPromptMode?: 'append' | 'replace';
   signal?: AbortSignal;
   onProgress?: (progress: ImageGenerationProgress) => void;
 }
@@ -1757,6 +1761,7 @@ function injectParamsIntoComfyApiGraph(
     cfg: number;
     manualPositiveNodeId?: string;
     preserveWorkflowNegative?: boolean;
+    positivePromptMode?: 'append' | 'replace';
   }
 ): Record<string, unknown> {
   const hasPositivePlaceholder = /\{\{(positive|prompt)\}\}/.test(rawWorkflowJson);
@@ -1848,6 +1853,8 @@ function injectParamsIntoComfyApiGraph(
       'conditioning_from',
       polarity,
       'guider',
+      'basic_guider',
+      'cfg_guider',
     ] as const;
     for (const edgeKey of edgeKeys) {
       const ref = node.inputs[edgeKey];
@@ -1908,7 +1915,8 @@ function injectParamsIntoComfyApiGraph(
   const directOverwriteNodeText = (
     nodeId: string,
     value: string,
-    allowGenericStringKeys = false
+    allowGenericStringKeys = false,
+    promptMode: 'append' | 'replace' = 'replace'
   ): boolean => {
     const node = nodeMap.get(nodeId);
     if (!node?.inputs) return false;
@@ -1930,7 +1938,10 @@ function injectParamsIntoComfyApiGraph(
       const cur = node.inputs[key];
       // Directly overwrite string values AND upstream link arrays so wildcard/merge nodes cannot override
       if (typeof cur === 'string' || Array.isArray(cur)) {
-        node.inputs[key] = value;
+        node.inputs[key] =
+          promptMode === 'append' && typeof cur === 'string' && cur.trim().length > 0
+            ? assembleThreeStageImagePrompt({ prefix: cur.trim(), scenePrompt: value })
+            : value;
         updated = true;
       }
     }
@@ -1941,13 +1952,15 @@ function injectParamsIntoComfyApiGraph(
     return updated;
   };
 
+  const posMode: 'append' | 'replace' = options.positivePromptMode || 'replace';
+
   // Priority 1: {{positive}} / {{prompt}} placeholder already injected directly into rawWorkflowJson
   let injectedPositive = hasPositivePlaceholder;
 
   // Priority 2: User-specified manual Positive node ID
   const manualPosId = options.manualPositiveNodeId?.trim() || '';
   if (!injectedPositive && manualPosId && nodeMap.has(manualPosId)) {
-    if (directOverwriteNodeText(manualPosId, options.prompt, true)) {
+    if (directOverwriteNodeText(manualPosId, options.prompt, true, posMode)) {
       injectedPositive = true;
     }
   }
@@ -1962,7 +1975,7 @@ function injectParamsIntoComfyApiGraph(
       if (negativeNodeIds.has(posId) && !title.includes('pos') && !title.includes('긍정')) {
         continue;
       }
-      if (isClipTextEncoderNode(cls) && directOverwriteNodeText(posId, options.prompt)) {
+      if (isClipTextEncoderNode(cls) && directOverwriteNodeText(posId, options.prompt, false, posMode)) {
         injectedPositive = true;
       }
     }
@@ -1975,7 +1988,7 @@ function injectParamsIntoComfyApiGraph(
         if (negativeNodeIds.has(posId) && !title.includes('pos') && !title.includes('긍정')) {
           continue;
         }
-        if (directOverwriteNodeText(posId, options.prompt)) {
+        if (directOverwriteNodeText(posId, options.prompt, false, posMode)) {
           injectedPositive = true;
           break;
         }
@@ -2000,7 +2013,7 @@ function injectParamsIntoComfyApiGraph(
         return title.includes('pos') || title.includes('긍정');
       }) || fallbackCandidates[0];
     if (preferred) {
-      directOverwriteNodeText(preferred[0], options.prompt);
+      directOverwriteNodeText(preferred[0], options.prompt, false, posMode);
     }
   }
 
@@ -2052,8 +2065,12 @@ async function generateViaComfyUi(
 
   let chosenWorkflowJson = '';
   let resolvedWorkflowLabel = '';
+  const isCharacterOverride = Boolean(params.overrideComfyWorkflowJson?.trim());
 
-  if (matchedSaved?.workflowJson?.trim()) {
+  if (isCharacterOverride) {
+    chosenWorkflowJson = params.overrideComfyWorkflowJson!.trim();
+    resolvedWorkflowLabel = `ComfyUI (캐릭터 전용 · ${params.overrideComfyWorkflowName?.trim() || '커스텀'})`;
+  } else if (matchedSaved?.workflowJson?.trim()) {
     chosenWorkflowJson = matchedSaved.workflowJson.trim();
     resolvedWorkflowLabel = `ComfyUI (${matchedSaved.name})`;
   } else if (selectedId === '__custom__' && settings.comfyCustomWorkflowJson.trim()) {
@@ -2092,8 +2109,13 @@ async function generateViaComfyUi(
     height,
     steps: Math.max(1, settings.imgSteps),
     cfg: settings.imgCfgScale,
-    manualPositiveNodeId: settings.comfyPositiveNodeId?.trim() || '',
-    preserveWorkflowNegative: settings.comfyPreserveWorkflowNegative !== false,
+    manualPositiveNodeId: isCharacterOverride
+      ? ''
+      : settings.comfyPositiveNodeId?.trim() || '',
+    preserveWorkflowNegative: isCharacterOverride
+      ? true
+      : settings.comfyPreserveWorkflowNegative !== false,
+    positivePromptMode: isCharacterOverride ? params.comfyPromptMode || 'append' : 'replace',
   });
 
   const clientId = `kora-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;

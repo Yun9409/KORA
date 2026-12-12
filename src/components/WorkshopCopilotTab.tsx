@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -48,6 +48,11 @@ import {
 } from '../utils/workshopCopilot';
 import { RagContextBadge } from './RagContextBadge';
 import { LOREBOOK_CATEGORY_META } from './WorkshopLorebookList';
+import {
+  idbGetValue,
+  PERSIST_KEYS,
+  schedulePersistedWrite,
+} from '../utils/studioPersistenceIdb';
 
 interface WorkshopCopilotTabProps {
   characters: CharacterCard[];
@@ -85,6 +90,54 @@ const STARTER_PROMPTS = [
   '기존 캐릭터·세계관·장기기억과 충돌하는 설정이 있는지 점검해 줘',
 ];
 
+const COPILOT_STORAGE_KEY = 'kora_workshop_copilot_v1';
+
+interface PersistedCopilotState {
+  copilotMode: 'update' | 'create';
+  messages: CopilotMessage[];
+  expandedCardKeys: Record<string, boolean>;
+  updatedAt: number;
+}
+
+function loadCopilotFromLocalStorage(): PersistedCopilotState | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(COPILOT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedCopilotState>;
+    if (!parsed || !Array.isArray(parsed.messages)) return null;
+    return {
+      copilotMode: parsed.copilotMode === 'create' ? 'create' : 'update',
+      messages: parsed.messages.filter(
+        (m): m is CopilotMessage =>
+          Boolean(m && typeof m === 'object' && typeof m.id === 'string' && typeof m.text === 'string')
+      ),
+      expandedCardKeys:
+        parsed.expandedCardKeys && typeof parsed.expandedCardKeys === 'object'
+          ? parsed.expandedCardKeys
+          : {},
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function compactCopilotMessagesForLocalStorage(msgs: CopilotMessage[]): CopilotMessage[] {
+  return msgs.map((m) => {
+    if (!m.ragResult?.promptBlock || m.ragResult.promptBlock.length <= 4000) {
+      return m;
+    }
+    return {
+      ...m,
+      ragResult: {
+        ...m.ragResult,
+        promptBlock: `${m.ragResult.promptBlock.slice(0, 4000)}…`,
+      },
+    };
+  });
+}
+
 function nowTimeCompact(): string {
   return new Date().toLocaleTimeString('ko-KR', {
     hour: '2-digit',
@@ -114,17 +167,101 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
   onOpenModels,
   onOpenSettings,
 }) => {
-  const [copilotMode, setCopilotMode] = useState<'update' | 'create'>(
-    activeChar ? 'update' : 'create'
+  const initialPersisted = useMemo(() => loadCopilotFromLocalStorage(), []);
+  const initialUpdatedAtRef = useRef<number>(initialPersisted?.updatedAt ?? 0);
+  const userTouchedRef = useRef(false);
+
+  const [copilotMode, setCopilotMode] = useState<'update' | 'create'>(() => {
+    if (initialPersisted?.copilotMode) {
+      if (initialPersisted.copilotMode === 'update' && !activeChar) return 'create';
+      return initialPersisted.copilotMode;
+    }
+    return activeChar ? 'update' : 'create';
+  });
+  const [messages, setMessages] = useState<CopilotMessage[]>(
+    () => initialPersisted?.messages || []
   );
-  const [messages, setMessages] = useState<CopilotMessage[]>([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [statusLabel, setStatusLabel] = useState<string | null>(null);
-  const [lastRagResult, setLastRagResult] = useState<UnifiedRagResult | null>(null);
-  const [expandedCardKeys, setExpandedCardKeys] = useState<Record<string, boolean>>({});
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [lastRagResult, setLastRagResult] = useState<UnifiedRagResult | null>(() => {
+    const list = initialPersisted?.messages || [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].ragResult) return list[i].ragResult!;
+    }
+    return null;
+  });
+  const [expandedCardKeys, setExpandedCardKeys] = useState<Record<string, boolean>>(
+    () => initialPersisted?.expandedCardKeys || {}
+  );
   const abortRef = useRef<AbortController | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
+  const persistenceReadyRef = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void idbGetValue<PersistedCopilotState>(PERSIST_KEYS.WORKSHOP_COPILOT)
+      .then((rec) => {
+        if (cancelled || userTouchedRef.current || !rec || !Array.isArray(rec.messages)) {
+          persistenceReadyRef.current = true;
+          return;
+        }
+        const idbUpdatedAt = typeof rec.updatedAt === 'number' ? rec.updatedAt : 0;
+        if (idbUpdatedAt >= initialUpdatedAtRef.current && rec.messages.length > 0) {
+          setMessages(rec.messages);
+          setCopilotMode(rec.copilotMode === 'create' || !activeChar ? 'create' : 'update');
+          setExpandedCardKeys(
+            rec.expandedCardKeys && typeof rec.expandedCardKeys === 'object'
+              ? rec.expandedCardKeys
+              : {}
+          );
+          let foundRag: UnifiedRagResult | null = null;
+          for (let i = rec.messages.length - 1; i >= 0; i--) {
+            if (rec.messages[i].ragResult) {
+              foundRag = rec.messages[i].ragResult!;
+              break;
+            }
+          }
+          setLastRagResult(foundRag);
+        }
+        persistenceReadyRef.current = true;
+      })
+      .catch(() => {
+        persistenceReadyRef.current = true;
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Hydrate once on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!persistenceReadyRef.current && !userTouchedRef.current) return;
+    const payload: PersistedCopilotState = {
+      copilotMode,
+      messages,
+      expandedCardKeys,
+      updatedAt: Date.now(),
+    };
+    schedulePersistedWrite(PERSIST_KEYS.WORKSHOP_COPILOT, payload);
+    try {
+      const compactPayload: PersistedCopilotState = {
+        ...payload,
+        messages: compactCopilotMessagesForLocalStorage(messages),
+      };
+      window.localStorage.setItem(COPILOT_STORAGE_KEY, JSON.stringify(compactPayload));
+    } catch {
+      // IndexedDB holds the full payload cleanly
+    }
+  }, [copilotMode, messages, expandedCardKeys]);
+
+  useEffect(() => {
+    if (!confirmResetOpen) return;
+    const id = window.setTimeout(() => setConfirmResetOpen(false), 5000);
+    return () => window.clearTimeout(id);
+  }, [confirmResetOpen]);
 
   const linkedWorldview = useMemo(() => {
     if (activeChar?.worldviewId) {
@@ -141,12 +278,14 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
   }, [messages]);
 
   const toggleCardSection = (key: string) => {
+    userTouchedRef.current = true;
     setExpandedCardKeys((prev) => ({ ...prev, [key]: prev[key] === false }));
   };
 
   const isSectionOpen = (key: string) => expandedCardKeys[key] !== false;
 
   const markSectionApplied = (msgId: string, sectionKey: string) => {
+    userTouchedRef.current = true;
     setMessages((prev) =>
       prev.map((m) =>
         m.id === msgId
@@ -160,6 +299,7 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
   };
 
   const markAllApplied = (msgId: string, proposal: WorkshopCopilotProposal) => {
+    userTouchedRef.current = true;
     const nextApplied: Record<string, boolean> = {};
     if (proposal.character) nextApplied.character = true;
     if (proposal.worldview) nextApplied.worldview = true;
@@ -211,6 +351,7 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
       }
     }
 
+    userTouchedRef.current = true;
     setMessages(baseMessagesWithUser);
     setBusy(true);
     setStatusLabel('통합 RAG 맥락 조회 중...');
@@ -445,6 +586,7 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
 
   const handleDeleteMessage = (msgId: string) => {
     if (busy) return;
+    userTouchedRef.current = true;
     setMessages((prev) => prev.filter((m) => m.id !== msgId));
   };
 
@@ -500,7 +642,10 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
           <div className="flex items-center gap-1.5 bg-[var(--kora-surface-2)] p-1 rounded-full">
             <button
               type="button"
-              onClick={() => setCopilotMode('update')}
+              onClick={() => {
+                userTouchedRef.current = true;
+                setCopilotMode('update');
+              }}
               disabled={!activeChar}
               className={`h-8 px-3 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
                 copilotMode === 'update'
@@ -512,7 +657,10 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setCopilotMode('create')}
+              onClick={() => {
+                userTouchedRef.current = true;
+                setCopilotMode('create');
+              }}
               className={`h-8 px-3 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
                 copilotMode === 'create'
                   ? 'kora-btn-primary'
@@ -531,18 +679,54 @@ export const WorkshopCopilotTab: React.FC<WorkshopCopilotTabProps> = ({
               compact
             />
             {messages.length > 0 && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setMessages([]);
-                  setLastRagResult(null);
-                }}
-                className="kora-btn-glass h-7 px-2.5 rounded-full text-[11px] font-medium text-slate-600 dark:text-[#C4C7C5] flex items-center gap-1 whitespace-nowrap"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>새 상담</span>
-              </button>
+              confirmResetOpen ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      userTouchedRef.current = true;
+                      setConfirmResetOpen(false);
+                      setMessages([]);
+                      setLastRagResult(null);
+                      setExpandedCardKeys({});
+                      const cleared: PersistedCopilotState = {
+                        copilotMode,
+                        messages: [],
+                        expandedCardKeys: {},
+                        updatedAt: Date.now(),
+                      };
+                      schedulePersistedWrite(PERSIST_KEYS.WORKSHOP_COPILOT, cleared, 0);
+                      try {
+                        window.localStorage.removeItem(COPILOT_STORAGE_KEY);
+                      } catch {
+                        // Ignore
+                      }
+                      onNotify('새 AI 공방 상담을 시작합니다.');
+                    }}
+                    className="h-8 px-2.5 rounded-full bg-rose-500 text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
+                  >
+                    초기화 확인
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetOpen(false)}
+                    className="kora-btn-glass h-8 px-2.5 rounded-full text-[11px] font-medium text-slate-600 dark:text-[#C4C7C5] whitespace-nowrap"
+                  >
+                    취소
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmResetOpen(true)}
+                  className="kora-btn-glass h-8 px-2.5 rounded-full text-[11px] font-medium text-slate-600 dark:text-[#C4C7C5] flex items-center gap-1 whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>새 상담</span>
+                </button>
+              )
             )}
           </div>
         </div>

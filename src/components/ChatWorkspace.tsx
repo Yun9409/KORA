@@ -93,6 +93,7 @@ import {
   probeImageDimensions,
   saveGalleryImageToIdb,
 } from '../utils/imageGalleryIdb';
+import { CharacterAvatar, getAvatarImageStyle } from './CharacterAvatar';
 import {
   abortBackgroundLlm,
   getEffectiveContextSizeForRuntime,
@@ -2311,6 +2312,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             prompt: finalPrompt,
             negativePrompt: settings.imgNegativePrompt,
             promptOnly: true,
+            overrideComfyWorkflowJson: activeChar.comfyWorkflowJson?.trim() || undefined,
+            overrideComfyWorkflowName: activeChar.comfyWorkflowName?.trim() || undefined,
+            comfyPromptMode: activeChar.comfyPromptMode || 'append',
             signal: controller.signal,
             onProgress: handleSceneProgress,
           }),
@@ -2629,6 +2633,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       src={card.avatar}
                       alt={card.name}
                       referrerPolicy="no-referrer"
+                      style={getAvatarImageStyle(card.avatarPosition)}
                       className="w-full h-full object-cover"
                     />
                   ) : (
@@ -2756,11 +2761,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 title="캐릭터 목록 열기"
               >
                 {activeChar?.avatar ? (
-                  <img
+                  <CharacterAvatar
                     src={activeChar.avatar}
                     alt={activeChar.name}
-                    referrerPolicy="no-referrer"
-                    className="w-8 h-8 rounded-full object-cover shrink-0"
+                    position={activeChar.avatarPosition}
+                    className="w-8 h-8 rounded-full shrink-0"
                   />
                 ) : (
                   <div className="kora-glass-tile w-8 h-8 rounded-full shrink-0 flex items-center justify-center">
@@ -2895,11 +2900,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 >
                   {!isUser && activeChar && (
                     activeChar.avatar ? (
-                      <img
+                      <CharacterAvatar
                         src={activeChar.avatar}
                         alt={activeChar.name}
-                        referrerPolicy="no-referrer"
-                        className="w-9 h-9 rounded-xl object-cover shrink-0 mt-0.5 border border-white/25 dark:border-white/10"
+                        position={activeChar.avatarPosition}
+                        className="w-9 h-9 rounded-xl shrink-0 mt-0.5 border border-white/25 dark:border-white/10"
                       />
                     ) : (
                       <div className="kora-glass-tile w-9 h-9 rounded-xl shrink-0 mt-0.5 flex items-center justify-center">
@@ -3277,6 +3282,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 channel={streamChannelRef.current}
                 speakerName={effectiveCharName}
                 avatar={activeChar.avatar}
+                avatarPosition={activeChar.avatarPosition}
                 modelBadge={
                   settings.showModelBadge !== false
                     ? settings.activeLlmRuntime === 'api'
@@ -3529,6 +3535,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                         ComfyUI 워크플로우
                       </label>
+                      {activeChar.comfyWorkflowJson?.trim() && (
+                        <div className="rounded-xl border border-[#3B9EFF]/40 bg-[#3B9EFF]/10 px-2.5 py-1.5 text-[11px] text-[#1A7FE8] dark:text-[#7CC4FF] font-semibold">
+                          캐릭터 전용 워크플로우 우선 적용 중:{' '}
+                          {activeChar.comfyWorkflowName || '등록된 JSON'}
+                        </div>
+                      )}
                       <select
                         value={settings.comfySelectedWorkflowId || '__last__'}
                         onChange={(e) =>

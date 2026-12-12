@@ -1282,6 +1282,10 @@ export default function App() {
       const compactCharacters = snap.characters.map((c) => ({
         ...c,
         avatar: c.avatar.length > 220_000 ? '' : c.avatar,
+        comfyWorkflowJson:
+          c.comfyWorkflowJson && c.comfyWorkflowJson.length > 120_000
+            ? undefined
+            : c.comfyWorkflowJson,
         assets: c.assets
           .filter((a) => !a.dataUrl.startsWith('blob:') && a.dataUrl.length <= 50_000)
           .slice(0, 20),

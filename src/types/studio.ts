@@ -315,6 +315,12 @@ export interface CharacterCard {
   visualOutfits?: CharacterVisualOutfit[];
   /** Currently selected outfit ID in visualOutfits, or '__none__' when omitted. */
   activeOutfitId?: string;
+  /** Optional 1:1 focal crop position & zoom for non-square character avatars. */
+  avatarPosition?: CharacterAvatarPosition;
+  /** Optional per-character ComfyUI API workflow JSON (overrides global workflow when present). */
+  comfyWorkflowJson?: string;
+  comfyWorkflowName?: string;
+  comfyPromptMode?: CharacterComfyPromptMode;
   largePortrait?: boolean;
   removedQuotes?: boolean;
   hideAllImages?: boolean;
@@ -324,6 +330,14 @@ export interface CharacterCard {
   responseLang: '한국어' | 'English' | '日本語' | '简体中文' | 'Français' | '자동 (원문 유지)';
   auxStatusMode: 'aux' | 'main' | 'off';
 }
+
+export interface CharacterAvatarPosition {
+  x: number;
+  y: number;
+  scale?: number;
+}
+
+export type CharacterComfyPromptMode = 'append' | 'replace';
 
 export interface CharacterVisualOutfit {
   id: string;

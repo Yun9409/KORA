@@ -39,6 +39,7 @@ export const PERSIST_KEYS = {
   LOCALE_EMULATOR: 'locale_emulator',
   WALLPAPER: 'wallpaper',
   CUSTOM_FONT: 'custom_font',
+  WORKSHOP_COPILOT: 'workshop_copilot',
 } as const;
 
 let dbPromise: Promise<IDBDatabase> | null = null;

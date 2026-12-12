@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Sparkles, User } from 'lucide-react';
-import type { AppThemeMode, ChatTextColorSettings } from '../types/studio';
+import type { AppThemeMode, CharacterAvatarPosition, ChatTextColorSettings } from '../types/studio';
+import { CharacterAvatar } from './CharacterAvatar';
 import { ChatFormattedText } from './ChatFormattedText';
 
 export interface StreamingSnapshot {
@@ -118,6 +119,7 @@ interface StreamingAssistantBubbleProps {
   channel: StreamingChannel;
   speakerName: string;
   avatar?: string;
+  avatarPosition?: CharacterAvatarPosition;
   avatarFallbackText?: string;
   modelBadge?: string;
   bubbleWidth?: 'compact' | 'normal' | 'wide';
@@ -135,6 +137,7 @@ export const StreamingAssistantBubble: React.FC<StreamingAssistantBubbleProps> =
     channel,
     speakerName,
     avatar,
+    avatarPosition,
     avatarFallbackText,
     modelBadge,
     bubbleWidth = 'normal',
@@ -184,11 +187,11 @@ export const StreamingAssistantBubble: React.FC<StreamingAssistantBubbleProps> =
         <div className="flex gap-2.5 justify-start">
           <div className="shrink-0 mt-0.5">
             {avatar ? (
-              <img
+              <CharacterAvatar
                 src={avatar}
                 alt={speakerName}
-                referrerPolicy="no-referrer"
-                className="w-9 h-9 rounded-xl object-cover border border-white/40 dark:border-white/15"
+                position={avatarPosition}
+                className="w-9 h-9 rounded-xl border border-white/40 dark:border-white/15"
               />
             ) : (
               <div className="w-9 h-9 rounded-xl bg-teal-500/18 border border-teal-400/35 text-teal-700 dark:text-teal-200 text-xs font-bold flex items-center justify-center">
@@ -268,11 +271,11 @@ export const StreamingAssistantBubble: React.FC<StreamingAssistantBubbleProps> =
     return (
       <div className="flex gap-3 justify-start">
         {avatar ? (
-          <img
+          <CharacterAvatar
             src={avatar}
             alt={speakerName}
-            referrerPolicy="no-referrer"
-            className="w-9 h-9 rounded-xl object-cover shrink-0 mt-0.5 border border-white/25 dark:border-white/10"
+            position={avatarPosition}
+            className="w-9 h-9 rounded-xl shrink-0 mt-0.5 border border-white/25 dark:border-white/10"
           />
         ) : (
           <div className="kora-glass-tile w-9 h-9 rounded-xl shrink-0 mt-0.5 flex items-center justify-center">

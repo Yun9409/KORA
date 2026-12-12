@@ -26,6 +26,7 @@ import { CollapsibleBlock } from './CollapsibleBlock';
 import { CommaTokenInput } from './CommaTokenInput';
 import { NumericInput } from './NumericInput';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
+import { getAvatarImageStyle } from './CharacterAvatar';
 
 interface CharacterConfigModalProps {
   isOpen: boolean;
@@ -413,6 +414,7 @@ export const CharacterConfigModal: React.FC<CharacterConfigModalProps> = ({
                     <img
                       src={card.avatar}
                       alt={card.name}
+                      style={getAvatarImageStyle(card.avatarPosition)}
                       className="w-full h-full object-cover"
                     />
                   ) : (
