@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
   BookOpen,
@@ -2060,12 +2061,23 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       </div>
 
       {/* Group Model Picker Sheet */}
+      <AnimatePresence>
       {modelSheetOpen && (
-        <div
+        <motion.div
+          key="group-model-sheet-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
           onClick={() => setModelSheetOpen(false)}
           className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
-          <div
+          <motion.div
+            key="group-model-sheet"
+            initial={{ opacity: 0, y: 20, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 14, scale: 0.98 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 34 }}
             onClick={(e) => e.stopPropagation()}
             className="kora-sheet w-full sm:max-w-md max-h-[82dvh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden pb-[max(1rem,var(--safe-bottom))]"
           >
@@ -2277,17 +2289,29 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 API · 엔진 설정
               </button>
             </div>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Group Tools Sheet */}
+      <AnimatePresence>
       {toolsMenuOpen && (
-        <div
+        <motion.div
+          key="group-tools-sheet-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
           onClick={() => setToolsMenuOpen(false)}
           className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
-          <div
+          <motion.div
+            key="group-tools-sheet"
+            initial={{ opacity: 0, y: 20, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 14, scale: 0.98 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 34 }}
             onClick={(e) => e.stopPropagation()}
             className="kora-sheet w-full sm:max-w-sm max-h-[82dvh] rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden pb-[max(1rem,var(--safe-bottom))]"
           >
@@ -2419,9 +2443,10 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 )}
               </div>
             </div>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       <UnifiedGalleryPickerModal
         isOpen={galleryPickerOpen}

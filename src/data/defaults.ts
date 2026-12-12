@@ -284,6 +284,7 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
   confirmBeforeDelete: false,
   uiGlassOpacity: 'crystal',
   liquidGlassEnabled: true,
+  smoothMotionEnabled: true,
 
   // Granular Streaming, Connection & llama.cpp Diagnostics
   streamEnabled: true,

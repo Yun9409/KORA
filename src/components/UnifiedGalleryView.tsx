@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { unzlibSync } from 'fflate';
+import { AnimatePresence, motion } from 'motion/react';
 import type {
   CharacterCard,
   EngineSettings,
@@ -1735,12 +1736,23 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
       </div>
 
       {/* Lightbox Modal */}
+      <AnimatePresence>
       {selectedItem && (
-        <div
+        <motion.div
+          key="gallery-lightbox-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18 }}
           className="fixed inset-0 z-[75] bg-black/80 backdrop-blur-md flex items-center justify-center p-2 sm:p-5"
           onClick={() => setSelectedId(null)}
         >
-          <div
+          <motion.div
+            key="gallery-lightbox-modal"
+            initial={{ opacity: 0, y: 18, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.98 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 34 }}
             className="kora-glass-modal w-full max-w-4xl max-h-[92dvh] rounded-2xl overflow-y-auto md:overflow-hidden flex flex-col md:flex-row"
             onClick={(e) => e.stopPropagation()}
           >
@@ -2189,9 +2201,10 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 </button>
               </div>
             </div>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
     </div>
   );
 };

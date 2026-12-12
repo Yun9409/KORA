@@ -167,32 +167,33 @@
 
   /* Global iOS Liquid Glass Design Tokens (Light) */
   :root[data-liquid-glass="on"] {
-    --lg-t1-bg: rgba(255, 255, 255, 0.62);
-    --lg-header-bg: rgba(248, 251, 255, 0.66);
-    --lg-drawer-bg: rgba(246, 250, 255, 0.74);
-    --lg-modal-bg: rgba(255, 255, 255, 0.78);
-    --lg-t2-bg: rgba(255, 255, 255, 0.64);
-    --lg-t2-hover-bg: rgba(255, 255, 255, 0.78);
-    --lg-tile-bg: rgba(255, 255, 255, 0.46);
-    --lg-input-bg: rgba(255, 255, 255, 0.56);
+    --lg-t1-bg: rgba(255, 255, 255, 0.42);
+    --lg-header-bg: rgba(248, 251, 255, 0.46);
+    --lg-drawer-bg: rgba(246, 250, 255, 0.54);
+    --lg-modal-bg: rgba(255, 255, 255, 0.58);
+    --lg-t2-bg: rgba(255, 255, 255, 0.44);
+    --lg-t2-hover-bg: rgba(255, 255, 255, 0.62);
+    --lg-tile-bg: rgba(255, 255, 255, 0.30);
+    --lg-input-bg: rgba(255, 255, 255, 0.42);
 
-    --lg-rim-t1: rgba(255, 255, 255, 0.84);
-    --lg-rim-t2: rgba(255, 255, 255, 0.70);
-    --lg-rim-nested: rgba(15, 23, 42, 0.06);
-    --lg-spec-top: rgba(255, 255, 255, 0.95);
-    --lg-spec-left: rgba(255, 255, 255, 0.70);
-    --lg-spec-bottom: rgba(148, 163, 184, 0.22);
+    --lg-rim-t1: rgba(255, 255, 255, 0.92);
+    --lg-rim-t2: rgba(255, 255, 255, 0.78);
+    --lg-rim-nested: rgba(15, 23, 42, 0.08);
+    --lg-spec-top: rgba(255, 255, 255, 0.98);
+    --lg-spec-left: rgba(255, 255, 255, 0.78);
+    --lg-spec-bottom: rgba(148, 163, 184, 0.28);
+    --lg-text-shadow: 0 1px 1px rgba(255, 255, 255, 0.55);
 
     --lg-sheen-t1: linear-gradient(
       135deg var(--in-oklab),
-      rgba(255, 255, 255, 0.54) 0%,
-      rgba(255, 255, 255, 0.14) 44%,
-      rgba(255, 255, 255, 0.02) 100%
+      rgba(255, 255, 255, 0.62) 0%,
+      rgba(255, 255, 255, 0.16) 44%,
+      rgba(255, 255, 255, 0.03) 100%
     );
     --lg-sheen-t2: linear-gradient(
       150deg var(--in-oklab),
-      rgba(255, 255, 255, 0.36) 0%,
-      rgba(255, 255, 255, 0.05) 52%,
+      rgba(255, 255, 255, 0.42) 0%,
+      rgba(255, 255, 255, 0.06) 52%,
       transparent 100%
     );
     --lg-shadow-t1:
@@ -202,14 +203,14 @@
   }
 
   :root[data-liquid-glass="on"][data-glass-mode="balanced"] {
-    --lg-t1-bg: rgba(255, 255, 255, 0.78);
-    --lg-header-bg: rgba(248, 251, 255, 0.82);
-    --lg-drawer-bg: rgba(246, 250, 255, 0.86);
-    --lg-modal-bg: rgba(255, 255, 255, 0.88);
-    --lg-t2-bg: rgba(255, 255, 255, 0.80);
-    --lg-t2-hover-bg: rgba(255, 255, 255, 0.90);
-    --lg-tile-bg: rgba(255, 255, 255, 0.60);
-    --lg-input-bg: rgba(255, 255, 255, 0.72);
+    --lg-t1-bg: rgba(255, 255, 255, 0.64);
+    --lg-header-bg: rgba(248, 251, 255, 0.68);
+    --lg-drawer-bg: rgba(246, 250, 255, 0.74);
+    --lg-modal-bg: rgba(255, 255, 255, 0.78);
+    --lg-t2-bg: rgba(255, 255, 255, 0.66);
+    --lg-t2-hover-bg: rgba(255, 255, 255, 0.78);
+    --lg-tile-bg: rgba(255, 255, 255, 0.48);
+    --lg-input-bg: rgba(255, 255, 255, 0.60);
   }
 
   :root[data-liquid-glass="on"][data-glass-mode="solid"] {
@@ -225,32 +226,33 @@
 
   /* Global iOS Liquid Glass Design Tokens (Dark) */
   .dark[data-liquid-glass="on"] {
-    --lg-t1-bg: rgba(24, 30, 44, 0.56);
-    --lg-header-bg: rgba(14, 18, 28, 0.60);
-    --lg-drawer-bg: rgba(18, 22, 34, 0.72);
-    --lg-modal-bg: rgba(22, 27, 40, 0.74);
-    --lg-t2-bg: rgba(26, 32, 46, 0.54);
-    --lg-t2-hover-bg: rgba(34, 41, 58, 0.70);
-    --lg-tile-bg: rgba(255, 255, 255, 0.055);
-    --lg-input-bg: rgba(14, 18, 28, 0.56);
+    --lg-t1-bg: rgba(22, 28, 44, 0.38);
+    --lg-header-bg: rgba(12, 16, 28, 0.42);
+    --lg-drawer-bg: rgba(16, 21, 34, 0.52);
+    --lg-modal-bg: rgba(18, 24, 38, 0.56);
+    --lg-t2-bg: rgba(24, 30, 46, 0.36);
+    --lg-t2-hover-bg: rgba(34, 42, 62, 0.54);
+    --lg-tile-bg: rgba(255, 255, 255, 0.042);
+    --lg-input-bg: rgba(12, 16, 26, 0.44);
 
-    --lg-rim-t1: rgba(255, 255, 255, 0.18);
-    --lg-rim-t2: rgba(255, 255, 255, 0.11);
-    --lg-rim-nested: rgba(255, 255, 255, 0.07);
-    --lg-spec-top: rgba(255, 255, 255, 0.30);
-    --lg-spec-left: rgba(255, 255, 255, 0.16);
-    --lg-spec-bottom: rgba(125, 211, 252, 0.12);
+    --lg-rim-t1: rgba(255, 255, 255, 0.24);
+    --lg-rim-t2: rgba(255, 255, 255, 0.15);
+    --lg-rim-nested: rgba(255, 255, 255, 0.09);
+    --lg-spec-top: rgba(255, 255, 255, 0.38);
+    --lg-spec-left: rgba(255, 255, 255, 0.22);
+    --lg-spec-bottom: rgba(125, 211, 252, 0.18);
+    --lg-text-shadow: 0 1px 2px rgba(0, 0, 0, 0.48);
 
     --lg-sheen-t1: linear-gradient(
       135deg var(--in-oklab),
-      rgba(255, 255, 255, 0.12) 0%,
-      rgba(255, 255, 255, 0.03) 42%,
-      rgba(56, 189, 248, 0.025) 100%
+      rgba(255, 255, 255, 0.16) 0%,
+      rgba(255, 255, 255, 0.04) 42%,
+      rgba(56, 189, 248, 0.035) 100%
     );
     --lg-sheen-t2: linear-gradient(
       150deg var(--in-oklab),
-      rgba(255, 255, 255, 0.07) 0%,
-      rgba(255, 255, 255, 0.01) 52%,
+      rgba(255, 255, 255, 0.09) 0%,
+      rgba(255, 255, 255, 0.015) 52%,
       transparent 100%
     );
     --lg-shadow-t1:
@@ -260,14 +262,14 @@
   }
 
   .dark[data-liquid-glass="on"][data-glass-mode="balanced"] {
-    --lg-t1-bg: rgba(24, 30, 44, 0.74);
-    --lg-header-bg: rgba(14, 18, 28, 0.78);
-    --lg-drawer-bg: rgba(18, 22, 34, 0.85);
-    --lg-modal-bg: rgba(22, 27, 40, 0.86);
-    --lg-t2-bg: rgba(26, 32, 46, 0.74);
-    --lg-t2-hover-bg: rgba(34, 41, 58, 0.84);
-    --lg-tile-bg: rgba(255, 255, 255, 0.08);
-    --lg-input-bg: rgba(16, 20, 30, 0.74);
+    --lg-t1-bg: rgba(22, 28, 44, 0.60);
+    --lg-header-bg: rgba(12, 16, 28, 0.64);
+    --lg-drawer-bg: rgba(16, 21, 34, 0.72);
+    --lg-modal-bg: rgba(18, 24, 38, 0.76);
+    --lg-t2-bg: rgba(24, 30, 46, 0.58);
+    --lg-t2-hover-bg: rgba(34, 42, 62, 0.72);
+    --lg-tile-bg: rgba(255, 255, 255, 0.07);
+    --lg-input-bg: rgba(16, 20, 30, 0.64);
   }
 
   .dark[data-liquid-glass="on"][data-glass-mode="solid"] {
@@ -639,21 +641,21 @@
 
 /* Root Static Ambient Light Backdrop (zero animation loops, GPU-friendly) */
 :root[data-liquid-glass="on"] .kora-ambient-backdrop {
-  background-color: #ECF2FA;
+  background-color: #E8F0FC;
   background-image:
-    radial-gradient(62% 48% at 14% 12%, rgba(96, 165, 250, 0.24) 0%, transparent 72%),
-    radial-gradient(56% 46% at 86% 18%, rgba(167, 139, 250, 0.20) 0%, transparent 70%),
-    radial-gradient(58% 50% at 24% 86%, rgba(56, 189, 248, 0.16) 0%, transparent 72%),
-    radial-gradient(52% 46% at 82% 82%, rgba(244, 114, 182, 0.09) 0%, transparent 70%);
+    radial-gradient(64% 50% at 14% 12%, rgba(96, 165, 250, 0.32) 0%, transparent 72%),
+    radial-gradient(58% 48% at 86% 18%, rgba(167, 139, 250, 0.26) 0%, transparent 70%),
+    radial-gradient(60% 52% at 24% 86%, rgba(56, 189, 248, 0.22) 0%, transparent 72%),
+    radial-gradient(54% 48% at 82% 82%, rgba(244, 114, 182, 0.13) 0%, transparent 70%);
 }
 
 .dark[data-liquid-glass="on"] .kora-ambient-backdrop {
-  background-color: #0A0D14;
+  background-color: #090C14;
   background-image:
-    radial-gradient(64% 50% at 14% 10%, rgba(79, 70, 229, 0.25) 0%, transparent 72%),
-    radial-gradient(58% 48% at 86% 16%, rgba(56, 189, 248, 0.17) 0%, transparent 70%),
-    radial-gradient(60% 52% at 22% 84%, rgba(37, 99, 235, 0.16) 0%, transparent 72%),
-    radial-gradient(52% 46% at 84% 86%, rgba(20, 184, 166, 0.11) 0%, transparent 70%);
+    radial-gradient(66% 52% at 14% 10%, rgba(79, 70, 229, 0.34) 0%, transparent 72%),
+    radial-gradient(60% 50% at 86% 16%, rgba(56, 189, 248, 0.24) 0%, transparent 70%),
+    radial-gradient(62% 54% at 22% 84%, rgba(37, 99, 235, 0.22) 0%, transparent 72%),
+    radial-gradient(54% 48% at 84% 86%, rgba(20, 184, 166, 0.16) 0%, transparent 70%);
 }
 
 /* Tier 1: Emphasized Liquid Glass — Fixed Headers, Drawers, Modals, Composer Bars, Hero Cards */
@@ -664,8 +666,9 @@
   box-shadow:
     inset 0 -1px 0 var(--lg-spec-bottom),
     0 4px 18px -8px rgba(0, 0, 0, 0.18);
-  backdrop-filter: blur(18px) saturate(180%);
-  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  text-shadow: var(--lg-text-shadow);
+  backdrop-filter: blur(18px) saturate(205%);
+  -webkit-backdrop-filter: blur(18px) saturate(205%);
 }
 
 :root[data-liquid-glass="on"] .kora-drawer,
@@ -677,8 +680,8 @@
     inset -1px 0 0 var(--lg-spec-left),
     inset 0 1px 0 var(--lg-spec-top),
     var(--lg-shadow-t1);
-  backdrop-filter: blur(22px) saturate(185%);
-  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  backdrop-filter: blur(22px) saturate(205%);
+  -webkit-backdrop-filter: blur(22px) saturate(205%);
 }
 
 :root[data-liquid-glass="on"] .kora-glass-modal,
@@ -691,33 +694,36 @@
     inset 1px 0 0 var(--lg-spec-left),
     inset 0 -1px 0 var(--lg-spec-bottom),
     var(--lg-shadow-t1);
-  backdrop-filter: blur(22px) saturate(185%);
-  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  text-shadow: var(--lg-text-shadow);
+  backdrop-filter: blur(22px) saturate(205%);
+  -webkit-backdrop-filter: blur(22px) saturate(205%);
 }
 
 :root[data-liquid-glass="on"] .kora-glass-dark {
-  background-color: rgba(12, 16, 26, 0.68);
+  background-color: rgba(12, 16, 26, 0.56);
   background-image: linear-gradient(
     135deg var(--in-oklab),
-    rgba(255, 255, 255, 0.12) 0%,
-    rgba(255, 255, 255, 0.03) 44%,
-    rgba(56, 189, 248, 0.03) 100%
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0.04) 44%,
+    rgba(56, 189, 248, 0.04) 100%
   );
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.24);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.28),
-    inset 1px 0 0 rgba(255, 255, 255, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 1px 0 0 rgba(255, 255, 255, 0.18),
     0 16px 40px -10px rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(18px) saturate(175%);
-  -webkit-backdrop-filter: blur(18px) saturate(175%);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(18px) saturate(195%);
+  -webkit-backdrop-filter: blur(18px) saturate(195%);
 }
 
 :root[data-liquid-glass="on"] .kora-glass-bar {
   background-color: var(--lg-header-bg);
   background-image: var(--lg-sheen-t2);
   border-color: var(--lg-rim-t2);
-  backdrop-filter: blur(16px) saturate(175%);
-  -webkit-backdrop-filter: blur(16px) saturate(175%);
+  text-shadow: var(--lg-text-shadow);
+  backdrop-filter: blur(16px) saturate(195%);
+  -webkit-backdrop-filter: blur(16px) saturate(195%);
 }
 
 :root[data-liquid-glass="on"] .kora-composer-bar {
@@ -729,8 +735,9 @@
     inset 1px 0 0 var(--lg-spec-left),
     inset 0 -1px 0 var(--lg-spec-bottom),
     var(--lg-shadow-t1);
-  backdrop-filter: blur(18px) saturate(180%);
-  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  text-shadow: var(--lg-text-shadow);
+  backdrop-filter: blur(18px) saturate(200%);
+  -webkit-backdrop-filter: blur(18px) saturate(200%);
 }
 
 /* Tier 2: Lightweight Glass Surface — Repeating Cards, Forms, Lists, Chat Bubbles (NO backdrop-filter) */
@@ -787,8 +794,25 @@
     inset 1px 0 0 var(--lg-spec-left),
     inset 0 -1px 0 var(--lg-spec-bottom),
     var(--lg-shadow-t1);
-  backdrop-filter: blur(16px) saturate(175%);
-  -webkit-backdrop-filter: blur(16px) saturate(175%);
+  backdrop-filter: blur(16px) saturate(195%);
+  -webkit-backdrop-filter: blur(16px) saturate(195%);
+}
+
+.kora-glass-sweep {
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 45%;
+  background: linear-gradient(
+    105deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.22) 50%,
+    transparent 100%
+  );
+  transform: translate3d(-140%, 0, 0);
+  opacity: 0;
 }
 
 @media (hover: hover) {
@@ -947,12 +971,12 @@
 :root[data-liquid-glass="on"][data-liquid-refract="svg"] .kora-glass-modal,
 :root[data-liquid-glass="on"][data-liquid-refract="svg"] .kora-sheet,
 :root[data-liquid-glass="on"][data-liquid-refract="svg"] .kora-liquid-t1 {
-  backdrop-filter: url(#kora-liquid-refract) blur(18px) saturate(180%);
+  backdrop-filter: url(#kora-liquid-refract) blur(18px) saturate(205%);
 }
 
 :root[data-liquid-glass="on"][data-liquid-refract="svg"] .kora-composer-bar,
 :root[data-liquid-glass="on"][data-liquid-refract="svg"] .kora-glass-dark {
-  backdrop-filter: url(#kora-liquid-refract-pill) blur(16px) saturate(175%);
+  backdrop-filter: url(#kora-liquid-refract-pill) blur(16px) saturate(195%);
 }
 
 /* Mobile WebView 60fps Blur Budget */
@@ -961,8 +985,8 @@
   :root[data-liquid-glass="on"] .kora-glass-bar,
   :root[data-liquid-glass="on"] .kora-composer-bar,
   :root[data-liquid-glass="on"] .kora-liquid-t1 {
-    backdrop-filter: blur(12px) saturate(160%);
-    -webkit-backdrop-filter: blur(12px) saturate(160%);
+    backdrop-filter: blur(12px) saturate(185%);
+    -webkit-backdrop-filter: blur(12px) saturate(185%);
   }
 
   :root[data-liquid-glass="on"] .kora-drawer,
@@ -970,8 +994,8 @@
   :root[data-liquid-glass="on"] .kora-glass-modal,
   :root[data-liquid-glass="on"] .kora-sheet,
   :root[data-liquid-glass="on"] .kora-glass-dark {
-    backdrop-filter: blur(14px) saturate(165%);
-    -webkit-backdrop-filter: blur(14px) saturate(165%);
+    backdrop-filter: blur(14px) saturate(185%);
+    -webkit-backdrop-filter: blur(14px) saturate(185%);
   }
 }
 

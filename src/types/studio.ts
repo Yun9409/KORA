@@ -608,6 +608,7 @@ export interface EngineSettings {
   confirmBeforeDelete?: boolean;
   uiGlassOpacity?: 'crystal' | 'balanced' | 'solid';
   liquidGlassEnabled?: boolean;
+  smoothMotionEnabled?: boolean;
 
   // Granular Streaming, Connection & llama.cpp Diagnostics (Advanced Settings)
   streamEnabled?: boolean;

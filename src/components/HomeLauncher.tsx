@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -7,6 +7,8 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { animate, stagger } from 'animejs';
+import { shouldRunSmoothMotion, stopAnime } from '../utils/animeMotion';
 import type { KoraCartridge } from '../types/cartridge';
 import type { AppTab, EngineSettings, LocalModel } from '../types/studio';
 import {
@@ -140,8 +142,43 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
     [mountedCartridges]
   );
 
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const root = canvasRef.current;
+    if (!root || !shouldRunSmoothMotion(settings.smoothMotionEnabled)) return;
+    const cards = root.querySelectorAll<HTMLElement>('.kora-home-stagger-card');
+    const sweeps = root.querySelectorAll<HTMLElement>('.kora-glass-sweep');
+    const staggerAnim =
+      cards.length > 0
+        ? animate(cards, {
+            opacity: [0, 1],
+            translateY: [14, 0],
+            duration: 380,
+            delay: stagger(42),
+            ease: 'outCubic',
+          })
+        : null;
+    const sweepAnim =
+      sweeps.length > 0
+        ? animate(sweeps, {
+            translateX: ['-140%', '260%'],
+            opacity: [0, 0.45, 0],
+            duration: 1800,
+            delay: stagger(600, { start: 900 }),
+            loopDelay: 4200,
+            loop: true,
+            ease: 'inOutSine',
+          })
+        : null;
+    return () => {
+      stopAnime(staggerAnim);
+      stopAnime(sweepAnim);
+    };
+  }, [otherMountedCartridges.length, settings.smoothMotionEnabled]);
+
   return (
     <div
+      ref={canvasRef}
       className="kora-studio-canvas flex-1 overflow-y-auto overscroll-contain"
       data-launching={isLaunching ? 'true' : undefined}
     >
@@ -180,12 +217,15 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               {featuredCards.map(({ pack, badgeText }) => {
                 const badge = getWorkspaceBadgeMeta(pack.kind, pack.accent);
                 return (
-                  <button
+                  <motion.button
                     key={pack.id}
                     type="button"
+                    whileTap={{ scale: 0.985 }}
+                    transition={{ type: 'spring', stiffness: 520, damping: 32 }}
                     onClick={(e) => onLaunchCartridge(pack, getClickOrigin(e))}
                     className="kora-surface-interactive kora-liquid-t1 rounded-3xl p-4 sm:p-5 flex items-center gap-4 text-left"
                   >
+                    <span aria-hidden="true" className="kora-glass-sweep" />
                     <div
                       className="w-12 h-12 rounded-2xl flex items-center justify-center text-white shrink-0"
                       style={{ backgroundColor: badge.bg }}
@@ -205,7 +245,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                     <span className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--kora-badge-new-bg)] text-[var(--kora-badge-new-text)] shrink-0">
                       {badgeText}
                     </span>
-                  </button>
+                  </motion.button>
                 );
               })}
             </div>
@@ -272,6 +312,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                     }}
                     className="kora-cartridge rounded-3xl flex flex-col"
                   >
+                    <div className="kora-home-stagger-card flex-1 flex flex-col">
                     <button
                       type="button"
                       disabled={editMode}
@@ -339,6 +380,7 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                         </motion.div>
                       )}
                     </AnimatePresence>
+                    </div>
                   </motion.div>
                 );
               })}

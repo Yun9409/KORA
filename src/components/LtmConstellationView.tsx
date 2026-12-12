@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { animate, stagger } from 'animejs';
+import { shouldRunSmoothMotion, stopAnime } from '../utils/animeMotion';
 import {
   Check,
   Download,
@@ -44,6 +46,7 @@ interface LtmConstellationViewProps {
   onImportMemories: (nodes: LtmMemoryNode[]) => void;
   onOpenGroupChat: () => void;
   onOpenSoloChat: () => void;
+  smoothMotionEnabled?: boolean;
 }
 
 type ScopeFilter = 'all' | 'solo' | 'group' | 'char_to_char';
@@ -69,6 +72,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
   onImportMemories,
   onOpenGroupChat,
   onOpenSoloChat,
+  smoothMotionEnabled = true,
 }) => {
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>('all');
   const [entityFilterId, setEntityFilterId] = useState<string>('all');
@@ -191,6 +195,23 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
       return true;
     });
   }, [memories, scopeFilter, sessionFilterId, entityFilterId, searchQuery]);
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg || filteredMemories.length === 0) return;
+    if (!shouldRunSmoothMotion(smoothMotionEnabled)) return;
+    const stars = svg.querySelectorAll<SVGCircleElement>('.kora-ltm-bg-star');
+    if (stars.length === 0) return;
+    const anim = animate(stars, {
+      opacity: [0.16, 0.64],
+      duration: 2400,
+      delay: stagger(90, { from: 'random' }),
+      alternate: true,
+      loop: true,
+      ease: 'inOutSine',
+    });
+    return () => stopAnime(anim);
+  }, [filteredMemories.length, smoothMotionEnabled]);
 
   const graph = useMemo(
     () => computeConstellationLayout(filteredMemories, characters, userName),
@@ -919,6 +940,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                     {BG_STARS.map((s) => (
                       <circle
                         key={s.id}
+                        className="kora-ltm-bg-star"
                         cx={s.x}
                         cy={s.y}
                         r={s.r}

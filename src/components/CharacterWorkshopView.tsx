@@ -2891,8 +2891,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           </div>
         </section>
 
-        {/* Material 3 Single-Row Tab Strip */}
-        <div className="grid grid-cols-4 border-b border-slate-200/70 dark:border-white/[0.08] w-full">
+        {/* Liquid Glass Segmented Tab Strip */}
+        <div className="kora-surface p-1 rounded-2xl grid grid-cols-4 gap-1 w-full">
           {(
             [
               { id: 'copilot', label: 'AI 상담', icon: Sparkles },
@@ -2916,21 +2916,23 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`relative min-h-[42px] px-1.5 sm:px-3 text-[11px] sm:text-sm font-semibold flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap transition-colors ${
+                className={`relative min-h-[40px] px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-sm font-semibold flex items-center justify-center whitespace-nowrap transition-colors ${
                   selected
                     ? 'text-[var(--kora-accent-text)]'
                     : 'text-slate-500 dark:text-[#9AA0A6] hover:text-slate-800 dark:hover:text-[#E3E3E3]'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{item.label}</span>
                 {selected && (
                   <motion.span
                     layoutId="workshop-tab-pill"
                     transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                    className="absolute bottom-0 left-2 right-2 h-[3px] rounded-t-full bg-[var(--kora-accent)]"
+                    className="kora-glass-pill absolute inset-0 rounded-xl z-0"
                   />
                 )}
+                <span className="relative z-10 inline-flex items-center justify-center gap-1 sm:gap-1.5 min-w-0">
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </span>
               </button>
             );
           })}

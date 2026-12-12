@@ -1,6 +1,8 @@
 import { lazy, Suspense, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Menu, Monitor, Moon, Settings, Sun } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
+import { animate } from 'animejs';
+import { shouldRunSmoothMotion, stopAnime } from './utils/animeMotion';
 import type { KoraCartridge } from './types/cartridge';
 import type {
   AppTab,
@@ -1396,12 +1398,29 @@ export default function App() {
 
   useEffect(() => {
     const glassOn = settings.liquidGlassEnabled !== false;
+    const motionOn = settings.smoothMotionEnabled !== false;
     document.documentElement.dataset.glassMode = settings.uiGlassOpacity || 'crystal';
     document.documentElement.dataset.liquidGlass = glassOn ? 'on' : 'off';
+    document.documentElement.dataset.smoothMotion = motionOn ? 'on' : 'off';
     document.documentElement.dataset.liquidRefract = glassOn
       ? detectLiquidGlassRefractionSupport()
       : 'css';
-  }, [settings.uiGlassOpacity, settings.liquidGlassEnabled]);
+  }, [settings.uiGlassOpacity, settings.liquidGlassEnabled, settings.smoothMotionEnabled]);
+
+  const brandHaloRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    if (activeTab !== 'home' || !brandHaloRef.current) return;
+    if (!shouldRunSmoothMotion(settings.smoothMotionEnabled)) return;
+    const anim = animate(brandHaloRef.current, {
+      scale: [1, 1.06],
+      opacity: [0.85, 1],
+      duration: 2400,
+      alternate: true,
+      loop: true,
+      ease: 'inOutSine',
+    });
+    return () => stopAnime(anim);
+  }, [activeTab, settings.smoothMotionEnabled]);
 
   const updateSettings = useCallback((patch: Partial<EngineSettings>) => {
     const prev = latestSettingsRef.current;
@@ -2000,6 +2019,7 @@ export default function App() {
   }, [settings.theme, updateSettings]);
 
   return (
+    <MotionConfig reducedMotion={settings.smoothMotionEnabled === false ? 'always' : 'user'}>
     <div className="relative flex flex-col h-[100dvh] w-full overflow-hidden text-[#1F1F1F] dark:text-[#E3E3E3]">
       <LiquidGlassDefs enabled={settings.liquidGlassEnabled !== false} />
       {/* Fixed Ambient Backdrop or Custom Wallpaper Layer */}
@@ -2056,7 +2076,9 @@ export default function App() {
               onClick={() => navigateToTab('home')}
               className="min-h-[44px] flex items-center gap-2.5 text-[15px] font-semibold tracking-tight text-slate-900 dark:text-[#E3E3E3] whitespace-nowrap"
             >
-              <KoraLogo size={24} variant="badge" className="shrink-0" />
+              <span ref={brandHaloRef} className="inline-flex shrink-0">
+                <KoraLogo size={24} variant="badge" className="shrink-0" />
+              </span>
               <span>{t('brand')}</span>
             </button>
           )}
@@ -2348,6 +2370,7 @@ export default function App() {
                 }
                 onOpenGroupChat={() => navigateToTab('group')}
                 onOpenSoloChat={() => navigateToTab('chat')}
+                smoothMotionEnabled={settings.smoothMotionEnabled !== false}
               />
             )}
 
@@ -2638,5 +2661,6 @@ export default function App() {
         )}
       </AnimatePresence>
     </div>
+    </MotionConfig>
   );
 }

@@ -35,6 +35,8 @@ import {
   X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
+import { animate } from 'animejs';
+import { shouldRunSmoothMotion, stopAnime } from '../utils/animeMotion';
 import type {
   AppLanguage,
   CharacterCard,
@@ -607,6 +609,23 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const isLocalRuntimeActive =
     settings.activeLlmRuntime === 'llama_native' ||
     settings.activeLlmRuntime === 'litert_native';
+
+  const enginePulseRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    if (activeSection !== 'inference' || !isLocalRuntimeActive || !enginePulseRef.current) {
+      return;
+    }
+    if (!shouldRunSmoothMotion(settings.smoothMotionEnabled)) return;
+    const anim = animate(enginePulseRef.current, {
+      opacity: [0.45, 1],
+      scale: [0.88, 1.18],
+      duration: 1400,
+      alternate: true,
+      loop: true,
+      ease: 'inOutSine',
+    });
+    return () => stopAnime(anim);
+  }, [activeSection, isLocalRuntimeActive, settings.smoothMotionEnabled]);
   const isRemoteApiConfigured = Boolean(settings.llmBaseUrl.trim());
   const isRemoteApiActive = settings.activeLlmRuntime === 'api';
   const isAnyLocalLoadedInRam = Boolean(
@@ -1072,8 +1091,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           </button>
         </div>
 
-        {/* Material 3 Underline Tab Switcher */}
-        <div className="grid grid-cols-3 border-b border-slate-200/70 dark:border-white/[0.08]">
+        {/* Liquid Glass Segmented Tab Switcher */}
+        <div className="kora-surface p-1 rounded-2xl grid grid-cols-3 gap-1">
           {(
             [
               { id: 'inference', label: t('settings.tab.inference'), icon: Cpu },
@@ -1088,21 +1107,23 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setActiveSection(item.id)}
-                className={`relative min-h-[44px] px-2 sm:px-4 text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                className={`relative min-h-[42px] px-2 sm:px-4 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center whitespace-nowrap transition-colors ${
                   selected
                     ? 'text-[var(--kora-accent-text)]'
                     : 'text-slate-500 dark:text-[#9AA0A6] hover:text-slate-800 dark:hover:text-[#E3E3E3]'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span>{item.label}</span>
                 {selected && (
                   <motion.span
                     layoutId="settings-section-pill"
                     transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                    className="absolute bottom-0 left-4 right-4 h-[3px] rounded-t-full bg-[var(--kora-accent)]"
+                    className="kora-glass-pill absolute inset-0 rounded-xl z-0"
                   />
                 )}
+                <span className="relative z-10 inline-flex items-center justify-center gap-1.5">
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{item.label}</span>
+                </span>
               </button>
             );
           })}
@@ -1123,6 +1144,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   >
                     {isLocalRuntimeActive ? (
                       <>
+                        <span ref={enginePulseRef} className="w-1.5 h-1.5 rounded-full bg-current shrink-0" />
                         <Cpu className="w-3 h-3" />
                         로컬 모델 활성
                       </>
@@ -1755,6 +1777,37 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   <span
                     className={`inline-block w-4 h-4 rounded-full bg-white shadow transition-transform ${
                       settings.liquidGlassEnabled !== false ? 'translate-x-5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Smooth Motion Animation Toggle */}
+              <div className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl min-h-[56px]">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    부드러운 모션 애니메이션
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    카드 순차 등장 · 스프링 서랍/모달 · 유리 광택 모션 적용
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="부드러운 모션 애니메이션"
+                  aria-checked={settings.smoothMotionEnabled !== false}
+                  data-checked={settings.smoothMotionEnabled !== false ? 'true' : 'false'}
+                  onClick={() =>
+                    onUpdateSettings({
+                      smoothMotionEnabled: settings.smoothMotionEnabled === false,
+                    })
+                  }
+                  className="kora-toggle shrink-0"
+                >
+                  <span
+                    className={`inline-block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                      settings.smoothMotionEnabled !== false ? 'translate-x-5' : 'translate-x-1'
                     }`}
                   />
                 </button>
