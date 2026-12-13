@@ -1,6 +1,7 @@
 export type CartridgeKind =
   | 'builtin_risu'
   | 'builtin_aicore'
+  | 'builtin_agents'
   | 'builtin_nightmare'
   | 'builtin_image'
   | 'builtin_chat'
@@ -16,6 +17,7 @@ export type CartridgeKind =
 export type CartridgeIconKey =
   | 'layers'
   | 'cpu'
+  | 'bot'
   | 'sparkles'
   | 'image'
   | 'message'

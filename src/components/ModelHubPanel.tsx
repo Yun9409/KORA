@@ -3,9 +3,12 @@ import {
   AlertCircle,
   Check,
   Download,
+  FolderSearch,
+  KeyRound,
   RefreshCw,
   Search,
   Square,
+  Upload,
 } from 'lucide-react';
 import type { EngineSettings, LocalModel } from '../types/studio';
 import {
@@ -15,6 +18,7 @@ import {
   type HubDownloadItem,
   type HuggingFaceRepoFile,
   type HuggingFaceRepoSearchItem,
+  type HuggingFaceSearchFilter,
 } from '../utils/modelHubAndComfy';
 import {
   isNativeAndroidApp,
@@ -49,11 +53,19 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
   const isNative = isNativeAndroidApp();
   const [subTab, setSubTab] = useState<HubSubTab>('curated');
   const [searchQuery, setSearchQuery] = useState('');
+  const [hfFilter, setHfFilter] = useState<HuggingFaceSearchFilter>('all');
+  const [hfTokenDraft, setHfTokenDraft] = useState(settings.hfToken || '');
   const [searching, setSearching] = useState(false);
+  const [scanningLocal, setScanningLocal] = useState(false);
   const [hfRepos, setHfRepos] = useState<HuggingFaceRepoSearchItem[]>([]);
   const [expandedRepo, setExpandedRepo] = useState<string | null>(null);
   const [hfFilesByRepo, setHfFilesByRepo] = useState<Record<string, HuggingFaceRepoFile[]>>({});
   const [loadingRepoFiles, setLoadingRepoFiles] = useState<string | null>(null);
+  const webFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setHfTokenDraft(settings.hfToken || '');
+  }, [settings.hfToken]);
 
   const [dlStatus, setDlStatus] = useState<NativeDownloadStatus | null>(null);
   const [activeDlItem, setActiveDlItem] = useState<HubDownloadItem | null>(null);
@@ -90,18 +102,27 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
 
     const newId = `hub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const isLiteRt = lower.endsWith('.litertlm') || lower.endsWith('.task');
+    const isTflite = lower.endsWith('.tflite');
+    const isOnnx = lower.endsWith('.onnx');
     const isMmproj = isMmprojModelFile(item.fileName);
-    const format: LocalModel['format'] = isLiteRt ? 'LITERT' : 'GGUF';
-    const category: LocalModel['category'] = isMmproj ? 'encoder' : 'llm';
+    const format: LocalModel['format'] = isLiteRt
+      ? 'LITERT'
+      : isTflite
+        ? 'TFLITE'
+        : isOnnx
+          ? 'ONNX'
+          : 'GGUF';
+    const category: LocalModel['category'] =
+      isMmproj || isTflite || isOnnx || lower.includes('embedding') ? 'encoder' : 'llm';
 
     const newModel: LocalModel = {
       id: newId,
-      name: item.fileName.replace(/\.(gguf|litertlm|task)$/i, ''),
+      name: item.fileName.replace(/\.(gguf|litertlm|task|tflite|onnx)$/i, ''),
       fileName: item.fileName,
       filePath,
       category,
       format,
-      engine: isLiteRt ? 'litert' : 'llama.cpp',
+      engine: isLiteRt || isTflite ? 'litert' : isOnnx ? 'external' : 'llama.cpp',
       baseArch: 'LLM',
       quantization: lower.includes('q4_k')
         ? 'Q4_K_M'
@@ -113,7 +134,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
               ? 'IQ4_XS'
               : lower.includes('q8')
                 ? 'Q8_0'
-                : isLiteRt
+                : isLiteRt || isTflite || isOnnx
                   ? 'INT4'
                   : 'Q4_K_M',
       sizeMB: Math.max(1, Math.round(sizeBytes / (1024 * 1024)) || item.sizeMB || 100),
@@ -125,6 +146,121 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     if (isMmproj) {
       onUpdateSettings({ llamaMmprojModelId: newId });
     }
+  };
+
+  const handleScanKoraModelsFolder = async () => {
+    setHubError(null);
+    setHubNotice(null);
+    if (!isNative) {
+      setHubNotice('공용 폴더(Download/KoraModels/) 자동 스캔은 Android APK에서 동작합니다.');
+      return;
+    }
+    setScanningLocal(true);
+    try {
+      const res = await KoraOnDevice.scanLocalModels();
+      let found = 0;
+      let added = 0;
+      for (const f of res.files || []) {
+        const lower = (f.name || '').toLowerCase();
+        if (!/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) continue;
+        found++;
+        const beforeCount = modelsRef.current.length;
+        registerDownloadedFile(
+          {
+            id: `scan-${f.name}`,
+            name: f.name,
+            subtitle: f.folder || 'Download/KoraModels',
+            source: 'huggingface',
+            category: f.category === 'encoder' ? 'encoder' : 'llm',
+            subdir: 'KoraModels',
+            fileName: f.name,
+            downloadUrl: '',
+            sizeLabel: '',
+            baseArch: 'LLM',
+          },
+          f.path,
+          f.sizeBytes
+        );
+        if (modelsRef.current.length >= beforeCount) {
+          added++;
+        }
+      }
+      setHubNotice(
+        found === 0
+          ? 'Download/KoraModels/ 및 공용 폴더에서 모델(.task, .tflite, .litertlm, .gguf, .onnx)을 찾지 못했습니다.'
+          : `공용 폴더 스캔 완료: 모델 파일 ${found}개 확인 (${added}개 등록 시도).`
+      );
+    } catch (err) {
+      setHubError(err instanceof Error ? err.message : 'Download/KoraModels/ 스캔 실패');
+    } finally {
+      setScanningLocal(false);
+    }
+  };
+
+  const handlePickLocalModelFile = async () => {
+    setHubError(null);
+    setHubNotice(null);
+    if (!isNative) {
+      webFileInputRef.current?.click();
+      return;
+    }
+    try {
+      const picked = await KoraOnDevice.pickModelFile();
+      if (!picked?.name) return;
+      const lower = picked.name.toLowerCase();
+      if (!/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) {
+        setHubError('지원 형식(.task, .tflite, .litertlm, .gguf, .onnx) 파일만 가져올 수 있습니다.');
+        return;
+      }
+      registerDownloadedFile(
+        {
+          id: `pick-${Date.now()}`,
+          name: picked.name,
+          subtitle: '로컬 파일 직접 가져오기',
+          source: 'huggingface',
+          category: lower.endsWith('.tflite') || lower.endsWith('.onnx') ? 'encoder' : 'llm',
+          subdir: 'KoraModels',
+          fileName: picked.name,
+          downloadUrl: '',
+          sizeLabel: '',
+          baseArch: 'LLM',
+        },
+        picked.path,
+        picked.sizeBytes
+      );
+      setHubNotice(`로컬 모델 직접 등록 완료: ${picked.name}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '로컬 파일 가져오기 실패';
+      if (!msg.includes('취소')) setHubError(msg);
+    }
+  };
+
+  const handleWebFileImport = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const lower = file.name.toLowerCase();
+    if (!/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) {
+      setHubError('지원 형식(.task, .tflite, .litertlm, .gguf, .onnx) 파일만 가져올 수 있습니다.');
+      return;
+    }
+    registerDownloadedFile(
+      {
+        id: `web-pick-${Date.now()}`,
+        name: file.name,
+        subtitle: '로컬 파일 가져오기',
+        source: 'huggingface',
+        category: lower.endsWith('.tflite') || lower.endsWith('.onnx') ? 'encoder' : 'llm',
+        subdir: 'KoraModels',
+        fileName: file.name,
+        downloadUrl: '',
+        sizeLabel: '',
+        baseArch: 'LLM',
+      },
+      `Download/KoraModels/${file.name}`,
+      file.size
+    );
+    setHubNotice(`모델 파일 등록 완료: ${file.name}`);
   };
 
   const stopDownloadPoll = () => {
@@ -256,20 +392,24 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     await KoraOnDevice.cancelDownload().catch(() => undefined);
   };
 
-  const handleSearchHuggingFace = async () => {
+  const handleSearchHuggingFace = async (overrideFilter?: HuggingFaceSearchFilter) => {
+    const activeFilter = overrideFilter ?? hfFilter;
     setSearching(true);
     setHubError(null);
     setHubNotice(null);
     try {
-      const res = await searchHuggingFaceModels(searchQuery, settings.hfToken, 16);
+      const effectiveToken = (hfTokenDraft || settings.hfToken || '').trim();
+      const res = await searchHuggingFaceModels(searchQuery, effectiveToken, 16, activeFilter);
       setHfRepos(res);
+      setExpandedRepo(null);
+      setHfFilesByRepo({});
       if (res.length === 0) {
         setHubNotice(
-          '일치하는 언어 모델(LLM) 검색 결과가 없습니다. 다른 키워드(예: qwen3, gemma, llama, exaone, gguf)로 검색해 보세요.'
+          '일치하는 모델 검색 결과가 없습니다. 다른 키워드(예: gemma, qwen3, litert-community, onnx, gguf)나 필터를 선택해 보세요.'
         );
       }
     } catch (err) {
-      setHubError(err instanceof Error ? err.message : 'Hugging Face LLM 검색 실패');
+      setHubError(err instanceof Error ? err.message : 'Hugging Face 검색 실패');
     } finally {
       setSearching(false);
     }
@@ -281,11 +421,13 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
       return;
     }
     setExpandedRepo(repoId);
-    if (hfFilesByRepo[repoId]) return;
+    const cacheKey = `${repoId}::${hfFilter}`;
+    if (hfFilesByRepo[cacheKey]) return;
     setLoadingRepoFiles(repoId);
     try {
-      const files = await fetchHuggingFaceRepoFiles(repoId, settings.hfToken);
-      setHfFilesByRepo((prev) => ({ ...prev, [repoId]: files }));
+      const effectiveToken = (hfTokenDraft || settings.hfToken || '').trim();
+      const files = await fetchHuggingFaceRepoFiles(repoId, effectiveToken, hfFilter);
+      setHfFilesByRepo((prev) => ({ ...prev, [cacheKey]: files }));
     } catch (err) {
       setHubError(err instanceof Error ? err.message : '저장소 파일 목록 조회 실패');
     } finally {
@@ -293,15 +435,24 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
     }
   };
 
+  const handleSaveHfToken = () => {
+    onUpdateSettings({ hfToken: hfTokenDraft.trim() });
+    setHubNotice(
+      hfTokenDraft.trim()
+        ? 'Hugging Face Access Token을 저장했습니다. 게이트 모델(Gemma 등) 다운로드에 자동 적용됩니다.'
+        : 'Hugging Face Access Token을 비웠습니다.'
+    );
+  };
+
   return (
     <div className="space-y-4">
-      {/* Sub-navigation (LLM Only) */}
+      {/* Sub-navigation + Local KoraModels Actions */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="kora-surface flex items-center gap-1 p-1 rounded-2xl overflow-x-auto">
           {(
             [
-              { id: 'curated', label: '추천 LLM 모델' },
-              { id: 'huggingface', label: 'Hugging Face LLM 검색' },
+              { id: 'curated', label: '추천 온디바이스 4종' },
+              { id: 'huggingface', label: 'Hugging Face 검색 · 다운로드' },
             ] as const
           ).map((tab) => (
             <button
@@ -319,16 +470,46 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
           ))}
         </div>
 
-        {onOpenSettingsApp && (
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={onOpenSettingsApp}
-            className="text-xs font-medium text-[#3B9EFF] hover:underline whitespace-nowrap"
+            disabled={scanningLocal}
+            onClick={() => void handleScanKoraModelsFolder()}
+            className="kora-btn-glass min-h-[34px] px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 disabled:opacity-50"
           >
-            Hugging Face 토큰 설정
+            <FolderSearch className={`w-3.5 h-3.5 ${scanningLocal ? 'animate-spin' : ''}`} />
+            <span>KoraModels 스캔</span>
           </button>
-        )}
+          <button
+            type="button"
+            onClick={() => void handlePickLocalModelFile()}
+            className="kora-btn-glass min-h-[34px] px-2.5 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>로컬 파일 가져오기</span>
+          </button>
+          <input
+            ref={webFileInputRef}
+            type="file"
+            accept=".task,.tflite,.litertlm,.gguf,.onnx"
+            onChange={handleWebFileImport}
+            className="hidden"
+          />
+          {onOpenSettingsApp && (
+            <button
+              type="button"
+              onClick={onOpenSettingsApp}
+              className="text-[11px] font-medium text-[#3B9EFF] hover:underline whitespace-nowrap px-1"
+            >
+              전체 설정
+            </button>
+          )}
+        </div>
       </div>
+
+      <p className="text-[11px] text-slate-500 dark:text-slate-400 px-0.5">
+        공용 저장 경로: <span className="font-mono text-slate-700 dark:text-slate-300">Download/KoraModels/</span> · 지원 확장자: <span className="font-mono">.task · .tflite · .litertlm · .gguf · .onnx</span>
+      </p>
 
       {/* Active Native Download Progress Banner */}
       {dlStatus?.active && activeDlItem && (
@@ -404,7 +585,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                     {item.subtitle}
                   </p>
                   <p className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate">
-                    {item.fileName} · LLM
+                    {item.fileName} · {item.runtimeTag || 'On-Device'}
                   </p>
                 </div>
                 <button
@@ -426,35 +607,103 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
         </div>
       )}
 
-      {/* TAB 2: Live Hugging Face LLM Search */}
+      {/* TAB 2: Live Hugging Face Model Search */}
       {subTab === 'huggingface' && (
         <div className="space-y-3">
-          <div className="kora-surface rounded-2xl p-4 flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleSearchHuggingFace();
-              }}
-              placeholder="언어 모델(LLM) 검색 (예: qwen3 gguf, gemma 3, llama 3.2, exaone, litertlm)..."
-              className="kora-input flex-1 min-w-[200px] h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
-            />
-            <button
-              type="button"
-              disabled={searching}
-              onClick={() => void handleSearchHuggingFace()}
-              className="kora-btn-primary min-h-[40px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
-            >
-              <Search className={`w-3.5 h-3.5 ${searching ? 'animate-spin' : ''}`} />
-              검색
-            </button>
+          {/* Optional Hugging Face Access Token */}
+          <div className="kora-surface rounded-2xl p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5 text-amber-500" />
+                Hugging Face Access Token (선택 · Gemma 등 게이트 모델용)
+              </span>
+              {settings.hfToken ? (
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                  저장됨
+                </span>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="password"
+                value={hfTokenDraft}
+                onChange={(e) => setHfTokenDraft(e.target.value)}
+                placeholder="hf_..."
+                aria-label="Hugging Face Access Token"
+                className="kora-input flex-1 min-w-0 h-9 px-3 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleSaveHfToken}
+                className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 shrink-0"
+              >
+                토큰 저장
+              </button>
+            </div>
+          </div>
+
+          {/* Search Input + Format Filter Chips */}
+          <div className="kora-surface rounded-2xl p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleSearchHuggingFace();
+                }}
+                placeholder="huggingface.co 모델 검색 (예: gemma, qwen3, litert-community, onnx, gguf)..."
+                aria-label="Hugging Face 모델 검색"
+                className="kora-input flex-1 min-w-[180px] h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={searching}
+                onClick={() => void handleSearchHuggingFace()}
+                className="kora-btn-primary min-h-[40px] px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+              >
+                <Search className={`w-3.5 h-3.5 ${searching ? 'animate-spin' : ''}`} />
+                검색
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: '전체' },
+                  { id: 'gguf', label: 'GGUF' },
+                  { id: 'litert', label: 'LiteRT (.litertlm, .task)' },
+                  { id: 'onnx_tflite', label: 'ONNX·TFLite' },
+                ] as const
+              ).map((chip) => {
+                const active = hfFilter === chip.id;
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => {
+                      setHfFilter(chip.id);
+                      if (hfRepos.length > 0 || searchQuery.trim()) {
+                        void handleSearchHuggingFace(chip.id);
+                      }
+                    }}
+                    className={`min-h-[30px] px-2.5 rounded-xl text-[11px] font-semibold transition ${
+                      active
+                        ? 'bg-[#0284C7] text-white'
+                        : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="space-y-2.5">
             {hfRepos.map((repo) => {
               const isOpen = expandedRepo === repo.repoId;
-              const files = hfFilesByRepo[repo.repoId] || [];
+              const files = hfFilesByRepo[`${repo.repoId}::${hfFilter}`] || [];
               return (
                 <div
                   key={repo.repoId}
@@ -483,17 +732,19 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                       {loadingRepoFiles === repo.repoId ? (
                         <p className="text-xs text-slate-500 flex items-center gap-1.5">
                           <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                          LLM 파일 목록 조회 중...
+                          모델 파일 목록 조회 중...
                         </p>
                       ) : files.length === 0 ? (
                         <p className="text-xs text-slate-500">
-                          다운로드 가능한 로컬 LLM 파일(.gguf / .litertlm / .task)이 없습니다.
+                          선택한 필터에 해당하는 파일(.gguf / .litertlm / .task / .onnx / .tflite)이 없습니다.
                         </p>
                       ) : (
                         files.map((f) => {
                           const baseName = f.path.split('/').pop() || f.path;
+                          const lower = baseName.toLowerCase();
                           const isMmproj = isMmprojModelFile(baseName);
-                          const cat: 'llm' | 'encoder' = isMmproj ? 'encoder' : 'llm';
+                          const isTfliteOrOnnx = lower.endsWith('.tflite') || lower.endsWith('.onnx');
+                          const cat: 'llm' | 'encoder' = isMmproj || isTfliteOrOnnx ? 'encoder' : 'llm';
                           const sizeMB = Math.max(1, Math.round(f.size / (1024 * 1024)));
                           const sizeLabel =
                             sizeMB >= 1024
@@ -509,7 +760,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                                   {f.path}
                                 </p>
                                 <p className="text-[11px] font-mono text-slate-500">
-                                  {sizeLabel} · {isMmproj ? '비전 mmproj' : 'LLM'}
+                                  {sizeLabel} · {isMmproj ? '비전 mmproj' : isTfliteOrOnnx ? 'TFLite/ONNX' : 'On-Device'}
                                 </p>
                               </div>
                               <button
@@ -522,7 +773,7 @@ export const ModelHubPanel: React.FC<ModelHubPanelProps> = ({
                                     subtitle: repo.repoId,
                                     source: 'huggingface',
                                     category: cat,
-                                    subdir: isMmproj ? 'encoders' : 'llm',
+                                    subdir: 'KoraModels',
                                     fileName: baseName,
                                     downloadUrl: f.downloadUrl,
                                     sizeLabel,

@@ -11,18 +11,23 @@ export type AppTab =
   | 'locale'
   | 'models'
   | 'aicore'
+  | 'agents'
   | 'settings'
   | 'pack';
 
 export type ModelFormat =
   | 'GGUF'
   | 'LITERT'
+  | 'TFLITE'
+  | 'ONNX'
   | 'SAFETENSORS'
   | 'QNN'
   | 'CKPT'
   | 'BIN'
   | 'gguf'
   | 'litert'
+  | 'tflite'
+  | 'onnx'
   | 'safetensors'
   | 'qnn';
 
@@ -603,6 +608,35 @@ export interface MlKitGenAiSettings {
   enableSemanticRagRerank: boolean;
   preferredSpeechLocale?: string;
   preferredTtsVoice?: string;
+  preferredTtsRate?: number;
+  preferredTtsPitch?: number;
+}
+
+export type CustomAgentEngineMode = 'aicore' | 'local' | 'api';
+
+export interface KoraCustomSkill {
+  id: string;
+  name: string;
+  description: string;
+  trigger: string;
+  instructions: string;
+  enabled: boolean;
+  sourceFileName?: string;
+  updatedAt: string;
+}
+
+export interface KoraCustomAgent {
+  id: string;
+  name: string;
+  icon: string;
+  description: string;
+  systemPrompt: string;
+  engineMode: CustomAgentEngineMode;
+  localModelId?: string;
+  toolIds: MlKitAgentToolId[];
+  skillIds: string[];
+  temperature?: number;
+  updatedAt: string;
 }
 
 export interface AuxiliaryRouteSlot {
@@ -970,6 +1004,8 @@ export interface RpgMakerGameEntry {
   pcScreenSize?: string;
   /** Extra CLI args passed to the Windows executable */
   pcExecArgs?: string;
+  /** Launch mode: 'wrapper' runs kora_launch.bat (Korean IME + cheat), 'direct_exe' bypasses wrapper for compatibility */
+  pcLaunchMode?: 'wrapper' | 'direct_exe';
 }
 
 export interface RpgMakerPlayerPrefs {

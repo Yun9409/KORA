@@ -26,6 +26,8 @@ export const DEFAULT_MLKIT_GENAI_SETTINGS: MlKitGenAiSettings = {
   enableSemanticRagRerank: true,
   preferredSpeechLocale: 'ko-KR',
   preferredTtsVoice: '',
+  preferredTtsRate: 1.0,
+  preferredTtsPitch: 1.0,
 };
 
 export const GENERATED_ASSETS = {

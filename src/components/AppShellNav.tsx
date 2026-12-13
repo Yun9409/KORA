@@ -37,6 +37,8 @@ export function getWorkspaceBadgeMeta(
       return { bg: '#4285F4', meta: '캐릭터 채팅' };
     case 'builtin_aicore':
       return { bg: '#0284C7', meta: '온디바이스 AI' };
+    case 'builtin_agents':
+      return { bg: '#7C3AED', meta: '에이전트 · 스킬' };
     case 'builtin_chat':
       return { bg: '#EA4335', meta: '1:1 대화' };
     case 'builtin_nightmare':
@@ -70,6 +72,8 @@ export function isCartridgeTabActive(
       return activeTab === 'risu';
     case 'builtin_aicore':
       return activeTab === 'aicore';
+    case 'builtin_agents':
+      return activeTab === 'agents';
     case 'builtin_chat':
       return activeTab === 'chat';
     case 'builtin_image':

@@ -101,7 +101,7 @@ function isImageDiffusionGguf(lower: string): boolean {
 
 function isSupportedLocalLlmFile(fileName: string): boolean {
   const lower = fileName.toLowerCase();
-  if (!/\.(gguf|litertlm|task)$/i.test(lower)) return false;
+  if (!/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) return false;
   if (lower.endsWith('.gguf') && !isMmprojName(lower) && isImageDiffusionGguf(lower)) {
     return false;
   }
@@ -114,6 +114,7 @@ function inferCategoryFromFile(
 ): 'llm' | 'encoder' {
   const lowerName = fileName.toLowerCase();
   if (lowerName.endsWith('.litertlm') || lowerName.endsWith('.task')) return 'llm';
+  if (lowerName.endsWith('.tflite') || lowerName.endsWith('.onnx')) return 'encoder';
   if (isMmprojName(lowerName)) return 'encoder';
   if (nativeCategory === 'encoder' && isMmprojName(lowerName)) return 'encoder';
   return 'llm';
@@ -122,6 +123,8 @@ function inferCategoryFromFile(
 function inferFormatFromFile(fileName: string): ModelFormat {
   const lower = fileName.toLowerCase();
   if (lower.endsWith('.litertlm') || lower.endsWith('.task')) return 'LITERT';
+  if (lower.endsWith('.tflite')) return 'TFLITE';
+  if (lower.endsWith('.onnx')) return 'ONNX';
   return 'GGUF';
 }
 
@@ -242,8 +245,9 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
 
     const category = inferCategoryFromFile(fileName, nativeCategory);
     const format = inferFormatFromFile(fileName);
-    const isLiteRt = format === 'LITERT';
-    const cleanName = fileName.replace(/\.(gguf|litertlm|task)$/i, '');
+    const isLiteRt = format === 'LITERT' || format === 'TFLITE';
+    const isOnnx = format === 'ONNX';
+    const cleanName = fileName.replace(/\.(gguf|litertlm|task|tflite|onnx)$/i, '');
 
     const model: LocalModel = {
       id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -252,7 +256,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       filePath,
       category,
       format,
-      engine: isLiteRt ? 'litert' : 'llama.cpp',
+      engine: isLiteRt ? 'litert' : isOnnx ? 'external' : 'llama.cpp',
       baseArch: 'LLM',
       quantization: inferQuantFromName(fileName),
       sizeMB: Math.max(1, Math.round(sizeBytes / (1024 * 1024))),

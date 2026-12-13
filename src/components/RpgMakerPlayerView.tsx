@@ -10,6 +10,7 @@ import {
   EyeOff,
   FastForward,
   FileArchive,
+  FileText,
   FolderOpen,
   FolderPlus,
   FolderSearch,
@@ -190,7 +191,31 @@ function nativeToEntry(g: RpgMakerNativeGame, prev?: RpgMakerGameEntry): RpgMake
     pcContainerId: g.pcContainerId ?? prev?.pcContainerId,
     pcScreenSize: g.pcScreenSize ?? prev?.pcScreenSize,
     pcExecArgs: g.pcExecArgs ?? prev?.pcExecArgs,
+    pcLaunchMode: g.pcLaunchMode ?? prev?.pcLaunchMode ?? 'wrapper',
   };
+}
+
+const UNITY_LAUNCH_ARG_PRESETS: Array<{ flag: string; label: string; hint: string }> = [
+  { flag: '-force-d3d11', label: '-force-d3d11', hint: 'DirectX 11 강제 (검은 화면 1순위)' },
+  { flag: '-force-glcore', label: '-force-glcore', hint: 'OpenGL Core 강제 (DXVK 실패 시)' },
+  { flag: '-screen-fullscreen 0', label: '-screen-fullscreen 0', hint: '창 모드 시작 (전체화면 정지 우회)' },
+];
+
+function hasLaunchArgFlag(rawArgs: string | undefined, flag: string): boolean {
+  const normalized = ` ${(rawArgs || '').trim().replace(/\s+/g, ' ')} `;
+  return normalized.includes(` ${flag} `);
+}
+
+function toggleLaunchArgFlag(rawArgs: string | undefined, flag: string): string {
+  const current = (rawArgs || '').trim().replace(/\s+/g, ' ');
+  if (!current) return flag;
+  if (hasLaunchArgFlag(current, flag)) {
+    return ` ${current} `
+      .replace(` ${flag} `, ' ')
+      .trim()
+      .replace(/\s+/g, ' ');
+  }
+  return `${current} ${flag}`.trim();
 }
 
 export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
@@ -226,6 +251,115 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
   const [pcDownloading, setPcDownloading] = useState(false);
   const [pcProgress, setPcProgress] = useState<ComponentUpdateProgress | null>(null);
   const [pcConfigOpenId, setPcConfigOpenId] = useState<string | null>(null);
+  const [pcLaunchLogMap, setPcLaunchLogMap] = useState<
+    Record<
+      string,
+      {
+        open: boolean;
+        loading: boolean;
+        exists?: boolean;
+        logPath?: string;
+        content: string;
+      }
+    >
+  >({});
+
+  const applyPcGameConfigPatch = useCallback(
+    async (
+      game: RpgMakerGameEntry,
+      patch: {
+        exePath?: string;
+        screenSize?: string;
+        execArgs?: string;
+        launchMode?: 'wrapper' | 'direct_exe';
+      }
+    ) => {
+      const optimistic: RpgMakerGameEntry = {
+        ...game,
+        ...(patch.exePath !== undefined ? { exePath: patch.exePath } : {}),
+        ...(patch.screenSize !== undefined ? { pcScreenSize: patch.screenSize } : {}),
+        ...(patch.execArgs !== undefined ? { pcExecArgs: patch.execArgs } : {}),
+        ...(patch.launchMode !== undefined ? { pcLaunchMode: patch.launchMode } : {}),
+      };
+      setGames((prev) => prev.map((item) => (item.id === game.id ? optimistic : item)));
+      if (!isAndroid) return;
+      try {
+        const updated = await KoraOnDevice.updatePcGameConfig({
+          gameId: game.id,
+          exePath: patch.exePath,
+          screenSize: patch.screenSize,
+          execArgs: patch.execArgs,
+          launchMode: patch.launchMode,
+        });
+        const merged = nativeToEntry(updated, optimistic);
+        setGames((prev) => prev.map((item) => (item.id === game.id ? merged : item)));
+      } catch (err) {
+        setStatusNotice({
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'PC 게임 설정 저장에 실패했습니다.',
+        });
+      }
+    },
+    [isAndroid]
+  );
+
+  const handleReadPcLaunchLog = useCallback(
+    async (game: RpgMakerGameEntry) => {
+      setPcLaunchLogMap((prev) => ({
+        ...prev,
+        [game.id]: {
+          open: true,
+          loading: true,
+          content: prev[game.id]?.content || '',
+          logPath: prev[game.id]?.logPath,
+          exists: prev[game.id]?.exists,
+        },
+      }));
+      if (!isAndroid) {
+        setPcLaunchLogMap((prev) => ({
+          ...prev,
+          [game.id]: {
+            open: true,
+            loading: false,
+            exists: false,
+            logPath: `${game.rootPath || '(게임 폴더)'}/kora_launch.log`,
+            content:
+              'Android 실기기에서 게임을 1회 이상 실행하면 게임 폴더 내 kora_launch.log의 실행 경로·인자·종료 코드가 여기에 표시됩니다.',
+          },
+        }));
+        return;
+      }
+      try {
+        const res = await KoraOnDevice.readPcGameLaunchLog({
+          exePath: game.exePath,
+          rootPath: game.rootPath,
+        });
+        setPcLaunchLogMap((prev) => ({
+          ...prev,
+          [game.id]: {
+            open: true,
+            loading: false,
+            exists: res.exists,
+            logPath: res.path,
+            content: res.exists
+              ? res.content || '(kora_launch.log 파일이 비어 있습니다.)'
+              : `아직 kora_launch.log가 생성되지 않았습니다.\n예상 경로: ${res.path}\n먼저 "kora_launch.bat (한글·치트 포함)" 모드로 게임을 1회 실행해 주세요.`,
+          },
+        }));
+      } catch (err) {
+        setPcLaunchLogMap((prev) => ({
+          ...prev,
+          [game.id]: {
+            open: true,
+            loading: false,
+            exists: false,
+            content: `로그 읽기 오류: ${err instanceof Error ? err.message : String(err)}`,
+          },
+        }));
+      }
+    },
+    [isAndroid]
+  );
 
   const refreshPcRuntimeStatus = useCallback(async () => {
     if (!isAndroid) return null;
@@ -1286,6 +1420,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
         const effectiveProfile = resolveEffectiveLocaleProfile(localeConfig, game.id);
         setBusyMessage(`"${game.title}" GameNative 연동 실행 중...`);
         try {
+          const launchMode = game.pcLaunchMode || 'wrapper';
           const launchRes = await KoraOnDevice.launchPcGame({
             gameId: game.id,
             title: game.title,
@@ -1296,6 +1431,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             screenSize: game.pcScreenSize || '1280x720',
             locale: effectiveProfile?.locale || '',
             execArgs: game.pcExecArgs || '',
+            launchMode,
           });
           if (launchRes?.imeOverlayPermissionNeeded) {
             setStatusNotice({
@@ -1305,9 +1441,14 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           } else if (launchRes?.needsFolderImportHint) {
             const folderToCopy = launchRes.gameFolderPath || game.rootPath || '';
             const copied = folderToCopy ? await copyTextToClipboard(folderToCopy) : false;
+            const exeName = (game.exePath || '').split(/[/\\]/).pop() || '게임.exe';
+            const modeHint =
+              launchMode === 'direct_exe'
+                ? `(호환성 모드: ${exeName} 직접 실행 — 래퍼 우회)`
+                : '(한글·치트 연동: kora_launch.bat 실행)';
             setStatusNotice({
               kind: 'info',
-              text: `GameNative를 열었습니다.${copied ? ' 게임 폴더 경로가 클립보드에 복사되었습니다.' : ''} GameNative에서 '+' → 커스텀 게임 추가 시 [${folderToCopy}] 폴더를 선택해 주세요. (한글·치트 연동: kora_launch.bat 실행)`,
+              text: `GameNative를 열었습니다.${copied ? ' 게임 폴더 경로가 클립보드에 복사되었습니다.' : ''} GameNative에서 '+' → 커스텀 게임 추가 시 [${folderToCopy}] 폴더를 선택해 주세요. ${modeHint}`,
             });
           }
         } catch (err) {
@@ -3160,6 +3301,45 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                           </div>
                           {pcConfigOpenId === game.id && (
                             <div className="kora-glass-tile rounded-2xl p-3 space-y-2.5 text-[11.5px]">
+                              {/* Launch Mode Toggle: kora_launch.bat vs Direct .exe */}
+                              <div className="space-y-1.5">
+                                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                  실행 방식 (검은 화면 원인 분리)
+                                </span>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void applyPcGameConfigPatch(game, { launchMode: 'wrapper' })
+                                    }
+                                    className={`min-h-[36px] px-2.5 py-1.5 rounded-xl text-left border transition-colors ${
+                                      (game.pcLaunchMode || 'wrapper') === 'wrapper'
+                                        ? 'bg-sky-500/15 border-sky-500/45 text-sky-700 dark:text-sky-200 font-semibold'
+                                        : 'border-slate-200/70 dark:border-white/10 text-slate-600 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    <div className="text-[11px]">kora_launch.bat</div>
+                                    <div className="text-[9.5px] opacity-80">한글·치트 포함 (로그 기록)</div>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void applyPcGameConfigPatch(game, {
+                                        launchMode: 'direct_exe',
+                                      })
+                                    }
+                                    className={`min-h-[36px] px-2.5 py-1.5 rounded-xl text-left border transition-colors ${
+                                      game.pcLaunchMode === 'direct_exe'
+                                        ? 'bg-amber-500/15 border-amber-500/45 text-amber-800 dark:text-amber-200 font-semibold'
+                                        : 'border-slate-200/70 dark:border-white/10 text-slate-600 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    <div className="text-[11px]">.exe 직접 실행</div>
+                                    <div className="text-[9.5px] opacity-80">호환성 모드 — 래퍼 우회</div>
+                                  </button>
+                                </div>
+                              </div>
+
                               {game.pcExeCandidates && game.pcExeCandidates.length > 0 && (
                                 <div className="space-y-1">
                                   <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
@@ -3167,14 +3347,11 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                                   </span>
                                   <select
                                     value={game.exePath || game.pcExeCandidates[0]}
-                                    onChange={async (e) => {
-                                      const nextExe = e.target.value;
-                                      const updated = await KoraOnDevice.updatePcGameConfig({
-                                        gameId: game.id,
-                                        exePath: nextExe,
-                                      });
-                                      upsertGameState(nativeToEntry(updated, game));
-                                    }}
+                                    onChange={(e) =>
+                                      void applyPcGameConfigPatch(game, {
+                                        exePath: e.target.value,
+                                      })
+                                    }
                                     className="kora-input w-full h-[34px] px-2 rounded-lg text-[11px] text-slate-900 dark:text-slate-100"
                                   >
                                     {game.pcExeCandidates.map((cand) => (
@@ -3191,14 +3368,11 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                                 </span>
                                 <select
                                   value={game.pcScreenSize || '1280x720'}
-                                  onChange={async (e) => {
-                                    const nextRes = e.target.value;
-                                    const updated = await KoraOnDevice.updatePcGameConfig({
-                                      gameId: game.id,
-                                      screenSize: nextRes,
-                                    });
-                                    upsertGameState(nativeToEntry(updated, game));
-                                  }}
+                                  onChange={(e) =>
+                                    void applyPcGameConfigPatch(game, {
+                                      screenSize: e.target.value,
+                                    })
+                                  }
                                   className="kora-input w-full h-[34px] px-2 rounded-lg text-[11px] text-slate-900 dark:text-slate-100"
                                 >
                                   <option value="1280x720">1280x720 (HD)</option>
@@ -3207,9 +3381,114 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                                   <option value="960x544">960x544 (고성능)</option>
                                 </select>
                               </div>
+
+                              {/* Unity / PC Launch Arguments Presets */}
+                              <div className="space-y-1.5">
+                                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                  Unity 호환 실행 인자 프리셋 (원탭 추가/해제)
+                                </span>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {UNITY_LAUNCH_ARG_PRESETS.map((preset) => {
+                                    const active = hasLaunchArgFlag(game.pcExecArgs, preset.flag);
+                                    return (
+                                      <button
+                                        key={preset.flag}
+                                        type="button"
+                                        title={preset.hint}
+                                        onClick={() =>
+                                          void applyPcGameConfigPatch(game, {
+                                            execArgs: toggleLaunchArgFlag(
+                                              game.pcExecArgs,
+                                              preset.flag
+                                            ),
+                                          })
+                                        }
+                                        className={`h-7 px-2.5 rounded-lg text-[10.5px] font-mono border transition-colors ${
+                                          active
+                                            ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-700 dark:text-emerald-200 font-semibold'
+                                            : 'border-slate-200/70 dark:border-white/10 text-slate-600 dark:text-slate-300'
+                                        }`}
+                                      >
+                                        {active ? '✓ ' : '+ '}
+                                        {preset.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                                <input
+                                  type="text"
+                                  value={game.pcExecArgs || ''}
+                                  onChange={(e) =>
+                                    setGames((prev) =>
+                                      prev.map((item) =>
+                                        item.id === game.id
+                                          ? { ...item, pcExecArgs: e.target.value }
+                                          : item
+                                      )
+                                    )
+                                  }
+                                  onBlur={(e) =>
+                                    void applyPcGameConfigPatch(game, {
+                                      execArgs: e.target.value.trim(),
+                                    })
+                                  }
+                                  placeholder="추가 실행 인자 (예: -force-d3d11 -screen-fullscreen 0)"
+                                  aria-label="PC 게임 실행 인자"
+                                  className="kora-input w-full h-[34px] px-2.5 rounded-lg text-[11px] font-mono text-slate-900 dark:text-slate-100"
+                                />
+                              </div>
+
+                              {/* kora_launch.log viewer */}
+                              <div className="space-y-1.5 pt-0.5">
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleReadPcLaunchLog(game)}
+                                    className="kora-btn-glass kora-press flex-1 min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+                                  >
+                                    <FileText className="w-3.5 h-3.5 shrink-0" />
+                                    <span>kora_launch.log 확인</span>
+                                  </button>
+                                  {pcLaunchLogMap[game.id]?.open && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPcLaunchLogMap((prev) => ({
+                                          ...prev,
+                                          [game.id]: {
+                                            ...prev[game.id],
+                                            open: false,
+                                          },
+                                        }))
+                                      }
+                                      className="kora-btn-glass min-h-[34px] px-2.5 rounded-xl text-[11px] text-slate-500 dark:text-slate-300"
+                                    >
+                                      닫기
+                                    </button>
+                                  )}
+                                </div>
+                                {pcLaunchLogMap[game.id]?.open && (
+                                  <div className="rounded-xl bg-slate-950/90 text-slate-100 p-2.5 space-y-1.5 border border-white/10">
+                                    {pcLaunchLogMap[game.id]?.logPath && (
+                                      <div className="text-[9.5px] font-mono text-slate-400 break-all">
+                                        {pcLaunchLogMap[game.id]?.logPath}
+                                      </div>
+                                    )}
+                                    <pre className="text-[10px] font-mono whitespace-pre-wrap break-all max-h-40 overflow-y-auto leading-relaxed">
+                                      {pcLaunchLogMap[game.id]?.loading
+                                        ? 'kora_launch.log 읽는 중...'
+                                        : pcLaunchLogMap[game.id]?.content}
+                                    </pre>
+                                  </div>
+                                )}
+                              </div>
+
                               {game.rootPath && (
                                 <p className="text-[10px] text-slate-500 dark:text-slate-400 break-all leading-relaxed">
-                                  폴더: <span className="font-mono">{game.rootPath}</span> · 한글·치트 오버레이 연동 시 GameNative에서 <span className="font-mono">kora_launch.bat</span>을 실행하세요.
+                                  폴더: <span className="font-mono">{game.rootPath}</span> ·{' '}
+                                  {game.pcLaunchMode === 'direct_exe'
+                                    ? '호환성 모드에서는 래퍼(.bat)를 건너뛰고 .exe를 직접 실행합니다.'
+                                    : '한글·치트 오버레이 연동 시 GameNative에서 kora_launch.bat을 실행하세요.'}
                                 </p>
                               )}
                             </div>

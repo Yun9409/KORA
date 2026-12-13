@@ -1841,11 +1841,29 @@ public class KoraOnDevicePlugin extends Plugin {
                 List<File> roots = new ArrayList<>();
                 File extRoot = Environment.getExternalStorageDirectory();
                 if (extRoot != null && extRoot.exists()) {
+                    File koraModelsDir = new File(extRoot, "Download/KoraModels");
+                    if (!koraModelsDir.exists() && hasAllFilesAccess()) {
+                        koraModelsDir.mkdirs();
+                    }
+                    if (koraModelsDir.exists()) {
+                        roots.add(koraModelsDir);
+                    }
                     roots.add(new File(extRoot, "Download"));
                     roots.add(new File(extRoot, "Documents"));
                     roots.add(new File(extRoot, "KoraStudio"));
                     roots.add(new File(extRoot, "Models"));
                     roots.add(new File(extRoot, "models"));
+                }
+                File appExt = getContext().getExternalFilesDir(null);
+                if (appExt != null) {
+                    File appKoraModels = new File(appExt, "KoraModels");
+                    if (appKoraModels.exists()) {
+                        roots.add(appKoraModels);
+                    }
+                    File importedDir = new File(appExt, "imported_models");
+                    if (importedDir.exists()) {
+                        roots.add(importedDir);
+                    }
                 }
                 File vaultGamesDir = getKoraVaultGamesDir(getContext());
                 if (vaultGamesDir != null && vaultGamesDir.exists()) {
@@ -1916,6 +1934,11 @@ public class KoraOnDevicePlugin extends Plugin {
         if (lowerName.endsWith(".litertlm") || lowerName.endsWith(".task")) {
             return "llm";
         }
+        if (lowerName.endsWith(".tflite") || lowerName.endsWith(".onnx")) {
+            if (lowerName.contains("embed")) return "embedding";
+            if (lowerName.contains("magic_touch") || lowerName.contains("segment")) return "vision";
+            return "llm";
+        }
         if (lowerName.endsWith(".gguf") && (
             lowerName.contains("mmproj") ||
             lowerName.contains("vision-proj") ||
@@ -1940,14 +1963,16 @@ public class KoraOnDevicePlugin extends Plugin {
             if (f.isDirectory()) {
                 if (name.equalsIgnoreCase("Android") && depth == 0) continue;
                 scanRecursive(f, depth + 1, maxDepth, seen, out);
-            } else if (f.isFile() && f.length() >= 8L * 1024L * 1024L) {
+            } else if (f.isFile()) {
                 String lower = name.toLowerCase(Locale.ROOT);
-                // Strictly LLM-only (.gguf incl. mmproj, .litertlm, .task) — exclude .safetensors/.ckpt & image diffusion weights
-                boolean isSupportedLlmExt =
-                    lower.endsWith(".gguf") ||
+                boolean isGguf = lower.endsWith(".gguf");
+                boolean isEdgeModel =
                     lower.endsWith(".litertlm") ||
-                    lower.endsWith(".task");
-                if (isSupportedLlmExt && !isImageDiffusionModelName(lower)) {
+                    lower.endsWith(".task") ||
+                    lower.endsWith(".tflite") ||
+                    lower.endsWith(".onnx");
+                long minBytes = isGguf ? (8L * 1024L * 1024L) : (512L * 1024L);
+                if ((isGguf || isEdgeModel) && f.length() >= minBytes && !isImageDiffusionModelName(lower)) {
                     String path;
                     try {
                         path = f.getCanonicalPath();
@@ -2005,7 +2030,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 long displaySize = queryDisplaySize(getContext(), uri);
                 String lowerDisplay = displayName != null ? displayName.toLowerCase(Locale.ROOT) : "";
                 if (lowerDisplay.endsWith(".safetensors") || lowerDisplay.endsWith(".ckpt")) {
-                    call.reject("로컬 모델 관리는 언어 모델(.gguf, .litertlm, .task) 전용입니다. 이미지 모델은 Nightmare 또는 ComfyUI/Forge Neo에서 관리해 주세요.");
+                    call.reject("로컬 모델 관리는 온디바이스 모델(.gguf, .litertlm, .task, .tflite, .onnx) 전용입니다. 이미지 디퓨전 모델은 Nightmare 또는 ComfyUI에서 관리해 주세요.");
                     return;
                 }
 
@@ -2066,6 +2091,8 @@ public class KoraOnDevicePlugin extends Plugin {
         return lower.endsWith(".gguf")
             || lower.endsWith(".litertlm")
             || lower.endsWith(".task")
+            || lower.endsWith(".tflite")
+            || lower.endsWith(".onnx")
             || lower.endsWith(".part");
     }
 
@@ -3672,7 +3699,11 @@ public class KoraOnDevicePlugin extends Plugin {
         File baseDir;
         if (hasAllFilesAccess()) {
             File extRoot = Environment.getExternalStorageDirectory();
-            baseDir = new File(new File(extRoot, "Download/KoraStudio"), safeSubdir);
+            if ("KoraModels".equalsIgnoreCase(safeSubdir)) {
+                baseDir = new File(extRoot, "Download/KoraModels");
+            } else {
+                baseDir = new File(new File(extRoot, "Download/KoraStudio"), safeSubdir);
+            }
         } else {
             File appExt = getContext().getExternalFilesDir(null);
             baseDir = new File(appExt != null ? appExt : getContext().getFilesDir(), safeSubdir);
@@ -6730,7 +6761,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
     private void launchMlKitSpeechRecognitionInternal(PluginCall call) {
         final String localeTag = call.getString("locale", "ko-KR");
-        final boolean preferAdvanced = safeBool(call, "preferAdvanced", true);
+        final boolean preferAdvanced = safeBool(call, "preferAdvanced", false);
         final String requestId = call.getString("requestId", "");
         IO_EXECUTOR.execute(() -> {
             try {
@@ -6888,14 +6919,47 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void listMlKitTtsVoices(PluginCall call) {
+        final String localeTag = call.getString("locale", "ko-KR");
+        IO_EXECUTOR.execute(() -> {
+            try {
+                List<KoraMlKitGenAiBridge.TtsVoiceDescriptor> voices = getMlKitBridge().listTtsVoices(localeTag);
+                JSArray arr = new JSArray();
+                for (KoraMlKitGenAiBridge.TtsVoiceDescriptor v : voices) {
+                    JSObject item = new JSObject();
+                    item.put("voiceId", v.getVoiceId());
+                    item.put("displayName", v.getDisplayName());
+                    item.put("locale", v.getLocale());
+                    item.put("gender", v.getGender());
+                    item.put("quality", v.getQuality());
+                    item.put("status", v.getStatus());
+                    arr.put(item);
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("locale", localeTag);
+                ret.put("voices", arr);
+                call.resolve(ret);
+            } catch (KoraMlKitGenAiBridge.BridgeException e) {
+                call.reject(e.getMessage(), e.getErrorCode());
+            } catch (Throwable t) {
+                KoraMlKitGenAiBridge.BridgeException mapped = getMlKitBridge().mapAnyException(t, "TTS 음성 목록 조회 오류");
+                call.reject(mapped.getMessage(), mapped.getErrorCode());
+            }
+        });
+    }
+
+    @PluginMethod
     public void synthesizeMlKitTts(PluginCall call) {
         final String text = call.getString("text", "");
         final String localeTag = call.getString("locale", "ko-KR");
         final String voiceName = call.getString("voiceName", "");
+        final float speechRate = (float) safeDouble(call, "speechRate", 1.0);
+        final float pitch = (float) safeDouble(call, "pitch", 1.0);
         final String requestId = call.getString("requestId", "");
         IO_EXECUTOR.execute(() -> {
             try {
-                String usedVoice = getMlKitBridge().synthesizeTts(text, localeTag, voiceName, new KoraMlKitGenAiBridge.TtsListener() {
+                String usedVoice = getMlKitBridge().synthesizeTts(text, localeTag, voiceName, speechRate, pitch, new KoraMlKitGenAiBridge.TtsListener() {
                     @Override
                     public void onStatus(String status) {
                         JSObject ev = new JSObject();
@@ -13332,18 +13396,22 @@ public class KoraOnDevicePlugin extends Plugin {
         File parentDir = canonExeFile.getParentFile();
         File targetDir = (parentDir != null && parentDir.isDirectory()) ? parentDir : gameRoot;
         File batFile = new File(targetDir, "kora_launch.bat");
-        String canonDir = targetDir.getCanonicalPath();
-        String gameDosDir = androidPathToWineDosPath(canonDir);
-        String gameZDir = "Z:" + canonDir.replace('\\', '/').replace('/', '\\');
         String trimmedArgs = sanitizeBatchExecArgs(execArgs);
         String safeExeName = sanitizeBatchLiteral(canonExeFile.getName());
         if (safeExeName.isEmpty()) {
             throw new IOException("실행 파일 이름이 올바르지 않습니다.");
         }
 
-        StringBuilder bat = new StringBuilder(1280);
+        StringBuilder bat = new StringBuilder(1792);
         bat.append("@echo off\r\n");
+        bat.append("setlocal EnableExtensions\r\n");
+        bat.append("cd /d \"%~dp0\"\r\n");
         bat.append("chcp 65001 >nul 2>&1\r\n");
+        bat.append("set \"KORA_LOG=%~dp0kora_launch.log\"\r\n");
+        bat.append("echo ======================================== >> \"%KORA_LOG%\"\r\n");
+        bat.append("echo [KORA] Launch started: %DATE% %TIME% >> \"%KORA_LOG%\"\r\n");
+        bat.append("echo [KORA] CWD=%CD% >> \"%KORA_LOG%\"\r\n");
+        bat.append("echo [KORA] EXE=").append(safeExeName).append(" ARGS=").append(trimmedArgs).append(" >> \"%KORA_LOG%\"\r\n");
         bat.append("if \"%WINDIR%\"==\"\" set \"WINDIR=C:\\windows\"\r\n");
 
         if (imeDir != null && imeDir.isDirectory()) {
@@ -13359,20 +13427,27 @@ public class KoraOnDevicePlugin extends Plugin {
             bat.append("  if /i \"%PROCESSOR_ARCHITEW6432%\"==\"AMD64\" set \"KORA_BRIDGE_EXE=kora_ime_bridge64.exe\"\r\n");
             bat.append(")\r\n");
             bat.append("if exist \"%KORA_IME_DIR%\\%KORA_BRIDGE_EXE%\" (\r\n");
-            bat.append("  cd /d \"%KORA_IME_DIR%\"\r\n");
-            bat.append("  start \"\" \"%KORA_BRIDGE_EXE%\" \"%KORA_IME_DIR%\" \"\" \"").append(safeExeName).append("\"\r\n");
+            bat.append("  echo [KORA] Starting IME bridge: \"%KORA_IME_DIR%\\%KORA_BRIDGE_EXE%\" >> \"%KORA_LOG%\"\r\n");
+            bat.append("  start \"KoraImeBridge\" /b /d \"%KORA_IME_DIR%\" \"%KORA_IME_DIR%\\%KORA_BRIDGE_EXE%\" \"%KORA_IME_DIR%\" \"\" \"").append(safeExeName).append("\" >nul 2>&1\r\n");
+            bat.append(") else (\r\n");
+            bat.append("  echo [KORA] IME bridge not found in %KORA_IME_DIR% >> \"%KORA_LOG%\"\r\n");
             bat.append(")\r\n");
         }
 
-        bat.append("set \"KORA_GAME_DIR=").append(sanitizeBatchLiteral(gameDosDir)).append("\"\r\n");
-        bat.append("if not exist \"%KORA_GAME_DIR%\" set \"KORA_GAME_DIR=").append(sanitizeBatchLiteral(gameZDir)).append("\"\r\n");
-        bat.append("if exist \"%KORA_GAME_DIR%\" (cd /d \"%KORA_GAME_DIR%\") else (cd /d \"%~dp0\")\r\n");
-        bat.append("start \"\" \"").append(safeExeName).append("\"");
+        bat.append("cd /d \"%~dp0\"\r\n");
+        bat.append("echo [KORA] Executing: \"%~dp0").append(safeExeName).append("\"");
+        if (!trimmedArgs.isEmpty()) {
+            bat.append(" ").append(trimmedArgs);
+        }
+        bat.append(" >> \"%KORA_LOG%\"\r\n");
+        bat.append("\"%~dp0").append(safeExeName).append("\"");
         if (!trimmedArgs.isEmpty()) {
             bat.append(" ").append(trimmedArgs);
         }
         bat.append("\r\n");
-        bat.append("exit /b 0\r\n");
+        bat.append("set \"KORA_EXIT=%ERRORLEVEL%\"\r\n");
+        bat.append("echo [KORA] Process exited with code %KORA_EXIT% at %DATE% %TIME% >> \"%KORA_LOG%\"\r\n");
+        bat.append("exit /b %KORA_EXIT%\r\n");
 
         try (FileOutputStream fos = new FileOutputStream(batFile, false)) {
             fos.write(bat.toString().getBytes(StandardCharsets.UTF_8));
@@ -13426,6 +13501,8 @@ public class KoraOnDevicePlugin extends Plugin {
         final String prefPkg = call.getString("packageName", "");
         final String screenSize = call.getString("screenSize", "1280x720");
         final String execArgs = call.getString("execArgs", "");
+        final String reqLaunchMode = call.getString("launchMode", "wrapper").trim().toLowerCase(Locale.ROOT);
+        final boolean directExeMode = "direct_exe".equals(reqLaunchMode) || "direct".equals(reqLaunchMode);
 
         IO_EXECUTOR.execute(() -> {
             try {
@@ -13453,12 +13530,13 @@ public class KoraOnDevicePlugin extends Plugin {
                     : "";
 
                 String effectiveExecArgs = sanitizeBatchExecArgs(execArgs);
-                File imeDir = stageWineImeBridge();
+                File imeDir = directExeMode ? null : stageWineImeBridge();
+                File generatedBatFile = null;
                 String generatedBatPath = "";
-                if (candidateRoot != null && candidateRoot.isDirectory()) {
+                if (!directExeMode && candidateRoot != null && candidateRoot.isDirectory()) {
                     try {
-                        File batFile = writePcGameLauncherBatch(candidateRoot, exeFile, effectiveExecArgs, imeDir);
-                        generatedBatPath = batFile.getAbsolutePath();
+                        generatedBatFile = writePcGameLauncherBatch(candidateRoot, exeFile, effectiveExecArgs, imeDir);
+                        generatedBatPath = generatedBatFile.getAbsolutePath();
                     } catch (Throwable ignored) {
                         // Non-fatal: GameNative can still launch the exe or open library directly
                     }
@@ -13469,6 +13547,10 @@ public class KoraOnDevicePlugin extends Plugin {
                 final String relExePath = candidateRoot != null
                     ? computeRelativeExePath(candidateRoot, exeFile)
                     : exeFile.getName();
+                final String relBatPath = (candidateRoot != null && generatedBatFile != null && generatedBatFile.isFile())
+                    ? computeRelativeExePath(candidateRoot, generatedBatFile)
+                    : "";
+                final String launchTargetRel = (!directExeMode && !relBatPath.isEmpty()) ? relBatPath : relExePath;
                 String rawScreen = screenSize != null ? screenSize.trim() : "";
                 String safeScreenSize = rawScreen.matches("^\\d{3,5}x\\d{3,5}$") ? rawScreen : "1280x720";
 
@@ -13479,8 +13561,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     direct.setPackage(rt.packageName);
                     direct.putExtra("app_id", gnAppId);
                     direct.putExtra("game_source", "CUSTOM_GAME");
-                    direct.putExtra("exe", relExePath);
-                    if (!effectiveExecArgs.isEmpty()) {
+                    direct.putExtra("exe", launchTargetRel);
+                    if (directExeMode && !effectiveExecArgs.isEmpty()) {
                         direct.putExtra("exec_args", effectiveExecArgs);
                     }
                     try {
@@ -13508,9 +13590,10 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
 
                 final boolean overlayGranted = hasPcImeOverlayPermission();
-                final boolean overlayReady = overlayGranted && imeDir != null;
+                final boolean overlayReady = !directExeMode && overlayGranted && imeDir != null;
                 final String imeDirPath = imeDir != null ? imeDir.getAbsolutePath() : "";
                 final String launchMode = usedDirect ? "direct" : "app_open";
+                final String resolvedWrapperMode = directExeMode ? "direct_exe" : "wrapper";
                 final boolean needsFolderImportHint = !usedDirect;
                 final String safeTitle = title != null && !title.trim().isEmpty() ? title.trim() : exeFile.getName();
 
@@ -13532,11 +13615,13 @@ public class KoraOnDevicePlugin extends Plugin {
                         ret.put("shortcutPath", finalBatPath);
                         ret.put("packageName", rt.packageName);
                         ret.put("launchMode", launchMode);
+                        ret.put("pcLaunchMode", resolvedWrapperMode);
+                        ret.put("launchTarget", launchTargetRel);
                         ret.put("gameFolderPath", gameRootCanon);
                         ret.put("imeBridgeDirPath", imeDirPath);
                         ret.put("needsFolderImportHint", needsFolderImportHint);
                         ret.put("imeOverlayActive", overlayReady);
-                        ret.put("imeOverlayPermissionNeeded", !overlayGranted && imeDir != null);
+                        ret.put("imeOverlayPermissionNeeded", !directExeMode && !overlayGranted && imeDir != null);
                         call.resolve(ret);
                     } catch (Throwable t) {
                         call.reject("GameNative 실행 실패: " + t.getMessage());
@@ -13554,16 +13639,57 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void readPcGameLaunchLog(PluginCall call) {
+        final String exePath = call.getString("exePath", "").trim();
+        final String rawRootPath = call.getString("rootPath", "").trim();
+        IO_EXECUTOR.execute(() -> {
+            try {
+                File exeParent = !exePath.isEmpty() ? new File(exePath).getParentFile() : null;
+                File rootDir = !rawRootPath.isEmpty() ? new File(rawRootPath) : null;
+                File[] candidates = new File[] {
+                    exeParent != null ? new File(exeParent, "kora_launch.log") : null,
+                    rootDir != null ? new File(rootDir, "kora_launch.log") : null
+                };
+                File logFile = null;
+                for (File c : candidates) {
+                    if (c != null && c.isFile()) {
+                        logFile = c;
+                        break;
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                if (logFile == null) {
+                    ret.put("exists", false);
+                    ret.put("path", exeParent != null ? new File(exeParent, "kora_launch.log").getAbsolutePath() : "");
+                    ret.put("content", "");
+                    call.resolve(ret);
+                    return;
+                }
+                byte[] bytes = readAllBytesBounded(logFile, 32768);
+                ret.put("exists", true);
+                ret.put("path", logFile.getAbsolutePath());
+                ret.put("sizeBytes", logFile.length());
+                ret.put("content", new String(bytes, StandardCharsets.UTF_8));
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("kora_launch.log 읽기 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
     public void updatePcGameConfig(PluginCall call) {
-        String gameId = call.getString("gameId", "").trim();
+        final String gameId = call.getString("gameId", "").trim();
         if (gameId.isEmpty()) {
             call.reject("gameId가 필요합니다.");
             return;
         }
-        String newExe = call.getString("exePath", null);
-        Integer newCid = (call.getData() != null && call.getData().has("containerId") && !call.getData().isNull("containerId")) ? Math.max(1, safeInt(call, "containerId", 1)) : null;
-        String newScreen = call.getString("screenSize", null);
-        String newArgs = call.getString("execArgs", null);
+        final String newExe = call.getString("exePath", null);
+        final Integer newCid = (call.getData() != null && call.getData().has("containerId") && !call.getData().isNull("containerId")) ? Math.max(1, safeInt(call, "containerId", 1)) : null;
+        final String newScreen = call.getString("screenSize", null);
+        final String newArgs = call.getString("execArgs", null);
+        final String newLaunchMode = call.getString("launchMode", null);
 
         IO_EXECUTOR.execute(() -> {
             try {
@@ -13576,6 +13702,9 @@ public class KoraOnDevicePlugin extends Plugin {
                             if (newCid != null) item.put("pcContainerId", newCid);
                             if (newScreen != null && !newScreen.trim().isEmpty()) item.put("pcScreenSize", newScreen.trim());
                             if (newArgs != null) item.put("pcExecArgs", newArgs);
+                            if (newLaunchMode != null && ("wrapper".equals(newLaunchMode) || "direct_exe".equals(newLaunchMode))) {
+                                item.put("pcLaunchMode", newLaunchMode);
+                            }
                             reg.put(i, item);
                             saveRpgMakerRegistry(reg);
                             call.resolve(new JSObject(item.toString()));

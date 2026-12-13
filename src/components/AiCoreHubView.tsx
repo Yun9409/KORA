@@ -35,7 +35,9 @@ import {
   isNativeAndroidApp,
   KoraOnDevice,
   type AiCoreAvailabilityStatus,
+  type MlKitTtsVoiceInfo,
 } from '../utils/nativeBridge';
+import { ModelHubPanel } from './ModelHubPanel';
 import {
   type ActiveAiCoreRuntimeInfo,
   refreshAiCoreStatus,
@@ -49,6 +51,7 @@ import {
   downloadMlKitFeature,
   embedWithMlKit,
   formatMlKitError,
+  listMlKitTtsVoices,
   MLKIT_AGENT_TOOLS,
   proofreadWithMlKit,
   refreshMlKitCapabilities,
@@ -69,9 +72,21 @@ import {
 interface AiCoreHubViewProps {
   settings: EngineSettings;
   models: LocalModel[];
+  onAddModel?: (model: LocalModel) => void;
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onOpenSettings?: () => void;
 }
+
+const PREVIEW_FALLBACK_TTS_VOICES: MlKitTtsVoiceInfo[] = [
+  { voiceId: 'ko-kr-x-ism-local', displayName: '한국어 여성 1 (ISM)', locale: 'ko-KR', gender: 'female', quality: '오프라인(로컬)', status: 'available' },
+  { voiceId: 'ko-kr-x-kod-local', displayName: '한국어 남성 2 (KOD)', locale: 'ko-KR', gender: 'male', quality: '오프라인(로컬)', status: 'available' },
+  { voiceId: 'ko-kr-x-koc-local', displayName: '한국어 여성 3 (KOC)', locale: 'ko-KR', gender: 'female', quality: '오프라인(로컬)', status: 'available' },
+  { voiceId: 'ko-kr-x-kob-local', displayName: '한국어 남성 4 (KOB)', locale: 'ko-KR', gender: 'male', quality: '오프라인(로컬)', status: 'available' },
+  { voiceId: 'ko-kr-x-ism-network', displayName: '한국어 여성 5 (ISM-NET)', locale: 'ko-KR', gender: 'female', quality: '네트워크 고품질', status: 'available' },
+  { voiceId: 'ko-kr-x-kod-network', displayName: '한국어 남성 6 (KOD-NET)', locale: 'ko-KR', gender: 'male', quality: '네트워크 고품질', status: 'available' },
+  { voiceId: 'ko-kr-x-koc-network', displayName: '한국어 여성 7 (KOC-NET)', locale: 'ko-KR', gender: 'female', quality: '네트워크 고품질', status: 'available' },
+  { voiceId: 'ko-kr-x-kob-network', displayName: '한국어 남성 8 (KOB-NET)', locale: 'ko-KR', gender: 'male', quality: '네트워크 고품질', status: 'available' },
+];
 
 type PlaygroundTab = 'prompt' | 'text' | 'audio' | 'embedding';
 
@@ -269,6 +284,7 @@ function getFeatureBadge(
 export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
   settings,
   models,
+  onAddModel,
   onUpdateSettings,
   onOpenSettings,
 }) => {
@@ -304,6 +320,80 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
     activeItemId: null,
     speaking: false,
   });
+  const [ttsVoices, setTtsVoices] = useState<MlKitTtsVoiceInfo[]>(
+    isAndroid ? [] : PREVIEW_FALLBACK_TTS_VOICES
+  );
+  const [loadingTtsVoices, setLoadingTtsVoices] = useState(false);
+
+  const ttsRate = typeof cfg.preferredTtsRate === 'number' ? cfg.preferredTtsRate : 1.0;
+  const ttsPitch = typeof cfg.preferredTtsPitch === 'number' ? cfg.preferredTtsPitch : 1.0;
+
+  const refreshTtsVoices = async (localeTag?: string) => {
+    const loc = localeTag || cfg.preferredSpeechLocale || 'ko-KR';
+    if (!isAndroid) {
+      setTtsVoices(PREVIEW_FALLBACK_TTS_VOICES);
+      return;
+    }
+    setLoadingTtsVoices(true);
+    try {
+      const list = await listMlKitTtsVoices(loc);
+      if (mountedRef.current) {
+        setTtsVoices(list);
+      }
+    } catch {
+      // Non-fatal: keep existing voice list
+    } finally {
+      if (mountedRef.current) setLoadingTtsVoices(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshTtsVoices(cfg.preferredSpeechLocale || 'ko-KR');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAndroid, cfg.preferredSpeechLocale]);
+
+  const handlePreviewSelectedTtsVoice = async () => {
+    const previewId = 'aicore-tts-card-preview';
+    if (ttsState.speaking && ttsState.activeItemId === previewId) {
+      await stopMlKitTts();
+      return;
+    }
+    const sampleText = '안녕하세요. 선택한 온디바이스 음성 프로필 미리듣기입니다.';
+    if (!isAndroid) {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(sampleText);
+          u.lang = cfg.preferredSpeechLocale || 'ko-KR';
+          u.rate = ttsRate;
+          u.pitch = ttsPitch;
+          window.speechSynthesis.speak(u);
+          setNotice(
+            `브라우저 미리듣기 실행 (음성: ${cfg.preferredTtsVoice || ttsVoices[0]?.voiceId || '기본'}, 속도 ${ttsRate.toFixed(1)}x, 피치 ${ttsPitch.toFixed(1)}x)`
+          );
+          return;
+        } catch {
+          // Fallback to notice
+        }
+      }
+      setNotice('실기기 Android APK에서 선택한 ML Kit TTS 음성으로 재생됩니다.');
+      return;
+    }
+    try {
+      await speakWithMlKitTts({
+        itemId: previewId,
+        text: sampleText,
+        settings,
+        models,
+        locale: cfg.preferredSpeechLocale || 'ko-KR',
+        voiceName: cfg.preferredTtsVoice || ttsVoices[0]?.voiceId || undefined,
+        speechRate: ttsRate,
+        pitch: ttsPitch,
+      });
+    } catch (err) {
+      setNotice(`TTS 미리듣기 오류: ${formatMlKitError(err)}`);
+    }
+  };
 
   const [embedA, setEmbedA] = useState('비 오는 밤 도서관에서 따뜻한 차를 마신다.');
   const [embedB, setEmbedB] = useState('빗소리가 들리는 조용한 서재의 홍차 한 잔.');
@@ -846,7 +936,9 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
                 const detailReason =
                   dlState?.status === 'error' && dlState.errorMessage
                     ? dlState.errorMessage
-                    : cap?.reason;
+                    : cap?.errorCode && cap?.reason && !cap.reason.includes(cap.errorCode)
+                      ? `[${cap.errorCode}] ${cap.reason}`
+                      : cap?.reason;
 
                 return (
                   <div
@@ -934,6 +1026,122 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
                         )}
                       </div>
                     </div>
+
+                    {/* Text to Speech Voice Profile, Rate/Pitch, Preview Controls */}
+                    {item.id === 'text_to_speech' && (
+                      <div className="pt-2.5 border-t border-black/[0.06] dark:border-white/[0.08] space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-700 dark:text-slate-200">
+                            <Volume2 className="w-3.5 h-3.5 text-sky-500" />
+                            TTS 음성 프로필 · 속도/피치 ({ttsVoices.length}개 음성)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void refreshTtsVoices(cfg.preferredSpeechLocale || 'ko-KR')}
+                            disabled={loadingTtsVoices}
+                            className="text-[11px] font-medium text-sky-600 dark:text-sky-400 inline-flex items-center gap-1 hover:underline disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${loadingTtsVoices ? 'animate-spin' : ''}`} />
+                            음성 새로고침
+                          </button>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="aicore-tts-voice-select"
+                            className="block text-[11px] font-medium text-slate-600 dark:text-slate-300"
+                          >
+                            음성 프로필 선택
+                          </label>
+                          <select
+                            id="aicore-tts-voice-select"
+                            value={cfg.preferredTtsVoice || ttsVoices[0]?.voiceId || ''}
+                            onChange={(e) => updateMlKit({ preferredTtsVoice: e.target.value })}
+                            className="kora-input w-full h-9 px-3 rounded-xl text-xs font-medium text-slate-900 dark:text-[#E3E3E3]"
+                          >
+                            {ttsVoices.length === 0 ? (
+                              <option value="">기본 기기 음성 (자동 선택)</option>
+                            ) : (
+                              ttsVoices.map((v) => (
+                                <option key={v.voiceId} value={v.voiceId}>
+                                  {v.displayName} · {v.locale} · {v.quality}
+                                </option>
+                              ))
+                            )}
+                          </select>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <label className="space-y-1 block">
+                            <div className="flex items-center justify-between text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                              <span>말하기 속도 (Rate)</span>
+                              <span className="font-mono tabular-nums text-sky-600 dark:text-sky-300">
+                                {ttsRate.toFixed(1)}x
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.5}
+                              max={2.0}
+                              step={0.1}
+                              value={ttsRate}
+                              onChange={(e) =>
+                                updateMlKit({ preferredTtsRate: parseFloat(e.target.value) })
+                              }
+                              aria-label="말하기 속도"
+                              className="w-full accent-[#0284C7] cursor-pointer"
+                            />
+                          </label>
+
+                          <label className="space-y-1 block">
+                            <div className="flex items-center justify-between text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                              <span>음높이 (Pitch)</span>
+                              <span className="font-mono tabular-nums text-sky-600 dark:text-sky-300">
+                                {ttsPitch.toFixed(1)}x
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.5}
+                              max={2.0}
+                              step={0.1}
+                              value={ttsPitch}
+                              onChange={(e) =>
+                                updateMlKit({ preferredTtsPitch: parseFloat(e.target.value) })
+                              }
+                              aria-label="음높이"
+                              className="w-full accent-[#0284C7] cursor-pointer"
+                            />
+                          </label>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => updateMlKit({ preferredTtsRate: 1.0, preferredTtsPitch: 1.0 })}
+                            className="text-[11px] font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                          >
+                            속도/피치 초기화 (1.0x)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handlePreviewSelectedTtsVoice()}
+                            className="kora-btn-primary kora-press min-h-[34px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                          >
+                            {ttsState.speaking && ttsState.activeItemId === 'aicore-tts-card-preview' ? (
+                              <Square className="w-3.5 h-3.5 fill-current" />
+                            ) : (
+                              <Play className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {ttsState.speaking && ttsState.activeItemId === 'aicore-tts-card-preview'
+                                ? '미리듣기 중지'
+                                : '선택한 음성 미리듣기'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {/* AgentRunner Connected Tools Individual Toggles */}
                     {item.id === 'agent' && (
@@ -1047,6 +1255,28 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
             )}
           </section>
         ))}
+
+        {/* Curated Edge Gallery 4-Model Catalog + Hugging Face Search & Download */}
+        <section className="kora-surface-card rounded-3xl p-4 sm:p-5 space-y-3.5">
+          <div className="space-y-0.5">
+            <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-[#E3E3E3] flex items-center gap-1.5">
+              <HardDriveDownload className="w-4 h-4 text-sky-500" />
+              <span>온디바이스 모델 카탈로그 (4종) · Hugging Face 통합 검색</span>
+            </h3>
+            <p className="text-[11.5px] text-slate-500 dark:text-[#9AA0A6]">
+              Edge Gallery 추천 4종 다운로드, 공용 폴더(Download/KoraModels/) 스캔·로컬 가져오기, huggingface.co 실시간 검색을 한곳에서 관리합니다.
+            </p>
+          </div>
+          <ModelHubPanel
+            settings={settings}
+            models={models}
+            onAddModel={(m) => {
+              onAddModel?.(m);
+            }}
+            onUpdateSettings={onUpdateSettings}
+            onOpenSettingsApp={onOpenSettings}
+          />
+        </section>
 
         {/* Interactive Playground */}
         <section className="kora-surface-card rounded-3xl p-4 sm:p-5 space-y-3.5">

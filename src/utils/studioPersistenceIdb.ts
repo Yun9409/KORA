@@ -40,6 +40,8 @@ export const PERSIST_KEYS = {
   WALLPAPER: 'wallpaper',
   CUSTOM_FONT: 'custom_font',
   WORKSHOP_COPILOT: 'workshop_copilot',
+  CUSTOM_AGENTS: 'custom_agents',
+  CUSTOM_SKILLS: 'custom_skills',
 } as const;
 
 let dbPromise: Promise<IDBDatabase> | null = null;

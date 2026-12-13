@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  Bot,
   Check,
   ChevronDown,
   ChevronUp,
@@ -37,9 +38,12 @@ import type {
   EngineSettings,
   GeneratedImageItem,
   GroupWorldview,
+  KoraCustomAgent,
+  KoraCustomSkill,
   LocalModel,
   LorebookEntry,
   LtmMemoryNode,
+  MlKitAgentToolId,
   RisuPreset,
 } from '../types/studio';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
@@ -66,6 +70,15 @@ import {
   runMlKitAgentWithTools,
   sanitizeMlKitSessionId,
 } from '../utils/mlKitGenAiService';
+import {
+  composeAgentSystemPrompt,
+  hydrateAgentHubFromIdb,
+  loadActiveWorkshopAgentId,
+  loadCustomAgents,
+  loadCustomSkills,
+  saveActiveWorkshopAgentId,
+  subscribeAgentHub,
+} from '../utils/agentHubStore';
 import {
   appLanguageToTargetName,
   resolveTranslationTargetLang,
@@ -545,6 +558,34 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
   }, []);
 
   const [usePresetForAi, setUsePresetForAi] = useState(true);
+  const [customAgents, setCustomAgents] = useState<KoraCustomAgent[]>(() => loadCustomAgents());
+  const [customSkills, setCustomSkills] = useState<KoraCustomSkill[]>(() => loadCustomSkills());
+  const [activeWorkshopAgentId, setActiveWorkshopAgentId] = useState<string>(() =>
+    loadActiveWorkshopAgentId()
+  );
+
+  useEffect(() => {
+    void hydrateAgentHubFromIdb().then(({ agents, skills }) => {
+      setCustomAgents(agents);
+      setCustomSkills(skills);
+      setActiveWorkshopAgentId(loadActiveWorkshopAgentId());
+    });
+    return subscribeAgentHub(() => {
+      setCustomAgents(loadCustomAgents());
+      setCustomSkills(loadCustomSkills());
+      setActiveWorkshopAgentId(loadActiveWorkshopAgentId());
+    });
+  }, []);
+
+  const activeWorkshopAgent = useMemo(
+    () => customAgents.find((a) => a.id === activeWorkshopAgentId) || null,
+    [customAgents, activeWorkshopAgentId]
+  );
+
+  const handleSelectWorkshopAgent = (agentId: string) => {
+    setActiveWorkshopAgentId(agentId);
+    saveActiveWorkshopAgentId(agentId);
+  };
   const [aiRequest, setAiRequest] = useState('');
   const [translateTargetLang, setTranslateTargetLang] = useState<CardTranslateLang>('auto');
   const [undoSnapshot, setUndoSnapshot] = useState<CharacterCard | null>(null);
@@ -1225,10 +1266,50 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
     taskSystemPrompt: string,
     opts?: { skipPreset?: boolean }
   ) => {
-    const effectiveSettings =
+    const baseEffectiveSettings =
       usePresetForAi && !opts?.skipPreset
         ? applyPresetSampling(settings, activePreset)
         : settings;
+
+    const effectiveSettings: EngineSettings = (() => {
+      if (!activeWorkshopAgent) return baseEffectiveSettings;
+      const next: EngineSettings = {
+        ...baseEffectiveSettings,
+        ...(typeof activeWorkshopAgent.temperature === 'number'
+          ? { temperature: activeWorkshopAgent.temperature }
+          : {}),
+      };
+      if (activeWorkshopAgent.engineMode === 'aicore') {
+        next.activeLlmRuntime = 'aicore';
+        next.mlKitGenAi = {
+          ...(next.mlKitGenAi || {
+            enabled: true,
+            disabledFeatures: [],
+            enableAgentToolsInChat: true,
+            enableSemanticGallerySearch: true,
+            enableSemanticRagRerank: true,
+          }),
+          enabled: true,
+          enableAgentToolsInChat: true,
+        };
+      } else if (activeWorkshopAgent.engineMode === 'local') {
+        const picked =
+          models.find((m) => m.id === activeWorkshopAgent.localModelId) ||
+          models.find((m) => m.category === 'llm');
+        const isLiteRtPicked =
+          picked &&
+          ((picked.format || '').toUpperCase() === 'LITERT' ||
+            /\.(litertlm|task)$/i.test(picked.fileName));
+        next.activeLlmRuntime = isLiteRtPicked ? 'litert_native' : 'llama_native';
+        if (picked) {
+          next.activeLocalModelId = picked.id;
+        }
+      } else if (activeWorkshopAgent.engineMode === 'api') {
+        next.activeLlmRuntime = 'api';
+      }
+      return next;
+    })();
+
     const presetGuidance =
       usePresetForAi && !opts?.skipPreset && activePreset
         ? buildPresetGuidanceText(activePreset, {
@@ -1239,9 +1320,22 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
           })
         : '';
 
-    // Place preset as secondary style reference BEFORE core task rules so user request & output format always win
-    const combinedSystem = presetGuidance
-      ? `[참고용 문체·표현 지침 — 전역 RisuP 프리셋 (${activePreset?.name})]\n아래 문체 참고 사항보다 핵심 작업 규칙과 사용자 요청사항이 항상 최우선이며, 출력 형식(JSON/단일 항목 본문)을 절대 위반하지 마세요.\n${presetGuidance}\n\n[핵심 작업 규칙]\n${taskSystemPrompt}`
+    const agentPromptBlock = activeWorkshopAgent
+      ? composeAgentSystemPrompt(activeWorkshopAgent, customSkills)
+      : '';
+
+    // Place preset & custom agent guidance BEFORE core task rules so JSON/output format always wins
+    const preamble = [
+      agentPromptBlock,
+      presetGuidance
+        ? `[참고용 문체·표현 지침 — 전역 RisuP 프리셋 (${activePreset?.name})]\n아래 문체 참고 사항보다 핵심 작업 규칙과 사용자 요청사항이 항상 최우선이며, 출력 형식(JSON/단일 항목 본문)을 절대 위반하지 마세요.\n${presetGuidance}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const combinedSystem = preamble
+      ? `${preamble}\n\n[핵심 작업 규칙]\n${taskSystemPrompt}`
       : taskSystemPrompt;
 
     return { effectiveSettings, combinedSystem };
@@ -1284,53 +1378,117 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       }
     }
     const runCall = async (cfg: EngineSettings, s: AbortSignal) => {
-      if (
+      const allowWorkshopAgent =
         cfg.activeLlmRuntime === 'aicore' &&
-        cfg.mlKitGenAi?.enableAgentToolsInChat !== false &&
-        isMlKitFeatureUsable('agent', cfg) &&
-        isMlKitAgentToolEnabled('search_worldview_lore', cfg) &&
-        !opts?.jsonMode
-      ) {
+        !opts?.jsonMode &&
+        (Boolean(activeWorkshopAgent) ||
+          (cfg.mlKitGenAi?.enableAgentToolsInChat !== false &&
+            isMlKitFeatureUsable('agent', cfg) &&
+            isMlKitAgentToolEnabled('search_worldview_lore', cfg)));
+      if (allowWorkshopAgent) {
         try {
+          const allWorkshopTools = [
+            {
+              definition: {
+                name: 'search_worldview_lore',
+                description: 'Search existing shared worldview descriptions and lorebook entries',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    query: { type: 'string', description: 'Keyword or world topic' },
+                  },
+                  required: ['query'],
+                },
+              },
+              execute: async (args: Record<string, unknown>) => {
+                const q = String(args.query || '').trim();
+                const ragRes = getUnifiedRagEngine().search({
+                  caller: 'aicore-workshop-agent',
+                  mode: 'workshop',
+                  query: q,
+                  activeCharacterId: activeChar?.id,
+                  worldviewId: activeChar?.worldviewId || activeWorldview?.id,
+                  silentPreview: true,
+                  settings: cfg,
+                });
+                return ragRes.promptBlock || '연결된 세계관/로어북 항목 없음';
+              },
+            },
+            {
+              definition: {
+                name: 'search_lorebook',
+                description: 'Search character lorebook entries for consistency',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    query: { type: 'string', description: 'Keyword or lore topic' },
+                  },
+                  required: ['query'],
+                },
+              },
+              execute: async (args: Record<string, unknown>) => {
+                const q = String(args.query || '').trim();
+                const ragRes = getUnifiedRagEngine().search({
+                  caller: 'aicore-workshop-lore',
+                  mode: 'workshop',
+                  query: q,
+                  activeCharacterId: activeChar?.id,
+                  worldviewId: activeChar?.worldviewId || activeWorldview?.id,
+                  includeLore: true,
+                  includeLtm: false,
+                  silentPreview: true,
+                  settings: cfg,
+                });
+                return ragRes.promptBlock || '관련 로어북 항목 없음';
+              },
+            },
+            {
+              definition: {
+                name: 'prepare_scene_prompt',
+                description: 'Prepare visual scene tags for character art generation',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    scene: { type: 'string', description: 'Scene summary' },
+                  },
+                  required: ['scene'],
+                },
+              },
+              execute: async (args: Record<string, unknown>) => ({
+                scenePromptDraft: `${activeChar?.name || 'character'}, ${String(args.scene || '').trim()}`,
+              }),
+            },
+          ].filter((tool) => {
+            const name = tool.definition.name as MlKitAgentToolId;
+            if (activeWorkshopAgent) {
+              return activeWorkshopAgent.toolIds.includes(name);
+            }
+            return name === 'search_worldview_lore';
+          });
+
           const agentOut = await runMlKitAgentWithTools({
-            sessionId: sanitizeMlKitSessionId(`workshop:${activeChar?.id || 'draft'}`),
+            sessionId: sanitizeMlKitSessionId(
+              activeWorkshopAgent
+                ? `workshop:${activeChar?.id || 'draft'}:agent:${activeWorkshopAgent.id}`
+                : `workshop:${activeChar?.id || 'draft'}`
+            ),
             systemInstruction: combinedSystem,
             userMessage: userPrompt,
             settings: cfg,
             models,
+            temperature: cfg.temperature,
             signal: s,
             onToolActivity: (m) => opts?.onStatus?.(m),
-            tools: [
-              {
-                definition: {
-                  name: 'search_worldview_lore',
-                  description: 'Search existing shared worldview descriptions and lorebook entries',
-                  parameters: {
-                    type: 'object',
-                    properties: {
-                      query: { type: 'string', description: 'Keyword or world topic' },
-                    },
-                    required: ['query'],
-                  },
-                },
-                execute: async (args) => {
-                  const q = String(args.query || '').trim();
-                  const ragRes = getUnifiedRagEngine().search({
-                    caller: 'aicore-workshop-agent',
-                    mode: 'workshop',
-                    query: q,
-                    activeCharacterId: activeChar?.id,
-                    worldviewId: activeChar?.worldviewId || activeWorldview?.id,
-                    silentPreview: true,
-                    settings: cfg,
-                  });
-                  return ragRes.promptBlock || '연결된 세계관/로어북 항목 없음';
-                },
-              },
-            ],
+            tools: allWorkshopTools,
           });
           if (agentOut.text.trim()) {
-            return { text: agentOut.text, thinking: '', model: 'Gemini Nano (Agent)' };
+            return {
+              text: agentOut.text,
+              thinking: '',
+              model: activeWorkshopAgent
+                ? `${activeWorkshopAgent.icon || '🤖'} ${activeWorkshopAgent.name} (Agent)`
+                : 'Gemini Nano (Agent)',
+            };
           }
         } catch (agentErr) {
           if ((agentErr instanceof Error && agentErr.name === 'AbortError') || s.aborted) {
@@ -5055,6 +5213,34 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                   />
                   AI 입력에 프리셋 반영
                 </label>
+
+                {/* Custom Agent Selector for Workshop */}
+                <div className="pt-2 border-t border-slate-200/60 dark:border-white/[0.08] space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-700 dark:text-[#C4C7C5] flex items-center gap-1.5">
+                      <Bot className="w-3.5 h-3.5 text-violet-500 shrink-0" />
+                      커스텀 에이전트 (공방)
+                    </span>
+                    {activeWorkshopAgent && (
+                      <span className="text-[10px] font-mono text-violet-600 dark:text-violet-300">
+                        {activeWorkshopAgent.engineMode.toUpperCase()}
+                      </span>
+                    )}
+                  </div>
+                  <select
+                    aria-label="캐릭터 공방 커스텀 에이전트 선택"
+                    value={activeWorkshopAgentId}
+                    onChange={(e) => handleSelectWorkshopAgent(e.target.value)}
+                    className="kora-input w-full h-9 px-2.5 rounded-xl text-xs"
+                  >
+                    <option value="">사용 안 함 (기본 공방 AI)</option>
+                    {customAgents.map((ag) => (
+                      <option key={ag.id} value={ag.id}>
+                        {ag.icon || '🤖'} {ag.name} ({ag.engineMode.toUpperCase()})
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 {activePreset && (
                   <PresetSamplingEditor
                     preset={activePreset}

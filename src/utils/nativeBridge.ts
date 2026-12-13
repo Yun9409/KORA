@@ -342,6 +342,15 @@ export interface MlKitSpeechTranslationEvent {
   message?: string;
 }
 
+export interface MlKitTtsVoiceInfo {
+  voiceId: string;
+  displayName: string;
+  locale: string;
+  gender: 'female' | 'male' | 'unknown' | string;
+  quality: string;
+  status: string;
+}
+
 export interface MlKitTtsEvent {
   requestId?: string;
   type: 'status' | 'range' | 'error';
@@ -512,6 +521,7 @@ export interface RpgMakerNativeGame {
   pcContainerId?: number;
   pcScreenSize?: string;
   pcExecArgs?: string;
+  pcLaunchMode?: 'wrapper' | 'direct_exe';
 }
 
 export interface KoraOnDevicePlugin {
@@ -605,10 +615,15 @@ export interface KoraOnDevicePlugin {
     requestId?: string;
   }): Promise<{ ok: boolean }>;
   stopMlKitSpeechTranslation(): Promise<{ ok: boolean }>;
+  listMlKitTtsVoices(options?: {
+    locale?: string;
+  }): Promise<{ ok: boolean; locale?: string; voices: MlKitTtsVoiceInfo[] }>;
   synthesizeMlKitTts(options: {
     text: string;
     locale?: string;
     voiceName?: string;
+    speechRate?: number;
+    pitch?: number;
     requestId?: string;
   }): Promise<{ ok: boolean; voiceName?: string }>;
   stopMlKitTts(): Promise<{ ok: boolean }>;
@@ -815,17 +830,30 @@ export interface KoraOnDevicePlugin {
     screenSize?: string;
     locale?: string;
     execArgs?: string;
+    launchMode?: 'wrapper' | 'direct_exe';
   }): Promise<{
     ok: boolean;
     title?: string;
     shortcutPath: string;
     packageName: string;
     launchMode?: 'direct' | 'app_open';
+    pcLaunchMode?: 'wrapper' | 'direct_exe';
+    launchTarget?: string;
     gameFolderPath?: string;
     imeBridgeDirPath?: string;
     needsFolderImportHint?: boolean;
     imeOverlayActive?: boolean;
     imeOverlayPermissionNeeded?: boolean;
+  }>;
+  readPcGameLaunchLog(options: {
+    exePath?: string;
+    rootPath?: string;
+  }): Promise<{
+    ok: boolean;
+    exists: boolean;
+    path: string;
+    sizeBytes?: number;
+    content: string;
   }>;
   updatePcGameConfig(options: {
     gameId: string;
@@ -833,6 +861,7 @@ export interface KoraOnDevicePlugin {
     containerId?: number;
     screenSize?: string;
     execArgs?: string;
+    launchMode?: 'wrapper' | 'direct_exe';
   }): Promise<RpgMakerNativeGame>;
   saveLocaleConfig(options: { configJson: string }): Promise<{ ok: boolean }>;
   pickAndRepairMojibakeFolder(options: {

@@ -54,6 +54,20 @@ export const CartridgeIcon: React.FC<CartridgeIconProps> = ({
         </svg>
       );
 
+    case 'bot':
+      // Custom Agents & Skills Hub: Modular agent emblem with neural nodes
+      return (
+        <svg {...shared}>
+          <path d="M12 3.2v2.6" />
+          <circle cx="12" cy="2.8" r="1.1" fill="currentColor" stroke="none" />
+          <rect x="4.5" y="6.5" width="15" height="12" rx="4" fill="currentColor" fillOpacity="0.18" />
+          <circle cx="9.2" cy="12" r="1.25" fill="currentColor" stroke="none" />
+          <circle cx="14.8" cy="12" r="1.25" fill="currentColor" stroke="none" />
+          <path d="M9.5 15.6h5" />
+          <path d="M2.5 11.5v2M21.5 11.5v2" />
+        </svg>
+      );
+
     case 'sparkles':
       // Nightmare: Crystalline image-generation prism radiating starlight
       return (

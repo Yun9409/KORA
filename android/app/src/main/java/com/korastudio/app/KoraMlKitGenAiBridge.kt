@@ -11,6 +11,9 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.net.Uri
+import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
 import androidx.core.content.ContextCompat
 import com.google.mlkit.genai.agent.Agent
@@ -98,7 +101,10 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -135,6 +141,15 @@ internal class KoraMlKitGenAiBridge(
         val supportsStructuredOutput: Boolean,
         val supportsFunctionCalling: Boolean,
         val features: List<FeatureCapability>
+    )
+
+    data class TtsVoiceDescriptor(
+        val voiceId: String,
+        val displayName: String,
+        val locale: String,
+        val gender: String,
+        val quality: String,
+        val status: String
     )
 
     interface DownloadListener {
@@ -175,7 +190,8 @@ internal class KoraMlKitGenAiBridge(
     private val lock = Any()
 
     @Volatile private var speechRecognizer: SpeechRecognizer? = null
-    @Volatile private var speechRecognizerMode: Int = SpeechRecognizerOptions.Mode.MODE_ADVANCED
+    @Volatile private var speechRecognizerMode: Int = SpeechRecognizerOptions.Mode.MODE_BASIC
+    @Volatile private var speechRecognizerKey: String = ""
     @Volatile private var speechJob: Job? = null
 
     @Volatile private var speechTranslator: SpeechTranslator? = null
@@ -184,6 +200,8 @@ internal class KoraMlKitGenAiBridge(
     @Volatile private var speechTranslationRecorder: AudioRecord? = null
 
     @Volatile private var speechSynthesizer: SpeechSynthesizer? = null
+    @Volatile private var speechSynthesizerLocaleTag: String = ""
+    @Volatile private var androidTts: TextToSpeech? = null
     @Volatile private var ttsJob: Job? = null
 
     @Volatile private var imageDescriber: ImageDescriber? = null
@@ -195,6 +213,7 @@ internal class KoraMlKitGenAiBridge(
     private val proofreaders = ConcurrentHashMap<String, Proofreader>()
     private val rewriters = ConcurrentHashMap<String, Rewriter>()
     private val activeDownloadJobs = ConcurrentHashMap<String, Job>()
+    private val manuallyCancelledDownloads = ConcurrentHashMap.newKeySet<String>()
 
     // ==================== Capability Inspection ====================
 
@@ -270,28 +289,37 @@ internal class KoraMlKitGenAiBridge(
 
     private fun checkSpeechRecognitionCapability(): FeatureCapability {
         return try {
-            val client = getOrCreateSpeechRecognizer(Locale.getDefault(), SpeechRecognizerOptions.Mode.MODE_ADVANCED)
-            val status = runBlocking { withTimeout(8_000L) { client.checkStatus() } }
-            if (status == FeatureStatus.UNAVAILABLE) {
-                val basicClient = getOrCreateSpeechRecognizer(Locale.getDefault(), SpeechRecognizerOptions.Mode.MODE_BASIC)
-                val basicStatus = runBlocking { withTimeout(8_000L) { basicClient.checkStatus() } }
+            val loc = Locale.getDefault()
+            val basicClient = getOrCreateSpeechRecognizer(loc, SpeechRecognizerOptions.Mode.MODE_BASIC)
+            val basicStatus = runBlocking { withTimeout(8_000L) { basicClient.checkStatus() } }
+            if (basicStatus != FeatureStatus.UNAVAILABLE) {
                 FeatureCapability(
                     id = "speech_recognition",
                     group = "audio",
                     label = "Speech Recognition (음성 인식)",
                     status = mapFeatureStatus(basicStatus),
-                    reason = if (basicStatus == FeatureStatus.AVAILABLE) "기본 온디바이스 음성 인식 사용 가능" else statusReason(basicStatus, "음성 인식"),
-                    errorCode = if (basicStatus == FeatureStatus.UNAVAILABLE) "UNAVAILABLE" else "",
+                    reason = if (basicStatus == FeatureStatus.AVAILABLE) {
+                        "ML Kit ASR (Basic · ${loc.toLanguageTag()}) 온디바이스 음성 인식 사용 가능"
+                    } else {
+                        "ML Kit ASR (Basic · ${featureStatusTag(basicStatus)}) ${statusReason(basicStatus, "음성 인식")}"
+                    },
+                    errorCode = "",
                     loaded = speechRecognizer != null
                 )
             } else {
+                val advClient = getOrCreateSpeechRecognizer(loc, SpeechRecognizerOptions.Mode.MODE_ADVANCED)
+                val advStatus = runBlocking { withTimeout(8_000L) { advClient.checkStatus() } }
                 FeatureCapability(
                     id = "speech_recognition",
                     group = "audio",
                     label = "Speech Recognition (음성 인식)",
-                    status = mapFeatureStatus(status),
-                    reason = if (status == FeatureStatus.AVAILABLE) "GenAI 고급 음성 인식 사용 가능" else statusReason(status, "음성 인식"),
-                    errorCode = "",
+                    status = mapFeatureStatus(advStatus),
+                    reason = if (advStatus == FeatureStatus.AVAILABLE) {
+                        "ML Kit ASR (Advanced · ${loc.toLanguageTag()}) 온디바이스 음성 인식 사용 가능"
+                    } else {
+                        "Basic=${featureStatusTag(basicStatus)} / Advanced=${featureStatusTag(advStatus)} · ${statusReason(advStatus, "음성 인식")}"
+                    },
+                    errorCode = if (advStatus == FeatureStatus.UNAVAILABLE) "UNAVAILABLE" else "",
                     loaded = speechRecognizer != null
                 )
             }
@@ -629,7 +657,10 @@ internal class KoraMlKitGenAiBridge(
             val postStatus = runBlocking { withTimeout(8_000L) { client.checkStatus() } }
             if (postStatus != FeatureStatus.AVAILABLE) {
                 resetClientOnDownloadFailure(clean)
-                throw BridgeException("DOWNLOAD_INCOMPLETE", "실시간 음성 번역 모델 다운로드가 완료되지 않았습니다 (${statusReason(postStatus, "실시간 음성 번역")}).")
+                throw BridgeException(
+                    "DOWNLOAD_INCOMPLETE",
+                    "실시간 음성 번역 모델 다운로드 미완료 [${featureStatusTag(postStatus)}] (${statusReason(postStatus, "실시간 음성 번역")})"
+                )
             }
             return "available"
         }
@@ -647,10 +678,12 @@ internal class KoraMlKitGenAiBridge(
 
         if (clean == "speech_recognition") {
             val loc = Locale.getDefault()
-            var client = getOrCreateSpeechRecognizer(loc, SpeechRecognizerOptions.Mode.MODE_ADVANCED)
+            var modeLabel = "MODE_BASIC"
+            var client = getOrCreateSpeechRecognizer(loc, SpeechRecognizerOptions.Mode.MODE_BASIC)
             var status = runBlocking { withTimeout(10_000L) { client.checkStatus() } }
             if (status == FeatureStatus.UNAVAILABLE) {
-                client = getOrCreateSpeechRecognizer(loc, SpeechRecognizerOptions.Mode.MODE_BASIC)
+                modeLabel = "MODE_ADVANCED"
+                client = getOrCreateSpeechRecognizer(loc, SpeechRecognizerOptions.Mode.MODE_ADVANCED)
                 status = runBlocking { withTimeout(10_000L) { client.checkStatus() } }
             }
             if (status == FeatureStatus.AVAILABLE) {
@@ -658,13 +691,19 @@ internal class KoraMlKitGenAiBridge(
                 return "available"
             }
             if (status == FeatureStatus.UNAVAILABLE) {
-                throw BridgeException("UNAVAILABLE", "이 기기에서 ML Kit 음성 인식을 다운로드할 수 없습니다.")
+                throw BridgeException(
+                    "UNAVAILABLE",
+                    "이 기기에서 ML Kit 음성 인식($modeLabel, ${loc.toLanguageTag()})을 다운로드할 수 없습니다 [${featureStatusTag(status)}]."
+                )
             }
             collectDownloadFlow(clean, client.download(), listener)
             val postStatus = runBlocking { withTimeout(8_000L) { client.checkStatus() } }
             if (postStatus != FeatureStatus.AVAILABLE) {
                 resetClientOnDownloadFailure(clean)
-                throw BridgeException("DOWNLOAD_INCOMPLETE", "음성 인식 모델 다운로드가 완료되지 않았습니다 (${statusReason(postStatus, "음성 인식")}).")
+                throw BridgeException(
+                    "DOWNLOAD_INCOMPLETE",
+                    "음성 인식 모델($modeLabel) 다운로드 미완료 [${featureStatusTag(postStatus)}] (${statusReason(postStatus, "음성 인식")})"
+                )
             }
             return "available"
         }
@@ -730,7 +769,10 @@ internal class KoraMlKitGenAiBridge(
             val postStatus = runBlocking { withTimeout(8_000L) { model.checkStatus() } }
             if (postStatus != FeatureStatus.AVAILABLE) {
                 resetClientOnDownloadFailure(clean)
-                throw BridgeException("DOWNLOAD_INCOMPLETE", "임베딩 모델 다운로드가 완료되지 않았습니다.")
+                throw BridgeException(
+                    "DOWNLOAD_INCOMPLETE",
+                    "임베딩 모델 다운로드 미완료 [${featureStatusTag(postStatus)}] (${statusReason(postStatus, "시맨틱 임베딩")})"
+                )
             }
             return "available"
         }
@@ -841,9 +883,14 @@ internal class KoraMlKitGenAiBridge(
         if (all || clean == "text_to_speech") {
             stopTts()
             synchronized(lock) {
+                androidTts?.let {
+                    runCatching { it.shutdown() }
+                    androidTts = null
+                }
                 speechSynthesizer?.let {
                     runCatching { it.close() }
                     speechSynthesizer = null
+                    speechSynthesizerLocaleTag = ""
                     released.add("text_to_speech")
                 }
             }
@@ -1097,17 +1144,18 @@ internal class KoraMlKitGenAiBridge(
         stopSpeechRecognition()
         val loc = parseLocale(localeTag)
         val initialMode = if (preferAdvanced) SpeechRecognizerOptions.Mode.MODE_ADVANCED else SpeechRecognizerOptions.Mode.MODE_BASIC
+        val fallbackMode = if (preferAdvanced) SpeechRecognizerOptions.Mode.MODE_BASIC else SpeechRecognizerOptions.Mode.MODE_ADVANCED
         var client = getOrCreateSpeechRecognizer(loc, initialMode)
         var status = runBlocking { withTimeout(10_000L) { client.checkStatus() } }
-        if (status == FeatureStatus.UNAVAILABLE && initialMode == SpeechRecognizerOptions.Mode.MODE_ADVANCED) {
-            client = getOrCreateSpeechRecognizer(loc, SpeechRecognizerOptions.Mode.MODE_BASIC)
+        if (status == FeatureStatus.UNAVAILABLE) {
+            client = getOrCreateSpeechRecognizer(loc, fallbackMode)
             status = runBlocking { withTimeout(10_000L) { client.checkStatus() } }
         }
         if (status != FeatureStatus.AVAILABLE) {
             val msg = when (status) {
-                FeatureStatus.DOWNLOADABLE -> "음성 인식 모델 다운로드가 필요합니다. [설정 → ML Kit GenAI]에서 다운로드해 주세요."
-                FeatureStatus.DOWNLOADING -> "음성 인식 모델이 현재 다운로드 중입니다."
-                else -> "이 기기에서는 ML Kit GenAI 음성 인식을 사용할 수 없습니다."
+                FeatureStatus.DOWNLOADABLE -> "음성 인식 모델 다운로드가 필요합니다 [${featureStatusTag(status)}]. [AI Core]에서 다운로드해 주세요."
+                FeatureStatus.DOWNLOADING -> "음성 인식 모델이 현재 다운로드 중입니다 [${featureStatusTag(status)}]."
+                else -> "이 기기에서는 ML Kit GenAI 음성 인식(${loc.toLanguageTag()})을 사용할 수 없습니다 [${featureStatusTag(status)}]."
             }
             throw BridgeException("UNAVAILABLE", msg)
         }
@@ -1300,11 +1348,74 @@ internal class KoraMlKitGenAiBridge(
 
     // ==================== 3. Text to Speech (TTS) ====================
 
+    private fun inferVoiceQuality(voiceName: String): String {
+        val lower = voiceName.lowercase(Locale.ROOT)
+        return when {
+            lower.contains("local") -> "오프라인(로컬)"
+            lower.contains("network") -> "네트워크 고품질"
+            lower.contains("wavenet") || lower.contains("neural") || lower.contains("-x-") -> "신경망 음성"
+            else -> "표준"
+        }
+    }
+
+    private fun formatVoiceDisplayName(voice: VoiceInfo, index: Int): String {
+        val locLabel = voice.locale.getDisplayLanguage(Locale.KOREAN).ifBlank { voice.locale.toLanguageTag() }
+        val genderLabel = when (voice.gender) {
+            VoiceInfo.Gender.FEMALE -> "여성"
+            VoiceInfo.Gender.MALE -> "남성"
+            else -> "기본"
+        }
+        val shortCode = voice.name
+            .substringAfter("-x-", "")
+            .substringBefore("-")
+            .ifBlank { "#${index + 1}" }
+            .uppercase(Locale.ROOT)
+        return "$locLabel $genderLabel ${index + 1} ($shortCode)"
+    }
+
+    @Throws(BridgeException::class)
+    fun listTtsVoices(localeTag: String?): List<TtsVoiceDescriptor> {
+        val loc = if (localeTag.isNullOrBlank()) Locale.getDefault() else parseLocale(localeTag)
+        val client = getOrCreateTtsClient(loc)
+        val voices = runBlocking {
+            withTimeout(10_000L) {
+                val primary = client.getSupportedVoices(loc)
+                if (primary.isNotEmpty()) primary else client.getSupportedVoices(Locale.US)
+            }
+        }
+        return voices.mapIndexed { idx, v ->
+            val stRes = runCatching {
+                runBlocking { withTimeout(3_000L) { client.checkStatus(v) } }
+            }.getOrNull()
+            val statusStr = when {
+                stRes == null -> "available"
+                stRes.status == FeatureStatus.UNAVAILABLE ||
+                    stRes.unavailableReason != FeatureStatusResult.UnavailableReason.NONE -> "unavailable"
+                else -> mapFeatureStatus(stRes.status)
+            }
+            val genderStr = when (v.gender) {
+                VoiceInfo.Gender.FEMALE -> "female"
+                VoiceInfo.Gender.MALE -> "male"
+                else -> "unknown"
+            }
+            TtsVoiceDescriptor(
+                voiceId = v.name,
+                displayName = formatVoiceDisplayName(v, idx),
+                locale = v.locale.toLanguageTag(),
+                gender = genderStr,
+                quality = inferVoiceQuality(v.name),
+                status = statusStr
+            )
+        }
+    }
+
     @Throws(BridgeException::class)
     fun synthesizeTts(
         text: String,
         localeTag: String?,
         voiceName: String?,
+        speechRate: Float = 1.0f,
+        pitch: Float = 1.0f,
         listener: TtsListener
     ): String {
         val cleanText = text.trim()
@@ -1312,7 +1423,7 @@ internal class KoraMlKitGenAiBridge(
             throw BridgeException("REQUEST_PROCESSING_ERROR", "음성으로 읽을 텍스트가 비어 있습니다.")
         }
         stopTts()
-        val loc = parseLocale(localeTag)
+        val loc = if (localeTag.isNullOrBlank()) Locale.getDefault() else parseLocale(localeTag)
         val client = getOrCreateTtsClient(loc)
         val voices = runBlocking {
             withTimeout(8_000L) {
@@ -1327,6 +1438,16 @@ internal class KoraMlKitGenAiBridge(
         } else {
             voices.first()
         }
+        val clampedRate = speechRate.coerceIn(0.5f, 2.0f)
+        val clampedPitch = pitch.coerceIn(0.5f, 2.0f)
+        val needsRateOrPitch = abs(clampedRate - 1.0f) > 0.01f || abs(clampedPitch - 1.0f) > 0.01f
+
+        if (needsRateOrPitch) {
+            if (speakWithAndroidTts(cleanText, selectedVoice.locale, selectedVoice.name, clampedRate, clampedPitch, listener)) {
+                return selectedVoice.name
+            }
+        }
+
         val statusRes = runBlocking { withTimeout(8_000L) { client.checkStatus(selectedVoice) } }
         if (statusRes.status != FeatureStatus.AVAILABLE) {
             val msg = if (statusRes.status == FeatureStatus.DOWNLOADABLE) {
@@ -1377,10 +1498,73 @@ internal class KoraMlKitGenAiBridge(
         return selectedVoice.name
     }
 
+    private fun speakWithAndroidTts(
+        text: String,
+        locale: Locale,
+        voiceId: String,
+        speechRate: Float,
+        pitch: Float,
+        listener: TtsListener
+    ): Boolean {
+        return try {
+            val existing = androidTts
+            val engine: TextToSpeech = if (existing != null) {
+                existing
+            } else {
+                val initLatch = CountDownLatch(1)
+                var initStatus = TextToSpeech.ERROR
+                var created: TextToSpeech? = null
+                created = TextToSpeech(context, { st ->
+                    initStatus = st
+                    initLatch.countDown()
+                }, "com.google.android.tts")
+                val awaited = initLatch.await(5L, TimeUnit.SECONDS)
+                if (!awaited || initStatus != TextToSpeech.SUCCESS) {
+                    runCatching { created.shutdown() }
+                    return false
+                }
+                androidTts = created
+                created
+            }
+            engine.language = locale
+            val matched = engine.voices?.firstOrNull { it.name.equals(voiceId, ignoreCase = true) }
+            if (matched != null) {
+                engine.voice = matched
+            }
+            engine.setSpeechRate(speechRate)
+            engine.setPitch(pitch)
+            val utteranceId = "kora-tts-${System.currentTimeMillis()}"
+            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) {
+                    listener.onStatus("start")
+                }
+
+                override fun onDone(id: String?) {
+                    listener.onStatus("done")
+                }
+
+                @Deprecated("Deprecated in Android API")
+                override fun onError(id: String?) {
+                    listener.onError("TTS_ANDROID_ERROR", "Android TTS 재생 오류")
+                }
+
+                override fun onError(id: String?, errorCode: Int) {
+                    listener.onError("TTS_ANDROID_$errorCode", "Android TTS 재생 오류 (코드 $errorCode)")
+                }
+            })
+            val params = Bundle()
+            val queued = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+            queued == TextToSpeech.SUCCESS
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun stopTts() {
         val job = ttsJob
         ttsJob = null
         job?.cancel()
+        runCatching { androidTts?.stop() }
         val client = speechSynthesizer ?: return
         runCatching { client.stop() }
     }
@@ -1621,9 +1805,10 @@ internal class KoraMlKitGenAiBridge(
     }
 
     private fun getOrCreateSpeechRecognizer(locale: Locale, mode: Int): SpeechRecognizer {
+        val key = "${locale.toLanguageTag()}:$mode"
         synchronized(lock) {
             val existing = speechRecognizer
-            if (existing != null && speechRecognizerMode == mode) {
+            if (existing != null && speechRecognizerKey == key && speechRecognizerMode == mode) {
                 return existing
             }
             runCatching { existing?.close() }
@@ -1634,6 +1819,7 @@ internal class KoraMlKitGenAiBridge(
             val created = SpeechRecognition.getClient(options)
             speechRecognizer = created
             speechRecognizerMode = mode
+            speechRecognizerKey = key
             return created
         }
     }
@@ -1664,14 +1850,17 @@ internal class KoraMlKitGenAiBridge(
     }
 
     private fun getOrCreateTtsClient(locale: Locale): SpeechSynthesizer {
+        val tag = locale.toLanguageTag()
         synchronized(lock) {
             val existing = speechSynthesizer
-            if (existing != null) return existing
+            if (existing != null && speechSynthesizerLocaleTag == tag) return existing
+            runCatching { existing?.close() }
             val options = SpeechSynthesizerOptions.builder(locale)
                 .setVoiceFallbackEnabled(true)
                 .build()
             val created = SpeechSynthesis.getClient(options)
             speechSynthesizer = created
+            speechSynthesizerLocaleTag = tag
             return created
         }
     }
@@ -1757,6 +1946,7 @@ internal class KoraMlKitGenAiBridge(
     fun cancelFeatureDownload(feature: String?): Boolean {
         val clean = (feature ?: "").trim().lowercase(Locale.ROOT)
         if (clean.isEmpty()) return false
+        manuallyCancelledDownloads.add(clean)
         val job = activeDownloadJobs.remove(clean)
         if (job != null) {
             job.cancel(CancellationException("사용자가 다운로드를 취소했습니다."))
@@ -1772,6 +1962,7 @@ internal class KoraMlKitGenAiBridge(
                 "speech_recognition" -> {
                     runCatching { speechRecognizer?.close() }
                     speechRecognizer = null
+                    speechRecognizerKey = ""
                 }
                 "speech_translation" -> {
                     runCatching { speechTranslator?.close() }
@@ -1781,6 +1972,7 @@ internal class KoraMlKitGenAiBridge(
                 "text_to_speech" -> {
                     runCatching { speechSynthesizer?.close() }
                     speechSynthesizer = null
+                    speechSynthesizerLocaleTag = ""
                 }
                 "embedding" -> {
                     runCatching { embeddingModel?.close() }
@@ -1796,71 +1988,70 @@ internal class KoraMlKitGenAiBridge(
         listener: DownloadListener
     ) {
         val clean = feature.trim().lowercase(Locale.ROOT)
+        manuallyCancelledDownloads.remove(clean)
         activeDownloadJobs.remove(clean)?.cancel()
 
         var totalBytes = 0L
         var lastBytes = -1L
-        var lastEventAt = System.currentTimeMillis()
-        var started = false
         var receivedCompleted = false
-        var failedException: BridgeException? = null
+        val failedException = AtomicReference<BridgeException?>(null)
 
         val collectorJob = scope.launch {
-            flow.collect { status ->
-                lastEventAt = System.currentTimeMillis()
-                when (status) {
-                    is DownloadStatus.DownloadStarted -> {
-                        started = true
-                        totalBytes = max(0L, status.bytesToDownload)
-                        listener.onStarted(totalBytes)
-                    }
-                    is DownloadStatus.DownloadProgress -> {
-                        started = true
-                        val dl = max(0L, status.totalBytesDownloaded)
-                        if (dl != lastBytes) {
-                            lastBytes = dl
+            try {
+                flow.collect { status ->
+                    when (status) {
+                        is DownloadStatus.DownloadStarted -> {
+                            totalBytes = max(0L, status.bytesToDownload)
+                            listener.onStarted(totalBytes)
                         }
-                        val pct = if (totalBytes > 0L) {
-                            ((dl * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                        } else {
-                            -1
+                        is DownloadStatus.DownloadProgress -> {
+                            val dl = max(0L, status.totalBytesDownloaded)
+                            if (dl != lastBytes) {
+                                lastBytes = dl
+                            }
+                            val pct = if (totalBytes > 0L) {
+                                ((dl * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                            } else {
+                                -1
+                            }
+                            listener.onProgress(dl, totalBytes, pct)
                         }
-                        listener.onProgress(dl, totalBytes, pct)
-                    }
-                    is DownloadStatus.DownloadCompleted -> {
-                        receivedCompleted = true
-                        listener.onCompleted()
-                    }
-                    is DownloadStatus.DownloadFailed -> {
-                        val mapped = mapAnyException(status.e, "모델 다운로드 실패")
-                        failedException = mapped
-                        listener.onFailed(mapped.errorCode, mapped.message)
-                        throw mapped
+                        is DownloadStatus.DownloadCompleted -> {
+                            receivedCompleted = true
+                            listener.onCompleted()
+                        }
+                        is DownloadStatus.DownloadFailed -> {
+                            val mapped = mapAnyException(status.e, "모델 다운로드 실패")
+                            failedException.set(mapped)
+                            listener.onFailed(mapped.errorCode, mapped.message)
+                        }
                     }
                 }
+            } catch (ce: CancellationException) {
+                if (!manuallyCancelledDownloads.contains(clean) && !receivedCompleted && failedException.get() == null) {
+                    val rawDetail = ce.cause?.let { "${it.javaClass.simpleName}: ${it.message}" }
+                        ?: ce.message
+                        ?: "Flow cancelled internally"
+                    val mapped = mapAnyException(ce.cause ?: ce, "다운로드 스트림 중단 ($rawDetail)")
+                    failedException.set(mapped)
+                    listener.onFailed(mapped.errorCode, mapped.message)
+                }
+            } catch (t: Throwable) {
+                val mapped = mapAnyException(t, "모델 다운로드 예외")
+                failedException.set(mapped)
+                listener.onFailed(mapped.errorCode, mapped.message)
             }
         }
         activeDownloadJobs[clean] = collectorJob
 
         try {
             val startedAt = System.currentTimeMillis()
-            val maxTotalMs = 15 * 60_000L
-            val initialStallMs = 45_000L
-            val progressStallMs = 75_000L
+            val maxTotalMs = 30 * 60_000L
             runBlocking {
                 while (collectorJob.isActive) {
-                    val now = System.currentTimeMillis()
-                    if (now - startedAt > maxTotalMs) {
-                        val err = BridgeException("DOWNLOAD_TIMEOUT", "모델 다운로드 제한 시간(15분)을 초과했습니다.")
-                        collectorJob.cancel(CancellationException(err.message))
-                        throw err
-                    }
-                    val stallLimit = if (started) progressStallMs else initialStallMs
-                    if (now - lastEventAt > stallLimit) {
-                        val err = BridgeException(
-                            "DOWNLOAD_TIMEOUT",
-                            "모델 다운로드 응답이 없어 중단했습니다. 네트워크·Google Speech Services 상태를 확인 후 다시 시도해 주세요."
-                        )
+                    if (System.currentTimeMillis() - startedAt > maxTotalMs) {
+                        val err = BridgeException("DOWNLOAD_TIMEOUT", "모델 다운로드 제한 시간(30분)을 초과했습니다.")
+                        failedException.set(err)
                         collectorJob.cancel(CancellationException(err.message))
                         throw err
                     }
@@ -1868,17 +2059,20 @@ internal class KoraMlKitGenAiBridge(
                 }
                 collectorJob.join()
             }
-            failedException?.let { throw it }
-            if (collectorJob.isCancelled && !receivedCompleted) {
-                throw BridgeException("CANCELLED", "모델 다운로드가 취소되었습니다.")
+            failedException.get()?.let { throw it }
+            if (manuallyCancelledDownloads.remove(clean)) {
+                throw BridgeException("CANCELLED", "사용자가 모델 다운로드를 취소했습니다.")
             }
             if (!receivedCompleted) {
-                throw BridgeException("DOWNLOAD_INCOMPLETE", "모델 다운로드가 완료 신호 없이 종료되었습니다.")
+                throw BridgeException(
+                    "DOWNLOAD_INCOMPLETE",
+                    "모델 다운로드가 완료 이벤트 없이 종료되었습니다 (feature=$clean, bytes=${max(0L, lastBytes)}/$totalBytes)."
+                )
             }
         } catch (t: Throwable) {
             resetClientOnDownloadFailure(clean)
             if (t is BridgeException) {
-                if (failedException == null) {
+                if (failedException.get() == null) {
                     listener.onFailed(t.errorCode, t.message)
                 }
                 throw t
@@ -1888,6 +2082,7 @@ internal class KoraMlKitGenAiBridge(
             throw mapped
         } finally {
             activeDownloadJobs.remove(clean, collectorJob)
+            manuallyCancelledDownloads.remove(clean)
         }
     }
 
@@ -2046,6 +2241,14 @@ internal class KoraMlKitGenAiBridge(
         }
     }
 
+    private fun featureStatusTag(code: Int): String = when (code) {
+        FeatureStatus.AVAILABLE -> "FeatureStatus.AVAILABLE($code)"
+        FeatureStatus.DOWNLOADABLE -> "FeatureStatus.DOWNLOADABLE($code)"
+        FeatureStatus.DOWNLOADING -> "FeatureStatus.DOWNLOADING($code)"
+        FeatureStatus.UNAVAILABLE -> "FeatureStatus.UNAVAILABLE($code)"
+        else -> "FeatureStatus.UNKNOWN($code)"
+    }
+
     private fun mapFeatureStatus(code: Int): String = when (code) {
         FeatureStatus.AVAILABLE -> "available"
         FeatureStatus.DOWNLOADABLE -> "downloadable"
@@ -2112,7 +2315,17 @@ internal class KoraMlKitGenAiBridge(
             return BridgeException(raw.errorCode, raw.message ?: fallbackPrefix, raw.retryDelaySec, raw)
         }
         val mapped = KoraAiCoreBridge.mapException(raw, fallbackPrefix)
-        val msg = mapped.message ?: fallbackPrefix
+        val baseMsg = mapped.message ?: fallbackPrefix
+        val rawClass = raw.javaClass.simpleName
+        val rawErrCode = if (raw is GenAiException) "GenAiException(code=${raw.errorCode})" else rawClass
+        val rawText = raw.message?.trim().orEmpty()
+        val msg = if (rawText.isNotEmpty() && !baseMsg.contains(rawText)) {
+            "$baseMsg [$rawErrCode: $rawText]"
+        } else if (!baseMsg.contains(rawErrCode)) {
+            "$baseMsg [$rawErrCode]"
+        } else {
+            baseMsg
+        }
         val lower = msg.lowercase(Locale.ROOT)
         val code = if (lower.contains("language") || lower.contains("locale")) "UNSUPPORTED_LANGUAGE" else mapped.errorCode
         return BridgeException(code, msg, mapped.retryDelaySec, raw)

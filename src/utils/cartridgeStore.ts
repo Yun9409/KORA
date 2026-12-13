@@ -67,6 +67,19 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
     createdAt: 'builtin',
   },
   {
+    id: 'pack-agents',
+    name: '에이전트',
+    subtitle: '커스텀 에이전트 · 스킬 통합 관리',
+    version: 'builtin',
+    author: 'Kora',
+    kind: 'builtin_agents',
+    icon: 'bot',
+    accent: '#7C3AED',
+    mounted: true,
+    builtin: true,
+    createdAt: 'builtin',
+  },
+  {
     id: 'pack-group',
     name: '그룹',
     subtitle: '여러 캐릭터와 함께 대화',
@@ -248,6 +261,13 @@ function mergeCartridgesList(savedList: KoraCartridge[]): KoraCartridge[] {
         const risuIdx = merged.findIndex((m) => m.id === 'pack-risu');
         if (risuIdx >= 0) {
           merged.splice(risuIdx + 1, 0, { ...b });
+          continue;
+        }
+      }
+      if (b.id === 'pack-agents') {
+        const aiCoreIdx = merged.findIndex((m) => m.id === 'pack-aicore');
+        if (aiCoreIdx >= 0) {
+          merged.splice(aiCoreIdx + 1, 0, { ...b });
           continue;
         }
       }

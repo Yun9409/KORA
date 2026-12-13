@@ -102,6 +102,9 @@ const LocaleEmulatorView = lazy(() =>
 const AiCoreHubView = lazy(() =>
   import('./components/AiCoreHubView').then((m) => ({ default: m.AiCoreHubView }))
 );
+const AgentHubView = lazy(() =>
+  import('./components/AgentHubView').then((m) => ({ default: m.AgentHubView }))
+);
 import {
   deleteWebAppBundleFromIdb,
   loadCartridges,
@@ -201,15 +204,17 @@ function sanitizeLoadedModels(raw: unknown): LocalModel[] {
     .filter((m) => {
       if (!m || typeof m.filePath !== 'string' || !m.filePath.trim()) return false;
       const lower = (m.fileName || '').toLowerCase();
-      if (!/\.(gguf|litertlm|task)$/i.test(lower)) return false;
+      if (!/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) return false;
       if (m.category !== 'llm' && m.category !== 'encoder') return false;
       if (lower.endsWith('.gguf') && !isMmproj(lower) && isDiffusionGguf(lower)) return false;
       return true;
     })
     .map((m) => {
       const lower = (m.fileName || '').toLowerCase();
-      const isLiteRt = lower.endsWith('.litertlm') || lower.endsWith('.task');
-      if (isLiteRt && m.category === 'encoder') {
+      const isLiteRtLlm =
+        (lower.endsWith('.litertlm') || lower.endsWith('.task')) &&
+        !/embedding|segment|magic_touch/i.test(lower);
+      if (isLiteRtLlm && m.category === 'encoder') {
         return {
           ...m,
           category: 'llm' as const,
@@ -274,6 +279,7 @@ const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
   locale: '언어 복구',
   models: '설정',
   aicore: 'AI Core',
+  agents: '에이전트',
   settings: '설정',
 };
 
@@ -1452,6 +1458,9 @@ export default function App() {
         case 'builtin_aicore':
           navigateToTab('aicore');
           return;
+        case 'builtin_agents':
+          navigateToTab('agents');
+          return;
         case 'builtin_chat':
           navigateToTab('chat');
           return;
@@ -2003,6 +2012,7 @@ export default function App() {
     locale: t('app.locale'),
     models: t('app.settings'),
     aicore: 'AI Core',
+    agents: '에이전트',
     settings: t('app.settings'),
   };
 
@@ -2525,10 +2535,20 @@ export default function App() {
                 settings={settings}
                 models={models}
                 onUpdateSettings={updateSettings}
+                onAddModel={(m) => setModels((prev) => [m, ...prev])}
                 onOpenSettings={() => {
                   setSettingsInitialSection('inference');
                   navigateToTab('settings');
                 }}
+              />
+            )}
+
+            {activeTab === 'agents' && (
+              <AgentHubView
+                settings={settings}
+                models={models}
+                onOpenChat={() => navigateToTab('chat')}
+                onOpenWorkshop={() => navigateToTab('workshop')}
               />
             )}
 

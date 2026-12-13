@@ -59,7 +59,11 @@ export interface HubDownloadItem {
   sizeMB?: number;
   baseArch: string;
   autoSlot?: 'llm' | 'mmproj';
+  runtimeTag?: string;
+  repoId?: string;
 }
+
+export type HuggingFaceSearchFilter = 'all' | 'gguf' | 'litert' | 'onnx_tflite';
 
 const IMAGE_DIFFUSION_TAG_SET = new Set([
   'text-to-image',
@@ -105,98 +109,73 @@ function isImageDiffusionText(text: string): boolean {
 }
 
 /**
- * Curated verified Hugging Face direct-download on-device LLM weights (.gguf)
+ * Curated Edge Gallery on-device model catalog (strictly 4 verified packages, saved under Download/KoraModels/)
  */
 export const CURATED_ONDEVICE_PACKAGES: HubDownloadItem[] = [
   {
-    id: 'curated-qwen3-4b-gguf',
-    name: 'Qwen3-4B Instruct 2507 (Q4_K_M · GGUF)',
-    subtitle: '빠른 모바일 응답 속도 · 한국어/롤플레이 균형형 경량 LLM (8GB+ RAM 권장)',
+    id: 'curated-embeddinggemma-2',
+    name: 'EmbeddingGemma-2',
+    subtitle: 'NPU/GPU · 시맨틱 검색·로어북/LTM 임베딩용 (LiteRT-LM)',
     source: 'huggingface',
-    category: 'llm',
-    subdir: 'llm',
-    fileName: 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf',
+    category: 'encoder',
+    subdir: 'KoraModels',
+    fileName: 'embeddinggemma-2-740m.litertlm',
     downloadUrl:
-      'https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf',
-    sizeLabel: '2.50 GB',
-    sizeMB: 2560,
+      'https://huggingface.co/litert-community/embeddinggemma-2-740m-litert-lm/resolve/main/embeddinggemma-2-740m.litertlm',
+    sizeLabel: '462 MB',
+    sizeMB: 462,
     baseArch: 'LLM',
-    autoSlot: 'llm',
+    runtimeTag: 'NPU/GPU · LiteRT',
+    repoId: 'litert-community/embeddinggemma-2-740m-litert-lm',
   },
   {
-    id: 'curated-gemma3-4b-gguf',
-    name: 'Gemma 3 4B Instruct (Q4_K_M · GGUF)',
-    subtitle: '가벼운 메모리 점유 · 안정적인 한국어 대화 및 번역 지원 (8GB+ RAM 권장)',
+    id: 'curated-tinygarden-270m',
+    name: 'TinyGarden-270M',
+    subtitle: 'FunctionGemma 270M · 초경량 함수/툴 호출용 (.litertlm)',
     source: 'huggingface',
     category: 'llm',
-    subdir: 'llm',
-    fileName: 'gemma-3-4b-it-Q4_K_M.gguf',
+    subdir: 'KoraModels',
+    fileName: 'tiny_garden_q8_ekv1024.litertlm',
     downloadUrl:
-      'https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf',
-    sizeLabel: '2.49 GB',
-    sizeMB: 2550,
+      'https://huggingface.co/litert-community/functiongemma-270m-ft-tiny-garden/resolve/main/tiny_garden_q8_ekv1024.litertlm',
+    sizeLabel: '276 MB',
+    sizeMB: 276,
     baseArch: 'LLM',
     autoSlot: 'llm',
+    runtimeTag: 'FunctionGemma · LiteRT',
+    repoId: 'litert-community/functiongemma-270m-ft-tiny-garden',
   },
   {
-    id: 'curated-qwen3-8b-gguf',
-    name: 'Qwen3-8B (Q4_K_M · GGUF)',
-    subtitle: '고품질 한국어 서사·추론 겸용 온디바이스 LLM (12GB+ RAM 권장)',
+    id: 'curated-mobileactions-270m',
+    name: 'MobileActions-270M',
+    subtitle: 'FunctionGemma 270M · 모바일 액션/에이전트 제어용 (.litertlm)',
     source: 'huggingface',
     category: 'llm',
-    subdir: 'llm',
-    fileName: 'Qwen3-8B-Q4_K_M.gguf',
+    subdir: 'KoraModels',
+    fileName: 'mobile_actions_q8_ekv1024.litertlm',
     downloadUrl:
-      'https://huggingface.co/unsloth/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q4_K_M.gguf',
-    sizeLabel: '5.03 GB',
-    sizeMB: 5150,
+      'https://huggingface.co/litert-community/functiongemma-270m-ft-mobile-actions/resolve/main/mobile_actions_q8_ekv1024.litertlm',
+    sizeLabel: '276 MB',
+    sizeMB: 276,
     baseArch: 'LLM',
     autoSlot: 'llm',
+    runtimeTag: 'FunctionGemma · Agent',
+    repoId: 'litert-community/functiongemma-270m-ft-mobile-actions',
   },
   {
-    id: 'curated-qwen35-9b-gguf',
-    name: 'Qwen3.5-9B (Q4_K_M · GGUF)',
-    subtitle: '긴 컨텍스트 롤플레이 및 한국어 문체 최적화 9B LLM (12GB+ RAM 권장)',
+    id: 'curated-magic-touch',
+    name: 'Magic touch',
+    subtitle: 'MediaPipe InteractiveSegmenter · 이미지 세그멘테이션용 (.tflite)',
     source: 'huggingface',
-    category: 'llm',
-    subdir: 'llm',
-    fileName: 'Qwen3.5-9B-Q4_K_M.gguf',
+    category: 'encoder',
+    subdir: 'KoraModels',
+    fileName: 'magic_touch.tflite',
     downloadUrl:
-      'https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf',
-    sizeLabel: '5.29 GB',
-    sizeMB: 5417,
+      'https://storage.googleapis.com/mediapipe-models/interactive_segmenter/magic_touch/float32/1/magic_touch.tflite',
+    sizeLabel: '5.9 MB',
+    sizeMB: 6,
     baseArch: 'LLM',
-    autoSlot: 'llm',
-  },
-  {
-    id: 'curated-gemma3-12b-gguf',
-    name: 'Gemma 3 12B Instruct (Q4_K_M · GGUF)',
-    subtitle: '고품질 한국어 창작·캐릭터 대화용 중형 LLM (16GB RAM / mmap 권장)',
-    source: 'huggingface',
-    category: 'llm',
-    subdir: 'llm',
-    fileName: 'gemma-3-12b-it-Q4_K_M.gguf',
-    downloadUrl:
-      'https://huggingface.co/unsloth/gemma-3-12b-it-GGUF/resolve/main/gemma-3-12b-it-Q4_K_M.gguf',
-    sizeLabel: '7.30 GB',
-    sizeMB: 7475,
-    baseArch: 'LLM',
-    autoSlot: 'llm',
-  },
-  {
-    id: 'curated-llama32-3b-gguf',
-    name: 'Llama 3.2 3B Instruct (Q4_K_M · GGUF)',
-    subtitle: '초경량 고속 응답 LLM (저메모리 기기 및 빠른 번역용)',
-    source: 'huggingface',
-    category: 'llm',
-    subdir: 'llm',
-    fileName: 'Llama-3.2-3B-Instruct-Q4_K_M.gguf',
-    downloadUrl:
-      'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf',
-    sizeLabel: '2.02 GB',
-    sizeMB: 2068,
-    baseArch: 'LLM',
-    autoSlot: 'llm',
+    runtimeTag: 'MediaPipe · TFLite',
   },
 ];
 
@@ -240,18 +219,40 @@ export interface HuggingFaceRepoFile {
 export async function searchHuggingFaceModels(
   query: string,
   hfToken?: string,
-  limit = 16
+  limit = 16,
+  filter: HuggingFaceSearchFilter = 'all'
 ): Promise<HuggingFaceRepoSearchItem[]> {
   const rawQuery = query.trim();
-  const q = rawQuery
-    ? /gguf|litert|task/i.test(rawQuery)
-      ? rawQuery
-      : `${rawQuery} gguf`
-    : 'gguf';
-  const fetchLimit = Math.min(40, Math.max(limit * 2, 24));
-  const url = `https://huggingface.co/api/models?pipeline_tag=text-generation&search=${encodeURIComponent(
-    q
-  )}&sort=downloads&direction=-1&limit=${fetchLimit}`;
+  let effectiveQuery = rawQuery;
+  if (filter === 'gguf') {
+    effectiveQuery = rawQuery ? (/gguf/i.test(rawQuery) ? rawQuery : `${rawQuery} gguf`) : 'gguf';
+  } else if (filter === 'litert') {
+    effectiveQuery = rawQuery
+      ? /litert|task|gemma/i.test(rawQuery)
+        ? rawQuery
+        : `${rawQuery} litert`
+      : 'litert-community';
+  } else if (filter === 'onnx_tflite') {
+    effectiveQuery = rawQuery
+      ? /onnx|tflite/i.test(rawQuery)
+        ? rawQuery
+        : `${rawQuery} onnx`
+      : 'onnx';
+  } else if (!rawQuery) {
+    effectiveQuery = 'litert-community';
+  }
+
+  const fetchLimit = Math.min(48, Math.max(limit * 2, 24));
+  const params = new URLSearchParams({
+    search: effectiveQuery,
+    sort: 'downloads',
+    direction: '-1',
+    limit: String(fetchLimit),
+  });
+  if (filter === 'gguf') {
+    params.set('filter', 'gguf');
+  }
+  const url = `https://huggingface.co/api/models?${params.toString()}`;
   const res = await resolveRemoteOrJsonCall({
     targetUrl: url,
     method: 'GET',
@@ -274,14 +275,6 @@ export async function searchHuggingFaceModels(
       const tags = (item.tags || []).map((t) => t.toLowerCase());
       if (tags.some((t) => IMAGE_DIFFUSION_TAG_SET.has(t))) return false;
       if (isImageDiffusionText(repoId)) return false;
-      if (
-        item.pipeline_tag &&
-        item.pipeline_tag !== 'text-generation' &&
-        item.pipeline_tag !== 'image-text-to-text' &&
-        item.pipeline_tag !== 'conversational'
-      ) {
-        return false;
-      }
       return true;
     })
     .map((item) => ({
@@ -296,7 +289,8 @@ export async function searchHuggingFaceModels(
 
 export async function fetchHuggingFaceRepoFiles(
   repoId: string,
-  hfToken?: string
+  hfToken?: string,
+  filter: HuggingFaceSearchFilter = 'all'
 ): Promise<HuggingFaceRepoFile[]> {
   const url = `https://huggingface.co/api/models/${repoId}/tree/main?recursive=true`;
   const res = await resolveRemoteOrJsonCall({
@@ -310,7 +304,15 @@ export async function fetchHuggingFaceRepoFiles(
     .filter((f) => {
       if (f.type !== 'file' || !f.path) return false;
       const lower = f.path.toLowerCase();
-      if (!/\.(gguf|litertlm|task)$/i.test(lower)) return false;
+      if (filter === 'gguf') {
+        if (!lower.endsWith('.gguf')) return false;
+      } else if (filter === 'litert') {
+        if (!/\.(litertlm|task)$/i.test(lower)) return false;
+      } else if (filter === 'onnx_tflite') {
+        if (!/\.(onnx|tflite)$/i.test(lower)) return false;
+      } else {
+        if (!/\.(gguf|litertlm|task|onnx|tflite)$/i.test(lower)) return false;
+      }
       if (isImageDiffusionText(lower)) return false;
       return true;
     })

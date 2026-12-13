@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ArrowLeft,
   BookOpen,
+  Bot,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -48,9 +49,12 @@ import type {
   ExtractedImageMeta,
   GallerySourceType,
   GroupWorldview,
+  KoraCustomAgent,
+  KoraCustomSkill,
   LocalModel,
   LtmMemoryNode,
   LtmSettings,
+  MlKitAgentToolId,
   PresetToggle,
   RisuPreset,
   UserPersona,
@@ -122,6 +126,15 @@ import {
   shouldShowMlKitFeatureButton,
   summarizeWithMlKit,
 } from '../utils/mlKitGenAiService';
+import {
+  composeAgentSystemPrompt,
+  hydrateAgentHubFromIdb,
+  loadActiveChatAgentId,
+  loadCustomAgents,
+  loadCustomSkills,
+  saveActiveChatAgentId,
+  subscribeAgentHub,
+} from '../utils/agentHubStore';
 import {
   ImageMetaGenerateModal,
   type MetaGenerateSubmission,
@@ -589,6 +602,36 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingMsgDraft, setEditingMsgDraft] = useState('');
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+
+  // Custom Agents & Skills Hub integration
+  const [customAgents, setCustomAgents] = useState<KoraCustomAgent[]>(() => loadCustomAgents());
+  const [customSkills, setCustomSkills] = useState<KoraCustomSkill[]>(() => loadCustomSkills());
+  const [activeChatAgentId, setActiveChatAgentId] = useState<string>(() =>
+    loadActiveChatAgentId()
+  );
+
+  useEffect(() => {
+    void hydrateAgentHubFromIdb().then(({ agents, skills }) => {
+      setCustomAgents(agents);
+      setCustomSkills(skills);
+      setActiveChatAgentId(loadActiveChatAgentId());
+    });
+    return subscribeAgentHub(() => {
+      setCustomAgents(loadCustomAgents());
+      setCustomSkills(loadCustomSkills());
+      setActiveChatAgentId(loadActiveChatAgentId());
+    });
+  }, []);
+
+  const activeCustomAgent = useMemo(
+    () => customAgents.find((a) => a.id === activeChatAgentId) || null,
+    [customAgents, activeChatAgentId]
+  );
+
+  const handleSelectChatAgent = (agentId: string) => {
+    setActiveChatAgentId(agentId);
+    saveActiveChatAgentId(agentId);
+  };
 
   const activeModelChipLabel = useMemo(() => {
     if (settings.activeLlmRuntime === 'aicore') {
@@ -1715,7 +1758,47 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       const hasVisionInput = apiMessages.some(
         (m) => Boolean(m.images && m.images.length > 0)
       );
-      const effectiveChatSettings = applyPresetSampling(settings, activePreset);
+      const baseChatSettings = applyPresetSampling(settings, activePreset);
+      const effectiveChatSettings: EngineSettings = (() => {
+        if (!activeCustomAgent) return baseChatSettings;
+        const next: EngineSettings = {
+          ...baseChatSettings,
+          ...(typeof activeCustomAgent.temperature === 'number'
+            ? { temperature: activeCustomAgent.temperature }
+            : {}),
+        };
+        if (activeCustomAgent.engineMode === 'aicore') {
+          next.activeLlmRuntime = 'aicore';
+          next.mlKitGenAi = {
+            ...(next.mlKitGenAi || {
+              enabled: true,
+              disabledFeatures: [],
+              enableAgentToolsInChat: true,
+              enableSemanticGallerySearch: true,
+              enableSemanticRagRerank: true,
+            }),
+            enabled: true,
+            enableAgentToolsInChat: true,
+          };
+        } else if (activeCustomAgent.engineMode === 'local') {
+          const pickedLocal =
+            localLlms.find((m) => m.id === activeCustomAgent.localModelId) || localLlms[0];
+          const isLiteRtPicked =
+            pickedLocal &&
+            ((pickedLocal.format || '').toUpperCase() === 'LITERT' ||
+              /\.(litertlm|task)$/i.test(pickedLocal.fileName));
+          next.activeLlmRuntime = isLiteRtPicked ? 'litert_native' : 'llama_native';
+          if (pickedLocal) {
+            next.activeLocalModelId = pickedLocal.id;
+          }
+        } else if (activeCustomAgent.engineMode === 'api') {
+          next.activeLlmRuntime = 'api';
+        }
+        return next;
+      })();
+      const customAgentPromptBlock = activeCustomAgent
+        ? composeAgentSystemPrompt(activeCustomAgent, customSkills)
+        : '';
       const isLocalRuntimeForRun =
         effectiveChatSettings.activeLlmRuntime === 'llama_native' ||
         effectiveChatSettings.activeLlmRuntime === 'litert_native' ||
@@ -1743,6 +1826,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           )
         : effectiveChatSettings.llmModelName || '';
       let systemPromptForRun = [
+        customAgentPromptBlock,
         promptBundleForRun.staticSystemPrompt,
         promptBundleForRun.dynamicTurnContext,
       ]
@@ -1758,7 +1842,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           }
         }
         if (lastUserApiIdx >= 0) {
-          systemPromptForRun = promptBundleForRun.staticSystemPrompt;
+          systemPromptForRun = [customAgentPromptBlock, promptBundleForRun.staticSystemPrompt]
+            .filter(Boolean)
+            .join('\n\n');
           apiMessages[lastUserApiIdx] = {
             ...apiMessages[lastUserApiIdx],
             content: `${promptBundleForRun.dynamicTurnContext}\n\n${apiMessages[lastUserApiIdx].content}`,
@@ -1775,18 +1861,23 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             throw abortErr;
           }
           setLlmStatusMsg(null);
-          if (
+          const allowAgentRunner =
             effectiveChatSettings.activeLlmRuntime === 'aicore' &&
-            effectiveChatSettings.mlKitGenAi?.enableAgentToolsInChat !== false &&
-            isMlKitFeatureUsable('agent', effectiveChatSettings) &&
-            !hasVisionInput
-          ) {
+            !hasVisionInput &&
+            (Boolean(activeCustomAgent) ||
+              (effectiveChatSettings.mlKitGenAi?.enableAgentToolsInChat !== false &&
+                isMlKitFeatureUsable('agent', effectiveChatSettings)));
+          if (allowAgentRunner) {
             try {
               const lastUserText =
                 [...apiMessages].reverse().find((m) => m.role === 'user')?.content || '';
               if (lastUserText.trim()) {
                 const agentOut = await runMlKitAgentWithTools({
-                  sessionId: sanitizeMlKitSessionId(`solo:${activeChar.id}:${targetSessionId}`),
+                  sessionId: sanitizeMlKitSessionId(
+                    activeCustomAgent
+                      ? `solo:${activeChar.id}:${targetSessionId}:agent:${activeCustomAgent.id}`
+                      : `solo:${activeChar.id}:${targetSessionId}`
+                  ),
                   systemInstruction: systemPromptForRun,
                   userMessage: lastUserText,
                   settings: effectiveChatSettings,
@@ -1878,18 +1969,53 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         scenePromptDraft: `${activeChar.name}, ${String(args.scene || '').trim()}`,
                       }),
                     },
-                  ].filter((tool) =>
-                    isMlKitAgentToolEnabled(
-                      tool.definition.name as 'search_lorebook' | 'search_ltm' | 'prepare_scene_prompt',
-                      effectiveChatSettings
-                    )
-                  ),
+                    {
+                      definition: {
+                        name: 'search_worldview_lore',
+                        description: 'Search shared worldview descriptions and lorebook entries',
+                        parameters: {
+                          type: 'object',
+                          properties: {
+                            query: { type: 'string', description: 'Worldview keyword or topic' },
+                          },
+                          required: ['query'],
+                        },
+                      },
+                      execute: async (args: Record<string, unknown>) => {
+                        const q = String(args.query || '').trim();
+                        const ragRes = getUnifiedRagEngine().search({
+                          caller: 'aicore-agent-worldview',
+                          mode: 'solo',
+                          query: q,
+                          activeCharacterId: activeChar.id,
+                          worldviewId: activeChar.worldviewId,
+                          sessionId: targetSessionId,
+                          includeLtm: false,
+                          includeLore: true,
+                          silentPreview: true,
+                          settings: effectiveChatSettings,
+                        });
+                        return ragRes.promptBlock || '관련 세계관 설정 없음';
+                      },
+                    },
+                  ].filter((tool) => {
+                    const toolName = tool.definition.name as MlKitAgentToolId;
+                    if (activeCustomAgent) {
+                      return activeCustomAgent.toolIds.includes(toolName);
+                    }
+                    return (
+                      toolName !== 'search_worldview_lore' &&
+                      isMlKitAgentToolEnabled(toolName, effectiveChatSettings)
+                    );
+                  }),
                 });
                 if (agentOut.text.trim()) {
                   return {
                     text: agentOut.text,
                     thinking: '',
-                    model: `${pendingModelLabelRef.current || 'Gemini Nano'} (Agent)`,
+                    model: activeCustomAgent
+                      ? `${activeCustomAgent.icon || '🤖'} ${activeCustomAgent.name} (Agent)`
+                      : `${pendingModelLabelRef.current || 'Gemini Nano'} (Agent)`,
                   };
                 }
               }
@@ -3356,6 +3482,28 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </div>
           </div>
         </header>
+
+        {/* Active Custom Agent Banner */}
+        {activeCustomAgent && (
+          <div className="mx-3 sm:mx-4 mt-2 px-3 py-1.5 rounded-xl bg-violet-500/12 border border-violet-500/25 flex items-center justify-between gap-2 text-xs text-violet-700 dark:text-violet-300 shrink-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Bot className="w-3.5 h-3.5 shrink-0" />
+              <span className="font-semibold truncate">
+                에이전트 활성: {activeCustomAgent.icon || '🤖'} {activeCustomAgent.name}
+              </span>
+              <span className="text-[10px] opacity-80 shrink-0">
+                ({activeCustomAgent.engineMode.toUpperCase()})
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleSelectChatAgent('')}
+              className="px-2 py-0.5 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-[11px] font-semibold shrink-0"
+            >
+              해제
+            </button>
+          </div>
+        )}
 
         {/* Notices */}
         {importNotice && (
@@ -5702,6 +5850,34 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </div>
 
             <div className="px-4 pb-3 space-y-1.5">
+              {/* Custom Agent Selector */}
+              <div className="kora-glass-tile w-full px-3.5 py-2.5 rounded-2xl space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-800 dark:text-[#E3E3E3] flex items-center gap-1.5">
+                    <Bot className="w-3.5 h-3.5 text-violet-500 shrink-0" />
+                    커스텀 에이전트 (AgentRunner)
+                  </span>
+                  {activeCustomAgent && (
+                    <span className="text-[10px] font-mono text-violet-600 dark:text-violet-300">
+                      {activeCustomAgent.engineMode.toUpperCase()}
+                    </span>
+                  )}
+                </div>
+                <select
+                  aria-label="1:1 채팅 커스텀 에이전트 선택"
+                  value={activeChatAgentId}
+                  onChange={(e) => handleSelectChatAgent(e.target.value)}
+                  className="kora-input w-full h-9 px-2.5 rounded-xl text-xs"
+                >
+                  <option value="">사용 안 함 (기본 캐릭터 채팅)</option>
+                  {customAgents.map((ag) => (
+                    <option key={ag.id} value={ag.id}>
+                      {ag.icon || '🤖'} {ag.name} ({ag.engineMode.toUpperCase()})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <button
                 type="button"
                 onClick={() => {

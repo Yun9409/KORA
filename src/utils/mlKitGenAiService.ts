@@ -383,49 +383,55 @@ export async function cancelMlKitFeatureDownload(feature: MlKitGenAiFeatureId): 
 }
 
 export function formatMlKitError(err: unknown): string {
-  const rawMsg = err instanceof Error ? err.message : String(err || '');
+  const rawMsg =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'object' && err !== null && 'message' in err
+        ? String((err as { message?: unknown }).message || '')
+        : String(err || '');
   const code =
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code?: unknown }).code || '').toUpperCase()
       : '';
+  const suffix = rawMsg ? (code && !rawMsg.includes(code) ? `[${code}] ${rawMsg}` : rawMsg) : code ? `[${code}]` : '';
 
   if (code === 'SAFETY') {
-    return '안전 정책 필터에 의해 온디바이스 생성이 차단되었습니다.';
+    return `안전 정책 필터에 의해 온디바이스 생성이 차단되었습니다.${suffix ? ` (${suffix})` : ''}`;
   }
   if (code === 'DOWNLOADABLE' || code === 'FEATURE_NOT_DOWNLOADED') {
-    return '모델 다운로드 필요 · AI Core 허브에서 모델을 먼저 다운로드해 주세요.';
+    return `모델 다운로드 필요 · AI Core 허브에서 모델을 먼저 다운로드해 주세요.${suffix ? ` (${suffix})` : ''}`;
   }
   if (code === 'DOWNLOAD_TIMEOUT' || code === 'DOWNLOAD_INCOMPLETE') {
-    return rawMsg || '모델 다운로드 응답이 지연되거나 중단되었습니다. 잠시 후 다시 시도해 주세요.';
+    return suffix || '모델 다운로드 응답이 지연되거나 중단되었습니다.';
   }
   if (code === 'CANCELLED') {
-    return rawMsg || '요청이 취소되었습니다.';
+    return suffix || '요청이 취소되었습니다.';
   }
   if (code === 'UNAVAILABLE') {
-    return `기기 미지원: ${rawMsg || '이 기기 또는 Android AICore에서 지원되지 않습니다.'}`;
+    return `기기 미지원: ${suffix || '이 기기 또는 Android AICore에서 지원되지 않습니다.'}`;
   }
   if (code === 'BACKGROUND_USE_BLOCKED') {
-    return '앱이 화면에 활성 상태(포그라운드)일 때만 실행할 수 있습니다.';
+    return `앱이 화면에 활성 상태(포그라운드)일 때만 실행할 수 있습니다.${suffix ? ` (${suffix})` : ''}`;
   }
   if (code === 'BUSY') {
-    return 'Android AICore가 다른 요청을 처리 중입니다. 잠시 후 다시 시도해 주세요.';
+    return `Android AICore가 다른 요청을 처리 중입니다. 잠시 후 다시 시도해 주세요.${suffix ? ` (${suffix})` : ''}`;
   }
   if (code === 'PER_APP_BATTERY_USE_QUOTA_EXCEEDED') {
-    return '단말기 AICore 일시적 배터리 사용 할당량을 초과했습니다.';
+    return `단말기 AICore 일시적 배터리 사용 할당량을 초과했습니다.${suffix ? ` (${suffix})` : ''}`;
   }
   if (code === 'PERMISSION_DENIED') {
-    return '마이크 권한이 필요합니다. 앱 권한 설정에서 마이크를 허용해 주세요.';
+    return `마이크 권한이 필요합니다. 앱 권한 설정에서 마이크를 허용해 주세요.${suffix ? ` (${suffix})` : ''}`;
   }
   if (code === 'SDK_UNAVAILABLE') {
-    return '현재 앱 빌드에서 호환 대기 중인 기능입니다.';
+    return `현재 앱 빌드에서 호환 대기 중인 기능입니다.${suffix ? ` (${suffix})` : ''}`;
   }
   if (code === 'UNSUPPORTED_LANGUAGE') {
-    return '현재 선택한 언어는 해당 온디바이스 기능에서 지원되지 않습니다.';
+    return `선택한 언어 미지원: ${suffix || '현재 선택한 언어는 해당 온디바이스 기능에서 지원되지 않습니다.'}`;
   }
   if (code === 'REQUEST_TOO_LARGE') {
-    return '입력이 온디바이스 토큰 한도를 초과했습니다. 길이를 줄여 주세요.';
+    return `입력이 온디바이스 토큰 한도를 초과했습니다. 길이를 줄여 주세요.${suffix ? ` (${suffix})` : ''}`;
   }
-  return rawMsg || 'ML Kit GenAI 요청 처리 중 오류가 발생했습니다.';
+  return suffix || 'ML Kit GenAI 요청 처리 중 오류가 발생했습니다.';
 }
 
 export async function downloadMlKitFeature(
@@ -433,8 +439,6 @@ export async function downloadMlKitFeature(
   onProgress?: (ev: MlKitDownloadEvent) => void
 ): Promise<void> {
   let handle: { remove: () => Promise<void> } | null = null;
-  let lastProgressAt = Date.now();
-  let watchdogTimer: number | null = null;
 
   downloadStatesMap[feature] = {
     status: 'downloading',
@@ -448,7 +452,6 @@ export async function downloadMlKitFeature(
   if (typeof KoraOnDevice.addListener === 'function') {
     handle = await KoraOnDevice.addListener('mlKitDownload', (ev) => {
       if (ev.feature !== feature) return;
-      lastProgressAt = Date.now();
       if (ev.status === 'downloading') {
         const nextPct =
           typeof ev.percent === 'number' && ev.percent >= 0
@@ -483,29 +486,9 @@ export async function downloadMlKitFeature(
   }
 
   try {
-    const watchdogPromise = new Promise<never>((_, reject) => {
-      watchdogTimer = window.setInterval(() => {
-        if (Date.now() - lastProgressAt > 65_000) {
-          if (watchdogTimer !== null) {
-            window.clearInterval(watchdogTimer);
-            watchdogTimer = null;
-          }
-          if (typeof KoraOnDevice.cancelMlKitGenAiDownload === 'function') {
-            void KoraOnDevice.cancelMlKitGenAiDownload({ feature }).catch(() => {});
-          }
-          const err = new Error(
-            '모델 다운로드 응답이 없어 중단했습니다. 네트워크 및 Google Speech Services 상태를 확인 후 다시 시도해 주세요.'
-          ) as Error & { code?: string };
-          err.code = 'DOWNLOAD_TIMEOUT';
-          reject(err);
-        }
-      }, 2000);
-    });
-
-    await Promise.race([
-      KoraOnDevice.downloadMlKitGenAiFeature({ feature }),
-      watchdogPromise,
-    ]);
+    // Allow native download to run without premature JS watchdog cancellation;
+    // only explicit user cancel or native failure/completion terminates it.
+    await KoraOnDevice.downloadMlKitGenAiFeature({ feature });
     delete downloadStatesMap[feature];
     emitDownloadStates();
   } catch (err) {
@@ -521,10 +504,6 @@ export async function downloadMlKitFeature(
     emitDownloadStates();
     throw err;
   } finally {
-    if (watchdogTimer !== null) {
-      window.clearInterval(watchdogTimer);
-      watchdogTimer = null;
-    }
     if (handle) {
       await handle.remove().catch(() => {});
     }
@@ -592,6 +571,23 @@ export async function stopMlKitTts(): Promise<void> {
   }
 }
 
+export async function listMlKitTtsVoices(locale?: string): Promise<
+  Array<{
+    voiceId: string;
+    displayName: string;
+    locale: string;
+    gender: string;
+    quality: string;
+    status: string;
+  }>
+> {
+  if (!isNativeAndroidApp() || typeof KoraOnDevice.listMlKitTtsVoices !== 'function') {
+    return [];
+  }
+  const res = await KoraOnDevice.listMlKitTtsVoices({ locale: locale || 'ko-KR' });
+  return Array.isArray(res?.voices) ? res.voices : [];
+}
+
 export async function speakWithMlKitTts(options: {
   itemId: string;
   text: string;
@@ -599,6 +595,8 @@ export async function speakWithMlKitTts(options: {
   models?: LocalModel[];
   locale?: string;
   voiceName?: string;
+  speechRate?: number;
+  pitch?: number;
 }): Promise<void> {
   const cleanText = (options.text || '').trim();
   if (!cleanText) return;
@@ -608,6 +606,19 @@ export async function speakWithMlKitTts(options: {
   activeTtsRequestId = reqId;
   ttsState = { activeItemId: options.itemId, speaking: true };
   emitTtsState();
+
+  const speechRate =
+    typeof options.speechRate === 'number'
+      ? options.speechRate
+      : typeof options.settings.mlKitGenAi?.preferredTtsRate === 'number'
+        ? options.settings.mlKitGenAi.preferredTtsRate
+        : 1.0;
+  const pitch =
+    typeof options.pitch === 'number'
+      ? options.pitch
+      : typeof options.settings.mlKitGenAi?.preferredTtsPitch === 'number'
+        ? options.settings.mlKitGenAi.preferredTtsPitch
+        : 1.0;
 
   await runWithMlKitCoordinator({
     feature: 'text_to_speech',
@@ -642,6 +653,8 @@ export async function speakWithMlKitTts(options: {
           options.locale || options.settings.mlKitGenAi?.preferredSpeechLocale || 'ko-KR',
         voiceName:
           options.voiceName || options.settings.mlKitGenAi?.preferredTtsVoice || undefined,
+        speechRate,
+        pitch,
         requestId: reqId,
       });
     },
@@ -715,7 +728,7 @@ export async function startMlKitStt(options: {
       await KoraOnDevice.startMlKitSpeechRecognition({
         locale:
           options.locale || options.settings.mlKitGenAi?.preferredSpeechLocale || 'ko-KR',
-        preferAdvanced: true,
+        preferAdvanced: false,
         requestId: reqId,
       });
     },
