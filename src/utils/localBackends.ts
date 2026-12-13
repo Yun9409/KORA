@@ -20,6 +20,7 @@ import {
   getActiveLiteRtRuntimeInfo,
   getEffectiveContextSizeForRuntime,
 } from './onDeviceLifecycle';
+import { sanitizeOptionalMlKitSessionId } from './mlKitGenAiService';
 
 export type AiCoreErrorCode =
   | 'BACKGROUND_USE_BLOCKED'
@@ -1588,6 +1589,8 @@ export async function sendLocalLlmChat(
               ? Math.max(64, Math.min(4096, Math.round(settings.maxTokens)))
               : 1024;
 
+          const safeAiCoreSessionId = sanitizeOptionalMlKitSessionId(options?.aiCoreSessionId);
+
           KoraOnDevice.generateAiCoreStream({
             systemInstruction: fit.systemInstruction.trim(),
             messages: fit.messages,
@@ -1597,8 +1600,8 @@ export async function sendLocalLlmChat(
             seed: settings.seed,
             maxOutputTokens: aiMaxOut,
             requestId: onStream && allowStream ? requestId : '',
-            sessionId: options?.aiCoreSessionId || undefined,
-            enableSessionCacheWrite: Boolean(options?.aiCoreSessionId),
+            sessionId: safeAiCoreSessionId,
+            enableSessionCacheWrite: Boolean(safeAiCoreSessionId),
             jsonMode: Boolean(options?.jsonMode),
             responseJsonSchema: options?.responseJsonSchema || undefined,
           })

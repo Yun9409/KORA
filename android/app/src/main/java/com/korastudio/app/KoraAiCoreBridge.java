@@ -17,6 +17,7 @@ import com.google.mlkit.genai.prompt.Generation;
 import com.google.mlkit.genai.prompt.GenerativeModel;
 import com.google.mlkit.genai.prompt.SystemInstruction;
 import com.google.mlkit.genai.prompt.java.GenerativeModelFutures;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -25,6 +26,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -139,10 +141,73 @@ final class KoraAiCoreBridge {
         }
     }
 
+    private static final int MAX_SESSION_ID_LENGTH = 120;
+    private static final String DEFAULT_SESSION_ID = "kora_sess_default";
+    private static final Pattern SAFE_SESSION_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_.-]+$");
+    private static final Pattern UNSAFE_SESSION_CHAR_PATTERN = Pattern.compile("[^A-Za-z0-9_.-]+");
+    private static final Pattern MULTI_UNDERSCORE_PATTERN = Pattern.compile("_{2,}");
+    private static final Pattern EDGE_UNDERSCORE_PATTERN = Pattern.compile("^_+|_+$");
+    private static final Pattern TRAILING_UNDERSCORE_PATTERN = Pattern.compile("_+$");
+    private static final Pattern HAS_ALNUM_PATTERN = Pattern.compile("[A-Za-z0-9]");
+
+    private static String fnv1a32Hex(String input) {
+        byte[] bytes = input.getBytes(StandardCharsets.UTF_8);
+        int hash = 0x811c9dc5;
+        for (byte b : bytes) {
+            hash ^= (b & 0xff);
+            hash *= 0x01000193;
+        }
+        return String.format(Locale.ROOT, "%08x", hash);
+    }
+
+    static String sanitizeSessionIdOrNull(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return null;
+
+        if (
+            trimmed.length() <= MAX_SESSION_ID_LENGTH &&
+            !".".equals(trimmed) &&
+            !"..".equals(trimmed) &&
+            SAFE_SESSION_ID_PATTERN.matcher(trimmed).matches()
+        ) {
+            return trimmed;
+        }
+
+        String hashHex = fnv1a32Hex(trimmed);
+        String cleaned = UNSAFE_SESSION_CHAR_PATTERN.matcher(trimmed).replaceAll("_");
+        cleaned = MULTI_UNDERSCORE_PATTERN.matcher(cleaned).replaceAll("_");
+        cleaned = EDGE_UNDERSCORE_PATTERN.matcher(cleaned).replaceAll("");
+
+        int maxBaseLen = MAX_SESSION_ID_LENGTH - 1 - hashHex.length();
+        if (cleaned.length() > maxBaseLen) {
+            cleaned = cleaned.substring(0, maxBaseLen);
+            cleaned = TRAILING_UNDERSCORE_PATTERN.matcher(cleaned).replaceAll("");
+        }
+
+        if (
+            cleaned.isEmpty() ||
+            ".".equals(cleaned) ||
+            "..".equals(cleaned) ||
+            !HAS_ALNUM_PATTERN.matcher(cleaned).find()
+        ) {
+            return "kora_sess_" + hashHex;
+        }
+        return cleaned + "_" + hashHex;
+    }
+
+    static String sanitizeSessionId(String raw, String fallback) {
+        String safe = sanitizeSessionIdOrNull(raw);
+        if (safe != null) return safe;
+        String safeFallback = sanitizeSessionIdOrNull(fallback);
+        return safeFallback != null ? safeFallback : DEFAULT_SESSION_ID;
+    }
+
     void clearSessionTurnState(String sessionId) {
-        if (sessionId == null || sessionId.trim().isEmpty()) return;
+        String clean = sanitizeSessionIdOrNull(sessionId);
+        if (clean == null) return;
         try {
-            Generation.INSTANCE.clearSessionTurnCount(sessionId.trim());
+            Generation.INSTANCE.clearSessionTurnCount(clean);
         } catch (Throwable ignored) {
             // ignore
         }
@@ -530,8 +595,9 @@ final class KoraAiCoreBridge {
             if (!effectiveSys.isEmpty() && useNativeSys) {
                 reqBuilder.setSystemInstruction(new SystemInstruction(effectiveSys));
             }
-            if (sessionId != null && !sessionId.trim().isEmpty()) {
-                reqBuilder.setSessionId(sessionId.trim());
+            String safeSessionId = sanitizeSessionIdOrNull(sessionId);
+            if (safeSessionId != null) {
+                reqBuilder.setSessionId(safeSessionId);
                 reqBuilder.setEnableSessionCacheWrite(enableSessionCacheWrite);
             }
             if (temperature >= 0.0) {

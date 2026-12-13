@@ -818,8 +818,7 @@ internal class KoraMlKitGenAiBridge(
     )
 
     fun resetAgentSession(sessionId: String) {
-        val clean = sessionId.trim()
-        if (clean.isEmpty()) return
+        val clean = KoraAiCoreBridge.sanitizeSessionIdOrNull(sessionId) ?: return
         runCatching {
             agentRunner?.let { runner ->
                 runBlocking { withTimeout(5_000L) { runner.deleteSession(clean) } }
@@ -846,7 +845,7 @@ internal class KoraMlKitGenAiBridge(
             throw BridgeException("UNAVAILABLE", statusInfo.reason ?: "Android AICore를 사용할 수 없습니다.")
         }
 
-        val cleanSession = sessionId.trim().ifEmpty { "kora-agent-default" }
+        val cleanSession = KoraAiCoreBridge.sanitizeSessionId(sessionId, "kora-agent-default")
         val cleanSys = systemInstruction.trim().ifEmpty { "You are a helpful on-device assistant." }
 
         // Path A: Native AgentRunner session when no dynamic JS tool schemas are requested

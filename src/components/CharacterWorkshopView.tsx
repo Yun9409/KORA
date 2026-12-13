@@ -60,7 +60,11 @@ import {
 } from '../utils/imageGalleryIdb';
 import { sendLocalLlmChat } from '../utils/localBackends';
 import { MlKitImageDescribeButton, MlKitTextAssistBar } from './MlKitAssistWidgets';
-import { isMlKitFeatureUsable, runMlKitAgentWithTools } from '../utils/mlKitGenAiService';
+import {
+  isMlKitFeatureUsable,
+  runMlKitAgentWithTools,
+  sanitizeMlKitSessionId,
+} from '../utils/mlKitGenAiService';
 import {
   appLanguageToTargetName,
   resolveTranslationTargetLang,
@@ -1287,7 +1291,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
       ) {
         try {
           const agentOut = await runMlKitAgentWithTools({
-            sessionId: `workshop:${activeChar?.id || 'draft'}`,
+            sessionId: sanitizeMlKitSessionId(`workshop:${activeChar?.id || 'draft'}`),
             systemInstruction: combinedSystem,
             userMessage: userPrompt,
             settings: cfg,
@@ -1342,7 +1346,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         {
           ...(opts?.jsonMode ? { jsonMode: true } : {}),
           ...(cfg.activeLlmRuntime === 'aicore'
-            ? { aiCoreSessionId: `workshop:${activeChar?.id || 'draft'}` }
+            ? { aiCoreSessionId: sanitizeMlKitSessionId(`workshop:${activeChar?.id || 'draft'}`) }
             : {}),
         }
       );

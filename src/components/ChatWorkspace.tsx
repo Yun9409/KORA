@@ -115,6 +115,7 @@ import {
   formatMlKitError,
   isMlKitFeatureUsable,
   runMlKitAgentWithTools,
+  sanitizeMlKitSessionId,
   summarizeWithMlKit,
 } from '../utils/mlKitGenAiService';
 import {
@@ -1756,7 +1757,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 [...apiMessages].reverse().find((m) => m.role === 'user')?.content || '';
               if (lastUserText.trim()) {
                 const agentOut = await runMlKitAgentWithTools({
-                  sessionId: `solo:${activeChar.id}:${targetSessionId}`,
+                  sessionId: sanitizeMlKitSessionId(`solo:${activeChar.id}:${targetSessionId}`),
                   systemInstruction: systemPromptForRun,
                   userMessage: lastUserText,
                   settings: effectiveChatSettings,
@@ -1902,7 +1903,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               activeLocalModelName: activeLocalDisplayName || undefined,
               aiCoreSessionId:
                 effectiveChatSettings.activeLlmRuntime === 'aicore'
-                  ? `solo:${activeChar.id}:${targetSessionId}`
+                  ? sanitizeMlKitSessionId(`solo:${activeChar.id}:${targetSessionId}`)
                   : undefined,
             }
           );

@@ -85,6 +85,7 @@ import {
   formatMlKitError,
   isMlKitFeatureUsable,
   runMlKitAgentWithTools,
+  sanitizeMlKitSessionId,
   summarizeWithMlKit,
 } from '../utils/mlKitGenAiService';
 import {
@@ -936,7 +937,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
         if (lastTurnText.trim()) {
           let streamedAgent = '';
           const agentOut = await runMlKitAgentWithTools({
-            sessionId: `group:${groupSnapshot.id}:${speaker.id}`,
+            sessionId: sanitizeMlKitSessionId(`group:${groupSnapshot.id}:${speaker.id}`),
             systemInstruction: systemPrompt,
             userMessage: lastTurnText,
             settings: effectiveSettings,
@@ -1076,7 +1077,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
           activeLocalModelName: activeGroupLocalName,
           aiCoreSessionId:
             effectiveSettings.activeLlmRuntime === 'aicore'
-              ? `group:${groupSnapshot.id}`
+              ? sanitizeMlKitSessionId(`group:${groupSnapshot.id}`)
               : undefined,
         }
       );
