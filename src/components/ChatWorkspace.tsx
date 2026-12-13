@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
@@ -112,10 +112,13 @@ import {
 import { ChatImageAnalysisCard } from './ChatImageAnalysisCard';
 import { MlKitTextAssistBar, MlKitTtsButton } from './MlKitAssistWidgets';
 import {
+  checkMlKitFeatureReadyOrExplain,
+  describeImageWithMlKit,
   formatMlKitError,
   isMlKitFeatureUsable,
   runMlKitAgentWithTools,
   sanitizeMlKitSessionId,
+  shouldShowMlKitFeatureButton,
   summarizeWithMlKit,
 } from '../utils/mlKitGenAiService';
 import {
@@ -381,7 +384,30 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const [inputText, setInputText] = useState('');
   const [quickChatSummary, setQuickChatSummary] = useState<string | null>(null);
+  const [quickImageDescription, setQuickImageDescription] = useState<string | null>(null);
   const [isQuickSummarizing, setIsQuickSummarizing] = useState(false);
+  const [isQuickDescribingImage, setIsQuickDescribingImage] = useState(false);
+  const [mlKitToast, setMlKitToast] = useState<string | null>(null);
+  const mlKitToastTimerRef = useRef<number | null>(null);
+
+  const showMlKitToast = useCallback((msg: string) => {
+    setMlKitToast(msg);
+    if (mlKitToastTimerRef.current !== null) {
+      window.clearTimeout(mlKitToastTimerRef.current);
+    }
+    mlKitToastTimerRef.current = window.setTimeout(() => {
+      mlKitToastTimerRef.current = null;
+      setMlKitToast(null);
+    }, 4500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (mlKitToastTimerRef.current !== null) {
+        window.clearTimeout(mlKitToastTimerRef.current);
+      }
+    };
+  }, []);
   const [debouncedInputText, setDebouncedInputText] = useState('');
   useEffect(() => {
     if (!inputText) {
@@ -3744,7 +3770,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             settings={settings}
                             models={models}
                             compact
-                            onNotice={(m) => setLlmStatusMsg(m)}
+                            onNotice={showMlKitToast}
                           />
                         )}
 
@@ -3971,6 +3997,53 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               />
             </div>
           )}
+          {mlKitToast && (
+            <div className="max-w-3xl mx-auto mb-1.5 rounded-xl border border-sky-500/30 bg-sky-500/12 backdrop-blur-md px-3 py-1.5 text-[11px] text-sky-800 dark:text-sky-200 flex items-center justify-between gap-2">
+              <span className="leading-snug">{mlKitToast}</span>
+              <button
+                type="button"
+                onClick={() => setMlKitToast(null)}
+                className="text-[10.5px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 shrink-0"
+              >
+                닫기
+              </button>
+            </div>
+          )}
+
+          {quickImageDescription && (
+            <div className="max-w-3xl mx-auto mb-1.5 rounded-2xl border border-sky-500/25 bg-sky-500/10 backdrop-blur-md px-3 py-2 text-[11.5px] text-slate-800 dark:text-slate-100 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-sky-700 dark:text-sky-300">
+                  ML Kit 이미지 설명
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInputText((prev) =>
+                        prev.trim()
+                          ? `${prev.trim()}\n[이미지 설명: ${quickImageDescription}]`
+                          : `[이미지 설명: ${quickImageDescription}]`
+                      );
+                      showMlKitToast('입력창에 이미지 설명을 삽입했습니다.');
+                    }}
+                    className="text-[10.5px] text-sky-600 dark:text-sky-300 hover:underline"
+                  >
+                    입력창에 삽입
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuickImageDescription(null)}
+                    className="text-[10.5px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                  >
+                    닫기
+                  </button>
+                </div>
+              </div>
+              <p className="whitespace-pre-wrap leading-relaxed">{quickImageDescription}</p>
+            </div>
+          )}
+
           {quickChatSummary && (
             <div className="max-w-3xl mx-auto mb-1.5 rounded-2xl border border-sky-500/25 bg-sky-500/10 backdrop-blur-md px-3 py-2 text-[11.5px] text-slate-800 dark:text-slate-100 space-y-1">
               <div className="flex items-center justify-between gap-2">
@@ -3995,35 +4068,41 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               onChange={setInputText}
               settings={settings}
               models={models}
-              actions={['stt', 'speech_translate', 'proofread', 'rewrite']}
+              actions={['stt', 'proofread', 'rewrite']}
               compact
               disabled={isSending}
-              onNotice={(m) => setLlmStatusMsg(m)}
+              onNotice={showMlKitToast}
             />
-            {messages.length >= 4 && isMlKitFeatureUsable('summarization', settings) && (
+            {messages.length >= 2 && shouldShowMlKitFeatureButton('summarization', settings) && (
               <button
                 type="button"
                 disabled={isQuickSummarizing}
                 onClick={() => {
-                  setIsQuickSummarizing(true);
-                  const transcript = messages
-                    .filter((m) => !m.disabled)
-                    .slice(-16)
-                    .map(
-                      (m) =>
-                        `${m.role === 'user' ? effectiveUserName : effectiveCharName}: ${m.content.slice(0, 400)}`
-                    )
-                    .join('\n');
-                  void summarizeWithMlKit({
-                    text: transcript,
-                    settings,
-                    models,
-                    inputType: 'conversation',
-                    outputType: 'three_bullets',
-                  })
-                    .then((s) => setQuickChatSummary(s || '요약 결과가 비어 있습니다.'))
-                    .catch((e) => setLlmStatusMsg(formatMlKitError(e)))
-                    .finally(() => setIsQuickSummarizing(false));
+                  void checkMlKitFeatureReadyOrExplain('summarization').then((gate) => {
+                    if (!gate.ready) {
+                      showMlKitToast(gate.message || '요약 모델을 사용할 수 없습니다.');
+                      return;
+                    }
+                    setIsQuickSummarizing(true);
+                    const transcript = messages
+                      .filter((m) => !m.disabled)
+                      .slice(-16)
+                      .map(
+                        (m) =>
+                          `${m.role === 'user' ? effectiveUserName : effectiveCharName}: ${m.content.slice(0, 400)}`
+                      )
+                      .join('\n');
+                    void summarizeWithMlKit({
+                      text: transcript,
+                      settings,
+                      models,
+                      inputType: 'conversation',
+                      outputType: 'three_bullets',
+                    })
+                      .then((s) => setQuickChatSummary(s || '요약 결과가 비어 있습니다.'))
+                      .catch((e) => showMlKitToast(formatMlKitError(e)))
+                      .finally(() => setIsQuickSummarizing(false));
+                  });
                 }}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-medium bg-black/[0.045] dark:bg-white/[0.06] hover:bg-black/[0.08] text-zinc-700 dark:text-zinc-200 border border-black/[0.05] dark:border-white/[0.08] disabled:opacity-50"
               >
@@ -5695,6 +5774,87 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 >
                   <ImageIcon className="w-4 h-4 text-sky-400 shrink-0" />
                   <span>에셋 ({activeChar.assets.length})</span>
+                </button>
+              )}
+
+              {shouldShowMlKitFeatureButton('summarization', settings) && (
+                <button
+                  type="button"
+                  disabled={isQuickSummarizing}
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    void checkMlKitFeatureReadyOrExplain('summarization').then((gate) => {
+                      if (!gate.ready) {
+                        showMlKitToast(gate.message || '요약 모델을 사용할 수 없습니다.');
+                        return;
+                      }
+                      const validMsgs = messages.filter((m) => !m.disabled);
+                      if (validMsgs.length < 2) {
+                        showMlKitToast('요약할 대화가 2개 이상 필요합니다.');
+                        return;
+                      }
+                      setIsQuickSummarizing(true);
+                      const transcript = validMsgs
+                        .slice(-16)
+                        .map(
+                          (m) =>
+                            `${m.role === 'user' ? effectiveUserName : effectiveCharName}: ${m.content.slice(0, 400)}`
+                        )
+                        .join('\n');
+                      void summarizeWithMlKit({
+                        text: transcript,
+                        settings,
+                        models,
+                        inputType: 'conversation',
+                        outputType: 'three_bullets',
+                      })
+                        .then((s) => setQuickChatSummary(s || '요약 결과가 비어 있습니다.'))
+                        .catch((e) => showMlKitToast(formatMlKitError(e)))
+                        .finally(() => setIsQuickSummarizing(false));
+                    });
+                  }}
+                  className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left disabled:opacity-50"
+                >
+                  <Sparkles className={`w-4 h-4 text-sky-400 shrink-0 ${isQuickSummarizing ? 'animate-spin' : ''}`} />
+                  <span>{isQuickSummarizing ? '대화 요약 중...' : '대화 요약 (ML Kit)'}</span>
+                </button>
+              )}
+
+              {shouldShowMlKitFeatureButton('image_description', settings) && (
+                <button
+                  type="button"
+                  disabled={isQuickDescribingImage}
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    void checkMlKitFeatureReadyOrExplain('image_description').then((gate) => {
+                      if (!gate.ready) {
+                        showMlKitToast(gate.message || '이미지 설명 모델을 사용할 수 없습니다.');
+                        return;
+                      }
+                      const latestAttached =
+                        pendingChatImage ||
+                        [...messages].reverse().find((m) => Boolean(m.attachedImage))?.attachedImage;
+                      if (!latestAttached) {
+                        showMlKitToast('설명할 첨부 이미지가 없습니다. 먼저 이미지를 첨부해 주세요.');
+                        return;
+                      }
+                      setIsQuickDescribingImage(true);
+                      void describeImageWithMlKit({
+                        imageDataUrl: latestAttached,
+                        settings,
+                        models,
+                      })
+                        .then((desc) =>
+                          setQuickImageDescription(desc || '이미지에서 추출된 설명이 비어 있습니다.')
+                        )
+                        .catch((e) => showMlKitToast(formatMlKitError(e)))
+                        .finally(() => setIsQuickDescribingImage(false));
+                    });
+                  }}
+                  className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left disabled:opacity-50"
+                >
+                  <ImageIcon className="w-4 h-4 text-sky-400 shrink-0" />
+                  <span>{isQuickDescribingImage ? '이미지 설명 추출 중...' : '첨부 이미지 설명 (ML Kit)'}</span>
                 </button>
               )}
 

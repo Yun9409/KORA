@@ -56,9 +56,15 @@ import {
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { MlKitImageDescribeButton } from './MlKitAssistWidgets';
 import {
+  checkMlKitFeatureReadyOrExplain,
+  ensureMlKitCapabilitiesChecked,
   getCachedGallerySemanticScores,
+  getMlKitFeatureCapability,
   isMlKitFeatureUsable,
   scheduleGallerySemanticSearch,
+  shouldShowMlKitFeatureButton,
+  subscribeMlKitCapabilities,
+  type MlKitCapabilitiesSnapshot,
 } from '../utils/mlKitGenAiService';
 
 interface UnifiedGalleryViewProps {
@@ -337,6 +343,19 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [mlKitDescriptions, setMlKitDescriptions] = useState<Record<string, string>>({});
   const [semanticTick, setSemanticTick] = useState(0);
+  const [semanticSearchEnabled, setSemanticSearchEnabled] = useState<boolean>(
+    () => settings.mlKitGenAi?.enableSemanticGallerySearch !== false,
+  );
+  const [, setMlKitCapSnap] = useState<MlKitCapabilitiesSnapshot | null>(null);
+
+  useEffect(() => {
+    setSemanticSearchEnabled(settings.mlKitGenAi?.enableSemanticGallerySearch !== false);
+  }, [settings.mlKitGenAi?.enableSemanticGallerySearch]);
+
+  useEffect(() => {
+    ensureMlKitCapabilitiesChecked();
+    return subscribeMlKitCapabilities(setMlKitCapSnap);
+  }, []);
 
   useEffect(() => {
     if (!confirmClearAll) return;
@@ -567,20 +586,24 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   );
 
   useEffect(() => {
-    if (!query.trim()) return;
+    if (!query.trim() || !semanticSearchEnabled) return;
     scheduleGallerySemanticSearch({
       query,
       items,
       descriptions: mlKitDescriptions,
       settings,
+      forceEnabled: semanticSearchEnabled,
       onUpdated: () => setSemanticTick((t) => t + 1),
     });
-  }, [query, items, mlKitDescriptions, settings]);
+  }, [query, items, mlKitDescriptions, settings, semanticSearchEnabled]);
 
   const semanticResult = useMemo(() => {
     void semanticTick;
+    if (!semanticSearchEnabled) {
+      return { active: false, scores: new Map<string, number>() };
+    }
     return getCachedGallerySemanticScores(items, query);
-  }, [items, query, semanticTick]);
+  }, [items, query, semanticTick, semanticSearchEnabled]);
 
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -1223,7 +1246,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 flex-1 sm:flex-initial sm:w-64 min-w-[160px]">
+          <div className="flex items-center gap-1.5 flex-1 sm:flex-initial sm:w-72 min-w-[170px]">
             <div className="relative flex-1">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
@@ -1231,17 +1254,75 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={
-                  isMlKitFeatureUsable('embedding', settings) &&
-                  settings.mlKitGenAi?.enableSemanticGallerySearch !== false
+                  semanticSearchEnabled && isMlKitFeatureUsable('embedding', settings)
                     ? '시맨틱 · 프롬프트 · 파일명 검색'
                     : '프롬프트 · 파일명 검색'
                 }
                 className="kora-input w-full h-8 pl-8 pr-2.5 rounded-xl text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
               />
             </div>
+            {shouldShowMlKitFeatureButton('embedding', settings) && (() => {
+              const embCap = getMlKitFeatureCapability('embedding');
+              const embReady = embCap.status === 'available';
+              const activeChip = semanticSearchEnabled && embReady;
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void checkMlKitFeatureReadyOrExplain('embedding').then((gate) => {
+                      if (!gate.ready) {
+                        showToast(gate.message || '임베딩 모델을 사용할 수 없습니다.');
+                        return;
+                      }
+                      const next = !semanticSearchEnabled;
+                      setSemanticSearchEnabled(next);
+                      if (next) {
+                        if (query.trim()) {
+                          scheduleGallerySemanticSearch({
+                            query,
+                            items,
+                            descriptions: mlKitDescriptions,
+                            settings,
+                            forceEnabled: true,
+                            onUpdated: () => setSemanticTick((t) => t + 1),
+                          });
+                        }
+                        showToast('시맨틱 검색(ML Kit Embedding)을 켰습니다.');
+                      } else {
+                        showToast('시맨틱 검색을 껐습니다.');
+                      }
+                    });
+                  }}
+                  title={
+                    embReady
+                      ? 'ML Kit 시맨틱 벡터 검색 켜기/끄기'
+                      : embCap.reason || '시맨틱 검색 상태 확인'
+                  }
+                  className={`h-8 px-2 rounded-xl text-[10.5px] font-semibold border flex items-center gap-1 whitespace-nowrap shrink-0 transition ${
+                    activeChip
+                      ? 'bg-sky-500/18 border-sky-500/40 text-sky-700 dark:text-sky-300'
+                      : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Sparkles className="w-3 h-3 text-sky-500 shrink-0" />
+                  <span>시맨틱</span>
+                  {!embReady && (
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        embCap.status === 'downloadable'
+                          ? 'bg-amber-400'
+                          : embCap.status === 'downloading'
+                            ? 'bg-sky-400 animate-pulse'
+                            : 'bg-slate-400'
+                      }`}
+                    />
+                  )}
+                </button>
+              );
+            })()}
             {query.trim() && semanticResult.active && (
               <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-sky-500/15 text-sky-600 dark:text-sky-300 whitespace-nowrap shrink-0">
-                시맨틱 검색
+                유사도 정렬
               </span>
             )}
             {items.length > 0 && (

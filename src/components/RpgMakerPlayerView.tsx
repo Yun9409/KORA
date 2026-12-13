@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Copy,
   Download,
   ExternalLink,
   EyeOff,
@@ -285,41 +286,78 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
     return () => window.clearInterval(timer);
   }, [pcDownloading, isAndroid]);
 
+  const copyTextToClipboard = useCallback(async (text: string): Promise<boolean> => {
+    const clean = text.trim();
+    if (!clean) return false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(clean);
+        return true;
+      }
+    } catch {
+      // Fallback below
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = clean;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  }, []);
+
   const handleInstallPcRuntime = useCallback(async () => {
     if (!isAndroid) return;
     setStatusNotice(null);
     const cur = pcRuntime || (await refreshPcRuntimeStatus());
-    if (!cur?.downloadUrl) return;
+    const releasesUrl =
+      cur?.releasesUrl || 'https://github.com/utkarshdalal/GameNative/releases';
+    const downloadUrl = cur?.downloadUrl || '';
+    if (!downloadUrl.toLowerCase().endsWith('.apk')) {
+      window.open(releasesUrl, '_blank', 'noopener,noreferrer');
+      setStatusNotice({
+        kind: 'info',
+        text: 'GameNative GitHub 릴리스 페이지를 열었습니다. 최신 APK를 설치한 뒤 [새로고침]을 눌러 주세요.',
+      });
+      return;
+    }
     setPcDownloading(true);
     setPcProgress({
       active: true,
       stage: 'downloading',
-      component: 'PC 게임 런타임 모듈',
+      component: 'GameNative PC 런타임',
       percent: 0,
       downloadedBytes: 0,
-      totalBytes: (cur.approxSizeMb || 667) * 1024 * 1024,
-      message: 'PC 게임 런타임 모듈 다운로드 중...',
+      totalBytes: (cur?.approxSizeMb || 120) * 1024 * 1024,
+      message: 'GameNative APK 다운로드 중...',
     });
     try {
       const apkFileName =
-        cur.downloadUrl.split('/').pop()?.split('?')[0]?.trim() ||
-        'Winlator-Cmod-v13.1.1.apk';
+        downloadUrl.split('/').pop()?.split('?')[0]?.trim() ||
+        'gamenative-latest.apk';
       const res = await KoraOnDevice.downloadAndInstallApkUpdate({
-        apkUrl: cur.downloadUrl,
-        fileName: apkFileName.endsWith('.apk') ? apkFileName : 'Winlator-Cmod-v13.1.1.apk',
-        componentName: cur.recommendedVersion || 'PC 게임 런타임 모듈 (Winlator CMod)',
+        apkUrl: downloadUrl,
+        fileName: apkFileName.endsWith('.apk') ? apkFileName : 'gamenative-latest.apk',
+        componentName: cur?.recommendedVersion || 'GameNative',
       });
       setStatusNotice({
         kind: 'info',
         text: res.needsInstallPermission
           ? '알 수 없는 앱 설치 권한을 허용한 뒤 다시 눌러 주세요.'
-          : 'PC 게임 런타임 설치 창이 열렸습니다. 설치를 마친 후 [상태 새로고침]을 눌러 주세요.',
+          : 'GameNative 설치 창이 열렸습니다. 설치를 마친 후 [새로고침]을 눌러 주세요.',
       });
       window.setTimeout(() => void refreshPcRuntimeStatus(), 2500);
     } catch (err) {
       setStatusNotice({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'PC 런타임 모듈 설치에 실패했습니다.',
+        text: err instanceof Error ? err.message : 'GameNative APK 설치에 실패했습니다.',
       });
     } finally {
       setPcDownloading(false);
@@ -1215,7 +1253,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
         if (!isAndroid) {
           setStatusNotice({
             kind: 'error',
-            text: 'Windows PC (.exe) 게임 직결 실행은 Android 기기에서 선택형 PC 런타임 모듈을 설치하면 사용할 수 있습니다.',
+            text: 'Windows PC (.exe) 게임은 Android 기기에서 GameNative 앱(https://github.com/utkarshdalal/GameNative/releases)을 설치하면 연동 실행할 수 있습니다.',
           });
           return;
         }
@@ -1226,7 +1264,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           } catch (err) {
             setStatusNotice({
               kind: 'error',
-              text: err instanceof Error ? err.message : 'PC 런타임 상태를 확인하지 못했습니다.',
+              text: err instanceof Error ? err.message : 'GameNative 상태를 확인하지 못했습니다.',
             });
             return;
           }
@@ -1234,24 +1272,25 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
         if (!rt?.installed) {
           setStatusNotice({
             kind: 'error',
-            text: 'PC 게임 런타임 모듈이 아직 설치되지 않았습니다. 위 런타임 바 또는 [모듈 관리]에서 선택 설치(~667 MB) 후 바로 실행할 수 있습니다.',
+            text: 'GameNative가 아직 설치되지 않았습니다. 상단 [GameNative 설치] 또는 [GitHub 릴리스]에서 설치한 뒤 [새로고침]을 눌러 주세요.',
           });
           return;
         }
         if (!game.exePath) {
           setStatusNotice({
             kind: 'error',
-            text: '실행할 .exe 파일이 선택되지 않았습니다. 카드의 PC 실행 설정에서 실행 파일을 지정해 주세요.',
+            text: '실행할 .exe 파일이 선택되지 않았습니다. 카드의 GameNative 설정에서 실행 파일을 지정해 주세요.',
           });
           return;
         }
         const effectiveProfile = resolveEffectiveLocaleProfile(localeConfig, game.id);
-        setBusyMessage(`"${game.title}" PC 런타임 직결 실행 중...`);
+        setBusyMessage(`"${game.title}" GameNative 연동 실행 중...`);
         try {
           const launchRes = await KoraOnDevice.launchPcGame({
             gameId: game.id,
             title: game.title,
             exePath: game.exePath,
+            rootPath: game.rootPath,
             packageName: rt.packageName,
             containerId: game.pcContainerId || 1,
             screenSize: game.pcScreenSize || '1280x720',
@@ -1261,7 +1300,14 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           if (launchRes?.imeOverlayPermissionNeeded) {
             setStatusNotice({
               kind: 'info',
-              text: 'PC 게임 내 한글 입력이 필요하면 상단 [한글 입력 허용] 버튼을 눌러 [다른 앱 위에 표시] 권한을 1회 허용해 주세요.',
+              text: 'PC 게임 내 한글 입력·치트가 필요하면 상단 [한글·치트 허용] 버튼을 눌러 [다른 앱 위에 표시] 권한을 1회 허용해 주세요.',
+            });
+          } else if (launchRes?.needsFolderImportHint) {
+            const folderToCopy = launchRes.gameFolderPath || game.rootPath || '';
+            const copied = folderToCopy ? await copyTextToClipboard(folderToCopy) : false;
+            setStatusNotice({
+              kind: 'info',
+              text: `GameNative를 열었습니다.${copied ? ' 게임 폴더 경로가 클립보드에 복사되었습니다.' : ''} GameNative에서 '+' → 커스텀 게임 추가 시 [${folderToCopy}] 폴더를 선택해 주세요. (한글·치트 연동: kora_launch.bat 실행)`,
             });
           }
         } catch (err) {
@@ -2736,13 +2782,13 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             </div>
           )}
 
-          {/* Optional PC (.exe) Runtime Status Bar (shown when PC games exist or runtime not installed) */}
+          {/* Optional PC (.exe) Runtime Status Bar (GameNative integration) */}
           {isAndroid && (games.some((g) => isWindowsPcEngine(g.engine)) || (pcRuntime && !pcRuntime.installed)) && (
             <div className="kora-glass-tile rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="space-y-1 min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-bold text-slate-900 dark:text-white">
-                    PC 게임 런타임 (Windows .exe 직결)
+                    GameNative PC 런타임 (Windows .exe)
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
@@ -2764,9 +2810,9 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                   {pcRuntime?.installed
                     ? pcRuntime.imeOverlayGranted
-                      ? 'PC 게임 실행 시 화면에 [한] 플로팅 버튼이 함께 표시되어 한글 입력과 실시간 메모리 치트를 바로 사용할 수 있습니다.'
-                      : '등록한 PC 게임을 바로 전체화면 실행합니다. 게임 내 한글 입력과 실시간 치트를 쓰려면 [한글·치트 허용]을 1회 켜 주세요.'
-                    : 'PC(.exe) 게임이 필요할 때만 선택적으로 설치할 수 있으며, 설치하지 않으면 용량을 전혀 차지하지 않습니다.'}
+                      ? 'PC 게임 ZIP은 Download/KoraPcGames에 자동 해제(.nomedia 보호)됩니다. GameNative 실행 시 [한] 오버레이와 kora_launch.bat(한글·실시간 치트)을 함께 사용할 수 있습니다.'
+                      : 'PC 게임 ZIP은 Download/KoraPcGames에 자동 해제됩니다. GameNative에서 한글 입력과 실시간 치트를 쓰려면 [한글·치트 허용]을 1회 켜 주세요.'
+                    : 'PC(.exe) 게임 실행 시 GameNative(https://github.com/utkarshdalal/GameNative)를 선택 설치해 연동할 수 있으며, 미설치 시 용량을 차지하지 않습니다.'}
                 </p>
                 {pcDownloading && pcProgress && (
                   <div className="pt-1 space-y-1">
@@ -2774,7 +2820,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                       <span className="truncate">{pcProgress.message || '다운로드 중...'}</span>
                       <span>
                         {pcProgress.percent}% ({Math.round((pcProgress.downloadedBytes || 0) / (1024 * 1024))} /{' '}
-                        {Math.round((pcProgress.totalBytes || 0) / (1024 * 1024)) || pcRuntime?.approxSizeMb || 667} MB)
+                        {Math.round((pcProgress.totalBytes || 0) / (1024 * 1024)) || pcRuntime?.approxSizeMb || 120} MB)
                       </span>
                     </div>
                     <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
@@ -2789,18 +2835,39 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
 
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                 {!pcRuntime?.installed ? (
-                  <button
-                    type="button"
-                    disabled={pcDownloading}
-                    onClick={() => void handleInstallPcRuntime()}
-                    className="kora-btn-primary kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
-                  >
-                    <Download className="w-3.5 h-3.5 shrink-0" />
-                    <span>{pcDownloading ? '다운로드 중...' : `선택 설치 (~${pcRuntime?.approxSizeMb || 667} MB)`}</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={pcDownloading}
+                      onClick={() => void handleInstallPcRuntime()}
+                      className="kora-btn-primary kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {pcDownloading
+                          ? '다운로드 중...'
+                          : `GameNative 설치 (~${pcRuntime?.approxSizeMb || 120} MB)`}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        window.open(
+                          pcRuntime?.releasesUrl ||
+                            'https://github.com/utkarshdalal/GameNative/releases',
+                          '_blank',
+                          'noopener,noreferrer'
+                        )
+                      }
+                      className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      <span>GitHub 릴리스</span>
+                    </button>
+                  </>
                 ) : (
                   <>
-                    {!pcRuntime.imeOverlayGranted && (
+                    {!pcRuntime.imeOverlayGranted ? (
                       <button
                         type="button"
                         onClick={() => void handleRequestPcImeOverlay()}
@@ -2809,18 +2876,43 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                         <Keyboard className="w-3.5 h-3.5 shrink-0" />
                         <span>한글·치트 허용</span>
                       </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void KoraOnDevice.startPcImeOverlay()
+                            .then((res) => {
+                              setStatusNotice({
+                                kind: res.active ? 'info' : 'error',
+                                text: res.active
+                                  ? '한글 입력·실시간 치트 [한] 플로팅 오버레이를 켰습니다.'
+                                  : '오버레이를 시작하지 못했습니다. 권한을 확인해 주세요.',
+                              });
+                            })
+                            .catch((e) =>
+                              setStatusNotice({ kind: 'error', text: e instanceof Error ? e.message : String(e) })
+                            )
+                        }
+                        className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-sky-700 dark:text-sky-300 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Keyboard className="w-3.5 h-3.5 shrink-0" />
+                        <span>한글·치트 켜기</span>
+                      </button>
                     )}
                     <button
                       type="button"
                       onClick={() =>
-                        void KoraOnDevice.openPcRuntimeApp({ packageName: pcRuntime.packageName }).catch((e) =>
+                        void KoraOnDevice.openPcRuntimeApp({
+                          packageName: pcRuntime.packageName,
+                          startOverlay: true,
+                        }).catch((e) =>
                           setStatusNotice({ kind: 'error', text: e instanceof Error ? e.message : String(e) })
                         )
                       }
                       className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
                     >
                       <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                      <span>컨테이너 준비</span>
+                      <span>GameNative 열기</span>
                     </button>
                     <button
                       type="button"
@@ -2841,7 +2933,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                   disabled={pcRuntimeLoading}
                   onClick={() => void refreshPcRuntimeStatus()}
                   className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
-                  aria-label="PC 런타임 상태 새로고침"
+                  aria-label="GameNative 상태 새로고침"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${pcRuntimeLoading ? 'animate-spin' : ''}`} />
                   <span>새로고침</span>
@@ -3031,18 +3123,41 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                       </select>
                       {isWindowsPcEngine(game.engine) && (
                         <div className="space-y-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setPcConfigOpenId((prev) => (prev === game.id ? null : game.id))
-                            }
-                            className="kora-btn-glass w-full min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
-                          >
-                            <Wrench className="w-3.5 h-3.5 shrink-0" />
-                            <span>
-                              PC 실행 설정 · {game.pcScreenSize || '1280x720'} · 컨테이너 #{game.pcContainerId || 1}
-                            </span>
-                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPcConfigOpenId((prev) => (prev === game.id ? null : game.id))
+                              }
+                              className="kora-btn-glass flex-1 min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 truncate"
+                            >
+                              <Wrench className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">
+                                GameNative 설정 · {game.pcScreenSize || '1280x720'}
+                              </span>
+                            </button>
+                            {game.rootPath && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const targetPath = game.rootPath || '';
+                                  void copyTextToClipboard(targetPath).then((ok) => {
+                                    setStatusNotice({
+                                      kind: ok ? 'info' : 'error',
+                                      text: ok
+                                        ? `폴더 경로 복사됨: ${targetPath}`
+                                        : '폴더 경로 복사에 실패했습니다.',
+                                    });
+                                  });
+                                }}
+                                className="kora-btn-glass min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium text-sky-700 dark:text-sky-300 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
+                                title="GameNative 커스텀 게임 추가용 폴더 경로 복사"
+                              >
+                                <Copy className="w-3 h-3 shrink-0" />
+                                <span>경로 복사</span>
+                              </button>
+                            )}
+                          </div>
                           {pcConfigOpenId === game.id && (
                             <div className="rounded-xl p-2.5 bg-slate-100/70 dark:bg-white/[0.04] border border-slate-300/60 dark:border-white/10 space-y-2 text-[11px]">
                               {game.pcExeCandidates && game.pcExeCandidates.length > 0 && (
@@ -3070,53 +3185,33 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                                   </select>
                                 </div>
                               )}
-                              <div className="grid grid-cols-2 gap-1.5">
-                                <div className="space-y-1">
-                                  <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                                    해상도
-                                  </span>
-                                  <select
-                                    value={game.pcScreenSize || '1280x720'}
-                                    onChange={async (e) => {
-                                      const nextRes = e.target.value;
-                                      const updated = await KoraOnDevice.updatePcGameConfig({
-                                        gameId: game.id,
-                                        screenSize: nextRes,
-                                      });
-                                      upsertGameState(nativeToEntry(updated, game));
-                                    }}
-                                    className="kora-input w-full h-[34px] px-2 rounded-lg text-[11px] text-slate-900 dark:text-slate-100"
-                                  >
-                                    <option value="1280x720">1280x720 (HD)</option>
-                                    <option value="1600x900">1600x900</option>
-                                    <option value="1920x1080">1920x1080 (FHD)</option>
-                                    <option value="960x544">960x544 (고성능)</option>
-                                  </select>
-                                </div>
-                                <div className="space-y-1">
-                                  <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                                    컨테이너 ID
-                                  </span>
-                                  <select
-                                    value={String(game.pcContainerId || 1)}
-                                    onChange={async (e) => {
-                                      const nextCid = Number(e.target.value) || 1;
-                                      const updated = await KoraOnDevice.updatePcGameConfig({
-                                        gameId: game.id,
-                                        containerId: nextCid,
-                                      });
-                                      upsertGameState(nativeToEntry(updated, game));
-                                    }}
-                                    className="kora-input w-full h-[34px] px-2 rounded-lg text-[11px] text-slate-900 dark:text-slate-100"
-                                  >
-                                    {[1, 2, 3, 4].map((cid) => (
-                                      <option key={cid} value={String(cid)}>
-                                        컨테이너 #{cid}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
+                              <div className="space-y-1">
+                                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                  해상도 (GameNative 컨테이너 설정)
+                                </span>
+                                <select
+                                  value={game.pcScreenSize || '1280x720'}
+                                  onChange={async (e) => {
+                                    const nextRes = e.target.value;
+                                    const updated = await KoraOnDevice.updatePcGameConfig({
+                                      gameId: game.id,
+                                      screenSize: nextRes,
+                                    });
+                                    upsertGameState(nativeToEntry(updated, game));
+                                  }}
+                                  className="kora-input w-full h-[34px] px-2 rounded-lg text-[11px] text-slate-900 dark:text-slate-100"
+                                >
+                                  <option value="1280x720">1280x720 (HD)</option>
+                                  <option value="1600x900">1600x900</option>
+                                  <option value="1920x1080">1920x1080 (FHD)</option>
+                                  <option value="960x544">960x544 (고성능)</option>
+                                </select>
                               </div>
+                              {game.rootPath && (
+                                <p className="text-[10px] text-slate-500 dark:text-slate-400 break-all leading-relaxed">
+                                  폴더: <span className="font-mono">{game.rootPath}</span> · 한글·치트 오버레이 연동 시 GameNative에서 <span className="font-mono">kora_launch.bat</span>을 실행하세요.
+                                </p>
+                              )}
                             </div>
                           )}
                         </div>

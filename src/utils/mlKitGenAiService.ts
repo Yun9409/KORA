@@ -182,6 +182,33 @@ export function getMlKitFeatureStatus(feature: MlKitGenAiFeatureId): MlKitFeatur
   return capabilitiesSnapshot.features[feature]?.status ?? 'unavailable';
 }
 
+export function getMlKitFeatureCapability(
+  feature: MlKitGenAiFeatureId
+): MlKitFeatureCapabilityInfo & { checked: boolean; loading: boolean } {
+  const base = capabilitiesSnapshot.features[feature] ?? {
+    id: feature,
+    group: 'vision_text' as const,
+    label: feature,
+    status: 'unavailable' as const,
+    reason: '',
+    errorCode: '',
+    loaded: false,
+  };
+  return {
+    ...base,
+    checked: capabilitiesSnapshot.checked,
+    loading: capabilitiesSnapshot.loading,
+  };
+}
+
+export function shouldShowMlKitFeatureButton(
+  feature: MlKitGenAiFeatureId,
+  settings?: EngineSettings | null
+): boolean {
+  if (!isNativeAndroidApp()) return false;
+  return isMlKitFeatureEnabledInSettings(feature, settings);
+}
+
 export function isMlKitFeatureUsable(
   feature: MlKitGenAiFeatureId,
   settings?: EngineSettings | null
@@ -189,6 +216,59 @@ export function isMlKitFeatureUsable(
   if (!isNativeAndroidApp()) return false;
   if (!isMlKitFeatureEnabledInSettings(feature, settings)) return false;
   return getMlKitFeatureStatus(feature) === 'available';
+}
+
+export async function checkMlKitFeatureReadyOrExplain(
+  feature: MlKitGenAiFeatureId
+): Promise<{
+  ready: boolean;
+  status: MlKitFeatureAvailabilityStatus;
+  message?: string;
+}> {
+  if (!isNativeAndroidApp()) {
+    return {
+      ready: false,
+      status: 'unavailable',
+      message: 'Android APK 환경에서만 사용할 수 있는 온디바이스 기능입니다.',
+    };
+  }
+  if (!capabilitiesSnapshot.checked) {
+    await refreshMlKitCapabilities();
+  }
+  const cap = capabilitiesSnapshot.features[feature];
+  const status = cap?.status ?? 'unavailable';
+  const label = cap?.label || feature;
+  const reason = (cap?.reason || '').trim();
+
+  if (status === 'available') {
+    return { ready: true, status };
+  }
+  if (status === 'downloadable') {
+    return {
+      ready: false,
+      status,
+      message: `모델 다운로드 필요 · 설정 > 온디바이스 AICore에서 [${label}] 모델을 다운로드해 주세요.${reason ? ` (${reason})` : ''}`,
+    };
+  }
+  if (status === 'downloading') {
+    return {
+      ready: false,
+      status,
+      message: `[${label}] 모델 다운로드가 진행 중입니다. 완료 후 다시 시도해 주세요.`,
+    };
+  }
+  if (status === 'sdk_unavailable') {
+    return {
+      ready: false,
+      status,
+      message: `현재 앱 빌드에서 지원 대기 중인 기능입니다.${reason ? ` (${reason})` : ''}`,
+    };
+  }
+  return {
+    ready: false,
+    status: 'unavailable',
+    message: `기기 미지원: ${reason || '이 기기 또는 Android AICore에서 해당 기능을 지원하지 않습니다.'}`,
+  };
 }
 
 export function formatMlKitError(err: unknown): string {
@@ -200,6 +280,12 @@ export function formatMlKitError(err: unknown): string {
 
   if (code === 'SAFETY') {
     return '안전 정책 필터에 의해 온디바이스 생성이 차단되었습니다.';
+  }
+  if (code === 'DOWNLOADABLE' || code === 'FEATURE_NOT_DOWNLOADED') {
+    return '모델 다운로드 필요 · 설정 > 온디바이스 AICore에서 모델을 먼저 다운로드해 주세요.';
+  }
+  if (code === 'UNAVAILABLE') {
+    return `기기 미지원: ${rawMsg || '이 기기 또는 Android AICore에서 지원되지 않습니다.'}`;
   }
   if (code === 'BACKGROUND_USE_BLOCKED') {
     return '앱이 화면에 활성 상태(포그라운드)일 때만 실행할 수 있습니다.';
@@ -900,14 +986,19 @@ export function scheduleGallerySemanticSearch(options: {
   items: SemanticGalleryItemLike[];
   descriptions?: Record<string, string>;
   settings?: EngineSettings | null;
+  forceEnabled?: boolean;
   onUpdated?: () => void;
 }): void {
   const settings = options.settings;
+  if (!settings) return;
+  if (options.forceEnabled === false) return;
   if (
-    !settings ||
-    settings.mlKitGenAi?.enableSemanticGallerySearch === false ||
-    !isMlKitFeatureUsable('embedding', settings)
+    options.forceEnabled !== true &&
+    settings.mlKitGenAi?.enableSemanticGallerySearch === false
   ) {
+    return;
+  }
+  if (!isMlKitFeatureUsable('embedding', settings)) {
     return;
   }
   const cleanQ = options.query.trim().toLowerCase();

@@ -3192,7 +3192,8 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 onChange={setAiRequest}
                 settings={settings}
                 models={models}
-                actions={['stt', 'proofread', 'rewrite']}
+                actions={['stt', 'proofread', 'rewrite', 'summarize']}
+                summarizeInputType="article"
                 compact
                 disabled={Boolean(aiBusyKey)}
                 onNotice={(m) => setNotice(m)}
@@ -4207,6 +4208,25 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                             <Trash2 className="w-3 h-3" />
                           </button>
                         </div>
+                        {(asset.type.startsWith('image/') || asset.dataUrl.startsWith('data:image/')) && (
+                          <MlKitImageDescribeButton
+                            imageDataUrl={asset.dataUrl}
+                            settings={settings}
+                            models={models}
+                            compact
+                            label="이미지 설명"
+                            className="w-full justify-center"
+                            onDescribed={(desc) => {
+                              const prevDesc = (activeChar.description || '').trim();
+                              const nextDesc = prevDesc
+                                ? `${prevDesc}\n\n[에셋(${asset.name}) 묘사]\n${desc}`
+                                : `[에셋(${asset.name}) 묘사]\n${desc}`;
+                              updateCharField({ description: nextDesc });
+                              setNotice(`"${asset.name}" 에셋 이미지 설명을 캐릭터 설명에 추가했습니다.`);
+                            }}
+                            onNotice={(m) => setNotice(m)}
+                          />
+                        )}
                       </div>
                     </div>
                   ))}

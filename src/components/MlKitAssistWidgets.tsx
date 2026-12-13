@@ -12,14 +12,21 @@ import {
   Volume2,
   Wand2,
 } from 'lucide-react';
-import type { EngineSettings, LocalModel, MlKitRewriteTone } from '../types/studio';
+import type {
+  EngineSettings,
+  LocalModel,
+  MlKitGenAiFeatureId,
+  MlKitRewriteTone,
+} from '../types/studio';
 import {
+  checkMlKitFeatureReadyOrExplain,
   describeImageWithMlKit,
   ensureMlKitCapabilitiesChecked,
   formatMlKitError,
-  isMlKitFeatureUsable,
+  getMlKitFeatureCapability,
   proofreadWithMlKit,
   rewriteWithMlKit,
+  shouldShowMlKitFeatureButton,
   speakWithMlKitTts,
   startMlKitSpeechTranslation,
   startMlKitStt,
@@ -31,6 +38,41 @@ import {
   summarizeWithMlKit,
   type MlKitCapabilitiesSnapshot,
 } from '../utils/mlKitGenAiService';
+
+function FeatureStatusDot({ feature }: { feature: MlKitGenAiFeatureId }) {
+  const cap = getMlKitFeatureCapability(feature);
+  if (!cap.checked) {
+    return (
+      <span
+        className="w-1.5 h-1.5 rounded-full bg-slate-400/70 shrink-0"
+        title="상태 확인 중"
+      />
+    );
+  }
+  if (cap.status === 'available') return null;
+  if (cap.status === 'downloading') {
+    return (
+      <span
+        className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse shrink-0"
+        title="모델 다운로드 중"
+      />
+    );
+  }
+  if (cap.status === 'downloadable') {
+    return (
+      <span
+        className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+        title="모델 다운로드 필요"
+      />
+    );
+  }
+  return (
+    <span
+      className="w-1.5 h-1.5 rounded-full bg-slate-400 dark:bg-zinc-500 shrink-0"
+      title={cap.reason || '기기 미지원'}
+    />
+  );
+}
 
 export type MlKitTextAssistAction =
   | 'stt'
@@ -105,13 +147,13 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
     };
   }, [listening, translating]);
 
-  const canStt = actions.includes('stt') && isMlKitFeatureUsable('speech_recognition', settings);
+  const canStt = actions.includes('stt') && shouldShowMlKitFeatureButton('speech_recognition', settings);
   const canTranslate =
-    actions.includes('speech_translate') && isMlKitFeatureUsable('speech_translation', settings);
-  const canProofread = actions.includes('proofread') && isMlKitFeatureUsable('proofreading', settings);
-  const canRewrite = actions.includes('rewrite') && isMlKitFeatureUsable('rewriting', settings);
+    actions.includes('speech_translate') && shouldShowMlKitFeatureButton('speech_translation', settings);
+  const canProofread = actions.includes('proofread') && shouldShowMlKitFeatureButton('proofreading', settings);
+  const canRewrite = actions.includes('rewrite') && shouldShowMlKitFeatureButton('rewriting', settings);
   const canSummarize =
-    actions.includes('summarize') && isMlKitFeatureUsable('summarization', settings);
+    actions.includes('summarize') && shouldShowMlKitFeatureButton('summarization', settings);
 
   if (!canStt && !canTranslate && !canProofread && !canRewrite && !canSummarize) {
     return null;
@@ -122,7 +164,7 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
     onNotice?.(msg);
     window.setTimeout(() => {
       setInlineMsg((cur) => (cur === msg ? null : cur));
-    }, 3600);
+    }, 3800);
   };
 
   const handleToggleStt = async () => {
@@ -134,6 +176,11 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
     }
     setShowRewriteMenu(false);
     setInlineMsg(null);
+    const gate = await checkMlKitFeatureReadyOrExplain('speech_recognition');
+    if (!gate.ready) {
+      notify(gate.message || '음성 인식 모델을 사용할 수 없습니다.');
+      return;
+    }
     sttBaseTextRef.current = value;
     sttAccumulatedFinalRef.current = '';
     setListening(true);
@@ -185,6 +232,11 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
     if (busyAction) return;
     setShowRewriteMenu(false);
     setInlineMsg(null);
+    const gate = await checkMlKitFeatureReadyOrExplain('speech_translation');
+    if (!gate.ready) {
+      notify(gate.message || '음성 번역 모델을 사용할 수 없습니다.');
+      return;
+    }
     translateBaseTextRef.current = value;
     translateAccumulatedRef.current = '';
     setTranslating(true);
@@ -221,8 +273,17 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
   };
 
   const handleProofread = async () => {
-    if (disabled || busyAction || !value.trim()) return;
+    if (disabled || busyAction) return;
     setShowRewriteMenu(false);
+    const gate = await checkMlKitFeatureReadyOrExplain('proofreading');
+    if (!gate.ready) {
+      notify(gate.message || '문장 교정 모델을 사용할 수 없습니다.');
+      return;
+    }
+    if (!value.trim()) {
+      notify('교정할 텍스트를 먼저 입력해 주세요.');
+      return;
+    }
     setBusyAction('proofread');
     const prev = value;
     try {
@@ -245,9 +306,36 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
     }
   };
 
+  const handleToggleRewriteMenu = async () => {
+    if (disabled || busyAction) return;
+    if (showRewriteMenu) {
+      setShowRewriteMenu(false);
+      return;
+    }
+    const gate = await checkMlKitFeatureReadyOrExplain('rewriting');
+    if (!gate.ready) {
+      notify(gate.message || '다시 작성 모델을 사용할 수 없습니다.');
+      return;
+    }
+    if (!value.trim()) {
+      notify('다시 작성할 텍스트를 먼저 입력해 주세요.');
+      return;
+    }
+    setShowRewriteMenu(true);
+  };
+
   const handleRewrite = async (tone: MlKitRewriteTone) => {
     setShowRewriteMenu(false);
-    if (disabled || busyAction || !value.trim()) return;
+    if (disabled || busyAction) return;
+    const gate = await checkMlKitFeatureReadyOrExplain('rewriting');
+    if (!gate.ready) {
+      notify(gate.message || '다시 작성 모델을 사용할 수 없습니다.');
+      return;
+    }
+    if (!value.trim()) {
+      notify('다시 작성할 텍스트를 먼저 입력해 주세요.');
+      return;
+    }
     setBusyAction('rewrite');
     const prev = value;
     try {
@@ -271,8 +359,17 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
   };
 
   const handleSummarize = async () => {
-    if (disabled || busyAction || !value.trim()) return;
+    if (disabled || busyAction) return;
     setShowRewriteMenu(false);
+    const gate = await checkMlKitFeatureReadyOrExplain('summarization');
+    if (!gate.ready) {
+      notify(gate.message || '요약 모델을 사용할 수 없습니다.');
+      return;
+    }
+    if (!value.trim()) {
+      notify('요약할 텍스트를 먼저 입력해 주세요.');
+      return;
+    }
     setBusyAction('summarize');
     const prev = value;
     try {
@@ -322,6 +419,7 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
         >
           {listening ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
           <span>{listening ? '음성 중지' : '음성 입력'}</span>
+          <FeatureStatusDot feature="speech_recognition" />
         </button>
       )}
 
@@ -339,6 +437,7 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
         >
           <Languages className="w-3 h-3" />
           <span>{translating ? '음성 번역 중지' : '음성 번역'}</span>
+          <FeatureStatusDot feature="speech_translation" />
         </button>
       )}
 
@@ -346,8 +445,8 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
         <button
           type="button"
           onClick={() => void handleProofread()}
-          disabled={disabled || busyAction !== null || !value.trim()}
-          className={neutralBtn}
+          disabled={disabled || busyAction !== null}
+          className={`${neutralBtn} ${!value.trim() ? 'opacity-70' : ''}`}
           title="ML Kit 맞춤법 · 문장 교정"
         >
           {busyAction === 'proofread' ? (
@@ -356,6 +455,7 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
             <CheckCheck className="w-3 h-3" />
           )}
           <span>교정</span>
+          <FeatureStatusDot feature="proofreading" />
         </button>
       )}
 
@@ -363,9 +463,9 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
         <div className="relative">
           <button
             type="button"
-            onClick={() => setShowRewriteMenu((p) => !p)}
-            disabled={disabled || busyAction !== null || !value.trim()}
-            className={neutralBtn}
+            onClick={() => void handleToggleRewriteMenu()}
+            disabled={disabled || busyAction !== null}
+            className={`${neutralBtn} ${!value.trim() ? 'opacity-70' : ''}`}
             title="ML Kit 어조 · 스타일 다시 작성"
           >
             {busyAction === 'rewrite' ? (
@@ -374,6 +474,7 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
               <Wand2 className="w-3 h-3" />
             )}
             <span>다시 작성</span>
+            <FeatureStatusDot feature="rewriting" />
           </button>
           {showRewriteMenu && (
             <div className="absolute left-0 bottom-full mb-1.5 z-40 min-w-[132px] rounded-xl border border-black/[0.08] dark:border-white/[0.12] bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xl shadow-xl p-1 flex flex-col gap-0.5">
@@ -396,8 +497,8 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
         <button
           type="button"
           onClick={() => void handleSummarize()}
-          disabled={disabled || busyAction !== null || !value.trim()}
-          className={neutralBtn}
+          disabled={disabled || busyAction !== null}
+          className={`${neutralBtn} ${!value.trim() ? 'opacity-70' : ''}`}
           title="ML Kit 온디바이스 요약"
         >
           {busyAction === 'summarize' ? (
@@ -406,6 +507,7 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
             <FileText className="w-3 h-3" />
           )}
           <span>요약</span>
+          <FeatureStatusDot feature="summarization" />
         </button>
       )}
 
@@ -471,7 +573,7 @@ export const MlKitTtsButton: React.FC<MlKitTtsButtonProps> = ({
     };
   }, []);
 
-  if (!text.trim() || !isMlKitFeatureUsable('text_to_speech', settings)) {
+  if (!text.trim() || !shouldShowMlKitFeatureButton('text_to_speech', settings)) {
     return null;
   }
 
@@ -480,6 +582,11 @@ export const MlKitTtsButton: React.FC<MlKitTtsButtonProps> = ({
   const handleToggle = async () => {
     if (isPlayingThis) {
       await stopMlKitTts();
+      return;
+    }
+    const gate = await checkMlKitFeatureReadyOrExplain('text_to_speech');
+    if (!gate.ready) {
+      onNotice?.(gate.message || '음성 합성 모델을 사용할 수 없습니다.');
       return;
     }
     setStarting(true);
@@ -520,6 +627,7 @@ export const MlKitTtsButton: React.FC<MlKitTtsButtonProps> = ({
         <Volume2 className="w-3 h-3" />
       )}
       <span>{isPlayingThis ? '중지' : '읽기'}</span>
+      <FeatureStatusDot feature="text_to_speech" />
     </button>
   );
 };
@@ -558,12 +666,17 @@ export const MlKitImageDescribeButton: React.FC<MlKitImageDescribeButtonProps> =
   }, []);
 
   const hasImage = Boolean((imageDataUrl && imageDataUrl.trim()) || (imageUri && imageUri.trim()));
-  if (!hasImage || !isMlKitFeatureUsable('image_description', settings)) {
+  if (!hasImage || !shouldShowMlKitFeatureButton('image_description', settings)) {
     return null;
   }
 
   const handleClick = async () => {
     if (disabled || running) return;
+    const gate = await checkMlKitFeatureReadyOrExplain('image_description');
+    if (!gate.ready) {
+      onNotice?.(gate.message || '이미지 설명 모델을 사용할 수 없습니다.');
+      return;
+    }
     setRunning(true);
     try {
       const desc = await describeImageWithMlKit({
@@ -596,6 +709,7 @@ export const MlKitImageDescribeButton: React.FC<MlKitImageDescribeButtonProps> =
     >
       {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
       <span>{running ? '묘사 추출 중…' : label}</span>
+      <FeatureStatusDot feature="image_description" />
     </button>
   );
 };

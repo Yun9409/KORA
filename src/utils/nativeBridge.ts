@@ -470,9 +470,12 @@ export interface PcRuntimeStatus {
   displayName: string;
   directLaunchSupported: boolean;
   downloadUrl: string;
+  releasesUrl?: string;
   recommendedVersion: string;
   approxSizeMb: number;
   imeOverlayGranted?: boolean;
+  pcGamesRootPath?: string;
+  imeBridgeDirPath?: string;
 }
 
 export interface RpgMakerNativeGame {
@@ -791,12 +794,19 @@ export interface KoraOnDevicePlugin {
   deleteRpgMakerGame(options: { id: string }): Promise<{ ok: boolean; removed: boolean }>;
   getPcRuntimeStatus(): Promise<PcRuntimeStatus>;
   requestPcImeOverlayPermission(): Promise<{ granted: boolean; openedSettings?: boolean }>;
-  openPcRuntimeApp(options?: { packageName?: string }): Promise<{ ok: boolean }>;
+  startPcImeOverlay(options?: { stop?: boolean }): Promise<{
+    ok: boolean;
+    active: boolean;
+    permissionNeeded?: boolean;
+    imeBridgeDirPath?: string;
+  }>;
+  openPcRuntimeApp(options?: { packageName?: string; startOverlay?: boolean }): Promise<{ ok: boolean }>;
   uninstallPcRuntime(options: { packageName: string }): Promise<{ ok: boolean }>;
   launchPcGame(options: {
     gameId: string;
     title: string;
     exePath: string;
+    rootPath?: string;
     packageName?: string;
     containerId?: number;
     screenSize?: string;
@@ -804,8 +814,13 @@ export interface KoraOnDevicePlugin {
     execArgs?: string;
   }): Promise<{
     ok: boolean;
+    title?: string;
     shortcutPath: string;
     packageName: string;
+    launchMode?: 'direct' | 'app_open';
+    gameFolderPath?: string;
+    imeBridgeDirPath?: string;
+    needsFolderImportHint?: boolean;
     imeOverlayActive?: boolean;
     imeOverlayPermissionNeeded?: boolean;
   }>;

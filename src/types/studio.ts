@@ -956,9 +956,9 @@ export interface RpgMakerGameEntry {
   exePath?: string;
   /** Discovered .exe candidates inside the game folder */
   pcExeCandidates?: string[];
-  /** Target Winlator/PC runtime container ID (default 1) */
+  /** Target GameNative / PC runtime container ID (default 1) */
   pcContainerId?: number;
-  /** Screen resolution passed to Winlator direct launch (e.g. '1280x720') */
+  /** Screen resolution passed to GameNative launch config (e.g. '1280x720') */
   pcScreenSize?: string;
   /** Extra CLI args passed to the Windows executable */
   pcExecArgs?: string;

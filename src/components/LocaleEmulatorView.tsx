@@ -678,7 +678,7 @@ export const LocaleEmulatorView: React.FC<LocaleEmulatorViewProps> = ({
           <div className="kora-glass-tile rounded-xl px-4 py-3 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300/90 leading-relaxed">
             <ShieldCheck className="w-4 h-4 text-orange-500 shrink-0 mt-0.5" />
             <span>
-              안내: 이 모듈은 Kora Studio에서 실행되는 RPG Maker MV/MZ · TyranoScript · Electron/NW.js HTML5 게임의 로케일·시간대·문자 인코딩·CJK 폰트 에뮬레이션과 저장소 내 깨진 일본어/중국어 파일명 복구를 담당합니다. 순수 Windows 네이티브 <code className="font-mono">.exe</code> 바이너리 게임은 별도의 Windows 에뮬레이터(Winlator 등)가 필요합니다.
+              안내: 이 모듈은 Kora Studio에서 실행되는 RPG Maker MV/MZ · TyranoScript · Electron/NW.js HTML5 게임의 로케일·시간대·문자 인코딩·CJK 폰트 에뮬레이션과 저장소 내 깨진 일본어/중국어 파일명 복구를 담당합니다. 순수 Windows 네이티브 <code className="font-mono">.exe</code> 바이너리 게임은 별도의 Windows 에뮬레이터(GameNative 등)가 필요합니다.
             </span>
           </div>
         </section>

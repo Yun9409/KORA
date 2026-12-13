@@ -123,36 +123,46 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
   }, [pcDownloading, isAndroid]);
 
   const handleInstallPcRuntime = async () => {
-    if (!isAndroid || !pcRuntime?.downloadUrl) return;
+    if (!isAndroid) return;
+    const releasesUrl =
+      pcRuntime?.releasesUrl || 'https://github.com/utkarshdalal/GameNative/releases';
+    const downloadUrl = pcRuntime?.downloadUrl || '';
+    if (!downloadUrl.toLowerCase().endsWith('.apk')) {
+      window.open(releasesUrl, '_blank', 'noopener,noreferrer');
+      setNotice(
+        'GameNative GitHub 릴리스 페이지를 열었습니다. 최신 APK를 설치한 뒤 [상태 새로고침]을 눌러 주세요.'
+      );
+      return;
+    }
     setErrorMsg(null);
     setNotice(null);
     setPcDownloading(true);
     setPcProgress({
       active: true,
       stage: 'downloading',
-      component: 'PC 게임 런타임 모듈',
+      component: 'GameNative (PC 게임 런타임)',
       percent: 0,
       downloadedBytes: 0,
-      totalBytes: (pcRuntime.approxSizeMb || 667) * 1024 * 1024,
-      message: 'PC 게임 런타임 모듈 다운로드 준비 중...',
+      totalBytes: (pcRuntime?.approxSizeMb || 120) * 1024 * 1024,
+      message: 'GameNative APK 다운로드 준비 중...',
     });
     try {
       const apkFileName =
-        pcRuntime.downloadUrl.split('/').pop()?.split('?')[0]?.trim() ||
-        'Winlator-Cmod-v13.1.1.apk';
+        downloadUrl.split('/').pop()?.split('?')[0]?.trim() ||
+        'gamenative-latest.apk';
       const res = await KoraOnDevice.downloadAndInstallApkUpdate({
-        apkUrl: pcRuntime.downloadUrl,
-        fileName: apkFileName.endsWith('.apk') ? apkFileName : 'Winlator-Cmod-v13.1.1.apk',
-        componentName: pcRuntime.recommendedVersion || 'PC 게임 런타임 모듈 (Winlator CMod)',
+        apkUrl: downloadUrl,
+        fileName: apkFileName.endsWith('.apk') ? apkFileName : 'gamenative-latest.apk',
+        componentName: pcRuntime?.recommendedVersion || 'GameNative',
       });
       if (res.needsInstallPermission) {
         setNotice('알 수 없는 앱 설치 권한을 허용한 뒤 다시 눌러 주세요.');
       } else {
-        setNotice('설치 화면이 열렸습니다. 설치 완료 후 [상태 새로고침]을 눌러 주세요.');
+        setNotice('GameNative 설치 화면이 열렸습니다. 설치 완료 후 [상태 새로고침]을 눌러 주세요.');
       }
       window.setTimeout(() => void refreshPcRuntime(), 2500);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'PC 런타임 모듈 다운로드에 실패했습니다.');
+      setErrorMsg(err instanceof Error ? err.message : 'GameNative APK 다운로드에 실패했습니다.');
     } finally {
       setPcDownloading(false);
     }
@@ -460,10 +470,10 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                           </div>
                           <div className="min-w-0">
                             <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                              PC 게임 런타임 (Windows .exe)
+                              GameNative PC 런타임 (Windows .exe)
                             </p>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                              Unity PC · Unreal · RGSS · 키리키리 · Wolf RPG 직결 실행
+                              Download/KoraPcGames 연동 · 실시간 치트 &amp; 한글 IME 브리지 지원
                             </p>
                           </div>
                         </div>
@@ -489,7 +499,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                               {Math.round((pcProgress.downloadedBytes || 0) / (1024 * 1024))} /{' '}
                               {Math.round((pcProgress.totalBytes || 0) / (1024 * 1024)) ||
                                 pcRuntime?.approxSizeMb ||
-                                667}{' '}
+                                120}{' '}
                               MB)
                             </span>
                           </div>
@@ -505,19 +515,36 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                       {isAndroid ? (
                         <div className="flex flex-wrap items-center gap-2 pt-0.5">
                           {!pcRuntime?.installed ? (
-                            <button
-                              type="button"
-                              disabled={pcDownloading}
-                              onClick={() => void handleInstallPcRuntime()}
-                              className="kora-btn-primary kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
-                            >
-                              <Download className="w-3.5 h-3.5 shrink-0" />
-                              <span>
-                                {pcDownloading
-                                  ? '런타임 다운로드 중...'
-                                  : `선택 설치 (~${pcRuntime?.approxSizeMb || 667} MB)`}
-                              </span>
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                disabled={pcDownloading}
+                                onClick={() => void handleInstallPcRuntime()}
+                                className="kora-btn-primary kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                              >
+                                <Download className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  {pcDownloading
+                                    ? 'GameNative 다운로드 중...'
+                                    : `GameNative 설치 (~${pcRuntime?.approxSizeMb || 120} MB)`}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  window.open(
+                                    pcRuntime?.releasesUrl ||
+                                      'https://github.com/utkarshdalal/GameNative/releases',
+                                    '_blank',
+                                    'noopener,noreferrer'
+                                  )
+                                }
+                                className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                <span>GitHub 릴리스</span>
+                              </button>
+                            </>
                           ) : (
                             <>
                               <button
@@ -525,6 +552,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                                 onClick={() =>
                                   void KoraOnDevice.openPcRuntimeApp({
                                     packageName: pcRuntime.packageName,
+                                    startOverlay: true,
                                   }).catch((e) =>
                                     setErrorMsg(e instanceof Error ? e.message : String(e))
                                   )
@@ -532,7 +560,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                                 className="kora-btn-primary kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5"
                               >
                                 <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                                <span>초기 컨테이너 준비 (1회)</span>
+                                <span>GameNative 열기</span>
                               </button>
                               <button
                                 type="button"

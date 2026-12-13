@@ -1,26 +1,26 @@
 /*
- * Kora Studio Wine IME & Realtime Memory Cheat Bridge (kora_ime_bridge.c)
+ * Kora Studio Wine / Proton IME & Realtime Memory Cheat Bridge (kora_ime_bridge.c)
  *
- * Lightweight background Win32 helper launched alongside PC games inside Wine / Winlator.
+ * Lightweight background Win32 helper launched alongside PC games inside GameNative (Wine / Proton).
  *
  * Capabilities:
  *   1) Korean / Unicode IME Bridge:
- *      Watches Download/.KoraGames/ime/msg_*.bin written by KoraPcImeOverlayService on Android
+ *      Watches Download/KoraPcGames/ime/msg_*.bin written by KoraPcImeOverlayService on Android
  *      and injects UTF-16LE text directly into the foreground game window via SendInput
  *      (KEYEVENTF_UNICODE), Win32 Clipboard (CF_UNICODETEXT + Ctrl+V), or PostMessageW(WM_CHAR).
  *   2) Realtime Memory Cheat Engine (Cheat Engine style):
- *      Watches Download/.KoraGames/ime/cheat_cmd.bin and writes results to cheat_res.txt.
+ *      Watches Download/KoraPcGames/ime/cheat_cmd.bin and writes results to cheat_res.txt.
  *      Supports auto foreground game detection, multi-type scanning (Auto: Int32+Float+Double,
  *      Int32, Float, Double, Int64, Int16), exact & fuzzy next scans (inc/dec/chg/unchg),
  *      single/batch value editing, and continuous value freezing.
  *
- * Compile 64-bit (recommended for Winlator CMod / WoW64 — scans BOTH 64-bit & 32-bit games):
+ * Compile 64-bit (recommended for GameNative / WoW64 — scans BOTH 64-bit & 32-bit games):
  *   x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -mwindows -municode -s \
  *     scripts/kora-ime-bridge/kora_ime_bridge.c \
  *     -o android/app/src/main/assets/kora_ime_bridge64.exe \
  *     -luser32 -lkernel32
  *
- * Compile 32-bit fallback (for pure 32-bit Wine prefixes):
+ * Compile 32-bit fallback (for pure 32-bit Wine/Proton prefixes):
  *   i686-w64-mingw32-gcc -O2 -Wall -Wextra -mwindows -municode -s \
  *     scripts/kora-ime-bridge/kora_ime_bridge.c \
  *     -o android/app/src/main/assets/kora_ime_bridge.exe \
@@ -1732,9 +1732,9 @@ static void resolve_ime_dir(WCHAR *outDir, size_t cap, const WCHAR *cmdLine) {
     }
 
     const WCHAR *fallbacks[] = {
-        L"D:\\.KoraGames\\ime",
-        L"Z:\\storage\\emulated\\0\\Download\\.KoraGames\\ime",
-        L"Z:\\sdcard\\Download\\.KoraGames\\ime"
+        L"D:\\KoraPcGames\\ime",
+        L"Z:\\storage\\emulated\\0\\Download\\KoraPcGames\\ime",
+        L"Z:\\sdcard\\Download\\KoraPcGames\\ime"
     };
     for (size_t i = 0; i < sizeof(fallbacks) / sizeof(fallbacks[0]); i++) {
         if (dir_exists(fallbacks[i])) {

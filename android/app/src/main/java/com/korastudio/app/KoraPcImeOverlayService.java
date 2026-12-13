@@ -44,9 +44,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Floating Korean IME & Realtime PC Cheat overlay service displayed over Winlator / PC games.
+ * Floating Korean IME & Realtime PC Cheat overlay service displayed over GameNative / PC games.
  * - Tab 1 (한글 입력): Captures native Android IME composition and queues UTF-16LE payloads
- *   to Download/.KoraGames/ime/msg_*.bin for kora_ime_bridge(64).exe.
+ *   to Download/KoraPcGames/ime/msg_*.bin for kora_ime_bridge(64).exe.
  * - Tab 2 (실시간 치트): Cheat-Engine-style live memory scanner, value editor, and freezer
  *   communicating with kora_ime_bridge(64).exe via cheat_cmd.bin / cheat_res.txt.
  */
@@ -241,10 +241,33 @@ public class KoraPcImeOverlayService extends Service {
 
     private File resolveDefaultImeDir() {
         File dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        File dir = new File(new File(dl, ".KoraGames"), "ime");
+        File pcGamesRoot = new File(dl, "KoraPcGames");
+        if (!pcGamesRoot.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            pcGamesRoot.mkdirs();
+        }
+        try {
+            File rootNoMedia = new File(pcGamesRoot, ".nomedia");
+            if (!rootNoMedia.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                rootNoMedia.createNewFile();
+            }
+        } catch (Throwable ignored) {
+            // Non-fatal
+        }
+        File dir = new File(pcGamesRoot, "ime");
         if (!dir.exists()) {
             //noinspection ResultOfMethodCallIgnored
             dir.mkdirs();
+        }
+        try {
+            File imeNoMedia = new File(dir, ".nomedia");
+            if (!imeNoMedia.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                imeNoMedia.createNewFile();
+            }
+        } catch (Throwable ignored) {
+            // Non-fatal
         }
         return dir;
     }
@@ -1438,7 +1461,7 @@ public class KoraPcImeOverlayService extends Service {
                 mainHandler.post(() -> {
                     cheatBusy = false;
                     if (finalBody == null) {
-                        setCheatStatus("Wine 브리지 응답 없음 · Kora Studio에서 게임을 다시 실행해 주세요.");
+                        setCheatStatus("브리지 응답 없음 · GameNative에서 kora_launch.bat 또는 kora_ime_bridge64.exe를 실행해 주세요.");
                         refreshBridgeStatusBadge();
                     } else {
                         applyCheatResponse(finalBody);

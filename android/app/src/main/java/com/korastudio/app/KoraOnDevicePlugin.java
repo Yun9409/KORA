@@ -8615,8 +8615,8 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     private static final Set<String> GALLERY_SKIP_DIRS = new HashSet<>(Arrays.asList(
-        "rpgmaker_games", ".rpgmaker_games", "koragames", ".koragames", "pc_games", ".pc_games",
-        "games", ".games", "app_asar", "nw_pkg", "joiplay", "winlator", "wine",
+        "rpgmaker_games", ".rpgmaker_games", "korapcgames", "koragames", ".koragames", "pc_games", ".pc_games",
+        "games", ".games", "app_asar", "nw_pkg", "joiplay", "gamenative", "wine",
         "kora_browser_gallery", "kora_gallery_videos", "risu_ota", "kora_web_ota", "web_ota",
         "risu", "risuai", "kora_fonts", "fonts", "locale", "kora_locale", "locale_fixed",
         "backups", "packs", "cartridges", "characters", "assets", "saves", "shortcuts", "ime",
@@ -8632,12 +8632,13 @@ public class KoraOnDevicePlugin extends Plugin {
         String norm = "/" + rawPath.toLowerCase(Locale.ROOT).replace('\\', '/').replaceAll("^/+", "");
         return norm.contains("korasaved")
             || norm.contains("kora_saved")
+            || norm.contains("korapcgames")
             || norm.contains("koragames")
             || norm.contains("rpgmaker_games")
             || norm.contains("pc_games")
             || norm.contains("/kora_vault/games")
             || norm.contains("/joiplay/")
-            || norm.contains("/winlator/")
+            || norm.contains("/gamenative/")
             || norm.contains("/app_asar/")
             || norm.contains("/nw_pkg/")
             || norm.contains("/kora_fonts/")
@@ -8682,6 +8683,7 @@ public class KoraOnDevicePlugin extends Plugin {
                 new File(filesDir, "risu_ota"),
                 new File(filesDir, "kora_web_ota"),
                 new File(filesDir, "kora_fonts"),
+                new File(downloadsPub, "KoraPcGames"),
                 new File(downloadsPub, ".KoraGames"),
                 new File(downloadsPub, "KoraGames"),
                 new File(downloadsPub, "RisuAI"),
@@ -9826,19 +9828,26 @@ public class KoraOnDevicePlugin extends Plugin {
     }
 
     /**
-     * External Wine/Winlator PC game runtimes run as separate Android apps (different UID) and are blocked by
-     * Android 11+ Scoped Storage from reading KORA's private /Android/data/com.korastudio.app/files/kora_vault/games/.
-     * Keep PC (.exe) managed games in Download/.KoraGames with mandatory .nomedia at root and each game folder
-     * so Android Gallery/MediaStore/Music players never index game assets.
+     * External PC game runtime (GameNative) runs as a separate Android app (different UID) and cannot access
+     * KORA's private /Android/data/com.korastudio.app/files/ or dot-prefixed hidden directories via SAF pickers.
+     * Keep PC (.exe) managed games in Download/KoraPcGames/<gameId> (non-dot public folder) with mandatory
+     * .nomedia at root and each game folder so Android Gallery/MediaStore never index game assets.
      */
     private File getPcManagedGamesDir() {
         File dir = new File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            ".KoraGames"
+            "KoraPcGames"
         );
         if (!dir.exists()) dir.mkdirs();
         ensureNoMediaFile(dir, false);
         return dir;
+    }
+
+    private File getLegacyHiddenPcManagedGamesDir() {
+        return new File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            ".KoraGames"
+        );
     }
 
     private File getLegacyPcManagedGamesDir() {
@@ -9855,6 +9864,82 @@ public class KoraOnDevicePlugin extends Plugin {
             return newPrefix + path.substring(oldPrefix.length());
         }
         return path;
+    }
+
+    private void migrateLegacyPcGameRootToPublic(File legacyRoot, File targetBase) {
+        if (legacyRoot == null || !legacyRoot.isDirectory() || targetBase == null) return;
+        try {
+            ensureNoMediaFile(legacyRoot, false);
+            File[] legacyChildren = legacyRoot.listFiles();
+            if (legacyChildren != null) {
+                for (File child : legacyChildren) {
+                    if (child.isDirectory()) {
+                        ensureNoMediaFile(child, false);
+                    }
+                }
+            }
+
+            String legacyBaseCanon = legacyRoot.getCanonicalPath();
+            synchronized (this) {
+                JSONArray reg = loadRpgMakerRegistry();
+                boolean regChanged = false;
+                for (int i = 0; i < reg.length(); i++) {
+                    JSONObject item = reg.optJSONObject(i);
+                    if (item == null || !item.optBoolean("managedCopy", false)) continue;
+                    String managedDirStr = item.optString("managedDirPath", "");
+                    if (managedDirStr.isEmpty()) continue;
+                    File oldGameDir = new File(managedDirStr);
+                    if (!oldGameDir.isDirectory()) continue;
+                    String oldCanon = oldGameDir.getCanonicalPath();
+                    if (!oldCanon.startsWith(legacyBaseCanon + File.separator)) continue;
+
+                    File newGameDir = new File(targetBase, oldGameDir.getName());
+                    if (!newGameDir.exists() && oldGameDir.renameTo(newGameDir)) {
+                        ensureNoMediaFile(newGameDir, false);
+                        String newCanon = newGameDir.getCanonicalPath();
+                        item.put("managedDirPath", newCanon);
+                        item.put("rootPath", replacePathPrefix(item.optString("rootPath", ""), oldCanon, newCanon));
+                        item.put("exePath", replacePathPrefix(item.optString("exePath", ""), oldCanon, newCanon));
+                        JSONArray cands = item.optJSONArray("pcExeCandidates");
+                        if (cands != null) {
+                            JSONArray nextCands = new JSONArray();
+                            for (int j = 0; j < cands.length(); j++) {
+                                nextCands.put(replacePathPrefix(cands.optString(j, ""), oldCanon, newCanon));
+                            }
+                            item.put("pcExeCandidates", nextCands);
+                        }
+                        regChanged = true;
+                    }
+                }
+                if (regChanged) {
+                    saveRpgMakerRegistry(reg);
+                }
+            }
+
+            for (String subName : new String[] { "shortcuts", "fonts" }) {
+                File sub = new File(legacyRoot, subName);
+                if (sub.isDirectory()) {
+                    deleteDirRecursive(sub);
+                }
+            }
+
+            File[] remaining = legacyRoot.listFiles();
+            boolean hasUserFiles = false;
+            if (remaining != null) {
+                for (File rem : remaining) {
+                    String n = rem.getName();
+                    if (!".nomedia".equals(n) && !"ime".equals(n)) {
+                        hasUserFiles = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasUserFiles) {
+                deleteDirRecursive(legacyRoot);
+            }
+        } catch (Throwable ignored) {
+            // Non-fatal migration fallback
+        }
     }
 
     private void ensureManagedGameDirsHiddenFromMediaStore() {
@@ -9927,20 +10012,13 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
 
-                // 4. Protect external Wine/Winlator PC game dir (Download/.KoraGames) if present
-                File hiddenPublic = new File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    ".KoraGames"
-                );
-                if (hiddenPublic.isDirectory()) {
-                    ensureNoMediaFile(hiddenPublic, false);
-                    File hiddenShortcuts = new File(hiddenPublic, "shortcuts");
-                    if (hiddenShortcuts.isDirectory()) {
-                        ensureNoMediaFile(hiddenShortcuts, false);
-                    }
-                    File[] hiddenChildren = hiddenPublic.listFiles();
-                    if (hiddenChildren != null) {
-                        for (File child : hiddenChildren) {
+                // 4. Protect public GameNative-compatible PC game dir (Download/KoraPcGames) & subdirs with .nomedia
+                File pcGamesRoot = getPcManagedGamesDir();
+                if (pcGamesRoot.isDirectory()) {
+                    ensureNoMediaFile(pcGamesRoot, false);
+                    File[] children = pcGamesRoot.listFiles();
+                    if (children != null) {
+                        for (File child : children) {
                             if (child.isDirectory()) {
                                 ensureNoMediaFile(child, false);
                             }
@@ -9948,79 +10026,9 @@ public class KoraOnDevicePlugin extends Plugin {
                     }
                 }
 
-                // 5. Hide & migrate legacy visible Download/KoraGames so Android Gallery/Players stop showing game assets
-                File legacyPublic = getLegacyPcManagedGamesDir();
-                if (!legacyPublic.isDirectory()) return;
-
-                ensureNoMediaFile(legacyPublic, false);
-                File[] legacyChildren = legacyPublic.listFiles();
-                if (legacyChildren != null) {
-                    for (File child : legacyChildren) {
-                        if (child.isDirectory()) {
-                            ensureNoMediaFile(child, false);
-                        }
-                    }
-                }
-
-                // Atomically move Kora-managed PC games from Download/KoraGames/<id> -> Download/.KoraGames/<id>
-                String legacyBaseCanon = legacyPublic.getCanonicalPath();
-                synchronized (this) {
-                    JSONArray reg = loadRpgMakerRegistry();
-                    boolean regChanged = false;
-                    for (int i = 0; i < reg.length(); i++) {
-                        JSONObject item = reg.optJSONObject(i);
-                        if (item == null || !item.optBoolean("managedCopy", false)) continue;
-                        String managedDirStr = item.optString("managedDirPath", "");
-                        if (managedDirStr.isEmpty()) continue;
-                        File oldGameDir = new File(managedDirStr);
-                        if (!oldGameDir.isDirectory()) continue;
-                        String oldCanon = oldGameDir.getCanonicalPath();
-                        if (!oldCanon.startsWith(legacyBaseCanon + File.separator)) continue;
-
-                        File targetBase = getPcManagedGamesDir();
-                        File newGameDir = new File(targetBase, oldGameDir.getName());
-                        if (!newGameDir.exists() && oldGameDir.renameTo(newGameDir)) {
-                            ensureNoMediaFile(newGameDir, false);
-                            String newCanon = newGameDir.getCanonicalPath();
-                            item.put("managedDirPath", newCanon);
-                            item.put("rootPath", replacePathPrefix(item.optString("rootPath", ""), oldCanon, newCanon));
-                            item.put("exePath", replacePathPrefix(item.optString("exePath", ""), oldCanon, newCanon));
-                            JSONArray cands = item.optJSONArray("pcExeCandidates");
-                            if (cands != null) {
-                                JSONArray nextCands = new JSONArray();
-                                for (int j = 0; j < cands.length(); j++) {
-                                    nextCands.put(replacePathPrefix(cands.optString(j, ""), oldCanon, newCanon));
-                                }
-                                item.put("pcExeCandidates", nextCands);
-                            }
-                            regChanged = true;
-                        }
-                    }
-                    if (regChanged) {
-                        saveRpgMakerRegistry(reg);
-                    }
-                }
-
-                // Clean up legacy shortcuts subfolder if present
-                File legacyShortcuts = new File(legacyPublic, "shortcuts");
-                if (legacyShortcuts.isDirectory()) {
-                    deleteDirRecursive(legacyShortcuts);
-                }
-
-                // If legacy Download/KoraGames now holds no game folders (only .nomedia or empty), remove it cleanly
-                File[] remaining = legacyPublic.listFiles();
-                boolean hasUserFiles = false;
-                if (remaining != null) {
-                    for (File rem : remaining) {
-                        if (!".nomedia".equals(rem.getName())) {
-                            hasUserFiles = true;
-                            break;
-                        }
-                    }
-                }
-                if (!hasUserFiles) {
-                    deleteDirRecursive(legacyPublic);
-                }
+                // 5. Migrate legacy Download/.KoraGames & Download/KoraGames to Download/KoraPcGames
+                migrateLegacyPcGameRootToPublic(getLegacyHiddenPcManagedGamesDir(), pcGamesRoot);
+                migrateLegacyPcGameRootToPublic(getLegacyPcManagedGamesDir(), pcGamesRoot);
             } catch (Throwable ignored) {
                 // Non-fatal: will retry on next load or game list refresh
             }
@@ -10730,19 +10738,18 @@ public class KoraOnDevicePlugin extends Plugin {
         return obj;
     }
 
-    // ==================== Windows PC Game Detection & Optional Runtime Direct Launcher ====================
+    // ==================== Windows PC Game Detection & GameNative Runtime Integration ====================
 
     private static final String[] PC_RUNTIME_PACKAGES = new String[] {
-        "com.winlator.cmod",
-        "com.winlator.glibc",
-        "com.winlator.frost",
-        "com.winlator.ludashi",
-        "com.winlator"
+        "app.gamenative",
+        "app.gamenative.gold"
     };
-    private static final String PC_RUNTIME_RECOMMENDED_VER = "Winlator CMod v13.1.1";
+    private static final String PC_RUNTIME_RELEASES_URL =
+        "https://github.com/utkarshdalal/GameNative/releases";
+    private static final String PC_RUNTIME_RECOMMENDED_VER = "GameNative";
     private static final String PC_RUNTIME_DOWNLOAD_URL =
-        "https://github.com/coffincolors/winlator/releases/download/cmod_v13.1/Winlator-Cmod-v13.1.1.apk";
-    private static final int PC_RUNTIME_APPROX_SIZE_MB = 667;
+        "https://github.com/utkarshdalal/GameNative/releases/latest";
+    private static final int PC_RUNTIME_APPROX_SIZE_MB = 120;
     private static final long PC_RUNTIME_CACHE_TTL_MS = 10L * 60L * 1000L;
     private static volatile long sPcRuntimeCacheTs = 0L;
     private static volatile String sPcRuntimeCachedUrl = PC_RUNTIME_DOWNLOAD_URL;
@@ -10779,7 +10786,7 @@ public class KoraOnDevicePlugin extends Plugin {
         int resolvedSizeMb = PC_RUNTIME_APPROX_SIZE_MB;
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL("https://api.github.com/repos/coffincolors/winlator/releases?per_page=15").openConnection();
+            conn = (HttpURLConnection) new URL("https://api.github.com/repos/utkarshdalal/GameNative/releases?per_page=15").openConnection();
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(4000);
             conn.setReadTimeout(4000);
@@ -10796,9 +10803,11 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 JSONArray releases = new JSONArray(new String(baos.toByteArray(), StandardCharsets.UTF_8));
                 long bestTs = -1L;
+                boolean bestIsStable = false;
                 for (int i = 0; i < releases.length(); i++) {
                     JSONObject rel = releases.optJSONObject(i);
                     if (rel == null || rel.optBoolean("draft", false)) continue;
+                    boolean isPre = rel.optBoolean("prerelease", false);
                     JSONArray assets = rel.optJSONArray("assets");
                     if (assets == null) continue;
                     JSONObject pickedApk = null;
@@ -10806,25 +10815,31 @@ public class KoraOnDevicePlugin extends Plugin {
                         JSONObject a = assets.optJSONObject(j);
                         if (a == null) continue;
                         String aName = a.optString("name", "");
+                        String aNameLower = aName.toLowerCase(Locale.ROOT);
                         String aUrl = a.optString("browser_download_url", "");
-                        if (aName.toLowerCase(Locale.ROOT).endsWith(".apk") && !aUrl.isEmpty()) {
-                            pickedApk = a;
-                            break;
+                        if (aNameLower.endsWith(".apk") && !aUrl.isEmpty()) {
+                            if (pickedApk == null || (!aNameLower.contains("xr") && !aNameLower.contains("gold"))) {
+                                pickedApk = a;
+                                if (!aNameLower.contains("xr") && !aNameLower.contains("gold")) {
+                                    break;
+                                }
+                            }
                         }
                     }
                     if (pickedApk == null) continue;
                     long ts = parseIsoTimestampMs(rel.optString("published_at", rel.optString("created_at", "")));
-                    if (bestTs < 0L || ts > bestTs) {
+                    boolean isStable = !isPre;
+                    if (bestTs < 0L || (isStable && !bestIsStable) || (isStable == bestIsStable && ts > bestTs)) {
                         bestTs = ts;
+                        bestIsStable = isStable;
                         resolvedUrl = pickedApk.optString("browser_download_url", PC_RUNTIME_DOWNLOAD_URL);
                         String apkName = pickedApk.optString("name", "");
                         String tag = rel.optString("tag_name", "").trim();
-                        boolean isPre = rel.optBoolean("prerelease", false);
                         String label = !apkName.isEmpty()
                             ? apkName.replaceFirst("(?i)\\.apk$", "").replace('-', ' ').replace('_', ' ')
-                            : (!tag.isEmpty() ? ("Winlator CMod " + tag) : PC_RUNTIME_RECOMMENDED_VER);
-                        if (isPre && !label.toLowerCase(Locale.ROOT).contains("alpha")) {
-                            label = label + " (Alpha)";
+                            : (!tag.isEmpty() ? ("GameNative " + tag) : PC_RUNTIME_RECOMMENDED_VER);
+                        if (isPre && !label.toLowerCase(Locale.ROOT).contains("pre") && !label.toLowerCase(Locale.ROOT).contains("alpha")) {
+                            label = label + " (Pre-release)";
                         }
                         resolvedVer = label;
                         long bytes = pickedApk.optLong("size", 0L);
@@ -12307,8 +12322,8 @@ public class KoraOnDevicePlugin extends Plugin {
                     List<File> pcExes = new ArrayList<>();
                     File pcRoot = findWindowsPcGameRoot(extractDir, pcExes);
                     if (pcRoot != null && !pcExes.isEmpty()) {
-                        // PC external runtime (Winlator) cannot read KORA's private filesDir;
-                        // relocate to hidden Download/.KoraGames/<gameId> with .nomedia so Gallery/Players never index game assets.
+                        // PC external runtime (GameNative) cannot read KORA's private filesDir or dot-prefixed folders;
+                        // relocate to Download/KoraPcGames/<gameId> with .nomedia so Gallery/Players never index game assets.
                         File publicGamesBase = getPcManagedGamesDir();
                         ensureNoMediaFile(publicGamesBase, false);
                         File publicDest = new File(publicGamesBase, gameId);
@@ -12335,6 +12350,12 @@ public class KoraOnDevicePlugin extends Plugin {
                             if (!pcRoot.equals(publicDest)) {
                                 ensureNoMediaFile(pcRoot, false);
                             }
+                            try {
+                                File imeDir = stageWineImeBridge();
+                                writePcGameLauncherBatch(pcRoot, pcExes.get(0), "", imeDir);
+                            } catch (Throwable ignored) {
+                                // Non-fatal: bridge launcher can also be created on launch
+                            }
                             JSONObject pcBuilt = inspectAndBuildPcGameJson(
                                 gameId, pcRoot, fallbackTitle, pcExes, true, publicDest.getAbsolutePath()
                             );
@@ -12345,7 +12366,7 @@ public class KoraOnDevicePlugin extends Plugin {
                             }
                         }
                         deleteDirRecursive(publicDest);
-                        call.reject("PC 게임 숨김 폴더(Download/.KoraGames)에 게임을 배치하지 못했습니다. '모든 파일 접근 권한'을 확인하거나 압축을 풀어 폴더 추가를 사용해 주세요.");
+                        call.reject("PC 게임 폴더(Download/KoraPcGames)에 게임을 배치하지 못했습니다. '모든 파일 접근 권한'을 확인하거나 압축을 풀어 폴더 추가를 사용해 주세요.");
                         return;
                     }
                     deleteDirRecursive(extractDir);
@@ -12581,13 +12602,12 @@ public class KoraOnDevicePlugin extends Plugin {
                                     File vaultGamesRoot = getKoraVaultGamesDir(ctx).getCanonicalFile();
                                     File legacyDotManagedRoot = getLegacyDotRpgMakerManagedGamesDir().getCanonicalFile();
                                     File legacyManagedRoot = getLegacyRpgMakerManagedGamesDir().getCanonicalFile();
-                                    File publicGamesRoot = new File(
-                                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                                        ".KoraGames"
-                                    ).getCanonicalFile();
+                                    File publicGamesRoot = getPcManagedGamesDir().getCanonicalFile();
+                                    File legacyHiddenPublicGamesRoot = getLegacyHiddenPcManagedGamesDir().getCanonicalFile();
                                     File legacyPublicGamesRoot = getLegacyPcManagedGamesDir().getCanonicalFile();
                                     String fp = f.getCanonicalPath();
                                     boolean isPublicPcManaged = fp.startsWith(publicGamesRoot.getPath() + File.separator)
+                                        || fp.startsWith(legacyHiddenPublicGamesRoot.getPath() + File.separator)
                                         || fp.startsWith(legacyPublicGamesRoot.getPath() + File.separator);
                                     if (fp.startsWith(vaultGamesRoot.getPath() + File.separator)
                                             || fp.startsWith(legacyDotManagedRoot.getPath() + File.separator)
@@ -12876,20 +12896,17 @@ public class KoraOnDevicePlugin extends Plugin {
         final String packageName;
         final String versionName;
         final String displayName;
-        final String xServerActivityClass;
         final boolean directLaunchSupported;
 
         ResolvedPcRuntime(
             String packageName,
             String versionName,
             String displayName,
-            String xServerActivityClass,
             boolean directLaunchSupported
         ) {
             this.packageName = packageName;
             this.versionName = versionName;
             this.displayName = displayName;
-            this.xServerActivityClass = xServerActivityClass;
             this.directLaunchSupported = directLaunchSupported;
         }
     }
@@ -12905,22 +12922,15 @@ public class KoraOnDevicePlugin extends Plugin {
         }
         for (String pkg : candidates) {
             try {
-                PackageInfo info = pm.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES);
+                PackageInfo info = pm.getPackageInfo(pkg, 0);
                 String ver = info.versionName != null ? info.versionName : "";
                 CharSequence labelCs = info.applicationInfo != null ? info.applicationInfo.loadLabel(pm) : pkg;
                 String displayName = labelCs != null ? labelCs.toString() : pkg;
-                String xServerClass = null;
-                boolean exported = false;
-                if (info.activities != null) {
-                    for (android.content.pm.ActivityInfo actInfo : info.activities) {
-                        if (actInfo.name != null && actInfo.name.endsWith("XServerDisplayActivity")) {
-                            xServerClass = actInfo.name;
-                            exported = actInfo.exported;
-                            break;
-                        }
-                    }
-                }
-                return new ResolvedPcRuntime(pkg, ver, displayName, xServerClass, exported && xServerClass != null);
+                Intent launchCheck = new Intent("app.gamenative.LAUNCH_GAME");
+                launchCheck.setPackage(pkg);
+                List<ResolveInfo> resolved = pm.queryIntentActivities(launchCheck, 0);
+                boolean directSupported = resolved != null && !resolved.isEmpty();
+                return new ResolvedPcRuntime(pkg, ver, displayName, directSupported);
             } catch (PackageManager.NameNotFoundException ignored) {
                 // try next candidate package
             } catch (Throwable ignored) {
@@ -12943,34 +12953,27 @@ public class KoraOnDevicePlugin extends Plugin {
         return "Z:" + norm.replace('/', '\\');
     }
 
-    private static String mapLocaleToWineLcAll(String koraLocale) {
-        if (koraLocale == null || koraLocale.trim().isEmpty()) return "";
-        String lower = koraLocale.trim().toLowerCase(Locale.ROOT);
-        if (lower.startsWith("ja")) return "ja_JP.UTF-8";
-        if (lower.startsWith("zh-tw") || lower.startsWith("zh_tw") || lower.startsWith("zh-hk")) return "zh_TW.UTF-8";
-        if (lower.startsWith("zh")) return "zh_CN.UTF-8";
-        if (lower.startsWith("ko")) return "ko_KR.UTF-8";
-        if (lower.startsWith("en")) return "en_US.UTF-8";
-        if (lower.startsWith("fr")) return "fr_FR.UTF-8";
-        return koraLocale.trim();
-    }
-
     @PluginMethod
     public void getPcRuntimeStatus(PluginCall call) {
         IO_EXECUTOR.execute(() -> {
             try {
                 ResolvedPcRuntime rt = resolveInstalledPcRuntime(null);
                 PcRuntimeReleaseMeta latestMeta = resolveLatestPcRuntimeRelease();
+                File pcGamesRoot = getPcManagedGamesDir();
+                File imeDir = new File(pcGamesRoot, "ime");
                 JSObject ret = new JSObject();
                 ret.put("installed", rt != null);
                 ret.put("packageName", rt != null ? rt.packageName : "");
                 ret.put("versionName", rt != null ? rt.versionName : "");
-                ret.put("displayName", rt != null ? rt.displayName : "PC 게임 런타임 (미설치)");
+                ret.put("displayName", rt != null ? rt.displayName : "GameNative (미설치)");
                 ret.put("directLaunchSupported", rt != null && rt.directLaunchSupported);
                 ret.put("downloadUrl", latestMeta.downloadUrl);
+                ret.put("releasesUrl", PC_RUNTIME_RELEASES_URL);
                 ret.put("recommendedVersion", latestMeta.recommendedVersion);
                 ret.put("approxSizeMb", latestMeta.approxSizeMb);
                 ret.put("imeOverlayGranted", hasPcImeOverlayPermission());
+                ret.put("pcGamesRootPath", pcGamesRoot.getAbsolutePath());
+                ret.put("imeBridgeDirPath", imeDir.getAbsolutePath());
                 call.resolve(ret);
             } catch (Exception e) {
                 call.reject("PC 런타임 상태 조회 실패: " + e.getMessage());
@@ -13042,42 +13045,109 @@ public class KoraOnDevicePlugin extends Plugin {
         }
     }
 
+    private boolean startPcImeOverlayService(Context ctx, File imeDir, String token) {
+        if (ctx == null || !hasPcImeOverlayPermission() || imeDir == null) return false;
+        try {
+            Intent ov = new Intent(ctx, KoraPcImeOverlayService.class);
+            ov.setAction(KoraPcImeOverlayService.ACTION_START);
+            ov.putExtra(KoraPcImeOverlayService.EXTRA_IME_DIR, imeDir.getAbsolutePath());
+            ov.putExtra(KoraPcImeOverlayService.EXTRA_IME_TOKEN, token != null ? token : "");
+            ctx.startService(ov);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     @PluginMethod
-    public void openPcRuntimeApp(PluginCall call) {
-        String prefPkg = call.getString("packageName", "");
-        ResolvedPcRuntime rt = resolveInstalledPcRuntime(prefPkg);
-        if (rt == null) {
-            call.reject("PC 게임 런타임 모듈이 설치되어 있지 않습니다.");
+    public void startPcImeOverlay(PluginCall call) {
+        final boolean stopOnly = safeBool(call, "stop", false);
+        final Activity act = getActivity();
+        final Context ctx = act != null ? act : getContext();
+        if (ctx == null) {
+            call.reject("Android 컨텍스트를 찾을 수 없습니다.");
             return;
         }
-        Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(rt.packageName);
+        if (stopOnly) {
+            Runnable stopTask = () -> {
+                try {
+                    Intent ov = new Intent(ctx, KoraPcImeOverlayService.class);
+                    ov.setAction(KoraPcImeOverlayService.ACTION_STOP);
+                    ctx.startService(ov);
+                } catch (Throwable ignored) {
+                    // Ignore stop failure
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("active", false);
+                call.resolve(ret);
+            };
+            if (act != null) act.runOnUiThread(stopTask);
+            else stopTask.run();
+            return;
+        }
+        if (!hasPcImeOverlayPermission()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("active", false);
+            ret.put("permissionNeeded", true);
+            call.resolve(ret);
+            return;
+        }
+        IO_EXECUTOR.execute(() -> {
+            final File imeDir = stageWineImeBridge();
+            final String imeDirPath = imeDir != null ? imeDir.getAbsolutePath() : "";
+            Runnable startTask = () -> {
+                boolean active = startPcImeOverlayService(ctx, imeDir, "");
+                JSObject ret = new JSObject();
+                ret.put("ok", active);
+                ret.put("active", active);
+                ret.put("imeBridgeDirPath", imeDirPath);
+                call.resolve(ret);
+            };
+            if (act != null) act.runOnUiThread(startTask);
+            else startTask.run();
+        });
+    }
+
+    @PluginMethod
+    public void openPcRuntimeApp(PluginCall call) {
+        final String prefPkg = call.getString("packageName", "");
+        final boolean startOverlay = safeBool(call, "startOverlay", false);
+        final ResolvedPcRuntime rt = resolveInstalledPcRuntime(prefPkg);
+        if (rt == null) {
+            call.reject("GameNative 앱이 설치되어 있지 않습니다.");
+            return;
+        }
+        final Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(rt.packageName);
         if (launch == null) {
-            call.reject("PC 런타임 앱 실행 인텐트를 찾을 수 없습니다.");
+            call.reject("GameNative 실행 인텐트를 찾을 수 없습니다.");
             return;
         }
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        Activity act = getActivity();
-        if (act != null) {
-            act.runOnUiThread(() -> {
+        final Activity act = getActivity();
+        final Context ctx = act != null ? act : getContext();
+        IO_EXECUTOR.execute(() -> {
+            final File imeDir = startOverlay ? stageWineImeBridge() : null;
+            Runnable runLaunch = () -> {
                 try {
-                    act.startActivity(launch);
+                    if (startOverlay && imeDir != null) {
+                        startPcImeOverlayService(ctx, imeDir, "");
+                    }
+                    ctx.startActivity(launch);
                     JSObject ret = new JSObject();
                     ret.put("ok", true);
                     call.resolve(ret);
                 } catch (Throwable t) {
-                    call.reject("PC 런타임 실행 실패: " + t.getMessage());
+                    call.reject("GameNative 실행 실패: " + t.getMessage());
                 }
-            });
-        } else {
-            try {
-                getContext().startActivity(launch);
-                JSObject ret = new JSObject();
-                ret.put("ok", true);
-                call.resolve(ret);
-            } catch (Throwable t) {
-                call.reject("PC 런타임 실행 실패: " + t.getMessage());
+            };
+            if (act != null) {
+                act.runOnUiThread(runLaunch);
+            } else {
+                runLaunch.run();
             }
-        }
+        });
     }
 
     @PluginMethod
@@ -13114,948 +13184,6 @@ public class KoraOnDevicePlugin extends Plugin {
             } catch (Throwable t) {
                 call.reject("PC 런타임 제거 화면 실행 실패: " + t.getMessage());
             }
-        }
-    }
-
-    private static final class StagedWineCjkFonts {
-        final File fontsDir;
-        final String fontFileName;
-        final String regFileName;
-        final File fontsConfFile;
-        final String fingerprint;
-
-        StagedWineCjkFonts(File fontsDir, String fontFileName, String regFileName, File fontsConfFile, String fingerprint) {
-            this.fontsDir = fontsDir;
-            this.fontFileName = fontFileName;
-            this.regFileName = regFileName;
-            this.fontsConfFile = fontsConfFile;
-            this.fingerprint = fingerprint;
-        }
-    }
-
-    private static final class SfntTableRecord {
-        final int tag;
-        final int checksum;
-        final long offset;
-        final long length;
-
-        SfntTableRecord(int tag, int checksum, long offset, long length) {
-            this.tag = tag;
-            this.checksum = checksum;
-            this.offset = offset;
-            this.length = length;
-        }
-    }
-
-    private static final class ParsedSfntFace {
-        final int sfntVersion;
-        final int searchRange;
-        final int entrySelector;
-        final int rangeShift;
-        final String familyName;
-        final List<SfntTableRecord> tables;
-
-        ParsedSfntFace(
-            int sfntVersion,
-            int searchRange,
-            int entrySelector,
-            int rangeShift,
-            String familyName,
-            List<SfntTableRecord> tables
-        ) {
-            this.sfntVersion = sfntVersion;
-            this.searchRange = searchRange;
-            this.entrySelector = entrySelector;
-            this.rangeShift = rangeShift;
-            this.familyName = familyName;
-            this.tables = tables;
-        }
-    }
-
-    private static final class FontAliasSpec {
-        final String familyEn;
-        final String familyLocal;
-        final int localLangId;
-        final ParsedSfntFace baseFace;
-
-        FontAliasSpec(String familyEn, String familyLocal, int localLangId, ParsedSfntFace baseFace) {
-            this.familyEn = familyEn;
-            this.familyLocal = familyLocal;
-            this.localLangId = localLangId;
-            this.baseFace = baseFace;
-        }
-    }
-
-    private static final class NameTableEntry {
-        final int platformId;
-        final int encodingId;
-        final int languageId;
-        final int nameId;
-        final byte[] data;
-
-        NameTableEntry(int platformId, int encodingId, int languageId, int nameId, byte[] data) {
-            this.platformId = platformId;
-            this.encodingId = encodingId;
-            this.languageId = languageId;
-            this.nameId = nameId;
-            this.data = data;
-        }
-    }
-
-    private static File findAndroidCjkFontFile() {
-        String[] priorityPaths = new String[] {
-            "/system/fonts/NotoSansCJK-Regular.ttc",
-            "/system/fonts/NotoSansCJK.ttc",
-            "/system/fonts/SEC-CJK-Regular.ttc",
-            "/system/fonts/MiSansCJK.ttc",
-            "/system/fonts/NotoSerifCJK-Regular.ttc",
-            "/system/fonts/NotoSansCJKjp-Regular.otf",
-            "/system/fonts/NotoSansCJKkr-Regular.otf",
-            "/system/fonts/NotoSansCJKsc-Regular.otf",
-            "/system/fonts/DroidSansFallbackFull.ttf",
-            "/system/fonts/DroidSansFallback.ttf"
-        };
-        for (String path : priorityPaths) {
-            File f = new File(path);
-            if (f.isFile() && f.canRead() && f.length() >= 512_000L) {
-                return f;
-            }
-        }
-
-        File best = null;
-        int bestScore = -1;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                Set<android.graphics.fonts.Font> avail = android.graphics.fonts.SystemFonts.getAvailableFonts();
-                for (android.graphics.fonts.Font font : avail) {
-                    if (font == null) continue;
-                    File f = font.getFile();
-                    if (f == null || !f.isFile() || !f.canRead()) continue;
-                    int score = scoreCjkFontCandidate(f, font.getStyle().getWeight(), font.getStyle().getSlant());
-                    if (score > bestScore) {
-                        bestScore = score;
-                        best = f;
-                    }
-                }
-            } catch (Throwable ignored) {
-                // Fall back to /system/fonts scan
-            }
-        }
-        if (best != null) return best;
-
-        File sysFontsDir = new File("/system/fonts");
-        File[] files = sysFontsDir.listFiles();
-        if (files != null) {
-            for (File f : files) {
-                if (f == null || !f.isFile() || !f.canRead()) continue;
-                int score = scoreCjkFontCandidate(f, 400, 0);
-                if (score > bestScore) {
-                    bestScore = score;
-                    best = f;
-                }
-            }
-        }
-        return best;
-    }
-
-    private static int scoreCjkFontCandidate(File f, int weight, int slant) {
-        String lower = f.getName().toLowerCase(Locale.ROOT);
-        if (!lower.endsWith(".ttc") && !lower.endsWith(".otf") && !lower.endsWith(".ttf")) {
-            return -1;
-        }
-        long len = f.length();
-        if (len < 512_000L) return -1;
-        if (lower.contains("emoji") || lower.contains("color") || lower.contains("symbol") || lower.contains("math")) {
-            return -1;
-        }
-        int score = 0;
-        if (lower.contains("notosanscjk")) score += 500;
-        else if (lower.contains("cjk") && lower.contains("sans")) score += 450;
-        else if (lower.contains("cjk")) score += 400;
-        else if (lower.contains("fallback")) score += 300;
-        else if (lower.contains("notosansjp") || lower.contains("notosanskr") || lower.contains("notosanssc")) score += 260;
-        else if (len >= 4_000_000L) score += 180;
-        else return -1;
-
-        if (lower.endsWith(".ttc")) score += 40;
-        if (lower.contains("regular") || (!lower.contains("bold") && !lower.contains("light") && !lower.contains("thin") && !lower.contains("black") && !lower.contains("medium"))) {
-            score += 30;
-        }
-        if (lower.contains("serif")) score -= 25;
-        if (weight == 400) score += 20;
-        if (slant == 0) score += 10;
-        if (len >= 10_000_000L) score += 30;
-        return score;
-    }
-
-    private static List<ParsedSfntFace> parseOpenTypeFaces(File fontFile) {
-        List<ParsedSfntFace> faces = new ArrayList<>();
-        try (RandomAccessFile raf = new RandomAccessFile(fontFile, "r")) {
-            long fileLen = raf.length();
-            if (fileLen < 12) return faces;
-            int tag = raf.readInt();
-            if (tag == 0x74746366) { // 'ttcf' TrueType Collection
-                raf.readInt(); // major/minor version
-                int numFonts = raf.readInt();
-                if (numFonts > 0 && numFonts <= 64) {
-                    long[] offsets = new long[numFonts];
-                    for (int i = 0; i < numFonts; i++) {
-                        offsets[i] = raf.readInt() & 0xFFFFFFFFL;
-                    }
-                    for (long offset : offsets) {
-                        ParsedSfntFace face = readParsedSfntFace(raf, fileLen, offset);
-                        if (face != null) {
-                            faces.add(face);
-                        }
-                    }
-                }
-            } else {
-                ParsedSfntFace face = readParsedSfntFace(raf, fileLen, 0L);
-                if (face != null) {
-                    faces.add(face);
-                }
-            }
-        } catch (Throwable ignored) {
-            // Fall back
-        }
-        return faces;
-    }
-
-    private static ParsedSfntFace readParsedSfntFace(RandomAccessFile raf, long fileLen, long sfntOffset) throws IOException {
-        if (sfntOffset < 0 || sfntOffset + 12 > fileLen) return null;
-        raf.seek(sfntOffset);
-        int sfntVersion = raf.readInt();
-        int numTables = raf.readUnsignedShort();
-        int searchRange = raf.readUnsignedShort();
-        int entrySelector = raf.readUnsignedShort();
-        int rangeShift = raf.readUnsignedShort();
-        if (numTables <= 0 || numTables > 128) return null;
-
-        List<SfntTableRecord> tables = new ArrayList<>(numTables);
-        long nameTableOffset = -1L;
-        long nameTableLength = 0L;
-        for (int i = 0; i < numTables; i++) {
-            if (raf.getFilePointer() + 16 > fileLen) return null;
-            int tblTag = raf.readInt();
-            int tblChecksum = raf.readInt();
-            long tblOffset = raf.readInt() & 0xFFFFFFFFL;
-            long tblLength = raf.readInt() & 0xFFFFFFFFL;
-            tables.add(new SfntTableRecord(tblTag, tblChecksum, tblOffset, tblLength));
-            if (tblTag == 0x6E616D65) { // 'name'
-                nameTableOffset = tblOffset;
-                nameTableLength = tblLength;
-            }
-        }
-        if (nameTableOffset < 0 || nameTableOffset + 6 > fileLen) return null;
-
-        String familyName = readNameTableFamily(raf, fileLen, nameTableOffset, nameTableLength);
-        return new ParsedSfntFace(sfntVersion, searchRange, entrySelector, rangeShift, familyName != null ? familyName : "", tables);
-    }
-
-    private static String readNameTableFamily(RandomAccessFile raf, long fileLen, long nameTableOffset, long nameTableLength) throws IOException {
-        raf.seek(nameTableOffset);
-        raf.readUnsignedShort(); // format
-        int count = raf.readUnsignedShort();
-        int stringOffset = raf.readUnsignedShort();
-        if (count <= 0 || count > 2048) return null;
-
-        String bestWinEn = null;
-        String bestWinAny = null;
-        String bestMac = null;
-        long storageBase = nameTableOffset + stringOffset;
-
-        for (int i = 0; i < count; i++) {
-            long recPos = nameTableOffset + 6L + (i * 12L);
-            if (recPos + 12 > fileLen) break;
-            raf.seek(recPos);
-            int platformId = raf.readUnsignedShort();
-            int encodingId = raf.readUnsignedShort();
-            int languageId = raf.readUnsignedShort();
-            int nameId = raf.readUnsignedShort();
-            int length = raf.readUnsignedShort();
-            int offset = raf.readUnsignedShort();
-
-            if (nameId != 1 || length <= 0 || length > 512) continue;
-            long strPos = storageBase + offset;
-            if (strPos < 0 || strPos + length > fileLen || (nameTableLength > 0 && offset + length > nameTableLength)) {
-                continue;
-            }
-            if (platformId == 3 && (encodingId == 1 || encodingId == 10)) {
-                byte[] buf = new byte[length];
-                raf.seek(strPos);
-                raf.readFully(buf);
-                String decoded = new String(buf, StandardCharsets.UTF_16BE).trim();
-                if (decoded.isEmpty()) continue;
-                if (languageId == 0x0409) {
-                    bestWinEn = decoded;
-                    break;
-                } else if (bestWinAny == null) {
-                    bestWinAny = decoded;
-                }
-            } else if (platformId == 1 && encodingId == 0 && bestMac == null) {
-                byte[] buf = new byte[length];
-                raf.seek(strPos);
-                raf.readFully(buf);
-                String decoded = new String(buf, StandardCharsets.US_ASCII).trim();
-                if (!decoded.isEmpty()) {
-                    bestMac = decoded;
-                }
-            }
-        }
-        if (bestWinEn != null) return bestWinEn;
-        if (bestWinAny != null) return bestWinAny;
-        return bestMac;
-    }
-
-    private static ParsedSfntFace pickSfntFaceByRegion(List<ParsedSfntFace> faces, String regionToken) {
-        String tokenLower = regionToken.toLowerCase(Locale.ROOT);
-        for (ParsedSfntFace face : faces) {
-            String lower = face.familyName.toLowerCase(Locale.ROOT);
-            if (lower.contains("mono")) continue;
-            if (lower.endsWith(" " + tokenLower) || lower.contains(" " + tokenLower + " ") || lower.contains("cjk " + tokenLower) || lower.contains("cjk" + tokenLower)) {
-                return face;
-            }
-        }
-        for (ParsedSfntFace face : faces) {
-            if (!face.familyName.toLowerCase(Locale.ROOT).contains("mono")) {
-                return face;
-            }
-        }
-        return faces.isEmpty() ? null : faces.get(0);
-    }
-
-    private static int calcOpenTypeChecksum(byte[] data) {
-        long sum = 0L;
-        int len = data.length;
-        for (int i = 0; i < len; i += 4) {
-            long b0 = (data[i] & 0xFFL) << 24;
-            long b1 = (i + 1 < len ? (data[i + 1] & 0xFFL) : 0L) << 16;
-            long b2 = (i + 2 < len ? (data[i + 2] & 0xFFL) : 0L) << 8;
-            long b3 = (i + 3 < len ? (data[i + 3] & 0xFFL) : 0L);
-            sum = (sum + (b0 | b1 | b2 | b3)) & 0xFFFFFFFFL;
-        }
-        return (int) sum;
-    }
-
-    private static void putU16BE(byte[] buf, int pos, int v) {
-        buf[pos] = (byte) ((v >>> 8) & 0xFF);
-        buf[pos + 1] = (byte) (v & 0xFF);
-    }
-
-    private static void putU32BE(byte[] buf, int pos, long v) {
-        buf[pos] = (byte) ((v >>> 24) & 0xFF);
-        buf[pos + 1] = (byte) ((v >>> 16) & 0xFF);
-        buf[pos + 2] = (byte) ((v >>> 8) & 0xFF);
-        buf[pos + 3] = (byte) (v & 0xFF);
-    }
-
-    private static byte[] buildOpenTypeNameTable(String familyEn, String familyLocal, int localLangId) {
-        String psName = familyEn.replaceAll("[^A-Za-z0-9_-]", "");
-        if (psName.isEmpty()) psName = "KoraCJK";
-        if (psName.length() > 60) psName = psName.substring(0, 60);
-        String subfamily = "Regular";
-        String uniqueId = "KoraCompat-" + psName;
-        String version = "Version 1.00";
-
-        List<NameTableEntry> entries = new ArrayList<>(24);
-        int[] enIds = new int[] { 1, 2, 3, 4, 5, 6, 16, 17 };
-        String[] enVals = new String[] { familyEn, subfamily, uniqueId, familyEn, version, psName, familyEn, subfamily };
-        for (int i = 0; i < enIds.length; i++) {
-            String ascii = enVals[i].replaceAll("[^\\x20-\\x7E]", "");
-            if (!ascii.isEmpty()) {
-                entries.add(new NameTableEntry(1, 0, 0, enIds[i], ascii.getBytes(StandardCharsets.US_ASCII)));
-            }
-            entries.add(new NameTableEntry(3, 1, 0x0409, enIds[i], enVals[i].getBytes(StandardCharsets.UTF_16BE)));
-        }
-        if (familyLocal != null && !familyLocal.isEmpty() && !familyLocal.equals(familyEn)) {
-            int[] locIds = new int[] { 1, 2, 4, 16, 17 };
-            String[] locVals = new String[] { familyLocal, subfamily, familyLocal, familyLocal, subfamily };
-            for (int i = 0; i < locIds.length; i++) {
-                entries.add(new NameTableEntry(3, 1, localLangId, locIds[i], locVals[i].getBytes(StandardCharsets.UTF_16BE)));
-            }
-        }
-
-        Collections.sort(entries, (a, b) -> {
-            if (a.platformId != b.platformId) return Integer.compare(a.platformId, b.platformId);
-            if (a.encodingId != b.encodingId) return Integer.compare(a.encodingId, b.encodingId);
-            if (a.languageId != b.languageId) return Integer.compare(a.languageId, b.languageId);
-            return Integer.compare(a.nameId, b.nameId);
-        });
-
-        int count = entries.size();
-        int stringOffset = 6 + count * 12;
-        ByteArrayOutputStream strBlob = new ByteArrayOutputStream(512);
-        byte[] header = new byte[stringOffset];
-        putU16BE(header, 0, 0); // format 0
-        putU16BE(header, 2, count);
-        putU16BE(header, 4, stringOffset);
-        for (int i = 0; i < count; i++) {
-            NameTableEntry e = entries.get(i);
-            int off = strBlob.size();
-            strBlob.write(e.data, 0, e.data.length);
-            int p = 6 + i * 12;
-            putU16BE(header, p, e.platformId);
-            putU16BE(header, p + 2, e.encodingId);
-            putU16BE(header, p + 4, e.languageId);
-            putU16BE(header, p + 6, e.nameId);
-            putU16BE(header, p + 8, e.data.length);
-            putU16BE(header, p + 10, off);
-        }
-        byte[] strings = strBlob.toByteArray();
-        byte[] table = new byte[header.length + strings.length];
-        System.arraycopy(header, 0, table, 0, header.length);
-        System.arraycopy(strings, 0, table, header.length, strings.length);
-        return table;
-    }
-
-    private static boolean buildAliasedCjkTtc(File srcFont, File dstTtc, List<FontAliasSpec> aliases) throws IOException {
-        if (aliases == null || aliases.isEmpty()) return false;
-        int numFaces = aliases.size();
-        int dirsStart = 12 + 4 * numFaces;
-        int[] faceDirOffsets = new int[numFaces];
-        int cur = dirsStart;
-        for (int i = 0; i < numFaces; i++) {
-            faceDirOffsets[i] = cur;
-            int numTables = aliases.get(i).baseFace.tables.size();
-            cur += 12 + 16 * numTables;
-        }
-        int namesStart = (cur + 3) & ~3;
-        byte[][] nameBlobs = new byte[numFaces][];
-        int[] nameOffsets = new int[numFaces];
-        cur = namesStart;
-        for (int i = 0; i < numFaces; i++) {
-            FontAliasSpec spec = aliases.get(i);
-            byte[] nb = buildOpenTypeNameTable(spec.familyEn, spec.familyLocal, spec.localLangId);
-            nameBlobs[i] = nb;
-            nameOffsets[i] = cur;
-            cur += (nb.length + 3) & ~3;
-        }
-        int bodyOffset = (cur + 3) & ~3;
-
-        byte[] prefix = new byte[bodyOffset];
-        putU32BE(prefix, 0, 0x74746366L); // 'ttcf'
-        putU16BE(prefix, 4, 1);           // majorVersion
-        putU16BE(prefix, 6, 0);           // minorVersion
-        putU32BE(prefix, 8, numFaces);
-        for (int i = 0; i < numFaces; i++) {
-            putU32BE(prefix, 12 + 4 * i, faceDirOffsets[i]);
-            ParsedSfntFace base = aliases.get(i).baseFace;
-            int dirOff = faceDirOffsets[i];
-            putU32BE(prefix, dirOff, base.sfntVersion & 0xFFFFFFFFL);
-            putU16BE(prefix, dirOff + 4, base.tables.size());
-            putU16BE(prefix, dirOff + 6, base.searchRange);
-            putU16BE(prefix, dirOff + 8, base.entrySelector);
-            putU16BE(prefix, dirOff + 10, base.rangeShift);
-            int tPos = dirOff + 12;
-            for (SfntTableRecord rec : base.tables) {
-                if (rec.tag == 0x6E616D65) { // 'name'
-                    byte[] nb = nameBlobs[i];
-                    putU32BE(prefix, tPos, rec.tag & 0xFFFFFFFFL);
-                    putU32BE(prefix, tPos + 4, calcOpenTypeChecksum(nb) & 0xFFFFFFFFL);
-                    putU32BE(prefix, tPos + 8, nameOffsets[i]);
-                    putU32BE(prefix, tPos + 12, nb.length);
-                } else {
-                    putU32BE(prefix, tPos, rec.tag & 0xFFFFFFFFL);
-                    putU32BE(prefix, tPos + 4, rec.checksum & 0xFFFFFFFFL);
-                    putU32BE(prefix, tPos + 8, rec.offset + bodyOffset);
-                    putU32BE(prefix, tPos + 12, rec.length);
-                }
-                tPos += 16;
-            }
-            byte[] nb = nameBlobs[i];
-            System.arraycopy(nb, 0, prefix, nameOffsets[i], nb.length);
-        }
-
-        File tmp = new File(dstTtc.getParentFile(), dstTtc.getName() + ".tmp");
-        try (InputStream in = new FileInputStream(srcFont);
-             OutputStream out = new FileOutputStream(tmp, false)) {
-            out.write(prefix);
-            byte[] buf = new byte[128 * 1024];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                out.write(buf, 0, n);
-            }
-        }
-        if (dstTtc.exists()) dstTtc.delete();
-        if (!tmp.renameTo(dstTtc)) {
-            try (InputStream in = new FileInputStream(tmp);
-                 OutputStream out = new FileOutputStream(dstTtc, false)) {
-                byte[] buf = new byte[128 * 1024];
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    out.write(buf, 0, n);
-                }
-            }
-            tmp.delete();
-        }
-        return dstTtc.isFile() && dstTtc.length() > srcFont.length();
-    }
-
-    private static String escapeRegString(String value) {
-        if (value == null) return "";
-        return value.replace("\\", "\\\\").replace("\"", "\\\"");
-    }
-
-    private static String encodeRegMultiSzHex(List<String> entries) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        for (String entry : entries) {
-            if (entry == null || entry.isEmpty()) continue;
-            byte[] utf16 = entry.getBytes(StandardCharsets.UTF_16LE);
-            baos.write(utf16, 0, utf16.length);
-            baos.write(0);
-            baos.write(0);
-        }
-        baos.write(0);
-        baos.write(0);
-        byte[] all = baos.toByteArray();
-        StringBuilder sb = new StringBuilder(all.length * 3 + 32);
-        for (int i = 0; i < all.length; i++) {
-            if (i > 0) {
-                sb.append(',');
-                if (i % 24 == 0) {
-                    sb.append("\\\r\n  ");
-                }
-            }
-            sb.append(String.format(Locale.ROOT, "%02x", all[i] & 0xFF));
-        }
-        return sb.toString();
-    }
-
-    private static String escapeBatValue(String value) {
-        if (value == null) return "";
-        return value.replace("%", "%%");
-    }
-
-    private static String escapeXmlText(String value) {
-        if (value == null) return "";
-        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
-    }
-
-    private StagedWineCjkFonts stageWineCjkFontPack(String locale, String runtimePackageName) {
-        try {
-            File srcFont = findAndroidCjkFontFile();
-            if (srcFont == null || !srcFont.isFile()) return null;
-
-            File fontsDir = new File(getPcManagedGamesDir(), "fonts");
-            if (!fontsDir.exists()) fontsDir.mkdirs();
-            ensureNoMediaFile(fontsDir, false);
-            File fcCacheDir = new File(fontsDir, "fc-cache");
-            if (!fcCacheDir.exists()) fcCacheDir.mkdirs();
-            ensureNoMediaFile(fcCacheDir, false);
-
-            String locLower = locale != null ? locale.trim().toLowerCase(Locale.ROOT) : "";
-            String localeTag;
-            if (locLower.startsWith("ko")) localeTag = "ko";
-            else if (locLower.startsWith("zh-tw") || locLower.startsWith("zh_tw") || locLower.startsWith("zh-hk")) localeTag = "zhtw";
-            else if (locLower.startsWith("zh")) localeTag = "zhcn";
-            else localeTag = "ja";
-
-            List<ParsedSfntFace> parsedFaces = parseOpenTypeFaces(srcFont);
-            String compatFontName = "kora_cjk_compat.ttc";
-            File stagedFont = new File(fontsDir, compatFontName);
-            File metaFile = new File(fontsDir, "kora_cjk_compat.meta");
-            String expectedMeta = "v2|" + srcFont.getName() + "|" + srcFont.length() + "|" + localeTag;
-            boolean builtAliasedTtc = false;
-
-            if (!parsedFaces.isEmpty()) {
-                boolean needRebuild = !stagedFont.isFile() || stagedFont.length() <= srcFont.length() || !metaFile.isFile();
-                if (!needRebuild) {
-                    try {
-                        String curMeta = new String(readAllBytesBounded(metaFile, 4096), StandardCharsets.UTF_8).trim();
-                        if (!expectedMeta.equals(curMeta)) needRebuild = true;
-                    } catch (Throwable ignored) {
-                        needRebuild = true;
-                    }
-                }
-                if (!needRebuild) {
-                    builtAliasedTtc = true;
-                } else {
-                    ParsedSfntFace jpBase = pickSfntFaceByRegion(parsedFaces, "jp");
-                    ParsedSfntFace krBase = pickSfntFaceByRegion(parsedFaces, "kr");
-                    ParsedSfntFace scBase = pickSfntFaceByRegion(parsedFaces, "sc");
-                    ParsedSfntFace tcBase = pickSfntFaceByRegion(parsedFaces, "tc");
-                    if (jpBase != null) {
-                        if (krBase == null) krBase = jpBase;
-                        if (scBase == null) scBase = jpBase;
-                        if (tcBase == null) tcBase = scBase;
-                        ParsedSfntFace primaryBase;
-                        if ("ko".equals(localeTag)) primaryBase = krBase;
-                        else if ("zhtw".equals(localeTag)) primaryBase = tcBase;
-                        else if ("zhcn".equals(localeTag)) primaryBase = scBase;
-                        else primaryBase = jpBase;
-
-                        List<FontAliasSpec> aliases = new ArrayList<>(32);
-                        // Japanese standard Windows font families (real OpenType faces for Unity FreeType & Wine)
-                        aliases.add(new FontAliasSpec("MS Gothic", "ＭＳ ゴシック", 0x0411, jpBase));
-                        aliases.add(new FontAliasSpec("MS PGothic", "ＭＳ Ｐゴシック", 0x0411, jpBase));
-                        aliases.add(new FontAliasSpec("MS UI Gothic", null, 0x0411, jpBase));
-                        aliases.add(new FontAliasSpec("Meiryo", "メイリオ", 0x0411, jpBase));
-                        aliases.add(new FontAliasSpec("Meiryo UI", null, 0x0411, jpBase));
-                        aliases.add(new FontAliasSpec("Yu Gothic", "游ゴシック", 0x0411, jpBase));
-                        aliases.add(new FontAliasSpec("Yu Gothic UI", null, 0x0411, jpBase));
-                        aliases.add(new FontAliasSpec("Yu Gothic Medium", "游ゴシック Medium", 0x0411, jpBase));
-                        aliases.add(new FontAliasSpec("MS Mincho", "ＭＳ 明朝", 0x0411, jpBase));
-                        aliases.add(new FontAliasSpec("MS PMincho", "ＭＳ Ｐ明朝", 0x0411, jpBase));
-                        aliases.add(new FontAliasSpec("Yu Mincho", "游明朝", 0x0411, jpBase));
-                        aliases.add(new FontAliasSpec("Hiragino Kaku Gothic ProN", "ヒラギノ角ゴシック", 0x0411, jpBase));
-                        // Korean standard Windows font families
-                        aliases.add(new FontAliasSpec("Malgun Gothic", "맑은 고딕", 0x0412, krBase));
-                        aliases.add(new FontAliasSpec("Gulim", "굴림", 0x0412, krBase));
-                        aliases.add(new FontAliasSpec("Dotum", "돋움", 0x0412, krBase));
-                        aliases.add(new FontAliasSpec("Batang", "바탕", 0x0412, krBase));
-                        aliases.add(new FontAliasSpec("Gungsuh", "궁서", 0x0412, krBase));
-                        // Chinese standard Windows font families
-                        aliases.add(new FontAliasSpec("SimSun", "宋体", 0x0804, scBase));
-                        aliases.add(new FontAliasSpec("NSimSun", "新宋体", 0x0804, scBase));
-                        aliases.add(new FontAliasSpec("SimHei", "黑体", 0x0804, scBase));
-                        aliases.add(new FontAliasSpec("Microsoft YaHei", "微软雅黑", 0x0804, scBase));
-                        aliases.add(new FontAliasSpec("Microsoft YaHei UI", null, 0x0804, scBase));
-                        aliases.add(new FontAliasSpec("Microsoft JhengHei", "微軟正黑體", 0x0404, tcBase));
-                        aliases.add(new FontAliasSpec("PMingLiU", "新細明體", 0x0404, tcBase));
-                        aliases.add(new FontAliasSpec("MingLiU", "細明體", 0x0404, tcBase));
-                        // Universal Windows / Unity UI font families with full Latin + CJK glyphs
-                        aliases.add(new FontAliasSpec("Arial Unicode MS", null, 0x0409, primaryBase));
-                        aliases.add(new FontAliasSpec("Droid Sans Fallback", null, 0x0409, primaryBase));
-                        aliases.add(new FontAliasSpec("Arial", null, 0x0409, primaryBase));
-                        aliases.add(new FontAliasSpec("Tahoma", null, 0x0409, primaryBase));
-                        aliases.add(new FontAliasSpec("Segoe UI", null, 0x0409, primaryBase));
-                        aliases.add(new FontAliasSpec("MS Sans Serif", null, 0x0409, primaryBase));
-                        aliases.add(new FontAliasSpec("Microsoft Sans Serif", null, 0x0409, primaryBase));
-                        // Native Noto CJK identities
-                        aliases.add(new FontAliasSpec("Noto Sans CJK JP", null, 0x0411, jpBase));
-                        aliases.add(new FontAliasSpec("Noto Sans CJK KR", null, 0x0412, krBase));
-                        aliases.add(new FontAliasSpec("Noto Sans CJK SC", null, 0x0804, scBase));
-                        aliases.add(new FontAliasSpec("Noto Sans CJK TC", null, 0x0404, tcBase));
-
-                        try {
-                            builtAliasedTtc = buildAliasedCjkTtc(srcFont, stagedFont, aliases);
-                            if (builtAliasedTtc) {
-                                try (FileOutputStream fos = new FileOutputStream(metaFile, false)) {
-                                    fos.write(expectedMeta.getBytes(StandardCharsets.UTF_8));
-                                }
-                                // Remove legacy raw copy in fontsDir so Fontconfig resolves only our aliased TTC
-                                File legacyRaw = new File(fontsDir, srcFont.getName());
-                                if (legacyRaw.isFile() && !legacyRaw.equals(stagedFont)) {
-                                    legacyRaw.delete();
-                                }
-                            }
-                        } catch (Throwable ignored) {
-                            builtAliasedTtc = false;
-                        }
-                    }
-                }
-            }
-
-            String fontFileName;
-            String jpFace;
-            String krFace;
-            String scFace;
-            String tcFace;
-            if (builtAliasedTtc) {
-                fontFileName = compatFontName;
-                jpFace = "MS Gothic";
-                krFace = "Malgun Gothic";
-                scFace = "SimSun";
-                tcFace = "Microsoft JhengHei";
-            } else {
-                fontFileName = srcFont.getName();
-                stagedFont = new File(fontsDir, fontFileName);
-                if (!stagedFont.isFile() || stagedFont.length() != srcFont.length()) {
-                    try (InputStream in = new FileInputStream(srcFont);
-                         OutputStream out = new FileOutputStream(stagedFont, false)) {
-                        byte[] buf = new byte[128 * 1024];
-                        int n;
-                        while ((n = in.read(buf)) > 0) {
-                            out.write(buf, 0, n);
-                        }
-                    }
-                }
-                ParsedSfntFace jpB = pickSfntFaceByRegion(parsedFaces, "jp");
-                ParsedSfntFace krB = pickSfntFaceByRegion(parsedFaces, "kr");
-                ParsedSfntFace scB = pickSfntFaceByRegion(parsedFaces, "sc");
-                ParsedSfntFace tcB = pickSfntFaceByRegion(parsedFaces, "tc");
-                String fallbackName = fontFileName.toLowerCase(Locale.ROOT).contains("notosanscjk")
-                    ? "Noto Sans CJK JP"
-                    : fontFileName.replaceFirst("\\.[^.]+$", "");
-                jpFace = (jpB != null && !jpB.familyName.isEmpty()) ? jpB.familyName : fallbackName;
-                krFace = (krB != null && !krB.familyName.isEmpty()) ? krB.familyName : jpFace;
-                scFace = (scB != null && !scB.familyName.isEmpty()) ? scB.familyName : jpFace;
-                tcFace = (tcB != null && !tcB.familyName.isEmpty()) ? tcB.familyName : scFace;
-            }
-
-            String primaryFace;
-            List<String> orderedSystemLinkFaces = new ArrayList<>();
-            if ("ko".equals(localeTag)) {
-                primaryFace = krFace;
-                orderedSystemLinkFaces.add(krFace);
-                orderedSystemLinkFaces.add(jpFace);
-                orderedSystemLinkFaces.add(scFace);
-                orderedSystemLinkFaces.add(tcFace);
-            } else if ("zhtw".equals(localeTag)) {
-                primaryFace = tcFace;
-                orderedSystemLinkFaces.add(tcFace);
-                orderedSystemLinkFaces.add(jpFace);
-                orderedSystemLinkFaces.add(krFace);
-                orderedSystemLinkFaces.add(scFace);
-            } else if ("zhcn".equals(localeTag)) {
-                primaryFace = scFace;
-                orderedSystemLinkFaces.add(scFace);
-                orderedSystemLinkFaces.add(jpFace);
-                orderedSystemLinkFaces.add(krFace);
-                orderedSystemLinkFaces.add(tcFace);
-            } else {
-                primaryFace = jpFace;
-                orderedSystemLinkFaces.add(jpFace);
-                orderedSystemLinkFaces.add(krFace);
-                orderedSystemLinkFaces.add(scFace);
-                orderedSystemLinkFaces.add(tcFace);
-            }
-
-            LinkedHashSet<String> systemLinkEntries = new LinkedHashSet<>();
-            for (String fName : orderedSystemLinkFaces) {
-                if (fName != null && !fName.isEmpty()) {
-                    systemLinkEntries.add(fontFileName + "," + fName);
-                }
-            }
-            if (systemLinkEntries.isEmpty()) {
-                systemLinkEntries.add(fontFileName);
-            }
-
-            LinkedHashMap<String, String> cjkMap = new LinkedHashMap<>();
-            // Japanese
-            cjkMap.put("MS Gothic", jpFace);
-            cjkMap.put("MS PGothic", jpFace);
-            cjkMap.put("MS UI Gothic", jpFace);
-            cjkMap.put("Meiryo", builtAliasedTtc ? "Meiryo" : jpFace);
-            cjkMap.put("Meiryo UI", builtAliasedTtc ? "Meiryo UI" : jpFace);
-            cjkMap.put("Yu Gothic", builtAliasedTtc ? "Yu Gothic" : jpFace);
-            cjkMap.put("Yu Gothic UI", builtAliasedTtc ? "Yu Gothic UI" : jpFace);
-            cjkMap.put("Yu Gothic Medium", builtAliasedTtc ? "Yu Gothic Medium" : jpFace);
-            cjkMap.put("Yu Gothic Light", builtAliasedTtc ? "Yu Gothic" : jpFace);
-            cjkMap.put("BIZ UDGothic", jpFace);
-            cjkMap.put("BIZ UDPGothic", jpFace);
-            cjkMap.put("Hiragino Kaku Gothic ProN", builtAliasedTtc ? "Hiragino Kaku Gothic ProN" : jpFace);
-            cjkMap.put("Hiragino Sans", jpFace);
-            cjkMap.put("ＭＳ ゴシック", jpFace);
-            cjkMap.put("ＭＳ Ｐゴシック", builtAliasedTtc ? "MS PGothic" : jpFace);
-            cjkMap.put("メイリオ", builtAliasedTtc ? "Meiryo" : jpFace);
-            cjkMap.put("游ゴシック", builtAliasedTtc ? "Yu Gothic" : jpFace);
-            cjkMap.put("游ゴシック Medium", builtAliasedTtc ? "Yu Gothic Medium" : jpFace);
-            cjkMap.put("ヒラギノ角ゴシック", builtAliasedTtc ? "Hiragino Kaku Gothic ProN" : jpFace);
-            cjkMap.put("MS Mincho", builtAliasedTtc ? "MS Mincho" : jpFace);
-            cjkMap.put("MS PMincho", builtAliasedTtc ? "MS PMincho" : jpFace);
-            cjkMap.put("Yu Mincho", builtAliasedTtc ? "Yu Mincho" : jpFace);
-            cjkMap.put("ＭＳ 明朝", builtAliasedTtc ? "MS Mincho" : jpFace);
-            cjkMap.put("ＭＳ Ｐ明朝", builtAliasedTtc ? "MS PMincho" : jpFace);
-            cjkMap.put("游明朝", builtAliasedTtc ? "Yu Mincho" : jpFace);
-            // Korean
-            cjkMap.put("Malgun Gothic", krFace);
-            cjkMap.put("Malgun Gothic Semilight", krFace);
-            cjkMap.put("Gulim", builtAliasedTtc ? "Gulim" : krFace);
-            cjkMap.put("GulimChe", builtAliasedTtc ? "Gulim" : krFace);
-            cjkMap.put("Dotum", builtAliasedTtc ? "Dotum" : krFace);
-            cjkMap.put("DotumChe", builtAliasedTtc ? "Dotum" : krFace);
-            cjkMap.put("Batang", builtAliasedTtc ? "Batang" : krFace);
-            cjkMap.put("BatangChe", builtAliasedTtc ? "Batang" : krFace);
-            cjkMap.put("Gungsuh", builtAliasedTtc ? "Gungsuh" : krFace);
-            cjkMap.put("GungsuhChe", builtAliasedTtc ? "Gungsuh" : krFace);
-            cjkMap.put("맑은 고딕", krFace);
-            cjkMap.put("굴림", builtAliasedTtc ? "Gulim" : krFace);
-            cjkMap.put("굴림체", builtAliasedTtc ? "Gulim" : krFace);
-            cjkMap.put("돋움", builtAliasedTtc ? "Dotum" : krFace);
-            cjkMap.put("돋움체", builtAliasedTtc ? "Dotum" : krFace);
-            cjkMap.put("바탕", builtAliasedTtc ? "Batang" : krFace);
-            cjkMap.put("바탕체", builtAliasedTtc ? "Batang" : krFace);
-            cjkMap.put("궁서", builtAliasedTtc ? "Gungsuh" : krFace);
-            cjkMap.put("궁서체", builtAliasedTtc ? "Gungsuh" : krFace);
-            // Simplified Chinese
-            cjkMap.put("SimSun", scFace);
-            cjkMap.put("NSimSun", builtAliasedTtc ? "NSimSun" : scFace);
-            cjkMap.put("SimHei", builtAliasedTtc ? "SimHei" : scFace);
-            cjkMap.put("Microsoft YaHei", builtAliasedTtc ? "Microsoft YaHei" : scFace);
-            cjkMap.put("Microsoft YaHei UI", builtAliasedTtc ? "Microsoft YaHei UI" : scFace);
-            cjkMap.put("FangSong", scFace);
-            cjkMap.put("KaiTi", scFace);
-            cjkMap.put("宋体", scFace);
-            cjkMap.put("新宋体", builtAliasedTtc ? "NSimSun" : scFace);
-            cjkMap.put("黑体", builtAliasedTtc ? "SimHei" : scFace);
-            cjkMap.put("微软雅黑", builtAliasedTtc ? "Microsoft YaHei" : scFace);
-            // Traditional Chinese
-            cjkMap.put("Microsoft JhengHei", tcFace);
-            cjkMap.put("Microsoft JhengHei UI", tcFace);
-            cjkMap.put("PMingLiU", builtAliasedTtc ? "PMingLiU" : tcFace);
-            cjkMap.put("MingLiU", builtAliasedTtc ? "MingLiU" : tcFace);
-            cjkMap.put("DFKai-SB", tcFace);
-            cjkMap.put("微軟正黑體", tcFace);
-            cjkMap.put("新細明體", builtAliasedTtc ? "PMingLiU" : tcFace);
-            cjkMap.put("細明體", builtAliasedTtc ? "MingLiU" : tcFace);
-            // Universal
-            cjkMap.put("Arial Unicode MS", builtAliasedTtc ? "Arial Unicode MS" : primaryFace);
-            cjkMap.put("Droid Sans Fallback", builtAliasedTtc ? "Droid Sans Fallback" : primaryFace);
-
-            String[] latinLinkTargets = new String[] {
-                "Arial",
-                "Liberation Sans",
-                "DejaVu Sans",
-                "Segoe UI",
-                "Tahoma",
-                "Verdana",
-                "Times New Roman",
-                "Liberation Serif",
-                "Courier New",
-                "Liberation Mono",
-                "Lucida Sans Unicode",
-                "Microsoft Sans Serif",
-                "MS Sans Serif",
-                "MS Shell Dlg",
-                "MS Shell Dlg 2",
-                "Noto Sans",
-                "Roboto",
-                "Calibri",
-                "Cambria",
-                "Consolas",
-                "Trebuchet MS",
-                "Georgia",
-                "Comic Sans MS"
-            };
-
-            StringBuilder reg = new StringBuilder(20480);
-            reg.append("Windows Registry Editor Version 5.00\r\n\r\n");
-
-            reg.append("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts]\r\n");
-            String[] registeredEntries = new String[] {
-                "Arial (TrueType)",
-                "Arial Unicode MS (TrueType)",
-                "Tahoma (TrueType)",
-                "Segoe UI (TrueType)",
-                "MS Sans Serif (TrueType)",
-                "Microsoft Sans Serif (TrueType)",
-                "Droid Sans Fallback (TrueType)",
-                "MS Gothic & MS UI Gothic & MS PGothic (TrueType)",
-                "MS Gothic (TrueType)",
-                "MS PGothic (TrueType)",
-                "MS UI Gothic (TrueType)",
-                "Meiryo & Meiryo Italic & Meiryo UI & Meiryo UI Italic (TrueType)",
-                "Meiryo (TrueType)",
-                "Meiryo UI (TrueType)",
-                "Yu Gothic Regular & Yu Gothic UI Semilight (TrueType)",
-                "Yu Gothic (TrueType)",
-                "Yu Gothic UI (TrueType)",
-                "Yu Gothic Medium (TrueType)",
-                "MS Mincho & MS PMincho (TrueType)",
-                "Yu Mincho (TrueType)",
-                "Hiragino Kaku Gothic ProN (TrueType)",
-                "Malgun Gothic (TrueType)",
-                "Gulim & GulimChe & Dotum & DotumChe (TrueType)",
-                "Gulim (TrueType)",
-                "Dotum (TrueType)",
-                "Batang (TrueType)",
-                "Gungsuh (TrueType)",
-                "SimSun & NSimSun (TrueType)",
-                "SimHei (TrueType)",
-                "Microsoft YaHei & Microsoft YaHei UI (TrueType)",
-                "Microsoft JhengHei & Microsoft JhengHei UI (TrueType)",
-                "MingLiU & PMingLiU (TrueType)",
-                "Noto Sans CJK JP (TrueType)",
-                "Noto Sans CJK KR (TrueType)",
-                "Noto Sans CJK SC (TrueType)",
-                "Noto Sans CJK TC (TrueType)"
-            };
-            for (String entryName : registeredEntries) {
-                reg.append("\"").append(escapeRegString(entryName)).append("\"=\"")
-                    .append(escapeRegString(fontFileName)).append("\"\r\n");
-            }
-            reg.append("\r\n");
-
-            reg.append("[HKEY_CURRENT_USER\\Software\\Wine\\Fonts\\Replacements]\r\n");
-            for (Map.Entry<String, String> e : cjkMap.entrySet()) {
-                if (e.getKey().equals(e.getValue())) continue;
-                reg.append("\"").append(escapeRegString(e.getKey())).append("\"=\"")
-                    .append(escapeRegString(e.getValue())).append("\"\r\n");
-            }
-            reg.append("\r\n");
-
-            reg.append("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes]\r\n");
-            for (Map.Entry<String, String> e : cjkMap.entrySet()) {
-                if (e.getKey().equals(e.getValue())) continue;
-                reg.append("\"").append(escapeRegString(e.getKey())).append("\"=\"")
-                    .append(escapeRegString(e.getValue())).append("\"\r\n");
-            }
-            reg.append("\r\n");
-
-            String multiSzHex = encodeRegMultiSzHex(new ArrayList<>(systemLinkEntries));
-            reg.append("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontLink\\SystemLink]\r\n");
-            for (String latinFont : latinLinkTargets) {
-                reg.append("\"").append(escapeRegString(latinFont)).append("\"=hex(7):")
-                    .append(multiSzHex).append("\r\n");
-            }
-            reg.append("\r\n");
-
-            byte[] regUtf16 = reg.toString().getBytes(StandardCharsets.UTF_16LE);
-            CRC32 crc = new CRC32();
-            crc.update("v2".getBytes(StandardCharsets.UTF_8));
-            crc.update(fontFileName.getBytes(StandardCharsets.UTF_8));
-            crc.update(Long.toString(stagedFont.length()).getBytes(StandardCharsets.UTF_8));
-            crc.update(regUtf16);
-            String fingerprint = String.format(Locale.ROOT, "%08x", crc.getValue());
-
-            String regFileName = "kora_cjk_fonts_" + localeTag + ".reg";
-            File regFile = new File(fontsDir, regFileName);
-            int expectedRegBytes = regUtf16.length + 2;
-            boolean needWriteReg = !regFile.isFile() || regFile.length() != expectedRegBytes;
-            if (!needWriteReg) {
-                try {
-                    byte[] existing = readAllBytesBounded(regFile, expectedRegBytes + 16);
-                    if (existing.length != expectedRegBytes || existing[0] != (byte) 0xFF || existing[1] != (byte) 0xFE) {
-                        needWriteReg = true;
-                    } else {
-                        for (int i = 0; i < regUtf16.length; i++) {
-                            if (existing[i + 2] != regUtf16[i]) {
-                                needWriteReg = true;
-                                break;
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {
-                    needWriteReg = true;
-                }
-            }
-            if (needWriteReg) {
-                try (FileOutputStream fos = new FileOutputStream(regFile, false)) {
-                    fos.write(0xFF);
-                    fos.write(0xFE);
-                    fos.write(regUtf16);
-                }
-            }
-
-            // Generate Fontconfig XML so Winlator CMod Bionic Wine immediately discovers kora_cjk_compat.ttc
-            File fontsConfFile = new File(fontsDir, "fonts.conf");
-            String fontsDirCanon = fontsDir.getCanonicalPath();
-            String fcCacheCanon = fcCacheDir.getCanonicalPath();
-            String runtimeFontsConf = (runtimePackageName != null && !runtimePackageName.isEmpty())
-                ? "/data/user/0/" + runtimePackageName + "/files/imagefs/usr/etc/fonts/fonts.conf"
-                : "";
-            StringBuilder fcXml = new StringBuilder(512);
-            fcXml.append("<?xml version=\"1.0\"?>\n");
-            fcXml.append("<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n");
-            fcXml.append("<fontconfig>\n");
-            fcXml.append("  <dir>").append(escapeXmlText(fontsDirCanon)).append("</dir>\n");
-            fcXml.append("  <dir>/system/fonts</dir>\n");
-            if (!runtimeFontsConf.isEmpty()) {
-                fcXml.append("  <include ignore_missing=\"yes\">").append(escapeXmlText(runtimeFontsConf)).append("</include>\n");
-            }
-            fcXml.append("  <cachedir>").append(escapeXmlText(fcCacheCanon)).append("</cachedir>\n");
-            fcXml.append("</fontconfig>\n");
-            byte[] fcBytes = fcXml.toString().getBytes(StandardCharsets.UTF_8);
-            if (!fontsConfFile.isFile() || fontsConfFile.length() != fcBytes.length) {
-                try (FileOutputStream fos = new FileOutputStream(fontsConfFile, false)) {
-                    fos.write(fcBytes);
-                }
-            }
-
-            return new StagedWineCjkFonts(fontsDir, fontFileName, regFileName, fontsConfFile, fingerprint);
-        } catch (Throwable ignored) {
-            return null;
         }
     }
 
@@ -14162,24 +13290,17 @@ public class KoraOnDevicePlugin extends Plugin {
         return value.replaceAll("[\\r\\n\\0&|<>^%!\"]", " ").trim();
     }
 
-    private static String sanitizeDesktopValue(String value) {
-        if (value == null) return "";
-        return value.replaceAll("[\\r\\n\\0]", " ").trim();
-    }
-
     private File writePcGameLauncherBatch(
-        File shortcutsDir,
-        String safeId,
+        File gameRoot,
         File exeFile,
         String execArgs,
-        StagedWineCjkFonts cjkFonts,
-        File imeDir,
-        String imeSessionToken
+        File imeDir
     ) throws IOException {
-        File batFile = new File(shortcutsDir, "launch_" + safeId + ".bat");
         File canonExeFile = exeFile.getCanonicalFile();
         File parentDir = canonExeFile.getParentFile();
-        String canonDir = parentDir != null ? parentDir.getAbsolutePath() : "";
+        File targetDir = (parentDir != null && parentDir.isDirectory()) ? parentDir : gameRoot;
+        File batFile = new File(targetDir, "kora_launch.bat");
+        String canonDir = targetDir.getCanonicalPath();
         String gameDosDir = androidPathToWineDosPath(canonDir);
         String gameZDir = "Z:" + canonDir.replace('\\', '/').replace('/', '\\');
         String trimmedArgs = sanitizeBatchExecArgs(execArgs);
@@ -14188,42 +13309,15 @@ public class KoraOnDevicePlugin extends Plugin {
             throw new IOException("실행 파일 이름이 올바르지 않습니다.");
         }
 
-        StringBuilder bat = new StringBuilder(1792);
+        StringBuilder bat = new StringBuilder(1280);
         bat.append("@echo off\r\n");
         bat.append("chcp 65001 >nul 2>&1\r\n");
         bat.append("if \"%WINDIR%\"==\"\" set \"WINDIR=C:\\windows\"\r\n");
-
-        if (cjkFonts != null) {
-            String fontsCanonDir = cjkFonts.fontsDir.getCanonicalPath();
-            String fontsDosDir = androidPathToWineDosPath(fontsCanonDir);
-            String fontsZDir = "Z:" + fontsCanonDir.replace('\\', '/').replace('/', '\\');
-            String safeFontFile = sanitizeBatchLiteral(cjkFonts.fontFileName);
-            String safeRegFile = sanitizeBatchLiteral(cjkFonts.regFileName);
-
-            bat.append("set \"KORA_FONT_DIR=").append(sanitizeBatchLiteral(fontsDosDir)).append("\"\r\n");
-            bat.append("if not exist \"%KORA_FONT_DIR%\\").append(safeFontFile).append("\" set \"KORA_FONT_DIR=").append(sanitizeBatchLiteral(fontsZDir)).append("\"\r\n");
-            bat.append("if not exist \"%WINDIR%\\Fonts\" mkdir \"%WINDIR%\\Fonts\" >nul 2>&1\r\n");
-            bat.append("set \"KORA_MARK=%WINDIR%\\Fonts\\.kora_cjk_v2_").append(cjkFonts.fingerprint).append(".ok\"\r\n");
-            bat.append("if not exist \"%WINDIR%\\Fonts\\").append(safeFontFile).append("\" (\r\n");
-            bat.append("  copy /Y \"%KORA_FONT_DIR%\\").append(safeFontFile)
-                .append("\" \"%WINDIR%\\Fonts\\").append(safeFontFile).append("\" >nul 2>&1\r\n");
-            bat.append(")\r\n");
-            bat.append("if not exist \"%KORA_MARK%\" (\r\n");
-            bat.append("  copy /Y \"%KORA_FONT_DIR%\\").append(safeFontFile)
-                .append("\" \"%WINDIR%\\Fonts\\").append(safeFontFile).append("\" >nul 2>&1\r\n");
-            bat.append("  if exist \"%WINDIR%\\Fonts\\NotoSansCJK-Regular.ttc\" del /F /Q \"%WINDIR%\\Fonts\\NotoSansCJK-Regular.ttc\" >nul 2>&1\r\n");
-            bat.append("  if not exist \"%WINDIR%\\Fonts\\msgothic.ttc\" mklink /H \"%WINDIR%\\Fonts\\msgothic.ttc\" \"%WINDIR%\\Fonts\\").append(safeFontFile).append("\" >nul 2>&1\r\n");
-            bat.append("  \"%WINDIR%\\regedit.exe\" /s \"%KORA_FONT_DIR%\\").append(safeRegFile).append("\" >nul 2>&1\r\n");
-            bat.append("  if errorlevel 1 reg.exe import \"%KORA_FONT_DIR%\\").append(safeRegFile).append("\" >nul 2>&1\r\n");
-            bat.append("  if exist \"%WINDIR%\\Fonts\\").append(safeFontFile).append("\" echo ok>\"%KORA_MARK%\"\r\n");
-            bat.append(")\r\n");
-        }
 
         if (imeDir != null && imeDir.isDirectory()) {
             String imeCanonDir = imeDir.getCanonicalPath();
             String imeDosDir = androidPathToWineDosPath(imeCanonDir);
             String imeZDir = "Z:" + imeCanonDir.replace('\\', '/').replace('/', '\\');
-            String safeTok = imeSessionToken != null ? imeSessionToken.replaceAll("[^a-fA-F0-9]", "") : "";
             bat.append("set \"KORA_IME_DIR=").append(sanitizeBatchLiteral(imeDosDir)).append("\"\r\n");
             bat.append("if not exist \"%KORA_IME_DIR%\\kora_ime_bridge64.exe\" if not exist \"%KORA_IME_DIR%\\kora_ime_bridge.exe\" set \"KORA_IME_DIR=").append(sanitizeBatchLiteral(imeZDir)).append("\"\r\n");
             bat.append("set \"KORA_BRIDGE_EXE=kora_ime_bridge.exe\"\r\n");
@@ -14234,13 +13328,13 @@ public class KoraOnDevicePlugin extends Plugin {
             bat.append(")\r\n");
             bat.append("if exist \"%KORA_IME_DIR%\\%KORA_BRIDGE_EXE%\" (\r\n");
             bat.append("  cd /d \"%KORA_IME_DIR%\"\r\n");
-            bat.append("  start \"\" \"%KORA_BRIDGE_EXE%\" \"%KORA_IME_DIR%\" \"").append(safeTok).append("\" \"").append(safeExeName).append("\"\r\n");
+            bat.append("  start \"\" \"%KORA_BRIDGE_EXE%\" \"%KORA_IME_DIR%\" \"\" \"").append(safeExeName).append("\"\r\n");
             bat.append(")\r\n");
         }
 
         bat.append("set \"KORA_GAME_DIR=").append(sanitizeBatchLiteral(gameDosDir)).append("\"\r\n");
         bat.append("if not exist \"%KORA_GAME_DIR%\" set \"KORA_GAME_DIR=").append(sanitizeBatchLiteral(gameZDir)).append("\"\r\n");
-        bat.append("cd /d \"%KORA_GAME_DIR%\"\r\n");
+        bat.append("if exist \"%KORA_GAME_DIR%\" (cd /d \"%KORA_GAME_DIR%\") else (cd /d \"%~dp0\")\r\n");
         bat.append("start \"\" \"").append(safeExeName).append("\"");
         if (!trimmedArgs.isEmpty()) {
             bat.append(" ").append(trimmedArgs);
@@ -14254,15 +13348,51 @@ public class KoraOnDevicePlugin extends Plugin {
         return batFile;
     }
 
+    private static int readGameNativeCustomAppId(File gameRoot) {
+        if (gameRoot == null || !gameRoot.isDirectory()) return -1;
+        File[] candidates = new File[] {
+            new File(gameRoot, ".gamenative"),
+            gameRoot.getParentFile() != null ? new File(gameRoot.getParentFile(), ".gamenative") : null
+        };
+        for (File metaFile : candidates) {
+            if (metaFile == null || !metaFile.isFile() || metaFile.length() <= 0 || metaFile.length() > 32768) {
+                continue;
+            }
+            try {
+                String raw = new String(readAllBytesBounded(metaFile, 32768), StandardCharsets.UTF_8).trim();
+                if (!raw.isEmpty()) {
+                    JSONObject obj = new JSONObject(raw);
+                    int appId = obj.optInt("appId", -1);
+                    if (appId > 0) return appId;
+                }
+            } catch (Throwable ignored) {
+                // Ignore malformed metadata
+            }
+        }
+        return -1;
+    }
+
+    private static String computeRelativeExePath(File gameRoot, File exeFile) {
+        try {
+            String rootCanon = gameRoot.getCanonicalPath().replace('\\', '/');
+            String exeCanon = exeFile.getCanonicalPath().replace('\\', '/');
+            if (!rootCanon.endsWith("/")) rootCanon = rootCanon + "/";
+            if (exeCanon.startsWith(rootCanon)) {
+                return exeCanon.substring(rootCanon.length());
+            }
+        } catch (Throwable ignored) {
+            // Fall back to file name
+        }
+        return exeFile.getName();
+    }
+
     @PluginMethod
     public void launchPcGame(PluginCall call) {
-        final String gameId = call.getString("gameId", "game");
         final String title = call.getString("title", "PC Game");
         final String exePath = call.getString("exePath", "").trim();
+        final String rawRootPath = call.getString("rootPath", "").trim();
         final String prefPkg = call.getString("packageName", "");
-        final int containerId = Math.max(1, safeInt(call, "containerId", 1));
         final String screenSize = call.getString("screenSize", "1280x720");
-        final String locale = call.getString("locale", "");
         final String execArgs = call.getString("execArgs", "");
 
         IO_EXECUTOR.execute(() -> {
@@ -14278,149 +13408,112 @@ public class KoraOnDevicePlugin extends Plugin {
                 }
                 ResolvedPcRuntime rt = resolveInstalledPcRuntime(prefPkg);
                 if (rt == null) {
-                    call.reject("RUNTIME_NOT_INSTALLED:PC 게임 런타임 모듈이 설치되어 있지 않습니다.");
-                    return;
-                }
-                if (!rt.directLaunchSupported || rt.xServerActivityClass == null) {
-                    call.reject("설치된 PC 런타임(" + rt.packageName + ")이 직결 실행(XServerDisplayActivity)을 지원하지 않습니다. Winlator CMod 모듈을 설치해 주세요.");
+                    call.reject("RUNTIME_NOT_INSTALLED:GameNative가 설치되어 있지 않습니다. GitHub 릴리스에서 GameNative APK를 설치해 주세요.");
                     return;
                 }
 
-                File shortcutsDir = new File(getPcManagedGamesDir(), "shortcuts");
-                if (!shortcutsDir.exists()) shortcutsDir.mkdirs();
-                ensureNoMediaFile(shortcutsDir, false);
+                File candidateRoot = !rawRootPath.isEmpty() ? new File(rawRootPath) : exeFile.getParentFile();
+                if (candidateRoot == null || !candidateRoot.isDirectory()) {
+                    candidateRoot = exeFile.getParentFile();
+                }
+                final String gameRootCanon = (candidateRoot != null && candidateRoot.isDirectory())
+                    ? candidateRoot.getCanonicalPath()
+                    : "";
 
-                String safeId = gameId.replaceAll("[^a-zA-Z0-9._-]", "_");
-                if (safeId.isEmpty()) safeId = "game";
-                File desktopFile = new File(shortcutsDir, safeId + ".desktop");
-
-                String launchTargetDosPath = androidPathToWineDosPath(exeFile.getCanonicalPath());
                 String effectiveExecArgs = sanitizeBatchExecArgs(execArgs);
-                String extraEnvVars = "";
-                final String imeSessionToken = UUID.randomUUID().toString().replace("-", "");
-
-                StagedWineCjkFonts cjkFonts = stageWineCjkFontPack(locale, rt.packageName);
                 File imeDir = stageWineImeBridge();
-
-                if (cjkFonts != null && cjkFonts.fontsConfFile != null && cjkFonts.fontsConfFile.isFile()) {
+                String generatedBatPath = "";
+                if (candidateRoot != null && candidateRoot.isDirectory()) {
                     try {
-                        String fcPath = cjkFonts.fontsConfFile.getCanonicalPath();
-                        if (!fcPath.contains(" ") && !fcPath.contains("\n") && !fcPath.contains("\r")) {
-                            extraEnvVars = "FONTCONFIG_FILE=" + fcPath;
-                        }
+                        File batFile = writePcGameLauncherBatch(candidateRoot, exeFile, effectiveExecArgs, imeDir);
+                        generatedBatPath = batFile.getAbsolutePath();
                     } catch (Throwable ignored) {
-                        // Ignore canonical path failure
+                        // Non-fatal: GameNative can still launch the exe or open library directly
                     }
                 }
+                final String finalBatPath = generatedBatPath;
 
-                if (cjkFonts != null || imeDir != null) {
-                    try {
-                        File batFile = writePcGameLauncherBatch(shortcutsDir, safeId, exeFile, effectiveExecArgs, cjkFonts, imeDir, imeSessionToken);
-                        String batDosPath = androidPathToWineDosPath(batFile.getCanonicalPath());
-                        launchTargetDosPath = "C:\\windows\\system32\\cmd.exe";
-                        effectiveExecArgs = "/c " + (batDosPath.contains(" ") ? "\"" + batDosPath + "\"" : batDosPath);
-                    } catch (Throwable ignored) {
-                        // Fall back to direct executable launch if batch generation fails
-                    }
-                }
-
-                // Winlator CMod StringUtils.unescape strips backslashes twice -> write 4 backslashes per separator
-                String cleanTargetDosPath = sanitizeDesktopValue(launchTargetDosPath);
-                String escapedDosPath = cleanTargetDosPath.replace("\\", "\\\\\\\\");
-                String quotedExecTarget = escapedDosPath.contains(" ") ? "\"" + escapedDosPath + "\"" : escapedDosPath;
-                String winePrefix = "/data/user/0/" + rt.packageName + "/files/imagefs/home/xuser/.wine";
-                String lcAll = sanitizeDesktopValue(mapLocaleToWineLcAll(locale)).replaceAll("[^A-Za-z0-9_.@-]", "");
+                final int gnAppId = readGameNativeCustomAppId(candidateRoot);
+                final String relExePath = candidateRoot != null
+                    ? computeRelativeExePath(candidateRoot, exeFile)
+                    : exeFile.getName();
                 String rawScreen = screenSize != null ? screenSize.trim() : "";
                 String safeScreenSize = rawScreen.matches("^\\d{3,5}x\\d{3,5}$") ? rawScreen : "1280x720";
-                String safeTitle = sanitizeDesktopValue(title);
-                if (safeTitle.isEmpty()) safeTitle = sanitizeDesktopValue(exeFile.getName());
 
-                StringBuilder sb = new StringBuilder();
-                sb.append("[Desktop Entry]\n");
-                sb.append("Name=").append(safeTitle).append("\n");
-                sb.append("Exec=env WINEPREFIX=\"").append(winePrefix).append("\" wine ").append(quotedExecTarget).append("\n");
-                sb.append("Type=Application\n");
-                sb.append("StartupNotify=true\n");
-                sb.append("container_id=").append(containerId).append("\n\n");
-                sb.append("[Extra Data]\n");
-                if (!lcAll.isEmpty()) {
-                    sb.append("lc_all=").append(lcAll).append("\n");
-                }
-                sb.append("screenSize=").append(safeScreenSize).append("\n");
-                if (!extraEnvVars.isEmpty()) {
-                    sb.append("envVars=").append(sanitizeDesktopValue(extraEnvVars)).append("\n");
-                }
-                if (!effectiveExecArgs.isEmpty()) {
-                    sb.append("execArgs=").append(sanitizeDesktopValue(effectiveExecArgs)).append("\n");
+                PackageManager pm = getContext().getPackageManager();
+                Intent resolvedDirectIntent = null;
+                if (gnAppId > 0 && rt.directLaunchSupported) {
+                    Intent direct = new Intent("app.gamenative.LAUNCH_GAME");
+                    direct.setPackage(rt.packageName);
+                    direct.putExtra("app_id", gnAppId);
+                    direct.putExtra("game_source", "CUSTOM_GAME");
+                    direct.putExtra("exe", relExePath);
+                    if (!effectiveExecArgs.isEmpty()) {
+                        direct.putExtra("exec_args", effectiveExecArgs);
+                    }
+                    try {
+                        JSONObject cfg = new JSONObject();
+                        cfg.put("screenSize", safeScreenSize);
+                        direct.putExtra("container_config", cfg.toString());
+                    } catch (Throwable ignored) {
+                        // Optional container override
+                    }
+                    direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    if (pm.resolveActivity(direct, 0) != null) {
+                        resolvedDirectIntent = direct;
+                    }
                 }
 
-                try (FileOutputStream fos = new FileOutputStream(desktopFile, false)) {
-                    fos.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                final boolean usedDirect = resolvedDirectIntent != null;
+                final Intent appOpenIntent = pm.getLaunchIntentForPackage(rt.packageName);
+                if (appOpenIntent != null) {
+                    appOpenIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                }
+                final Intent finalLaunchIntent = usedDirect ? resolvedDirectIntent : appOpenIntent;
+                if (finalLaunchIntent == null) {
+                    call.reject("GameNative 실행 인텐트를 찾을 수 없습니다 (" + rt.packageName + ").");
+                    return;
                 }
 
                 final boolean overlayGranted = hasPcImeOverlayPermission();
                 final boolean overlayReady = overlayGranted && imeDir != null;
                 final String imeDirPath = imeDir != null ? imeDir.getAbsolutePath() : "";
+                final String launchMode = usedDirect ? "direct" : "app_open";
+                final boolean needsFolderImportHint = !usedDirect;
+                final String safeTitle = title != null && !title.trim().isEmpty() ? title.trim() : exeFile.getName();
 
-                Intent intent = new Intent();
-                intent.setComponent(new android.content.ComponentName(rt.packageName, rt.xServerActivityClass));
-                intent.putExtra("shortcut_path", desktopFile.getAbsolutePath());
-                intent.putExtra("container_id", containerId);
-                intent.putExtra("shortcut_name", safeTitle);
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-
-                Activity act = getActivity();
-                if (act != null) {
-                    act.runOnUiThread(() -> {
-                        try {
-                            if (overlayReady) {
-                                try {
-                                    Intent ov = new Intent(act, KoraPcImeOverlayService.class);
-                                    ov.setAction(KoraPcImeOverlayService.ACTION_START);
-                                    ov.putExtra(KoraPcImeOverlayService.EXTRA_IME_DIR, imeDirPath);
-                                    ov.putExtra(KoraPcImeOverlayService.EXTRA_IME_TOKEN, imeSessionToken);
-                                    act.startService(ov);
-                                } catch (Throwable ignored) {
-                                    // Never block PC game launch if overlay fails to start
-                                }
-                            }
-                            act.startActivity(intent);
-                            JSObject ret = new JSObject();
-                            ret.put("ok", true);
-                            ret.put("shortcutPath", desktopFile.getAbsolutePath());
-                            ret.put("packageName", rt.packageName);
-                            ret.put("imeOverlayActive", overlayReady);
-                            ret.put("imeOverlayPermissionNeeded", !overlayGranted && imeDir != null);
-                            call.resolve(ret);
-                        } catch (Throwable t) {
-                            call.reject("PC 게임 직결 실행 실패: " + t.getMessage() + " (런타임 앱에서 컨테이너 #1이 생성되었는지 확인해 주세요)");
-                        }
-                    });
-                } else {
-                    Context ctx = getContext();
-                    if (overlayReady && ctx != null) {
-                        try {
-                            Intent ov = new Intent(ctx, KoraPcImeOverlayService.class);
-                            ov.setAction(KoraPcImeOverlayService.ACTION_START);
-                            ov.putExtra(KoraPcImeOverlayService.EXTRA_IME_DIR, imeDirPath);
-                            ov.putExtra(KoraPcImeOverlayService.EXTRA_IME_TOKEN, imeSessionToken);
-                            ctx.startService(ov);
-                        } catch (Throwable ignored) {
-                            // Never block PC game launch
-                        }
-                    }
+                final Activity act = getActivity();
+                final Context ctx = act != null ? act : getContext();
+                Runnable launchTask = () -> {
                     try {
-                        getContext().startActivity(intent);
+                        if (overlayReady && ctx != null) {
+                            startPcImeOverlayService(ctx, imeDir, "");
+                        }
+                        if (ctx == null) {
+                            call.reject("Android 컨텍스트를 찾을 수 없습니다.");
+                            return;
+                        }
+                        ctx.startActivity(finalLaunchIntent);
                         JSObject ret = new JSObject();
                         ret.put("ok", true);
-                        ret.put("shortcutPath", desktopFile.getAbsolutePath());
+                        ret.put("title", safeTitle);
+                        ret.put("shortcutPath", finalBatPath);
                         ret.put("packageName", rt.packageName);
+                        ret.put("launchMode", launchMode);
+                        ret.put("gameFolderPath", gameRootCanon);
+                        ret.put("imeBridgeDirPath", imeDirPath);
+                        ret.put("needsFolderImportHint", needsFolderImportHint);
                         ret.put("imeOverlayActive", overlayReady);
                         ret.put("imeOverlayPermissionNeeded", !overlayGranted && imeDir != null);
                         call.resolve(ret);
                     } catch (Throwable t) {
-                        call.reject("PC 게임 직결 실행 실패: " + t.getMessage());
+                        call.reject("GameNative 실행 실패: " + t.getMessage());
                     }
+                };
+                if (act != null) {
+                    act.runOnUiThread(launchTask);
+                } else {
+                    launchTask.run();
                 }
             } catch (Exception e) {
                 call.reject("PC 게임 실행 준비 실패: " + e.getMessage());

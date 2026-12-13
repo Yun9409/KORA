@@ -80,12 +80,15 @@ import {
 import { ChatFormattedText } from './ChatFormattedText';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { RagContextBadge } from './RagContextBadge';
-import { MlKitTextAssistBar, MlKitTtsButton } from './MlKitAssistWidgets';
+import { MlKitImageDescribeButton, MlKitTextAssistBar, MlKitTtsButton } from './MlKitAssistWidgets';
 import {
+  checkMlKitFeatureReadyOrExplain,
+  describeImageWithMlKit,
   formatMlKitError,
   isMlKitFeatureUsable,
   runMlKitAgentWithTools,
   sanitizeMlKitSessionId,
+  shouldShowMlKitFeatureButton,
   summarizeWithMlKit,
 } from '../utils/mlKitGenAiService';
 import {
@@ -199,7 +202,30 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
   const [inputText, setInputText] = useState('');
   const [quickGroupSummary, setQuickGroupSummary] = useState<string | null>(null);
+  const [quickGroupImageDesc, setQuickGroupImageDesc] = useState<string | null>(null);
   const [isQuickSummarizing, setIsQuickSummarizing] = useState(false);
+  const [isQuickDescribingImage, setIsQuickDescribingImage] = useState(false);
+  const [mlKitToast, setMlKitToast] = useState<string | null>(null);
+  const mlKitToastTimerRef = useRef<number | null>(null);
+
+  const showMlKitToast = useCallback((msg: string) => {
+    setMlKitToast(msg);
+    if (mlKitToastTimerRef.current !== null) {
+      window.clearTimeout(mlKitToastTimerRef.current);
+    }
+    mlKitToastTimerRef.current = window.setTimeout(() => {
+      mlKitToastTimerRef.current = null;
+      setMlKitToast(null);
+    }, 4500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (mlKitToastTimerRef.current !== null) {
+        window.clearTimeout(mlKitToastTimerRef.current);
+      }
+    };
+  }, []);
   const [isSending, setIsSending] = useState(false);
   const [speakingCharName, setSpeakingCharName] = useState<string | null>(null);
   const [streamingSpeakerId, setStreamingSpeakerId] = useState<string | null>(null);
@@ -2012,7 +2038,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                             settings={settings}
                             models={models}
                             compact
-                            onNotice={(m) => setStatusMsg(m)}
+                            onNotice={showMlKitToast}
                           />
                         </div>
                       )}
@@ -2083,25 +2109,81 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
               </div>
             )}
             {pendingImage && (
-              <div className="flex items-center gap-2.5 pb-1 px-1">
-                <div className="relative shrink-0">
-                  <img
-                    src={pendingImage}
-                    alt="첨부 이미지"
-                    className="w-11 h-11 rounded-xl object-cover bg-black/20"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setPendingImage(null)}
-                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-500 text-white flex items-center justify-center shadow"
-                    aria-label="첨부 이미지 제거"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1 px-1">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="relative shrink-0">
+                    <img
+                      src={pendingImage}
+                      alt="첨부 이미지"
+                      className="w-11 h-11 rounded-xl object-cover bg-black/20"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setPendingImage(null)}
+                      className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-500 text-white flex items-center justify-center shadow"
+                      aria-label="첨부 이미지 제거"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <span className="text-[11px] text-[var(--kora-accent-text)] font-semibold truncate">
+                    이미지 첨부됨 · 비전(mmproj · LiteRT · API) 전송
+                  </span>
                 </div>
-                <span className="text-[11px] text-[var(--kora-accent-text)] font-semibold truncate">
-                  이미지 첨부됨 · 비전(mmproj · LiteRT · API) 전송
-                </span>
+                <MlKitImageDescribeButton
+                  imageDataUrl={pendingImage}
+                  settings={settings}
+                  models={models}
+                  compact
+                  label="이미지 설명"
+                  onDescribed={(desc) => setQuickGroupImageDesc(desc)}
+                  onNotice={showMlKitToast}
+                />
+              </div>
+            )}
+            {mlKitToast && (
+              <div className="rounded-xl border border-sky-500/30 bg-sky-500/12 backdrop-blur-md px-3 py-1.5 text-[11px] text-sky-800 dark:text-sky-200 flex items-center justify-between gap-2">
+                <span className="leading-snug">{mlKitToast}</span>
+                <button
+                  type="button"
+                  onClick={() => setMlKitToast(null)}
+                  className="text-[10.5px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 shrink-0"
+                >
+                  닫기
+                </button>
+              </div>
+            )}
+            {quickGroupImageDesc && (
+              <div className="rounded-2xl border border-sky-500/25 bg-sky-500/10 backdrop-blur-md px-3 py-2 text-[11.5px] text-slate-800 dark:text-slate-100 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-sky-700 dark:text-sky-300">
+                    ML Kit 이미지 설명
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInputText((prev) =>
+                          prev.trim()
+                            ? `${prev.trim()}\n[이미지 설명: ${quickGroupImageDesc}]`
+                            : `[이미지 설명: ${quickGroupImageDesc}]`
+                        );
+                        showMlKitToast('입력창에 이미지 설명을 삽입했습니다.');
+                      }}
+                      className="text-[10.5px] text-sky-600 dark:text-sky-300 hover:underline"
+                    >
+                      입력창에 삽입
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQuickGroupImageDesc(null)}
+                      className="text-[10.5px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                    >
+                      닫기
+                    </button>
+                  </div>
+                </div>
+                <p className="whitespace-pre-wrap leading-relaxed">{quickGroupImageDesc}</p>
               </div>
             )}
             {quickGroupSummary && (
@@ -2127,33 +2209,39 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 onChange={setInputText}
                 settings={settings}
                 models={models}
-                actions={['stt', 'speech_translate', 'proofread', 'rewrite']}
+                actions={['stt', 'proofread', 'rewrite']}
                 compact
                 disabled={isSending}
-                onNotice={(m) => setStatusMsg(m)}
+                onNotice={showMlKitToast}
               />
-              {activeGroup.messages.length >= 4 &&
-                isMlKitFeatureUsable('summarization', settings) && (
+              {activeGroup.messages.length >= 2 &&
+                shouldShowMlKitFeatureButton('summarization', settings) && (
                   <button
                     type="button"
                     disabled={isQuickSummarizing}
                     onClick={() => {
-                      setIsQuickSummarizing(true);
-                      const transcript = activeGroup.messages
-                        .filter((m) => !m.disabled && m.role !== 'system')
-                        .slice(-18)
-                        .map((m) => `${m.speakerName}: ${m.content.slice(0, 360)}`)
-                        .join('\n');
-                      void summarizeWithMlKit({
-                        text: transcript,
-                        settings,
-                        models,
-                        inputType: 'conversation',
-                        outputType: 'three_bullets',
-                      })
-                        .then((s) => setQuickGroupSummary(s || '요약 결과가 비어 있습니다.'))
-                        .catch((e) => setStatusMsg(formatMlKitError(e)))
-                        .finally(() => setIsQuickSummarizing(false));
+                      void checkMlKitFeatureReadyOrExplain('summarization').then((gate) => {
+                        if (!gate.ready) {
+                          showMlKitToast(gate.message || '요약 모델을 사용할 수 없습니다.');
+                          return;
+                        }
+                        setIsQuickSummarizing(true);
+                        const transcript = activeGroup.messages
+                          .filter((m) => !m.disabled && m.role !== 'system')
+                          .slice(-18)
+                          .map((m) => `${m.speakerName}: ${m.content.slice(0, 360)}`)
+                          .join('\n');
+                        void summarizeWithMlKit({
+                          text: transcript,
+                          settings,
+                          models,
+                          inputType: 'conversation',
+                          outputType: 'three_bullets',
+                        })
+                          .then((s) => setQuickGroupSummary(s || '요약 결과가 비어 있습니다.'))
+                          .catch((e) => showMlKitToast(formatMlKitError(e)))
+                          .finally(() => setIsQuickSummarizing(false));
+                      });
                     }}
                     className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-medium bg-black/[0.045] dark:bg-white/[0.06] hover:bg-black/[0.08] text-zinc-700 dark:text-zinc-200 border border-black/[0.05] dark:border-white/[0.08] disabled:opacity-50"
                   >
@@ -2646,6 +2734,90 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                       <Sliders className="w-4 h-4 text-[var(--kora-accent-text)] shrink-0" />
                       <span>세계관 · 규칙 · 프리셋</span>
                     </button>
+
+                    {shouldShowMlKitFeatureButton('summarization', settings) && (
+                      <button
+                        type="button"
+                        disabled={isQuickSummarizing}
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          void checkMlKitFeatureReadyOrExplain('summarization').then((gate) => {
+                            if (!gate.ready) {
+                              showMlKitToast(gate.message || '요약 모델을 사용할 수 없습니다.');
+                              return;
+                            }
+                            const validMsgs = activeGroup.messages.filter(
+                              (m) => !m.disabled && m.role !== 'system'
+                            );
+                            if (validMsgs.length < 2) {
+                              showMlKitToast('요약할 대화가 2개 이상 필요합니다.');
+                              return;
+                            }
+                            setIsQuickSummarizing(true);
+                            const transcript = validMsgs
+                              .slice(-18)
+                              .map((m) => `${m.speakerName}: ${m.content.slice(0, 360)}`)
+                              .join('\n');
+                            void summarizeWithMlKit({
+                              text: transcript,
+                              settings,
+                              models,
+                              inputType: 'conversation',
+                              outputType: 'three_bullets',
+                            })
+                              .then((s) => setQuickGroupSummary(s || '요약 결과가 비어 있습니다.'))
+                              .catch((e) => showMlKitToast(formatMlKitError(e)))
+                              .finally(() => setIsQuickSummarizing(false));
+                          });
+                        }}
+                        className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left disabled:opacity-45"
+                      >
+                        <Sparkles className={`w-4 h-4 text-sky-400 shrink-0 ${isQuickSummarizing ? 'animate-spin' : ''}`} />
+                        <span>{isQuickSummarizing ? '대화 요약 중...' : '다자 대화 요약 (ML Kit)'}</span>
+                      </button>
+                    )}
+
+                    {shouldShowMlKitFeatureButton('image_description', settings) && (
+                      <button
+                        type="button"
+                        disabled={isQuickDescribingImage}
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          void checkMlKitFeatureReadyOrExplain('image_description').then((gate) => {
+                            if (!gate.ready) {
+                              showMlKitToast(gate.message || '이미지 설명 모델을 사용할 수 없습니다.');
+                              return;
+                            }
+                            const latestAttached =
+                              pendingImage ||
+                              [...activeGroup.messages]
+                                .reverse()
+                                .find((m) => Boolean(m.attachedImage))?.attachedImage;
+                            if (!latestAttached) {
+                              showMlKitToast('설명할 첨부 이미지가 없습니다. 먼저 이미지를 첨부해 주세요.');
+                              return;
+                            }
+                            setIsQuickDescribingImage(true);
+                            void describeImageWithMlKit({
+                              imageDataUrl: latestAttached,
+                              settings,
+                              models,
+                            })
+                              .then((desc) =>
+                                setQuickGroupImageDesc(
+                                  desc || '이미지에서 추출된 설명이 비어 있습니다.'
+                                )
+                              )
+                              .catch((e) => showMlKitToast(formatMlKitError(e)))
+                              .finally(() => setIsQuickDescribingImage(false));
+                          });
+                        }}
+                        className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left disabled:opacity-45"
+                      >
+                        <ImageIcon className="w-4 h-4 text-sky-400 shrink-0" />
+                        <span>{isQuickDescribingImage ? '이미지 설명 추출 중...' : '첨부 이미지 설명 (ML Kit)'}</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"
