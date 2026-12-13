@@ -38,6 +38,7 @@
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.7.1",
     "esbuild": "^0.28.2",
+    "playwright": "^1.66.0",
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"

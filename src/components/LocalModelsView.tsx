@@ -45,6 +45,7 @@ interface LocalModelsViewProps {
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onOpenChat: () => void;
   onOpenImageStudio: () => void;
+  onOpenAiCore?: () => void;
   embedded?: boolean;
 }
 
@@ -145,6 +146,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
   onUpdateSettings,
   onOpenChat,
   onOpenImageStudio,
+  onOpenAiCore,
   embedded = false,
 }) => {
   const isNative = isNativeAndroidApp();
@@ -672,6 +674,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           settings={settings}
           compact={embedded}
           onUpdateMlKitSettings={(next) => onUpdateSettings({ mlKitGenAi: next })}
+          onOpenAiCoreHub={onOpenAiCore}
           onStatusChange={(msg) => setNotice(msg)}
         />
 

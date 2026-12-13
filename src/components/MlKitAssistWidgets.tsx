@@ -160,8 +160,11 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
   }
 
   const notify = (msg: string) => {
+    if (onNotice) {
+      onNotice(msg);
+      return;
+    }
     setInlineMsg(msg);
-    onNotice?.(msg);
     window.setTimeout(() => {
       setInlineMsg((cur) => (cur === msg ? null : cur));
     }, 3800);
@@ -397,14 +400,15 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
   };
 
   const btnBase = compact
-    ? 'inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-medium transition disabled:opacity-40'
-    : 'inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-medium transition disabled:opacity-40';
+    ? 'inline-flex items-center gap-1 min-h-[30px] px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 kora-press disabled:opacity-40'
+    : 'inline-flex items-center gap-1 min-h-[32px] px-3 py-1 rounded-full text-[11.5px] font-medium whitespace-nowrap shrink-0 kora-press disabled:opacity-40';
 
   const neutralBtn =
-    `${btnBase} bg-black/[0.045] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.11] text-zinc-700 dark:text-zinc-200 border border-black/[0.05] dark:border-white/[0.08]`;
+    `${btnBase} bg-black/[0.045] dark:bg-white/[0.06] text-zinc-700 dark:text-zinc-200 border border-black/[0.06] dark:border-white/[0.09]`;
 
   return (
-    <div className={`relative flex flex-wrap items-center gap-1.5 ${className}`}>
+    <div className={`relative w-full min-w-0 ${className}`}>
+      <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto py-0.5">
       {canStt && (
         <button
           type="button"
@@ -460,37 +464,21 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
       )}
 
       {canRewrite && (
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => void handleToggleRewriteMenu()}
-            disabled={disabled || busyAction !== null}
-            className={`${neutralBtn} ${!value.trim() ? 'opacity-70' : ''}`}
-            title="ML Kit 어조 · 스타일 다시 작성"
-          >
-            {busyAction === 'rewrite' ? (
-              <Loader2 className="w-3 h-3 animate-spin" />
-            ) : (
-              <Wand2 className="w-3 h-3" />
-            )}
-            <span>다시 작성</span>
-            <FeatureStatusDot feature="rewriting" />
-          </button>
-          {showRewriteMenu && (
-            <div className="absolute left-0 bottom-full mb-1.5 z-40 min-w-[132px] rounded-xl border border-black/[0.08] dark:border-white/[0.12] bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xl shadow-xl p-1 flex flex-col gap-0.5">
-              {REWRITE_TONE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => void handleRewrite(opt.value)}
-                  className="text-left px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-zinc-700 dark:text-zinc-200 hover:bg-sky-500/15 hover:text-sky-600 dark:hover:text-sky-300 transition"
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+        <button
+          type="button"
+          onClick={() => void handleToggleRewriteMenu()}
+          disabled={disabled || busyAction !== null}
+          className={`${neutralBtn} ${!value.trim() ? 'opacity-70' : ''}`}
+          title="ML Kit 어조 · 스타일 다시 작성"
+        >
+          {busyAction === 'rewrite' ? (
+            <Loader2 className="w-3 h-3 animate-spin" />
+          ) : (
+            <Wand2 className="w-3 h-3" />
           )}
-        </div>
+          <span>다시 작성</span>
+          <FeatureStatusDot feature="rewriting" />
+        </button>
       )}
 
       {canSummarize && (
@@ -526,10 +514,25 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
         </button>
       )}
 
-      {inlineMsg && (
-        <span className="text-[10.5px] text-sky-600 dark:text-sky-300 px-1.5 py-0.5 rounded-md bg-sky-500/10">
+      {!onNotice && inlineMsg && (
+        <span className="text-[10.5px] text-sky-600 dark:text-sky-300 px-1.5 py-0.5 rounded-md bg-sky-500/10 whitespace-nowrap shrink-0">
           {inlineMsg}
         </span>
+      )}
+      </div>
+      {showRewriteMenu && (
+        <div className="absolute left-0 bottom-full mb-1.5 z-40 min-w-[140px] rounded-2xl border border-black/[0.08] dark:border-white/[0.12] bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xl shadow-xl p-1.5 flex flex-col gap-0.5">
+          {REWRITE_TONE_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => void handleRewrite(opt.value)}
+              className="text-left px-3 py-1.5 rounded-xl text-[11.5px] font-medium text-zinc-700 dark:text-zinc-200 hover:bg-sky-500/15 hover:text-sky-600 dark:hover:text-sky-300 transition"
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
       )}
     </div>
   );

@@ -10,6 +10,7 @@ export type AppTab =
   | 'rpgmaker'
   | 'locale'
   | 'models'
+  | 'aicore'
   | 'settings'
   | 'pack';
 
@@ -587,9 +588,16 @@ export type MlKitRewriteTone =
   | 'elaborate'
   | 'emojify';
 
+export type MlKitAgentToolId =
+  | 'search_lorebook'
+  | 'search_ltm'
+  | 'prepare_scene_prompt'
+  | 'search_worldview_lore';
+
 export interface MlKitGenAiSettings {
   enabled: boolean;
   disabledFeatures: MlKitGenAiFeatureId[];
+  disabledAgentTools?: MlKitAgentToolId[];
   enableAgentToolsInChat: boolean;
   enableSemanticGallerySearch: boolean;
   enableSemanticRagRerank: boolean;

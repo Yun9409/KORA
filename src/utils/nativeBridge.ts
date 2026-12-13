@@ -575,6 +575,9 @@ export interface KoraOnDevicePlugin {
   downloadMlKitGenAiFeature(options: {
     feature: MlKitGenAiFeatureId;
   }): Promise<{ ok: boolean; feature: MlKitGenAiFeatureId; status: MlKitFeatureAvailabilityStatus }>;
+  cancelMlKitGenAiDownload?(options: {
+    feature: MlKitGenAiFeatureId;
+  }): Promise<{ ok: boolean; cancelled?: boolean }>;
   releaseMlKitGenAiFeature(options?: {
     feature?: MlKitGenAiFeatureId | 'all';
   }): Promise<{ ok: boolean; released: string[] }>;

@@ -54,6 +54,19 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
     createdAt: 'builtin',
   },
   {
+    id: 'pack-aicore',
+    name: 'AI Core',
+    subtitle: '온디바이스 Gemini Nano · 음성·요약·에이전트',
+    version: 'builtin',
+    author: 'Kora',
+    kind: 'builtin_aicore',
+    icon: 'cpu',
+    accent: '#0284C7',
+    mounted: true,
+    builtin: true,
+    createdAt: 'builtin',
+  },
+  {
     id: 'pack-group',
     name: '그룹',
     subtitle: '여러 캐릭터와 함께 대화',
@@ -231,6 +244,13 @@ function mergeCartridgesList(savedList: KoraCartridge[]): KoraCartridge[] {
   }
   for (const b of BUILTIN_CARTRIDGES) {
     if (!seen.has(b.id)) {
+      if (b.id === 'pack-aicore') {
+        const risuIdx = merged.findIndex((m) => m.id === 'pack-risu');
+        if (risuIdx >= 0) {
+          merged.splice(risuIdx + 1, 0, { ...b });
+          continue;
+        }
+      }
       merged.push({ ...b });
     }
   }
@@ -418,6 +438,7 @@ function inlineZipAssetsIntoHtml(
 
 const VALID_ICONS: CartridgeIconKey[] = [
   'layers',
+  'cpu',
   'sparkles',
   'image',
   'message',

@@ -2,6 +2,7 @@ import { DEFAULT_MLKIT_GENAI_SETTINGS } from '../data/defaults';
 import type {
   EngineSettings,
   LocalModel,
+  MlKitAgentToolId,
   MlKitFeatureAvailabilityStatus,
   MlKitGenAiFeatureId,
   MlKitRewriteTone,
@@ -247,7 +248,7 @@ export async function checkMlKitFeatureReadyOrExplain(
     return {
       ready: false,
       status,
-      message: `모델 다운로드 필요 · 설정 > 온디바이스 AICore에서 [${label}] 모델을 다운로드해 주세요.${reason ? ` (${reason})` : ''}`,
+      message: `모델 다운로드 필요 · AI Core 허브에서 [${label}] 모델을 다운로드해 주세요.${reason ? ` (${reason})` : ''}`,
     };
   }
   if (status === 'downloading') {
@@ -271,6 +272,116 @@ export async function checkMlKitFeatureReadyOrExplain(
   };
 }
 
+export const MLKIT_AGENT_TOOLS: Array<{
+  id: MlKitAgentToolId;
+  label: string;
+  description: string;
+  surface: string;
+}> = [
+  {
+    id: 'search_lorebook',
+    label: '로어북 검색 (search_lorebook)',
+    description: '캐릭터 로어북과 세계관 설정 항목을 실시간 검색합니다.',
+    surface: '1:1 · 그룹 채팅',
+  },
+  {
+    id: 'search_ltm',
+    label: '장기기억 검색 (search_ltm)',
+    description: '과거 대화에서 결정화된 LTM 기억 노드를 조회합니다.',
+    surface: '1:1 · 그룹 채팅',
+  },
+  {
+    id: 'prepare_scene_prompt',
+    label: '장면 프롬프트 준비 (prepare_scene_prompt)',
+    description: '현재 대화 맥락에서 이미지 생성용 장면 태그 초안을 구성합니다.',
+    surface: '1:1 채팅',
+  },
+  {
+    id: 'search_worldview_lore',
+    label: '세계관 자료 검색 (search_worldview_lore)',
+    description: '캐릭터 공방 AI 상담 시 공유 세계관과 로어북을 참조합니다.',
+    surface: '캐릭터 공방',
+  },
+];
+
+export function isMlKitAgentToolEnabled(
+  toolId: MlKitAgentToolId,
+  settings?: EngineSettings | null
+): boolean {
+  const cfg = settings?.mlKitGenAi ?? DEFAULT_MLKIT_GENAI_SETTINGS;
+  if (cfg.enabled === false || cfg.enableAgentToolsInChat === false) return false;
+  if ((cfg.disabledFeatures || []).includes('agent')) return false;
+  return !(cfg.disabledAgentTools || []).includes(toolId);
+}
+
+export interface MlKitFeatureDownloadState {
+  status: 'idle' | 'downloading' | 'error';
+  percent: number | null;
+  downloadedBytes: number;
+  totalBytes: number;
+  errorMessage?: string;
+  updatedAt: number;
+}
+
+const downloadStatesMap: Partial<Record<MlKitGenAiFeatureId, MlKitFeatureDownloadState>> = {};
+const downloadListeners = new Set<
+  (states: Partial<Record<MlKitGenAiFeatureId, MlKitFeatureDownloadState>>) => void
+>();
+
+function emitDownloadStates(): void {
+  const snapshot = { ...downloadStatesMap };
+  for (const fn of Array.from(downloadListeners)) {
+    try {
+      fn(snapshot);
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+}
+
+export function getMlKitDownloadStates(): Partial<
+  Record<MlKitGenAiFeatureId, MlKitFeatureDownloadState>
+> {
+  return { ...downloadStatesMap };
+}
+
+export function subscribeMlKitDownloadStates(
+  listener: (states: Partial<Record<MlKitGenAiFeatureId, MlKitFeatureDownloadState>>) => void
+): () => void {
+  downloadListeners.add(listener);
+  try {
+    listener({ ...downloadStatesMap });
+  } catch {
+    // Ignore initial emit error
+  }
+  return () => {
+    downloadListeners.delete(listener);
+  };
+}
+
+export function clearMlKitFeatureDownloadError(feature: MlKitGenAiFeatureId): void {
+  if (downloadStatesMap[feature]?.status === 'error') {
+    delete downloadStatesMap[feature];
+    emitDownloadStates();
+  }
+}
+
+export async function cancelMlKitFeatureDownload(feature: MlKitGenAiFeatureId): Promise<void> {
+  if (isNativeAndroidApp() && typeof KoraOnDevice.cancelMlKitGenAiDownload === 'function') {
+    await KoraOnDevice.cancelMlKitGenAiDownload({ feature }).catch(() => {});
+  }
+  downloadStatesMap[feature] = {
+    status: 'error',
+    percent: null,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    errorMessage: '다운로드가 취소되었습니다. 필요 시 다시 시도해 주세요.',
+    updatedAt: Date.now(),
+  };
+  emitDownloadStates();
+  await refreshMlKitCapabilities(true).catch(() => undefined);
+}
+
 export function formatMlKitError(err: unknown): string {
   const rawMsg = err instanceof Error ? err.message : String(err || '');
   const code =
@@ -282,7 +393,13 @@ export function formatMlKitError(err: unknown): string {
     return '안전 정책 필터에 의해 온디바이스 생성이 차단되었습니다.';
   }
   if (code === 'DOWNLOADABLE' || code === 'FEATURE_NOT_DOWNLOADED') {
-    return '모델 다운로드 필요 · 설정 > 온디바이스 AICore에서 모델을 먼저 다운로드해 주세요.';
+    return '모델 다운로드 필요 · AI Core 허브에서 모델을 먼저 다운로드해 주세요.';
+  }
+  if (code === 'DOWNLOAD_TIMEOUT' || code === 'DOWNLOAD_INCOMPLETE') {
+    return rawMsg || '모델 다운로드 응답이 지연되거나 중단되었습니다. 잠시 후 다시 시도해 주세요.';
+  }
+  if (code === 'CANCELLED') {
+    return rawMsg || '요청이 취소되었습니다.';
   }
   if (code === 'UNAVAILABLE') {
     return `기기 미지원: ${rawMsg || '이 기기 또는 Android AICore에서 지원되지 않습니다.'}`;
@@ -316,20 +433,102 @@ export async function downloadMlKitFeature(
   onProgress?: (ev: MlKitDownloadEvent) => void
 ): Promise<void> {
   let handle: { remove: () => Promise<void> } | null = null;
-  if (typeof KoraOnDevice.addListener === 'function' && onProgress) {
+  let lastProgressAt = Date.now();
+  let watchdogTimer: number | null = null;
+
+  downloadStatesMap[feature] = {
+    status: 'downloading',
+    percent: null,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    updatedAt: Date.now(),
+  };
+  emitDownloadStates();
+
+  if (typeof KoraOnDevice.addListener === 'function') {
     handle = await KoraOnDevice.addListener('mlKitDownload', (ev) => {
-      if (ev.feature === feature) {
-        onProgress(ev);
+      if (ev.feature !== feature) return;
+      lastProgressAt = Date.now();
+      if (ev.status === 'downloading') {
+        const nextPct =
+          typeof ev.percent === 'number' && ev.percent >= 0
+            ? Math.min(100, Math.max(0, Math.round(ev.percent)))
+            : ev.totalBytes && ev.totalBytes > 0 && typeof ev.downloadedBytes === 'number'
+              ? Math.min(100, Math.max(0, Math.round((ev.downloadedBytes / ev.totalBytes) * 100)))
+              : null;
+        downloadStatesMap[feature] = {
+          status: 'downloading',
+          percent: nextPct,
+          downloadedBytes: ev.downloadedBytes || 0,
+          totalBytes: ev.totalBytes || 0,
+          updatedAt: Date.now(),
+        };
+        emitDownloadStates();
+      } else if (ev.status === 'available') {
+        delete downloadStatesMap[feature];
+        emitDownloadStates();
+      } else if (ev.status === 'error') {
+        downloadStatesMap[feature] = {
+          status: 'error',
+          percent: null,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          errorMessage: formatMlKitError({ code: ev.errorCode, message: ev.message }),
+          updatedAt: Date.now(),
+        };
+        emitDownloadStates();
       }
+      onProgress?.(ev);
     });
   }
+
   try {
-    await KoraOnDevice.downloadMlKitGenAiFeature({ feature });
-    await refreshMlKitCapabilities(true);
+    const watchdogPromise = new Promise<never>((_, reject) => {
+      watchdogTimer = window.setInterval(() => {
+        if (Date.now() - lastProgressAt > 65_000) {
+          if (watchdogTimer !== null) {
+            window.clearInterval(watchdogTimer);
+            watchdogTimer = null;
+          }
+          if (typeof KoraOnDevice.cancelMlKitGenAiDownload === 'function') {
+            void KoraOnDevice.cancelMlKitGenAiDownload({ feature }).catch(() => {});
+          }
+          const err = new Error(
+            '모델 다운로드 응답이 없어 중단했습니다. 네트워크 및 Google Speech Services 상태를 확인 후 다시 시도해 주세요.'
+          ) as Error & { code?: string };
+          err.code = 'DOWNLOAD_TIMEOUT';
+          reject(err);
+        }
+      }, 2000);
+    });
+
+    await Promise.race([
+      KoraOnDevice.downloadMlKitGenAiFeature({ feature }),
+      watchdogPromise,
+    ]);
+    delete downloadStatesMap[feature];
+    emitDownloadStates();
+  } catch (err) {
+    const msg = formatMlKitError(err);
+    downloadStatesMap[feature] = {
+      status: 'error',
+      percent: null,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      errorMessage: msg,
+      updatedAt: Date.now(),
+    };
+    emitDownloadStates();
+    throw err;
   } finally {
+    if (watchdogTimer !== null) {
+      window.clearInterval(watchdogTimer);
+      watchdogTimer = null;
+    }
     if (handle) {
       await handle.remove().catch(() => {});
     }
+    await refreshMlKitCapabilities(true).catch(() => undefined);
   }
 }
 

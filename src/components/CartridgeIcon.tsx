@@ -40,6 +40,20 @@ export const CartridgeIcon: React.FC<CartridgeIconProps> = ({
         </svg>
       );
 
+    case 'cpu':
+      // AI Core: Precision NPU core die with radiant Gemini Nano star
+      return (
+        <svg {...shared}>
+          <rect x="6" y="6" width="12" height="12" rx="3" fill="currentColor" fillOpacity="0.18" />
+          <path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3" />
+          <path
+            d="M12 8.4l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9Z"
+            fill="currentColor"
+            stroke="none"
+          />
+        </svg>
+      );
+
     case 'sparkles':
       // Nightmare: Crystalline image-generation prism radiating starlight
       return (

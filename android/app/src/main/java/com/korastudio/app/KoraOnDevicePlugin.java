@@ -6519,6 +6519,7 @@ public class KoraOnDevicePlugin extends Plugin {
             return;
         }
         final String cleanFeature = feature.trim();
+        final AtomicBoolean terminalEmitted = new AtomicBoolean(false);
         IO_EXECUTOR.execute(() -> {
             try {
                 String finalStatus = getMlKitBridge().downloadFeature(cleanFeature, new KoraMlKitGenAiBridge.DownloadListener() {
@@ -6529,7 +6530,7 @@ public class KoraOnDevicePlugin extends Plugin {
                         ev.put("status", "downloading");
                         ev.put("downloadedBytes", 0);
                         ev.put("totalBytes", totalBytes);
-                        ev.put("percent", 0);
+                        ev.put("percent", totalBytes > 0L ? 0 : -1);
                         notifyListeners("mlKitDownload", ev);
                     }
 
@@ -6546,6 +6547,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
                     @Override
                     public void onCompleted() {
+                        terminalEmitted.set(true);
                         JSObject ev = new JSObject();
                         ev.put("feature", cleanFeature);
                         ev.put("status", "available");
@@ -6555,6 +6557,7 @@ public class KoraOnDevicePlugin extends Plugin {
 
                     @Override
                     public void onFailed(String errorCode, String message) {
+                        terminalEmitted.set(true);
                         JSObject ev = new JSObject();
                         ev.put("feature", cleanFeature);
                         ev.put("status", "error");
@@ -6569,11 +6572,40 @@ public class KoraOnDevicePlugin extends Plugin {
                 ret.put("status", finalStatus);
                 call.resolve(ret);
             } catch (KoraMlKitGenAiBridge.BridgeException e) {
+                if (terminalEmitted.compareAndSet(false, true)) {
+                    JSObject ev = new JSObject();
+                    ev.put("feature", cleanFeature);
+                    ev.put("status", "error");
+                    ev.put("errorCode", e.getErrorCode());
+                    ev.put("message", e.getMessage());
+                    notifyListeners("mlKitDownload", ev);
+                }
                 call.reject(e.getMessage(), e.getErrorCode());
             } catch (Throwable t) {
                 KoraMlKitGenAiBridge.BridgeException mapped = getMlKitBridge().mapAnyException(t, "ML Kit 기능 다운로드 실패");
+                if (terminalEmitted.compareAndSet(false, true)) {
+                    JSObject ev = new JSObject();
+                    ev.put("feature", cleanFeature);
+                    ev.put("status", "error");
+                    ev.put("errorCode", mapped.getErrorCode());
+                    ev.put("message", mapped.getMessage());
+                    notifyListeners("mlKitDownload", ev);
+                }
                 call.reject(mapped.getMessage(), mapped.getErrorCode());
             }
+        });
+    }
+
+    @PluginMethod
+    public void cancelMlKitGenAiDownload(PluginCall call) {
+        final String feature = call.getString("feature", "");
+        final String cleanFeature = feature != null ? feature.trim() : "";
+        IO_EXECUTOR.execute(() -> {
+            boolean cancelled = !cleanFeature.isEmpty() && getMlKitBridge().cancelFeatureDownload(cleanFeature);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("cancelled", cancelled);
+            call.resolve(ret);
         });
     }
 
@@ -13282,12 +13314,12 @@ public class KoraOnDevicePlugin extends Plugin {
 
     private static String sanitizeBatchLiteral(String value) {
         if (value == null) return "";
-        return value.replaceAll("[\\r\\n\\0\"&|<>^!]", "").replace("%", "%%");
+        return value.replaceAll("[\\r\\n\\x00\"&|<>^!]", "").replace("%", "%%");
     }
 
     private static String sanitizeBatchExecArgs(String value) {
         if (value == null) return "";
-        return value.replaceAll("[\\r\\n\\0&|<>^%!\"]", " ").trim();
+        return value.replaceAll("[\\r\\n\\x00&|<>^%!\"]", " ").trim();
     }
 
     private File writePcGameLauncherBatch(

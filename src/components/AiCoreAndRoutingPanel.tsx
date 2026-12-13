@@ -36,12 +36,16 @@ import {
   subscribeAiCoreRuntimeInfo,
 } from '../utils/onDeviceLifecycle';
 import {
+  cancelMlKitFeatureDownload,
+  clearMlKitFeatureDownloadError,
   downloadMlKitFeature,
   formatMlKitError,
   refreshMlKitCapabilities,
   releaseMlKitFeature,
   subscribeMlKitCapabilities,
+  subscribeMlKitDownloadStates,
   type MlKitCapabilitiesSnapshot,
+  type MlKitFeatureDownloadState,
 } from '../utils/mlKitGenAiService';
 
 interface AiCoreStatusCardProps {
@@ -225,7 +229,7 @@ export const AiCoreStatusCard: React.FC<AiCoreStatusCardProps> = ({
 
   return (
     <div
-      className={`rounded-2xl border border-black/[0.06] dark:border-white/[0.08] bg-white/60 dark:bg-zinc-900/50 backdrop-blur-md ${
+      className={`kora-surface rounded-2xl ${
         compact ? 'p-3.5' : 'p-4'
       } space-y-3`}
     >
@@ -362,6 +366,7 @@ interface MlKitGenAiHubCardProps {
   settings: EngineSettings;
   onUpdateMlKitSettings: (next: MlKitGenAiSettings) => void;
   onStatusChange?: (msg: string) => void;
+  onOpenAiCoreHub?: () => void;
   compact?: boolean;
 }
 
@@ -389,7 +394,8 @@ const MLKIT_HUB_GROUPS: Array<{
 
 function getMlKitHubBadge(
   status: MlKitFeatureAvailabilityStatus | undefined,
-  isAndroid: boolean
+  isAndroid: boolean,
+  dlState?: MlKitFeatureDownloadState
 ): { label: string; badgeClass: string } {
   if (!isAndroid) {
     return {
@@ -397,55 +403,82 @@ function getMlKitHubBadge(
       badgeClass: 'bg-zinc-500/15 text-zinc-600 dark:text-zinc-300',
     };
   }
-  switch (status) {
-    case 'available':
-      return {
-        label: '사용 가능',
-        badgeClass: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
-      };
-    case 'downloadable':
-      return {
-        label: '다운로드 필요',
-        badgeClass: 'bg-amber-500/15 text-amber-600 dark:text-amber-300',
-      };
-    case 'downloading':
-      return {
-        label: '다운로드 중',
-        badgeClass: 'bg-sky-500/15 text-sky-600 dark:text-sky-300',
-      };
-    case 'sdk_unavailable':
-      return {
-        label: 'SDK 호환 대기',
-        badgeClass: 'bg-violet-500/15 text-violet-600 dark:text-violet-300',
-      };
-    default:
-      return {
-        label: '미지원 기기',
-        badgeClass: 'bg-rose-500/15 text-rose-600 dark:text-rose-300',
-      };
+  if (status === 'available') {
+    return {
+      label: '사용 가능',
+      badgeClass: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
+    };
   }
+  if (status === 'unavailable') {
+    return {
+      label: '사용할 수 없음',
+      badgeClass: 'bg-rose-500/15 text-rose-600 dark:text-rose-300',
+    };
+  }
+  if (status === 'sdk_unavailable') {
+    return {
+      label: 'SDK 호환 대기',
+      badgeClass: 'bg-violet-500/15 text-violet-600 dark:text-violet-300',
+    };
+  }
+  if (dlState?.status === 'downloading') {
+    return {
+      label: dlState.percent !== null ? `다운로드 중 ${dlState.percent}%` : '다운로드 중',
+      badgeClass: 'bg-sky-500/15 text-sky-600 dark:text-sky-300',
+    };
+  }
+  if (dlState?.status === 'error') {
+    return {
+      label: '다운로드 실패',
+      badgeClass: 'bg-rose-500/15 text-rose-600 dark:text-rose-300',
+    };
+  }
+  if (status === 'downloading') {
+    return {
+      label: '시스템 다운로드 중',
+      badgeClass: 'bg-sky-500/15 text-sky-600 dark:text-sky-300',
+    };
+  }
+  if (status === 'downloadable') {
+    return {
+      label: '다운로드 필요',
+      badgeClass: 'bg-amber-500/15 text-amber-600 dark:text-amber-300',
+    };
+  }
+  return {
+    label: '사용할 수 없음',
+    badgeClass: 'bg-rose-500/15 text-rose-600 dark:text-rose-300',
+  };
 }
 
 export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
   settings,
   onUpdateMlKitSettings,
   onStatusChange,
+  onOpenAiCoreHub,
   compact = false,
 }) => {
   const isAndroid = isNativeAndroidApp();
   const cfg: MlKitGenAiSettings = settings.mlKitGenAi ?? DEFAULT_MLKIT_GENAI_SETTINGS;
   const [snap, setSnap] = useState<MlKitCapabilitiesSnapshot | null>(null);
-  const [downloadingFeature, setDownloadingFeature] = useState<MlKitGenAiFeatureId | null>(null);
-  const [downloadPct, setDownloadPct] = useState<number | null>(null);
+  const [downloadStates, setDownloadStates] = useState<
+    Partial<Record<MlKitGenAiFeatureId, MlKitFeatureDownloadState>>
+  >({});
   const [releasingAll, setReleasingAll] = useState(false);
 
   useEffect(() => {
-    const unsub = subscribeMlKitCapabilities(setSnap);
+    const unsubCap = subscribeMlKitCapabilities(setSnap);
+    const unsubDl = subscribeMlKitDownloadStates(setDownloadStates);
     if (isAndroid) {
       void refreshMlKitCapabilities();
     }
-    return unsub;
+    return () => {
+      unsubCap();
+      unsubDl();
+    };
   }, [isAndroid]);
+
+  const anyActiveDownload = Object.values(downloadStates).some((s) => s?.status === 'downloading');
 
   const toggleFeatureEnabled = (featureId: MlKitGenAiFeatureId) => {
     const disabled = new Set(cfg.disabledFeatures || []);
@@ -461,24 +494,19 @@ export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
   };
 
   const handleDownloadFeature = async (featureId: MlKitGenAiFeatureId) => {
-    if (!isAndroid || downloadingFeature) return;
-    setDownloadingFeature(featureId);
-    setDownloadPct(0);
+    if (!isAndroid || anyActiveDownload) return;
+    clearMlKitFeatureDownloadError(featureId);
     try {
-      await downloadMlKitFeature(featureId, (ev) => {
-        if (ev.status === 'downloading' && typeof ev.percent === 'number') {
-          setDownloadPct(ev.percent);
-        } else if (ev.status === 'error' && ev.message) {
-          onStatusChange?.(ev.message);
-        }
-      });
+      await downloadMlKitFeature(featureId);
       onStatusChange?.(`ML Kit 기능(${featureId}) 모델이 준비되었습니다.`);
     } catch (err) {
       onStatusChange?.(formatMlKitError(err));
-    } finally {
-      setDownloadingFeature(null);
-      setDownloadPct(null);
     }
+  };
+
+  const handleCancelDownload = async (featureId: MlKitGenAiFeatureId) => {
+    await cancelMlKitFeatureDownload(featureId);
+    onStatusChange?.('모델 다운로드를 취소하고 상태를 재확인했습니다.');
   };
 
   const handleReleaseAll = async () => {
@@ -498,7 +526,7 @@ export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
 
   return (
     <div
-      className={`rounded-2xl border border-black/[0.06] dark:border-white/[0.08] bg-white/60 dark:bg-zinc-900/50 backdrop-blur-md ${
+      className={`kora-surface rounded-2xl ${
         compact ? 'p-3.5' : 'p-4'
       } space-y-3.5`}
     >
@@ -538,7 +566,17 @@ export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenAiCoreHub && (
+            <button
+              type="button"
+              onClick={onOpenAiCoreHub}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-semibold bg-sky-500/12 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/20 transition"
+            >
+              <Cpu className="w-3 h-3" />
+              AI Core 허브
+            </button>
+          )}
           {isAndroid && (
             <button
               type="button"
@@ -579,13 +617,23 @@ export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
             <div className="space-y-1.5">
               {grp.items.map((fid) => {
                 const cap = snap?.features?.[fid];
-                const badge = getMlKitHubBadge(cap?.status, isAndroid);
+                const dlState = downloadStates[fid];
+                const badge = getMlKitHubBadge(cap?.status, isAndroid, dlState);
                 const enabledItem = !(cfg.disabledFeatures || []).includes(fid);
-                const isDlThis = downloadingFeature === fid;
+                const isDlThis = dlState?.status === 'downloading';
+                const canRetryOrDownload =
+                  isAndroid &&
+                  (cap?.status === 'downloadable' ||
+                    cap?.status === 'downloading' ||
+                    dlState?.status === 'error');
+                const detailReason =
+                  dlState?.status === 'error' && dlState.errorMessage
+                    ? dlState.errorMessage
+                    : cap?.reason;
                 return (
                   <div
                     key={fid}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 bg-white/70 dark:bg-zinc-900/60 border border-black/[0.04] dark:border-white/[0.05]"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-2 bg-white/70 dark:bg-zinc-900/60 border border-black/[0.04] dark:border-white/[0.05]"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -603,30 +651,51 @@ export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
                           </span>
                         )}
                       </div>
-                      {cap?.reason && (
-                        <div className="text-[10px] text-zinc-500 dark:text-zinc-400 truncate">
-                          {cap.reason}
+                      {detailReason && (
+                        <div
+                          className={`text-[10px] mt-0.5 leading-snug line-clamp-2 ${
+                            dlState?.status === 'error'
+                              ? 'text-rose-600 dark:text-rose-300'
+                              : 'text-zinc-500 dark:text-zinc-400'
+                          }`}
+                        >
+                          {detailReason}
                         </div>
                       )}
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {isAndroid && cap?.status === 'downloadable' && (
+                      {isDlThis ? (
                         <button
                           type="button"
-                          onClick={() => void handleDownloadFeature(fid)}
-                          disabled={Boolean(downloadingFeature)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-semibold bg-sky-500 hover:bg-sky-600 text-white disabled:opacity-50"
+                          onClick={() => void handleCancelDownload(fid)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300"
                         >
-                          {isDlThis ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Download className="w-3 h-3" />
-                          )}
+                          <Loader2 className="w-3 h-3 animate-spin" />
                           <span>
-                            {isDlThis && downloadPct !== null ? `${downloadPct}%` : '다운로드'}
+                            {dlState?.percent !== null && dlState?.percent !== undefined
+                              ? `${dlState.percent}% · 취소`
+                              : '취소'}
                           </span>
                         </button>
+                      ) : (
+                        canRetryOrDownload && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDownloadFeature(fid)}
+                            disabled={anyActiveDownload}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-semibold bg-sky-500 hover:bg-sky-600 text-white disabled:opacity-50"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>
+                              {dlState?.status === 'error'
+                                ? '재시도'
+                                : cap?.status === 'downloading'
+                                  ? '재확인'
+                                  : '다운로드'}
+                            </span>
+                          </button>
+                        )
                       )}
                       {cap?.status !== 'sdk_unavailable' && (
                         <input

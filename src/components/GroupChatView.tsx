@@ -85,6 +85,7 @@ import {
   checkMlKitFeatureReadyOrExplain,
   describeImageWithMlKit,
   formatMlKitError,
+  isMlKitAgentToolEnabled,
   isMlKitFeatureUsable,
   runMlKitAgentWithTools,
   sanitizeMlKitSessionId,
@@ -124,6 +125,7 @@ interface GroupChatViewProps {
   onOpenLtmView: (sessionId?: string) => void;
   onOpenSettings: () => void;
   onOpenModels: () => void;
+  onOpenAiCore?: () => void;
   onBack?: () => void;
   onUpdateSettings?: (patch: Partial<EngineSettings>) => void;
 }
@@ -164,6 +166,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   onOpenLtmView,
   onOpenSettings,
   onOpenModels,
+  onOpenAiCore,
   onBack,
   onUpdateSettings,
 }) => {
@@ -994,7 +997,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     required: ['query'],
                   },
                 },
-                execute: async (args) => {
+                execute: async (args: Record<string, unknown>) => {
                   const q = String(args.query || '').trim();
                   const ragRes = getUnifiedRagEngine().search({
                     caller: 'aicore-group-agent-lore',
@@ -1024,7 +1027,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     required: ['query'],
                   },
                 },
-                execute: async (args) => {
+                execute: async (args: Record<string, unknown>) => {
                   const q = String(args.query || '').trim();
                   const ragRes = getUnifiedRagEngine().search({
                     caller: 'aicore-group-agent-ltm',
@@ -1053,7 +1056,11 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                   scenario: groupSnapshot.customScenario || world?.scenario || '',
                 }),
               },
-            ],
+            ].filter((tool) =>
+              tool.definition.name === 'search_lorebook' || tool.definition.name === 'search_ltm'
+                ? isMlKitAgentToolEnabled(tool.definition.name, effectiveSettings)
+                : true
+            ),
           });
           if (agentOut.text.trim()) {
             res = {
@@ -2142,15 +2149,32 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
               </div>
             )}
             {mlKitToast && (
-              <div className="rounded-xl border border-sky-500/30 bg-sky-500/12 backdrop-blur-md px-3 py-1.5 text-[11px] text-sky-800 dark:text-sky-200 flex items-center justify-between gap-2">
-                <span className="leading-snug">{mlKitToast}</span>
-                <button
-                  type="button"
-                  onClick={() => setMlKitToast(null)}
-                  className="text-[10.5px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 shrink-0"
-                >
-                  닫기
-                </button>
+              <div
+                data-testid="kora-mlkit-notice-banner"
+                className="rounded-xl border border-sky-500/30 bg-sky-500/12 backdrop-blur-md px-3 py-1.5 text-[11px] text-sky-800 dark:text-sky-200 flex items-center justify-between gap-2"
+              >
+                <span className="leading-snug min-w-0 flex-1">{mlKitToast}</span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {onOpenAiCore && (mlKitToast.includes('다운로드') || mlKitToast.includes('AICore') || mlKitToast.includes('AI Core')) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMlKitToast(null);
+                        onOpenAiCore();
+                      }}
+                      className="text-[10.5px] font-semibold text-sky-700 dark:text-sky-300 hover:underline whitespace-nowrap"
+                    >
+                      AI Core 열기
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setMlKitToast(null)}
+                    className="text-[10.5px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                  >
+                    닫기
+                  </button>
+                </div>
               </div>
             )}
             {quickGroupImageDesc && (
@@ -2203,7 +2227,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 <p className="whitespace-pre-wrap leading-relaxed">{quickGroupSummary}</p>
               </div>
             )}
-            <div className="px-1 flex flex-wrap items-center justify-between gap-1.5">
+            <div className="px-1 flex items-center justify-between gap-1.5">
               <MlKitTextAssistBar
                 value={inputText}
                 onChange={setInputText}
@@ -2214,41 +2238,6 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 disabled={isSending}
                 onNotice={showMlKitToast}
               />
-              {activeGroup.messages.length >= 2 &&
-                shouldShowMlKitFeatureButton('summarization', settings) && (
-                  <button
-                    type="button"
-                    disabled={isQuickSummarizing}
-                    onClick={() => {
-                      void checkMlKitFeatureReadyOrExplain('summarization').then((gate) => {
-                        if (!gate.ready) {
-                          showMlKitToast(gate.message || '요약 모델을 사용할 수 없습니다.');
-                          return;
-                        }
-                        setIsQuickSummarizing(true);
-                        const transcript = activeGroup.messages
-                          .filter((m) => !m.disabled && m.role !== 'system')
-                          .slice(-18)
-                          .map((m) => `${m.speakerName}: ${m.content.slice(0, 360)}`)
-                          .join('\n');
-                        void summarizeWithMlKit({
-                          text: transcript,
-                          settings,
-                          models,
-                          inputType: 'conversation',
-                          outputType: 'three_bullets',
-                        })
-                          .then((s) => setQuickGroupSummary(s || '요약 결과가 비어 있습니다.'))
-                          .catch((e) => showMlKitToast(formatMlKitError(e)))
-                          .finally(() => setIsQuickSummarizing(false));
-                      });
-                    }}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-medium bg-black/[0.045] dark:bg-white/[0.06] hover:bg-black/[0.08] text-zinc-700 dark:text-zinc-200 border border-black/[0.05] dark:border-white/[0.08] disabled:opacity-50"
-                  >
-                    <Sparkles className="w-3 h-3 text-sky-500" />
-                    <span>{isQuickSummarizing ? '요약 중…' : '다자 대화 요약'}</span>
-                  </button>
-                )}
             </div>
             <div className="kora-composer-bar rounded-[28px] px-2 py-1.5 flex items-end gap-1.5">
               <input
@@ -2848,6 +2837,20 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                       <span>기억 그래프 ({roomLtmCount})</span>
                     </button>
                   </>
+                )}
+
+                {onOpenAiCore && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsMenuOpen(false);
+                      onOpenAiCore();
+                    }}
+                    className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                  >
+                    <Cpu className="w-4 h-4 text-sky-500 shrink-0" />
+                    <span>AI Core · 에이전트 도구 설정</span>
+                  </button>
                 )}
 
                 {onOpenWorkshop && (

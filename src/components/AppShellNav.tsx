@@ -1,4 +1,4 @@
-import React, { memo } from 'react';
+import React, { memo, useEffect, useState } from 'react';
 import {
   Cpu,
   Home,
@@ -11,7 +11,13 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { KoraCartridge } from '../types/cartridge';
-import type { AppTab, AppThemeMode } from '../types/studio';
+import type { AppTab, AppThemeMode, MlKitGenAiSettings } from '../types/studio';
+import { DEFAULT_MLKIT_GENAI_SETTINGS } from '../data/defaults';
+import {
+  subscribeMlKitCapabilities,
+  type MlKitCapabilitiesSnapshot,
+} from '../utils/mlKitGenAiService';
+import { isNativeAndroidApp } from '../utils/nativeBridge';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { useI18n } from '../utils/i18n';
 import { CartridgeIcon } from './CartridgeIcon';
@@ -29,6 +35,8 @@ export function getWorkspaceBadgeMeta(
   switch (kind) {
     case 'builtin_risu':
       return { bg: '#4285F4', meta: '캐릭터 채팅' };
+    case 'builtin_aicore':
+      return { bg: '#0284C7', meta: '온디바이스 AI' };
     case 'builtin_chat':
       return { bg: '#EA4335', meta: '1:1 대화' };
     case 'builtin_nightmare':
@@ -60,6 +68,8 @@ export function isCartridgeTabActive(
   switch (pack.kind) {
     case 'builtin_risu':
       return activeTab === 'risu';
+    case 'builtin_aicore':
+      return activeTab === 'aicore';
     case 'builtin_chat':
       return activeTab === 'chat';
     case 'builtin_image':
@@ -90,6 +100,7 @@ interface NavigationDrawerProps {
   activePackId: string | null;
   cartridges: KoraCartridge[];
   theme: AppThemeMode;
+  mlKitGenAi?: MlKitGenAiSettings;
   onClose: () => void;
   onSelectHome: () => void;
   onLaunchCartridge: (pack: KoraCartridge) => void;
@@ -108,6 +119,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
     activePackId,
     cartridges,
     theme,
+    mlKitGenAi,
     onClose,
     onSelectHome,
     onLaunchCartridge,
@@ -117,6 +129,21 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
   }) => {
     const { t } = useI18n();
     useOverlayBackHandler(open, onClose);
+    const [mlKitSnap, setMlKitSnap] = useState<MlKitCapabilitiesSnapshot | null>(null);
+    useEffect(() => subscribeMlKitCapabilities(setMlKitSnap), []);
+
+    const aiCoreCfg = mlKitGenAi ?? DEFAULT_MLKIT_GENAI_SETTINGS;
+    const aiCoreEnabledCount =
+      aiCoreCfg.enabled === false ? 0 : Math.max(0, 10 - (aiCoreCfg.disabledFeatures || []).length);
+    const aiCoreReadyCount = mlKitSnap?.checked
+      ? Object.values(mlKitSnap.features).filter((f) => f.status === 'available').length
+      : 0;
+    const aiCoreDrawerSubtitle =
+      aiCoreCfg.enabled === false
+        ? '온디바이스 AI · 꺼짐'
+        : isNativeAndroidApp() && mlKitSnap?.checked
+          ? `활성 ${aiCoreEnabledCount}/10 · 준비 ${aiCoreReadyCount}개`
+          : `활성 ${aiCoreEnabledCount}/10 · 온디바이스`;
 
     const themeLabel =
       theme === 'system'
@@ -166,7 +193,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
               </div>
 
               {/* Scrollable Content */}
-              <div className="no-scrollbar flex-1 overflow-y-auto px-4 pb-4 space-y-5">
+              <div className="no-scrollbar flex-1 overflow-y-auto overscroll-contain px-4 pb-4 space-y-5">
                 {/* 2-Column Utility Tiles (Edge Gallery Drawer Style) */}
                 <div className="grid grid-cols-2 gap-2.5 pt-1">
                   <button
@@ -175,7 +202,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
                       onClose();
                       onOpenSettings('system');
                     }}
-                    className="kora-press kora-glass-tile rounded-2xl p-3.5 text-left flex flex-col gap-3 transition-colors"
+                    className="kora-press kora-glass-tile rounded-2xl p-3 text-left flex flex-col gap-2.5 transition-colors"
                   >
                     <span
                       className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0"
@@ -199,7 +226,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
                       onClose();
                       onOpenSettings('inference');
                     }}
-                    className="kora-press kora-glass-tile rounded-2xl p-3.5 text-left flex flex-col gap-3 transition-colors"
+                    className="kora-press kora-glass-tile rounded-2xl p-3 text-left flex flex-col gap-2.5 transition-colors"
                   >
                     <span
                       className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0"
@@ -223,7 +250,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
                       onClose();
                       onOpenVault();
                     }}
-                    className="kora-press kora-glass-tile rounded-2xl p-3.5 text-left flex flex-col gap-3 transition-colors"
+                    className="kora-press kora-glass-tile rounded-2xl p-3 text-left flex flex-col gap-2.5 transition-colors"
                   >
                     <span
                       className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0"
@@ -244,7 +271,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
                   <button
                     type="button"
                     onClick={onCycleTheme}
-                    className="kora-press kora-glass-tile rounded-2xl p-3.5 text-left flex flex-col gap-3 transition-colors"
+                    className="kora-press kora-glass-tile rounded-2xl p-3 text-left flex flex-col gap-2.5 transition-colors"
                   >
                     <span
                       className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0"
@@ -328,8 +355,8 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
                         </span>
                         <div className="min-w-0 flex-1">
                           <p className="text-[13px] font-semibold truncate">{pack.name}</p>
-                          <p className="text-[11px] text-slate-500 dark:text-[#9AA0A6] truncate">
-                            {pack.subtitle}
+                          <p className="text-[11px] text-slate-500 dark:text-[#9AA0A6] truncate tabular-nums">
+                            {pack.kind === 'builtin_aicore' ? aiCoreDrawerSubtitle : pack.subtitle}
                           </p>
                         </div>
                       </button>

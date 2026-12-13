@@ -115,6 +115,7 @@ import {
   checkMlKitFeatureReadyOrExplain,
   describeImageWithMlKit,
   formatMlKitError,
+  isMlKitAgentToolEnabled,
   isMlKitFeatureUsable,
   runMlKitAgentWithTools,
   sanitizeMlKitSessionId,
@@ -201,6 +202,7 @@ interface ChatWorkspaceProps {
   onUpdateSettings: (patch: Partial<EngineSettings>) => void;
   onOpenModelsApp: () => void;
   onOpenSettingsApp: () => void;
+  onOpenAiCore?: () => void;
   onOpenImageStudio?: () => void;
   onOpenFullRisu?: () => void;
   ltmMemories?: LtmMemoryNode[];
@@ -260,6 +262,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onUpdateSettings,
   onOpenModelsApp,
   onOpenSettingsApp,
+  onOpenAiCore,
   onOpenImageStudio,
   onOpenFullRisu,
   ltmMemories = [],
@@ -1814,7 +1817,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           required: ['query'],
                         },
                       },
-                      execute: async (args) => {
+                      execute: async (args: Record<string, unknown>) => {
                         const q = String(args.query || '').trim();
                         const ragRes = getUnifiedRagEngine().search({
                           caller: 'aicore-agent-lore',
@@ -1843,7 +1846,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           required: ['query'],
                         },
                       },
-                      execute: async (args) => {
+                      execute: async (args: Record<string, unknown>) => {
                         const q = String(args.query || '').trim();
                         const ragRes = getUnifiedRagEngine().search({
                           caller: 'aicore-agent-ltm',
@@ -1871,11 +1874,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           required: ['scene'],
                         },
                       },
-                      execute: async (args) => ({
+                      execute: async (args: Record<string, unknown>) => ({
                         scenePromptDraft: `${activeChar.name}, ${String(args.scene || '').trim()}`,
                       }),
                     },
-                  ],
+                  ].filter((tool) =>
+                    isMlKitAgentToolEnabled(
+                      tool.definition.name as 'search_lorebook' | 'search_ltm' | 'prepare_scene_prompt',
+                      effectiveChatSettings
+                    )
+                  ),
                 });
                 if (agentOut.text.trim()) {
                   return {
@@ -3998,15 +4006,32 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </div>
           )}
           {mlKitToast && (
-            <div className="max-w-3xl mx-auto mb-1.5 rounded-xl border border-sky-500/30 bg-sky-500/12 backdrop-blur-md px-3 py-1.5 text-[11px] text-sky-800 dark:text-sky-200 flex items-center justify-between gap-2">
-              <span className="leading-snug">{mlKitToast}</span>
-              <button
-                type="button"
-                onClick={() => setMlKitToast(null)}
-                className="text-[10.5px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 shrink-0"
-              >
-                닫기
-              </button>
+            <div
+              data-testid="kora-mlkit-notice-banner"
+              className="max-w-3xl mx-auto mb-1.5 rounded-xl border border-sky-500/30 bg-sky-500/12 backdrop-blur-md px-3 py-1.5 text-[11px] text-sky-800 dark:text-sky-200 flex items-center justify-between gap-2"
+            >
+              <span className="leading-snug min-w-0 flex-1">{mlKitToast}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {onOpenAiCore && (mlKitToast.includes('다운로드') || mlKitToast.includes('AICore') || mlKitToast.includes('AI Core')) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMlKitToast(null);
+                      onOpenAiCore();
+                    }}
+                    className="text-[10.5px] font-semibold text-sky-700 dark:text-sky-300 hover:underline whitespace-nowrap"
+                  >
+                    AI Core 열기
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setMlKitToast(null)}
+                  className="text-[10.5px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                >
+                  닫기
+                </button>
+              </div>
             </div>
           )}
 
@@ -4062,7 +4087,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </div>
           )}
 
-          <div className="max-w-3xl mx-auto px-2 pb-1.5 flex flex-wrap items-center justify-between gap-1.5">
+          <div className="max-w-3xl mx-auto px-2 pb-1.5 flex items-center justify-between gap-1.5">
             <MlKitTextAssistBar
               value={inputText}
               onChange={setInputText}
@@ -4073,43 +4098,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               disabled={isSending}
               onNotice={showMlKitToast}
             />
-            {messages.length >= 2 && shouldShowMlKitFeatureButton('summarization', settings) && (
-              <button
-                type="button"
-                disabled={isQuickSummarizing}
-                onClick={() => {
-                  void checkMlKitFeatureReadyOrExplain('summarization').then((gate) => {
-                    if (!gate.ready) {
-                      showMlKitToast(gate.message || '요약 모델을 사용할 수 없습니다.');
-                      return;
-                    }
-                    setIsQuickSummarizing(true);
-                    const transcript = messages
-                      .filter((m) => !m.disabled)
-                      .slice(-16)
-                      .map(
-                        (m) =>
-                          `${m.role === 'user' ? effectiveUserName : effectiveCharName}: ${m.content.slice(0, 400)}`
-                      )
-                      .join('\n');
-                    void summarizeWithMlKit({
-                      text: transcript,
-                      settings,
-                      models,
-                      inputType: 'conversation',
-                      outputType: 'three_bullets',
-                    })
-                      .then((s) => setQuickChatSummary(s || '요약 결과가 비어 있습니다.'))
-                      .catch((e) => showMlKitToast(formatMlKitError(e)))
-                      .finally(() => setIsQuickSummarizing(false));
-                  });
-                }}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-medium bg-black/[0.045] dark:bg-white/[0.06] hover:bg-black/[0.08] text-zinc-700 dark:text-zinc-200 border border-black/[0.05] dark:border-white/[0.08] disabled:opacity-50"
-              >
-                <Sparkles className="w-3 h-3 text-sky-500" />
-                <span>{isQuickSummarizing ? '요약 중…' : '대화 요약'}</span>
-              </button>
-            )}
           </div>
 
           <div className="relative kora-composer-bar max-w-3xl mx-auto rounded-[28px] px-2 py-1.5 flex items-end gap-1.5">
@@ -5855,6 +5843,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 >
                   <ImageIcon className="w-4 h-4 text-sky-400 shrink-0" />
                   <span>{isQuickDescribingImage ? '이미지 설명 추출 중...' : '첨부 이미지 설명 (ML Kit)'}</span>
+                </button>
+              )}
+
+              {onOpenAiCore && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    onOpenAiCore();
+                  }}
+                  className="kora-glass-tile kora-press w-full min-h-[46px] px-4 rounded-2xl text-xs sm:text-sm font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center gap-3 text-left"
+                >
+                  <Cpu className="w-4 h-4 text-sky-500 shrink-0" />
+                  <span>AI Core · 에이전트 도구 설정</span>
                 </button>
               )}
 

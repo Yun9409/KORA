@@ -151,6 +151,7 @@ interface EngineSettingsViewProps {
   onClearSavedTokens: () => void;
   onOpenChat: () => void;
   onOpenImageStudio: () => void;
+  onOpenAiCore?: () => void;
   wallpaperDataUrl?: string;
   wallpaperDim?: number;
   onChangeWallpaper?: (dataUrl: string, dim?: number) => void;
@@ -228,6 +229,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   onClearSavedTokens,
   onOpenChat,
   onOpenImageStudio,
+  onOpenAiCore,
   wallpaperDataUrl = '',
   wallpaperDim = 45,
   onChangeWallpaper,
@@ -1251,6 +1253,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 onUpdateSettings={onUpdateSettings}
                 onOpenChat={onOpenChat}
                 onOpenImageStudio={onOpenImageStudio}
+                onOpenAiCore={onOpenAiCore}
               />
             </div>
           </CollapsibleBlock>

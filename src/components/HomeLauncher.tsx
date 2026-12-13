@@ -17,6 +17,12 @@ import {
   type OnDeviceEngineStatus,
 } from '../utils/nativeBridge';
 import { isMmprojModelFile } from '../utils/onDeviceLifecycle';
+import {
+  ensureMlKitCapabilitiesChecked,
+  subscribeMlKitCapabilities,
+  type MlKitCapabilitiesSnapshot,
+} from '../utils/mlKitGenAiService';
+import { DEFAULT_MLKIT_GENAI_SETTINGS } from '../data/defaults';
 import { useI18n } from '../utils/i18n';
 import { getWorkspaceBadgeMeta } from './AppShellNav';
 import { CartridgeIcon } from './CartridgeIcon';
@@ -64,7 +70,13 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
   const { t } = useI18n();
   const isNative = isNativeAndroidApp();
   const [engineStatus, setEngineStatus] = useState<OnDeviceEngineStatus | null>(null);
+  const [mlKitSnap, setMlKitSnap] = useState<MlKitCapabilitiesSnapshot | null>(null);
   const [editMode, setEditMode] = useState(false);
+
+  useEffect(() => {
+    ensureMlKitCapabilitiesChecked();
+    return subscribeMlKitCapabilities(setMlKitSnap);
+  }, []);
 
   const mountedCartridges = useMemo(
     () => cartridges.filter((c) => c.mounted),
@@ -104,6 +116,11 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
   }, [isNative]);
 
   const currentModelLabel = useMemo(() => {
+    if (settings.activeLlmRuntime === 'aicore') {
+      return mlKitSnap?.baseModelName
+        ? `Gemini Nano (${mlKitSnap.baseModelName})`
+        : 'Gemini Nano (AICore)';
+    }
     if (settings.activeLlmRuntime === 'litert_native') {
       if (engineStatus?.liteRtLoaded && engineStatus.liteRtLoadedModel) {
         return engineStatus.liteRtLoadedModel;
@@ -123,7 +140,23 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
       return settings.llmBaseUrl.replace(/^https?:\/\//, '').split('/')[0];
     }
     return '모델 연결하기';
-  }, [settings, engineStatus, activeLocalModel]);
+  }, [settings, engineStatus, activeLocalModel, mlKitSnap]);
+
+  const aiCoreMetaText = useMemo(() => {
+    const cfg = settings.mlKitGenAi ?? DEFAULT_MLKIT_GENAI_SETTINGS;
+    if (cfg.enabled === false) {
+      return '온디바이스 AI · 꺼짐';
+    }
+    const disabledCount = (cfg.disabledFeatures || []).length;
+    const enabledCount = Math.max(0, 10 - disabledCount);
+    if (isNative && mlKitSnap?.checked) {
+      const readyCount = Object.values(mlKitSnap.features).filter(
+        (f) => f.status === 'available'
+      ).length;
+      return `활성 ${enabledCount}/10 · 준비 ${readyCount}개`;
+    }
+    return `활성 ${enabledCount}/10 · 온디바이스`;
+  }, [settings.mlKitGenAi, isNative, mlKitSnap]);
 
   const featuredCards = useMemo(() => {
     const risu = cartridges.find((c) => c.id === 'pack-risu') || null;
@@ -182,23 +215,26 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
       className="kora-studio-canvas flex-1 overflow-y-auto overscroll-contain"
       data-launching={isLaunching ? 'true' : undefined}
     >
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-4 pb-10 sm:py-7 space-y-8">
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-4 pb-10 sm:py-7 space-y-6 sm:space-y-7">
         {/* Hero Intro (Google AI Edge Gallery Style) */}
-        <section className="px-1 space-y-2">
-          <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-tight leading-tight text-slate-900 dark:text-[#E3E3E3]">
-            KORA{' '}
-            <span className="text-[#1A73E8] dark:text-[#A8C7FA]">Studio</span>
-          </h1>
+        <section className="px-0.5 space-y-2.5">
+          <div className="flex items-baseline justify-between gap-2">
+            <h1 className="text-[26px] sm:text-[32px] font-semibold tracking-tight leading-tight text-slate-900 dark:text-[#E3E3E3]">
+              KORA{' '}
+              <span className="text-[#1A73E8] dark:text-[#A8C7FA]">Studio</span>
+            </h1>
+          </div>
           <p className="text-[13px] sm:text-sm text-slate-600 dark:text-[#C4C7C5] leading-relaxed max-w-xl">
-            온디바이스 AI 모델과 창작 도구를 한곳에서 바로 실행해 보세요.{' '}
-            <button
-              type="button"
-              onClick={(e) => onOpenApp('models', getClickOrigin(e), '#A8C7FA')}
-              className="text-[#1A73E8] dark:text-[#A8C7FA] underline underline-offset-4 font-medium hover:opacity-80 transition-opacity text-left"
-            >
-              현재 모델: {currentModelLabel}
-            </button>
+            온디바이스 AI 모델과 창작 도구를 한곳에서 바로 실행해 보세요.
           </p>
+          <button
+            type="button"
+            onClick={(e) => onOpenApp('models', getClickOrigin(e), '#A8C7FA')}
+            className="kora-glass-pill kora-press inline-flex items-center gap-2 max-w-full px-3 py-1.5 rounded-full text-xs font-medium text-[#1A73E8] dark:text-[#A8C7FA]"
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-current shrink-0 opacity-85" />
+            <span className="truncate">현재 모델: {currentModelLabel}</span>
+          </button>
         </section>
 
         {/* Section 1: Featured 2 Wide Horizontal Cards */}
@@ -300,16 +336,18 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
               </p>
             </button>
           ) : (
-            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3.5">
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-3.5">
               {otherMountedCartridges.map((pack, idx) => {
                 const badge = getWorkspaceBadgeMeta(pack.kind, pack.accent);
+                const metaLabel = pack.kind === 'builtin_aicore' ? aiCoreMetaText : badge.meta;
                 return (
                   <motion.div
                     key={pack.id}
                     layout
                     transition={{
-                      layout: { duration: 0.22, ease: [0.22, 1, 0.36, 1] },
+                      layout: { duration: 0.22, ease: [0.23, 1, 0.32, 1] },
                     }}
+                    data-testid={`home-tile-${pack.id}`}
                     className="kora-cartridge rounded-3xl flex flex-col"
                   >
                     <div className="kora-home-stagger-card flex-1 flex flex-col">
@@ -317,23 +355,23 @@ export const HomeLauncher: React.FC<HomeLauncherProps> = ({
                       type="button"
                       disabled={editMode}
                       onClick={(e) => onLaunchCartridge(pack, getClickOrigin(e))}
-                      className="flex-1 text-left p-5 flex flex-col justify-between min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#A8C7FA] disabled:cursor-default"
+                      className="flex-1 text-left p-4 sm:p-5 flex flex-col justify-between min-h-[152px] sm:min-h-[168px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#A8C7FA] disabled:cursor-default"
                     >
                       <div
-                        className="w-11 h-11 rounded-2xl flex items-center justify-center text-white shrink-0"
+                        className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center text-white shrink-0"
                         style={{ backgroundColor: badge.bg }}
                       >
-                        <CartridgeIcon icon={pack.icon} className="w-[22px] h-[22px]" />
+                        <CartridgeIcon icon={pack.icon} className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />
                       </div>
 
-                      <div className="mt-4 space-y-1 min-w-0">
-                        <p className="text-[11px] font-medium text-slate-500 dark:text-[#9AA0A6] truncate">
-                          {badge.meta}
+                      <div className="mt-3.5 sm:mt-4 space-y-1 min-w-0">
+                        <p className="text-[11px] font-medium text-slate-500 dark:text-[#9AA0A6] truncate tabular-nums">
+                          {metaLabel}
                         </p>
-                        <h3 className="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-[#E3E3E3] truncate">
+                        <h3 className="text-[14.5px] sm:text-[15px] font-semibold tracking-tight text-slate-900 dark:text-[#E3E3E3] truncate">
                           {pack.name}
                         </h3>
-                        <p className="text-xs text-slate-500 dark:text-[#9AA0A6] leading-relaxed line-clamp-2">
+                        <p className="text-[11.5px] sm:text-xs text-slate-500 dark:text-[#9AA0A6] leading-snug line-clamp-2">
                           {pack.subtitle}
                         </p>
                       </div>

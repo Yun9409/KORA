@@ -61,6 +61,7 @@ import {
 import { sendLocalLlmChat } from '../utils/localBackends';
 import { MlKitImageDescribeButton, MlKitTextAssistBar } from './MlKitAssistWidgets';
 import {
+  isMlKitAgentToolEnabled,
   isMlKitFeatureUsable,
   runMlKitAgentWithTools,
   sanitizeMlKitSessionId,
@@ -1287,6 +1288,7 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
         cfg.activeLlmRuntime === 'aicore' &&
         cfg.mlKitGenAi?.enableAgentToolsInChat !== false &&
         isMlKitFeatureUsable('agent', cfg) &&
+        isMlKitAgentToolEnabled('search_worldview_lore', cfg) &&
         !opts?.jsonMode
       ) {
         try {

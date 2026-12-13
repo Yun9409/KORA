@@ -99,6 +99,9 @@ const RpgMakerPlayerView = lazy(() =>
 const LocaleEmulatorView = lazy(() =>
   import('./components/LocaleEmulatorView').then((m) => ({ default: m.LocaleEmulatorView }))
 );
+const AiCoreHubView = lazy(() =>
+  import('./components/AiCoreHubView').then((m) => ({ default: m.AiCoreHubView }))
+);
 import {
   deleteWebAppBundleFromIdb,
   loadCartridges,
@@ -270,6 +273,7 @@ const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
   rpgmaker: '게임',
   locale: '언어 복구',
   models: '설정',
+  aicore: 'AI Core',
   settings: '설정',
 };
 
@@ -1445,6 +1449,9 @@ export default function App() {
         case 'builtin_risu':
           navigateToTab('risu');
           return;
+        case 'builtin_aicore':
+          navigateToTab('aicore');
+          return;
         case 'builtin_chat':
           navigateToTab('chat');
           return;
@@ -1995,6 +2002,7 @@ export default function App() {
     rpgmaker: t('app.rpgmaker'),
     locale: t('app.locale'),
     models: t('app.settings'),
+    aicore: 'AI Core',
     settings: t('app.settings'),
   };
 
@@ -2271,6 +2279,7 @@ export default function App() {
                 onUpdateSettings={updateSettings}
                 onOpenModelsApp={() => navigateToTab('models')}
                 onOpenSettingsApp={() => navigateToTab('settings')}
+                onOpenAiCore={() => navigateToTab('aicore')}
                 onOpenImageStudio={() => navigateToTab('image')}
                 onOpenFullRisu={() => navigateToTab('risu')}
                 ltmMemories={ltmMemories}
@@ -2343,6 +2352,7 @@ export default function App() {
                 }}
                 onOpenSettings={() => navigateToTab('settings')}
                 onOpenModels={() => navigateToTab('models')}
+                onOpenAiCore={() => navigateToTab('aicore')}
               />
             )}
 
@@ -2510,6 +2520,18 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'aicore' && (
+              <AiCoreHubView
+                settings={settings}
+                models={models}
+                onUpdateSettings={updateSettings}
+                onOpenSettings={() => {
+                  setSettingsInitialSection('inference');
+                  navigateToTab('settings');
+                }}
+              />
+            )}
+
             {activeTab === 'pack' && activeCustomPack && (
               <CustomPackRunner
                 pack={activeCustomPack}
@@ -2597,6 +2619,7 @@ export default function App() {
                 }}
                 onOpenChat={() => navigateToTab('chat')}
                 onOpenImageStudio={() => navigateToTab('image')}
+                onOpenAiCore={() => navigateToTab('aicore')}
                 wallpaperDataUrl={wallpaper.dataUrl}
                 wallpaperDim={wallpaper.dim}
                 onChangeWallpaper={handleChangeWallpaper}
@@ -2619,6 +2642,7 @@ export default function App() {
         activePackId={activePackId}
         cartridges={cartridges}
         theme={settings.theme}
+        mlKitGenAi={settings.mlKitGenAi}
         onClose={() => setDrawerOpen(false)}
         onSelectHome={() => navigateToTab('home')}
         onLaunchCartridge={(pack) => void handleLaunchCartridge(pack)}
