@@ -190,6 +190,8 @@ function nativeToEntry(g: RpgMakerNativeGame, prev?: RpgMakerGameEntry): RpgMake
     pcExeCandidates: g.pcExeCandidates ?? prev?.pcExeCandidates,
     pcContainerId: g.pcContainerId ?? prev?.pcContainerId,
     pcScreenSize: g.pcScreenSize ?? prev?.pcScreenSize,
+    pcOverrideContainerConfig:
+      g.pcOverrideContainerConfig ?? prev?.pcOverrideContainerConfig ?? false,
     pcExecArgs: g.pcExecArgs ?? prev?.pcExecArgs,
     pcLaunchMode: g.pcLaunchMode ?? prev?.pcLaunchMode ?? 'wrapper',
   };
@@ -270,6 +272,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
       patch: {
         exePath?: string;
         screenSize?: string;
+        overrideContainerConfig?: boolean;
         execArgs?: string;
         launchMode?: 'wrapper' | 'direct_exe';
       }
@@ -278,6 +281,9 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
         ...game,
         ...(patch.exePath !== undefined ? { exePath: patch.exePath } : {}),
         ...(patch.screenSize !== undefined ? { pcScreenSize: patch.screenSize } : {}),
+        ...(patch.overrideContainerConfig !== undefined
+          ? { pcOverrideContainerConfig: patch.overrideContainerConfig }
+          : {}),
         ...(patch.execArgs !== undefined ? { pcExecArgs: patch.execArgs } : {}),
         ...(patch.launchMode !== undefined ? { pcLaunchMode: patch.launchMode } : {}),
       };
@@ -288,6 +294,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
           gameId: game.id,
           exePath: patch.exePath,
           screenSize: patch.screenSize,
+          overrideContainerConfig: patch.overrideContainerConfig,
           execArgs: patch.execArgs,
           launchMode: patch.launchMode,
         });
@@ -1429,6 +1436,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
             packageName: rt.packageName,
             containerId: game.pcContainerId || 1,
             screenSize: game.pcScreenSize || '1280x720',
+            overrideContainerConfig: Boolean(game.pcOverrideContainerConfig),
             locale: effectiveProfile?.locale || '',
             execArgs: game.pcExecArgs || '',
             launchMode,
@@ -2932,7 +2940,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                     GameNative PC 런타임
                   </span>
                   <span
-                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold tabular-nums ${
+                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-semibold leading-none whitespace-nowrap shrink-0 tabular-nums ${
                       pcRuntime?.installed
                         ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                         : 'bg-slate-200/80 dark:bg-white/10 text-slate-600 dark:text-slate-300'
@@ -2943,7 +2951,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                       : '미설치 · 0 MB'}
                   </span>
                   {pcRuntime?.installed && pcRuntime?.imeOverlayGranted && (
-                    <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-sky-500/15 text-sky-700 dark:text-sky-300">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-semibold leading-none whitespace-nowrap shrink-0 bg-sky-500/15 text-sky-700 dark:text-sky-300">
                       한글·치트 ON
                     </span>
                   )}
@@ -2974,14 +2982,14 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
                 {!pcRuntime?.installed ? (
                   <>
                     <button
                       type="button"
                       disabled={pcDownloading}
                       onClick={() => void handleInstallPcRuntime()}
-                      className="kora-btn-primary kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                      className="kora-btn-primary kora-press col-span-2 sm:col-span-1 min-h-[38px] px-3.5 rounded-xl text-xs font-semibold leading-none flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
                     >
                       <Download className="w-3.5 h-3.5 shrink-0" />
                       <span>
@@ -3000,7 +3008,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                           'noopener,noreferrer'
                         )
                       }
-                      className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold leading-none text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                     >
                       <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                       <span>GitHub 릴리스</span>
@@ -3012,7 +3020,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                       <button
                         type="button"
                         onClick={() => void handleRequestPcImeOverlay()}
-                        className="kora-btn-primary kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                        className="kora-btn-primary kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold leading-none flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                       >
                         <Keyboard className="w-3.5 h-3.5 shrink-0" />
                         <span>한글·치트 허용</span>
@@ -3034,7 +3042,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                               setStatusNotice({ kind: 'error', text: e instanceof Error ? e.message : String(e) })
                             )
                         }
-                        className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-sky-700 dark:text-sky-300 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                        className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold leading-none text-sky-700 dark:text-sky-300 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                       >
                         <Keyboard className="w-3.5 h-3.5 shrink-0" />
                         <span>한글·치트 켜기</span>
@@ -3050,7 +3058,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                           setStatusNotice({ kind: 'error', text: e instanceof Error ? e.message : String(e) })
                         )
                       }
-                      className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold leading-none text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                     >
                       <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                       <span>GameNative 열기</span>
@@ -3062,7 +3070,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                           setStatusNotice({ kind: 'error', text: e instanceof Error ? e.message : String(e) })
                         )
                       }
-                      className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-300 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold leading-none text-rose-600 dark:text-rose-300 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5 shrink-0" />
                       <span>제거</span>
@@ -3073,7 +3081,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                   type="button"
                   disabled={pcRuntimeLoading}
                   onClick={() => void refreshPcRuntimeStatus()}
-                  className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                  className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold leading-none text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
                   aria-label="GameNative 상태 새로고침"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${pcRuntimeLoading ? 'animate-spin' : ''}`} />
@@ -3270,11 +3278,14 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                               onClick={() =>
                                 setPcConfigOpenId((prev) => (prev === game.id ? null : game.id))
                               }
-                              className="kora-btn-glass kora-press flex-1 min-w-0 min-h-[36px] px-3 rounded-xl text-[11.5px] font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+                              className="kora-btn-glass kora-press flex-1 min-w-0 min-h-[36px] px-3 rounded-xl text-[11.5px] font-medium leading-none text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
                             >
                               <Wrench className="w-3.5 h-3.5 shrink-0" />
                               <span className="truncate tabular-nums">
-                                GameNative 설정 · {game.pcScreenSize || '1280x720'}
+                                GameNative 설정 ·{' '}
+                                {game.pcOverrideContainerConfig
+                                  ? game.pcScreenSize || '1280x720'
+                                  : '개별 설정 유지'}
                               </span>
                             </button>
                             {game.rootPath && (
@@ -3291,7 +3302,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                                     });
                                   });
                                 }}
-                                className="kora-btn-glass kora-press min-h-[36px] px-3 rounded-xl text-[11.5px] font-medium text-sky-700 dark:text-sky-300 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
+                                className="kora-btn-glass kora-press min-h-[36px] px-3 rounded-xl text-[11.5px] font-medium leading-none text-sky-700 dark:text-sky-300 flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
                                 title="GameNative 커스텀 게임 추가용 폴더 경로 복사"
                               >
                                 <Copy className="w-3.5 h-3.5 shrink-0" />
@@ -3362,24 +3373,49 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                                   </select>
                                 </div>
                               )}
-                              <div className="space-y-1">
-                                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                                  해상도 (GameNative 컨테이너 설정)
-                                </span>
-                                <select
-                                  value={game.pcScreenSize || '1280x720'}
-                                  onChange={(e) =>
-                                    void applyPcGameConfigPatch(game, {
-                                      screenSize: e.target.value,
-                                    })
-                                  }
-                                  className="kora-input w-full h-[34px] px-2 rounded-lg text-[11px] text-slate-900 dark:text-slate-100"
-                                >
-                                  <option value="1280x720">1280x720 (HD)</option>
-                                  <option value="1600x900">1600x900</option>
-                                  <option value="1920x1080">1920x1080 (FHD)</option>
-                                  <option value="960x544">960x544 (고성능)</option>
-                                </select>
+                              <div className="space-y-1.5 rounded-xl border border-slate-200/70 dark:border-white/10 bg-black/[0.02] dark:bg-white/[0.02] p-2.5">
+                                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                                  <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                                    컨테이너 설정 덮어쓰기 (container_config)
+                                  </span>
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(game.pcOverrideContainerConfig)}
+                                    onChange={(e) =>
+                                      void applyPcGameConfigPatch(game, {
+                                        overrideContainerConfig: e.target.checked,
+                                      })
+                                    }
+                                    aria-label="GameNative 컨테이너 설정 덮어쓰기"
+                                    className="w-4 h-4 accent-[#0284C7] rounded shrink-0 cursor-pointer"
+                                  />
+                                </label>
+                                <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                                  {game.pcOverrideContainerConfig
+                                    ? '켜짐: 실행 시 아래 해상도로 container_config를 전달합니다. (GameNative 개별 컨테이너 설정이 덮어써질 수 있음)'
+                                    : '기본 OFF: container_config를 생략해 GameNative에서 직접 맞춘 glibc · Turnip/Vortek · DXVK · Box64 설정을 그대로 유지합니다.'}
+                                </p>
+                                {game.pcOverrideContainerConfig && (
+                                  <div className="space-y-1 pt-0.5">
+                                    <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                      해상도 (덮어쓰기 시 적용)
+                                    </span>
+                                    <select
+                                      value={game.pcScreenSize || '1280x720'}
+                                      onChange={(e) =>
+                                        void applyPcGameConfigPatch(game, {
+                                          screenSize: e.target.value,
+                                        })
+                                      }
+                                      className="kora-input w-full h-[34px] px-2 rounded-lg text-[11px] text-slate-900 dark:text-slate-100"
+                                    >
+                                      <option value="1280x720">1280x720 (HD)</option>
+                                      <option value="1600x900">1600x900</option>
+                                      <option value="1920x1080">1920x1080 (FHD)</option>
+                                      <option value="960x544">960x544 (고성능)</option>
+                                    </select>
+                                  </div>
+                                )}
                               </div>
 
                               {/* Unity / PC Launch Arguments Presets */}
@@ -3403,7 +3439,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                                             ),
                                           })
                                         }
-                                        className={`h-7 px-2.5 rounded-lg text-[10.5px] font-mono border transition-colors ${
+                                        className={`inline-flex items-center justify-center h-7 px-2.5 rounded-lg text-[10.5px] font-mono leading-none whitespace-nowrap shrink-0 border transition-colors ${
                                           active
                                             ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-700 dark:text-emerald-200 font-semibold'
                                             : 'border-slate-200/70 dark:border-white/10 text-slate-600 dark:text-slate-300'
@@ -3444,7 +3480,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => void handleReadPcLaunchLog(game)}
-                                    className="kora-btn-glass kora-press flex-1 min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+                                    className="kora-btn-glass kora-press flex-1 min-h-[34px] px-2.5 rounded-xl text-[11px] font-medium leading-none text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
                                   >
                                     <FileText className="w-3.5 h-3.5 shrink-0" />
                                     <span>kora_launch.log 확인</span>
@@ -3461,7 +3497,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                                           },
                                         }))
                                       }
-                                      className="kora-btn-glass min-h-[34px] px-2.5 rounded-xl text-[11px] text-slate-500 dark:text-slate-300"
+                                      className="kora-btn-glass min-h-[34px] px-2.5 rounded-xl text-[11px] leading-none text-slate-500 dark:text-slate-300 inline-flex items-center justify-center whitespace-nowrap shrink-0"
                                     >
                                       닫기
                                     </button>
@@ -3511,14 +3547,14 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(null)}
-                            className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                            className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-medium leading-none text-slate-700 dark:text-slate-200 inline-flex items-center justify-center whitespace-nowrap shrink-0"
                           >
                             취소
                           </button>
                           <button
                             type="button"
                             onClick={() => void handleDeleteGame(game)}
-                            className="min-h-[36px] px-3 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold whitespace-nowrap"
+                            className="min-h-[36px] px-3 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold leading-none inline-flex items-center justify-center whitespace-nowrap shrink-0"
                           >
                             제거
                           </button>
@@ -3530,7 +3566,7 @@ export const RpgMakerPlayerView: React.FC<RpgMakerPlayerViewProps> = ({
                           type="button"
                           disabled={game.exists === false}
                           onClick={() => void handleLaunchGame(game)}
-                          className="kora-btn-primary kora-press flex-1 min-h-[42px] rounded-xl text-sm font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-40"
+                          className="kora-btn-primary kora-press flex-1 min-h-[42px] rounded-xl text-sm font-semibold leading-none flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-40"
                         >
                           <Play className="w-4 h-4 fill-current shrink-0" />
                           <span>플레이</span>

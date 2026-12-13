@@ -3,6 +3,7 @@ package com.korastudio.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -11,7 +12,13 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer as AndroidSpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
@@ -130,7 +137,8 @@ internal class KoraMlKitGenAiBridge(
         val status: String, // "available" | "downloadable" | "downloading" | "unavailable" | "sdk_unavailable"
         val reason: String = "",
         val errorCode: String = "",
-        val loaded: Boolean = false
+        val loaded: Boolean = false,
+        val engineMode: String = "" // "" | "native" | "device_ondevice" | "hybrid"
     )
 
     data class CapabilitiesSnapshot(
@@ -187,12 +195,15 @@ internal class KoraMlKitGenAiBridge(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val lock = Any()
 
     @Volatile private var speechRecognizer: SpeechRecognizer? = null
     @Volatile private var speechRecognizerMode: Int = SpeechRecognizerOptions.Mode.MODE_BASIC
     @Volatile private var speechRecognizerKey: String = ""
     @Volatile private var speechJob: Job? = null
+    @Volatile private var androidSpeechRecognizer: AndroidSpeechRecognizer? = null
+    @Volatile private var androidSpeechActive: Boolean = false
 
     @Volatile private var speechTranslator: SpeechTranslator? = null
     @Volatile private var speechTranslatorKey: String = ""
@@ -287,43 +298,80 @@ internal class KoraMlKitGenAiBridge(
         )
     }
 
+    private fun isAndroidSpeechRecognizerAvailable(): Pair<Boolean, Boolean> {
+        val onDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            runCatching { AndroidSpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
+        val standard = runCatching { AndroidSpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
+        return Pair(onDevice, onDevice || standard)
+    }
+
+    private fun buildAndroidSpeechFallbackCapability(loc: Locale, onDeviceApi: Boolean): FeatureCapability {
+        return FeatureCapability(
+            id = "speech_recognition",
+            group = "audio",
+            label = "Speech Recognition (음성 인식)",
+            status = "available",
+            reason = if (onDeviceApi) {
+                "Android 기본 온디바이스 음성 인식 엔진 사용 가능 (${loc.toLanguageTag()} · 오프라인 우선)"
+            } else {
+                "Android 기본 음성 인식 엔진 폴백 사용 가능 (${loc.toLanguageTag()} · EXTRA_PREFER_OFFLINE)"
+            },
+            errorCode = "",
+            loaded = speechRecognizer != null || androidSpeechActive,
+            engineMode = "device_ondevice"
+        )
+    }
+
     private fun checkSpeechRecognitionCapability(): FeatureCapability {
+        val loc = Locale.getDefault()
+        val (hasOnDeviceAndroidStt, hasAnyAndroidStt) = isAndroidSpeechRecognizerAvailable()
         return try {
-            val loc = Locale.getDefault()
             val basicClient = getOrCreateSpeechRecognizer(loc, SpeechRecognizerOptions.Mode.MODE_BASIC)
             val basicStatus = runBlocking { withTimeout(8_000L) { basicClient.checkStatus() } }
-            if (basicStatus != FeatureStatus.UNAVAILABLE) {
-                FeatureCapability(
+            if (basicStatus == FeatureStatus.AVAILABLE) {
+                return FeatureCapability(
                     id = "speech_recognition",
                     group = "audio",
                     label = "Speech Recognition (음성 인식)",
-                    status = mapFeatureStatus(basicStatus),
-                    reason = if (basicStatus == FeatureStatus.AVAILABLE) {
-                        "ML Kit ASR (Basic · ${loc.toLanguageTag()}) 온디바이스 음성 인식 사용 가능"
-                    } else {
-                        "ML Kit ASR (Basic · ${featureStatusTag(basicStatus)}) ${statusReason(basicStatus, "음성 인식")}"
-                    },
+                    status = "available",
+                    reason = "ML Kit ASR (Basic · ${loc.toLanguageTag()}) 온디바이스 음성 인식 사용 가능",
                     errorCode = "",
-                    loaded = speechRecognizer != null
-                )
-            } else {
-                val advClient = getOrCreateSpeechRecognizer(loc, SpeechRecognizerOptions.Mode.MODE_ADVANCED)
-                val advStatus = runBlocking { withTimeout(8_000L) { advClient.checkStatus() } }
-                FeatureCapability(
-                    id = "speech_recognition",
-                    group = "audio",
-                    label = "Speech Recognition (음성 인식)",
-                    status = mapFeatureStatus(advStatus),
-                    reason = if (advStatus == FeatureStatus.AVAILABLE) {
-                        "ML Kit ASR (Advanced · ${loc.toLanguageTag()}) 온디바이스 음성 인식 사용 가능"
-                    } else {
-                        "Basic=${featureStatusTag(basicStatus)} / Advanced=${featureStatusTag(advStatus)} · ${statusReason(advStatus, "음성 인식")}"
-                    },
-                    errorCode = if (advStatus == FeatureStatus.UNAVAILABLE) "UNAVAILABLE" else "",
-                    loaded = speechRecognizer != null
+                    loaded = speechRecognizer != null,
+                    engineMode = "native"
                 )
             }
+            val advClient = getOrCreateSpeechRecognizer(loc, SpeechRecognizerOptions.Mode.MODE_ADVANCED)
+            val advStatus = runBlocking { withTimeout(8_000L) { advClient.checkStatus() } }
+            if (advStatus == FeatureStatus.AVAILABLE) {
+                return FeatureCapability(
+                    id = "speech_recognition",
+                    group = "audio",
+                    label = "Speech Recognition (음성 인식)",
+                    status = "available",
+                    reason = "ML Kit ASR (Advanced · ${loc.toLanguageTag()}) 온디바이스 음성 인식 사용 가능",
+                    errorCode = "",
+                    loaded = speechRecognizer != null,
+                    engineMode = "native"
+                )
+            }
+            if (hasAnyAndroidStt) {
+                return buildAndroidSpeechFallbackCapability(loc, hasOnDeviceAndroidStt)
+            }
+            val effectiveStatus = if (basicStatus != FeatureStatus.UNAVAILABLE) basicStatus else advStatus
+            FeatureCapability(
+                id = "speech_recognition",
+                group = "audio",
+                label = "Speech Recognition (음성 인식)",
+                status = mapFeatureStatus(effectiveStatus),
+                reason = "Basic=${featureStatusTag(basicStatus)} / Advanced=${featureStatusTag(advStatus)} · ${statusReason(effectiveStatus, "음성 인식")}",
+                errorCode = if (effectiveStatus == FeatureStatus.UNAVAILABLE) "UNAVAILABLE" else "",
+                loaded = speechRecognizer != null,
+                engineMode = "native"
+            )
         } catch (t: Throwable) {
+            if (hasAnyAndroidStt) {
+                return buildAndroidSpeechFallbackCapability(loc, hasOnDeviceAndroidStt)
+            }
             val mapped = mapAnyException(t, "음성 인식 상태 확인 실패")
             FeatureCapability(
                 id = "speech_recognition",
@@ -337,44 +385,68 @@ internal class KoraMlKitGenAiBridge(
         }
     }
 
+    private fun buildHybridSpeechTranslationCapability(srcLoc: Locale, dstLoc: Locale): FeatureCapability {
+        return FeatureCapability(
+            id = "speech_translation",
+            group = "audio",
+            label = "Speech Translation (실시간 음성 번역)",
+            status = "available",
+            reason = "음성 인식(STT) + 활성 AI Core/LLM 온디바이스 하이브리드 번역 파이프라인 (${srcLoc.toLanguageTag()}→${dstLoc.toLanguageTag()})",
+            errorCode = "",
+            loaded = speechTranslator != null || androidSpeechActive,
+            engineMode = "hybrid"
+        )
+    }
+
     private fun checkSpeechTranslationCapability(): FeatureCapability {
+        val (srcLoc, dstLoc) = defaultSpeechTranslationLocales()
+        val (_, hasAnyAndroidStt) = isAndroidSpeechRecognizerAvailable()
         return try {
-            val (srcLoc, dstLoc) = defaultSpeechTranslationLocales()
             val primaryClient = getOrCreateSpeechTranslator(srcLoc, dstLoc)
             val status = runBlocking { withTimeout(8_000L) { primaryClient.checkStatus() } }
-            if (status == FeatureStatus.UNAVAILABLE) {
-                val fallbackClient = getOrCreateSpeechTranslator(Locale.US, Locale.JAPAN)
-                val fallbackStatus = runBlocking { withTimeout(8_000L) { fallbackClient.checkStatus() } }
-                val mappedStatus = mapFeatureStatus(fallbackStatus)
-                FeatureCapability(
+            if (status == FeatureStatus.AVAILABLE) {
+                return FeatureCapability(
                     id = "speech_translation",
                     group = "audio",
                     label = "Speech Translation (실시간 음성 번역)",
-                    status = mappedStatus,
-                    reason = if (fallbackStatus != FeatureStatus.UNAVAILABLE) {
-                        "기본 언어 쌍(${srcLoc.toLanguageTag()}→${dstLoc.toLanguageTag()}) 미지원 · 대체 언어 쌍(en-US→ja-JP) ${statusReason(fallbackStatus, "실시간 음성 번역")}"
-                    } else {
-                        statusReason(status, "실시간 음성 번역")
-                    },
-                    errorCode = if (fallbackStatus == FeatureStatus.UNAVAILABLE) "UNAVAILABLE" else "",
-                    loaded = speechTranslator != null
-                )
-            } else {
-                FeatureCapability(
-                    id = "speech_translation",
-                    group = "audio",
-                    label = "Speech Translation (실시간 음성 번역)",
-                    status = mapFeatureStatus(status),
-                    reason = if (status == FeatureStatus.AVAILABLE) {
-                        "실시간 온디바이스 음성 번역(${srcLoc.toLanguageTag()}→${dstLoc.toLanguageTag()}) 사용 가능"
-                    } else {
-                        statusReason(status, "실시간 음성 번역")
-                    },
+                    status = "available",
+                    reason = "실시간 온디바이스 음성 번역(${srcLoc.toLanguageTag()}→${dstLoc.toLanguageTag()}) 사용 가능",
                     errorCode = "",
-                    loaded = speechTranslator != null
+                    loaded = speechTranslator != null,
+                    engineMode = "native"
                 )
             }
+            val fallbackClient = getOrCreateSpeechTranslator(Locale.US, Locale.JAPAN)
+            val fallbackStatus = runBlocking { withTimeout(8_000L) { fallbackClient.checkStatus() } }
+            if (fallbackStatus == FeatureStatus.AVAILABLE) {
+                return FeatureCapability(
+                    id = "speech_translation",
+                    group = "audio",
+                    label = "Speech Translation (실시간 음성 번역)",
+                    status = "available",
+                    reason = "실시간 온디바이스 음성 번역(en-US→ja-JP) 사용 가능",
+                    errorCode = "",
+                    loaded = speechTranslator != null,
+                    engineMode = "native"
+                )
+            }
+            if (hasAnyAndroidStt || checkSpeechRecognitionCapability().status == "available") {
+                return buildHybridSpeechTranslationCapability(srcLoc, dstLoc)
+            }
+            val effectiveStatus = if (status != FeatureStatus.UNAVAILABLE) status else fallbackStatus
+            FeatureCapability(
+                id = "speech_translation",
+                group = "audio",
+                label = "Speech Translation (실시간 음성 번역)",
+                status = mapFeatureStatus(effectiveStatus),
+                reason = statusReason(effectiveStatus, "실시간 음성 번역"),
+                errorCode = if (effectiveStatus == FeatureStatus.UNAVAILABLE) "UNAVAILABLE" else "",
+                loaded = speechTranslator != null
+            )
         } catch (t: Throwable) {
+            if (hasAnyAndroidStt || checkSpeechRecognitionCapability().status == "available") {
+                return buildHybridSpeechTranslationCapability(srcLoc, dstLoc)
+            }
             val mapped = mapAnyException(t, "실시간 음성 번역 상태 확인 실패")
             FeatureCapability(
                 id = "speech_translation",
@@ -635,34 +707,52 @@ internal class KoraMlKitGenAiBridge(
     fun downloadFeature(feature: String, listener: DownloadListener): String {
         val clean = feature.trim().lowercase(Locale.ROOT)
         if (clean == "speech_translation") {
-            val (srcLoc, dstLoc) = defaultSpeechTranslationLocales()
-            var client = getOrCreateSpeechTranslator(srcLoc, dstLoc)
-            var status = runBlocking { withTimeout(10_000L) { client.checkStatus() } }
-            if (status == FeatureStatus.UNAVAILABLE) {
-                val fallbackClient = getOrCreateSpeechTranslator(Locale.US, Locale.JAPAN)
-                val fallbackStatus = runBlocking { withTimeout(10_000L) { fallbackClient.checkStatus() } }
-                if (fallbackStatus != FeatureStatus.UNAVAILABLE) {
-                    client = fallbackClient
-                    status = fallbackStatus
+            val (_, hasAnyAndroidStt) = isAndroidSpeechRecognizerAvailable()
+            try {
+                val (srcLoc, dstLoc) = defaultSpeechTranslationLocales()
+                var client = getOrCreateSpeechTranslator(srcLoc, dstLoc)
+                var status = runBlocking { withTimeout(10_000L) { client.checkStatus() } }
+                if (status == FeatureStatus.UNAVAILABLE) {
+                    val fallbackClient = getOrCreateSpeechTranslator(Locale.US, Locale.JAPAN)
+                    val fallbackStatus = runBlocking { withTimeout(10_000L) { fallbackClient.checkStatus() } }
+                    if (fallbackStatus != FeatureStatus.UNAVAILABLE) {
+                        client = fallbackClient
+                        status = fallbackStatus
+                    }
                 }
-            }
-            if (status == FeatureStatus.AVAILABLE) {
-                listener.onCompleted()
+                if (status == FeatureStatus.AVAILABLE) {
+                    listener.onCompleted()
+                    return "available"
+                }
+                if (status == FeatureStatus.UNAVAILABLE) {
+                    if (hasAnyAndroidStt) {
+                        listener.onCompleted()
+                        return "available"
+                    }
+                    throw BridgeException("UNAVAILABLE", "이 기기에서 ML Kit 실시간 음성 번역을 다운로드할 수 없습니다.")
+                }
+                collectDownloadFlow(clean, client.download(), listener)
+                val postStatus = runBlocking { withTimeout(8_000L) { client.checkStatus() } }
+                if (postStatus != FeatureStatus.AVAILABLE) {
+                    resetClientOnDownloadFailure(clean)
+                    if (hasAnyAndroidStt) {
+                        listener.onCompleted()
+                        return "available"
+                    }
+                    throw BridgeException(
+                        "DOWNLOAD_INCOMPLETE",
+                        "실시간 음성 번역 모델 다운로드 미완료 [${featureStatusTag(postStatus)}] (${statusReason(postStatus, "실시간 음성 번역")})"
+                    )
+                }
                 return "available"
+            } catch (t: Throwable) {
+                if (hasAnyAndroidStt) {
+                    listener.onCompleted()
+                    return "available"
+                }
+                if (t is BridgeException) throw t
+                throw mapAnyException(t, "실시간 음성 번역 다운로드 실패")
             }
-            if (status == FeatureStatus.UNAVAILABLE) {
-                throw BridgeException("UNAVAILABLE", "이 기기에서 ML Kit 실시간 음성 번역을 다운로드할 수 없습니다.")
-            }
-            collectDownloadFlow(clean, client.download(), listener)
-            val postStatus = runBlocking { withTimeout(8_000L) { client.checkStatus() } }
-            if (postStatus != FeatureStatus.AVAILABLE) {
-                resetClientOnDownloadFailure(clean)
-                throw BridgeException(
-                    "DOWNLOAD_INCOMPLETE",
-                    "실시간 음성 번역 모델 다운로드 미완료 [${featureStatusTag(postStatus)}] (${statusReason(postStatus, "실시간 음성 번역")})"
-                )
-            }
-            return "available"
         }
         if (clean == "prompt" || clean == "agent") {
             aiCoreBridge.downloadModel(object : KoraAiCoreBridge.DownloadListener {
@@ -677,35 +767,53 @@ internal class KoraMlKitGenAiBridge(
         }
 
         if (clean == "speech_recognition") {
-            val loc = Locale.getDefault()
-            var modeLabel = "MODE_BASIC"
-            var client = getOrCreateSpeechRecognizer(loc, SpeechRecognizerOptions.Mode.MODE_BASIC)
-            var status = runBlocking { withTimeout(10_000L) { client.checkStatus() } }
-            if (status == FeatureStatus.UNAVAILABLE) {
-                modeLabel = "MODE_ADVANCED"
-                client = getOrCreateSpeechRecognizer(loc, SpeechRecognizerOptions.Mode.MODE_ADVANCED)
-                status = runBlocking { withTimeout(10_000L) { client.checkStatus() } }
-            }
-            if (status == FeatureStatus.AVAILABLE) {
-                listener.onCompleted()
+            val (_, hasAnyAndroidStt) = isAndroidSpeechRecognizerAvailable()
+            try {
+                val loc = Locale.getDefault()
+                var modeLabel = "MODE_BASIC"
+                var client = getOrCreateSpeechRecognizer(loc, SpeechRecognizerOptions.Mode.MODE_BASIC)
+                var status = runBlocking { withTimeout(10_000L) { client.checkStatus() } }
+                if (status == FeatureStatus.UNAVAILABLE) {
+                    modeLabel = "MODE_ADVANCED"
+                    client = getOrCreateSpeechRecognizer(loc, SpeechRecognizerOptions.Mode.MODE_ADVANCED)
+                    status = runBlocking { withTimeout(10_000L) { client.checkStatus() } }
+                }
+                if (status == FeatureStatus.AVAILABLE) {
+                    listener.onCompleted()
+                    return "available"
+                }
+                if (status == FeatureStatus.UNAVAILABLE) {
+                    if (hasAnyAndroidStt) {
+                        listener.onCompleted()
+                        return "available"
+                    }
+                    throw BridgeException(
+                        "UNAVAILABLE",
+                        "이 기기에서 ML Kit 음성 인식($modeLabel, ${loc.toLanguageTag()})을 다운로드할 수 없습니다 [${featureStatusTag(status)}]."
+                    )
+                }
+                collectDownloadFlow(clean, client.download(), listener)
+                val postStatus = runBlocking { withTimeout(8_000L) { client.checkStatus() } }
+                if (postStatus != FeatureStatus.AVAILABLE) {
+                    resetClientOnDownloadFailure(clean)
+                    if (hasAnyAndroidStt) {
+                        listener.onCompleted()
+                        return "available"
+                    }
+                    throw BridgeException(
+                        "DOWNLOAD_INCOMPLETE",
+                        "음성 인식 모델($modeLabel) 다운로드 미완료 [${featureStatusTag(postStatus)}] (${statusReason(postStatus, "음성 인식")})"
+                    )
+                }
                 return "available"
+            } catch (t: Throwable) {
+                if (hasAnyAndroidStt) {
+                    listener.onCompleted()
+                    return "available"
+                }
+                if (t is BridgeException) throw t
+                throw mapAnyException(t, "음성 인식 다운로드 실패")
             }
-            if (status == FeatureStatus.UNAVAILABLE) {
-                throw BridgeException(
-                    "UNAVAILABLE",
-                    "이 기기에서 ML Kit 음성 인식($modeLabel, ${loc.toLanguageTag()})을 다운로드할 수 없습니다 [${featureStatusTag(status)}]."
-                )
-            }
-            collectDownloadFlow(clean, client.download(), listener)
-            val postStatus = runBlocking { withTimeout(8_000L) { client.checkStatus() } }
-            if (postStatus != FeatureStatus.AVAILABLE) {
-                resetClientOnDownloadFailure(clean)
-                throw BridgeException(
-                    "DOWNLOAD_INCOMPLETE",
-                    "음성 인식 모델($modeLabel) 다운로드 미완료 [${featureStatusTag(postStatus)}] (${statusReason(postStatus, "음성 인식")})"
-                )
-            }
-            return "available"
         }
 
         if (clean == "text_to_speech") {
@@ -1142,48 +1250,204 @@ internal class KoraMlKitGenAiBridge(
     @Throws(BridgeException::class)
     fun startSpeechRecognition(localeTag: String?, preferAdvanced: Boolean, listener: SpeechListener) {
         stopSpeechRecognition()
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            throw BridgeException("PERMISSION_DENIED", "마이크(RECORD_AUDIO) 권한이 필요합니다.")
+        }
         val loc = parseLocale(localeTag)
         val initialMode = if (preferAdvanced) SpeechRecognizerOptions.Mode.MODE_ADVANCED else SpeechRecognizerOptions.Mode.MODE_BASIC
         val fallbackMode = if (preferAdvanced) SpeechRecognizerOptions.Mode.MODE_BASIC else SpeechRecognizerOptions.Mode.MODE_ADVANCED
-        var client = getOrCreateSpeechRecognizer(loc, initialMode)
-        var status = runBlocking { withTimeout(10_000L) { client.checkStatus() } }
-        if (status == FeatureStatus.UNAVAILABLE) {
-            client = getOrCreateSpeechRecognizer(loc, fallbackMode)
-            status = runBlocking { withTimeout(10_000L) { client.checkStatus() } }
+        var mlKitClient: SpeechRecognizer? = null
+        var mlKitStatus = FeatureStatus.UNAVAILABLE
+        try {
+            var candidate = getOrCreateSpeechRecognizer(loc, initialMode)
+            var status = runBlocking { withTimeout(8_000L) { candidate.checkStatus() } }
+            if (status != FeatureStatus.AVAILABLE) {
+                candidate = getOrCreateSpeechRecognizer(loc, fallbackMode)
+                status = runBlocking { withTimeout(8_000L) { candidate.checkStatus() } }
+            }
+            mlKitClient = candidate
+            mlKitStatus = status
+        } catch (_: Throwable) {
+            mlKitStatus = FeatureStatus.UNAVAILABLE
         }
-        if (status != FeatureStatus.AVAILABLE) {
-            val msg = when (status) {
-                FeatureStatus.DOWNLOADABLE -> "음성 인식 모델 다운로드가 필요합니다 [${featureStatusTag(status)}]. [AI Core]에서 다운로드해 주세요."
-                FeatureStatus.DOWNLOADING -> "음성 인식 모델이 현재 다운로드 중입니다 [${featureStatusTag(status)}]."
-                else -> "이 기기에서는 ML Kit GenAI 음성 인식(${loc.toLanguageTag()})을 사용할 수 없습니다 [${featureStatusTag(status)}]."
+
+        if (mlKitStatus == FeatureStatus.AVAILABLE && mlKitClient != null) {
+            val activeClient = mlKitClient
+            val req = SpeechRecognizerRequest.builder().apply {
+                audioSource = AudioSource.fromMic()
+            }.build()
+
+            speechJob = scope.launch {
+                try {
+                    activeClient.startRecognition(req).collect { resp ->
+                        when (resp) {
+                            is SpeechRecognizerResponse.PartialTextResponse -> listener.onPartial(resp.text)
+                            is SpeechRecognizerResponse.FinalTextResponse -> listener.onFinal(resp.text)
+                            is SpeechRecognizerResponse.AudioLevelResponse -> listener.onAudioLevel(resp.audioLevel)
+                            is SpeechRecognizerResponse.CompletedResponse -> listener.onCompleted()
+                            is SpeechRecognizerResponse.ErrorResponse -> {
+                                val mapped = mapAnyException(resp.e, "음성 인식 오류")
+                                listener.onError(mapped.errorCode, mapped.message)
+                            }
+                        }
+                    }
+                } catch (_: CancellationException) {
+                    // normal stop
+                } catch (t: Throwable) {
+                    val mapped = mapAnyException(t, "음성 인식 중 오류가 발생했습니다")
+                    listener.onError(mapped.errorCode, mapped.message)
+                }
+            }
+            return
+        }
+
+        val (hasOnDeviceAndroidStt, hasAnyAndroidStt) = isAndroidSpeechRecognizerAvailable()
+        if (!hasAnyAndroidStt) {
+            val msg = when (mlKitStatus) {
+                FeatureStatus.DOWNLOADABLE -> "음성 인식 모델 다운로드가 필요합니다 [${featureStatusTag(mlKitStatus)}]. [AI Core]에서 다운로드해 주세요."
+                FeatureStatus.DOWNLOADING -> "음성 인식 모델이 현재 다운로드 중입니다 [${featureStatusTag(mlKitStatus)}]."
+                else -> "이 기기에서는 ML Kit 및 Android 기본 음성 인식(${loc.toLanguageTag()})을 사용할 수 없습니다."
             }
             throw BridgeException("UNAVAILABLE", msg)
         }
 
-        val req = SpeechRecognizerRequest.builder().apply {
-            audioSource = AudioSource.fromMic()
-        }.build()
+        startAndroidOnDeviceSpeechRecognition(loc, listener, preferOnDeviceApi = hasOnDeviceAndroidStt)
+    }
 
-        speechJob = scope.launch {
+    private fun startAndroidOnDeviceSpeechRecognition(
+        loc: Locale,
+        listener: SpeechListener,
+        preferOnDeviceApi: Boolean
+    ) {
+        val initLatch = CountDownLatch(1)
+        val initError = AtomicReference<BridgeException?>(null)
+
+        mainHandler.post {
             try {
-                client.startRecognition(req).collect { resp ->
-                    when (resp) {
-                        is SpeechRecognizerResponse.PartialTextResponse -> listener.onPartial(resp.text)
-                        is SpeechRecognizerResponse.FinalTextResponse -> listener.onFinal(resp.text)
-                        is SpeechRecognizerResponse.AudioLevelResponse -> listener.onAudioLevel(resp.audioLevel)
-                        is SpeechRecognizerResponse.CompletedResponse -> listener.onCompleted()
-                        is SpeechRecognizerResponse.ErrorResponse -> {
-                            val mapped = mapAnyException(resp.e, "음성 인식 오류")
-                            listener.onError(mapped.errorCode, mapped.message)
+                destroyAndroidSpeechRecognizerOnMain()
+                val useOnDevice = preferOnDeviceApi &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    runCatching { AndroidSpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
+                val recognizer = if (useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    AndroidSpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                } else {
+                    AndroidSpeechRecognizer.createSpeechRecognizer(context)
+                }
+                androidSpeechRecognizer = recognizer
+                androidSpeechActive = true
+
+                var receivedPartial = false
+                var retriedStandard = false
+
+                recognizer.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {
+                        val normalized = (((rmsdB + 2f) / 12f) * 100f).roundToInt().coerceIn(0, 100)
+                        listener.onAudioLevel(normalized)
+                    }
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val text = partialResults
+                            ?.getStringArrayList(AndroidSpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            ?.trim()
+                            .orEmpty()
+                        if (text.isNotEmpty()) {
+                            receivedPartial = true
+                            listener.onPartial(text)
                         }
                     }
+                    override fun onResults(results: Bundle?) {
+                        val text = results
+                            ?.getStringArrayList(AndroidSpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            ?.trim()
+                            .orEmpty()
+                        destroyAndroidSpeechRecognizerOnMain()
+                        if (text.isNotEmpty()) {
+                            listener.onFinal(text)
+                        }
+                        listener.onCompleted()
+                    }
+                    override fun onError(error: Int) {
+                        val canRetryWithStandard = useOnDevice &&
+                            !receivedPartial &&
+                            !retriedStandard &&
+                            (error == AndroidSpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                                error == AndroidSpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
+                                error == AndroidSpeechRecognizer.ERROR_SERVER_DISCONNECTED ||
+                                error == AndroidSpeechRecognizer.ERROR_CLIENT) &&
+                            runCatching { AndroidSpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
+                        if (canRetryWithStandard) {
+                            retriedStandard = true
+                            destroyAndroidSpeechRecognizerOnMain()
+                            startAndroidOnDeviceSpeechRecognition(loc, listener, preferOnDeviceApi = false)
+                            return
+                        }
+                        destroyAndroidSpeechRecognizerOnMain()
+                        if (error == AndroidSpeechRecognizer.ERROR_NO_MATCH ||
+                            error == AndroidSpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                        ) {
+                            if (receivedPartial) {
+                                listener.onCompleted()
+                            } else {
+                                listener.onError("NO_MATCH", "음성이 감지되지 않았습니다. 마이크에 대고 다시 말씀해 주세요.")
+                            }
+                            return
+                        }
+                        val (errCode, errMsg) = when (error) {
+                            AndroidSpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                                "PERMISSION_DENIED" to "마이크 권한이 필요합니다."
+                            AndroidSpeechRecognizer.ERROR_AUDIO ->
+                                "AUDIO_ERROR" to "마이크 오디오 입력을 읽지 못했습니다."
+                            AndroidSpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
+                                "BUSY" to "기기 음성 인식 엔진이 다른 작업을 처리 중입니다. 잠시 후 다시 시도해 주세요."
+                            AndroidSpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+                            AndroidSpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+                                "UNSUPPORTED_LANGUAGE" to "기기 오프라인 음성 인식 언어팩(${loc.toLanguageTag()})을 찾을 수 없습니다. Android 음성 설정에서 오프라인 언어를 확인해 주세요."
+                            AndroidSpeechRecognizer.ERROR_NETWORK,
+                            AndroidSpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                                "UNAVAILABLE" to "오프라인 음성 인식 언어팩이 없어 네트워크 연결이 필요합니다. 기기 음성 설정에서 오프라인 언어팩을 설치해 주세요."
+                            else ->
+                                "REQUEST_PROCESSING_ERROR" to "Android 음성 인식 오류 (코드 $error)"
+                        }
+                        listener.onError(errCode, errMsg)
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, loc.toLanguageTag())
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, loc.toLanguageTag())
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                 }
-            } catch (ce: CancellationException) {
-                // normal stop
+                recognizer.startListening(intent)
             } catch (t: Throwable) {
-                val mapped = mapAnyException(t, "음성 인식 중 오류가 발생했습니다")
-                listener.onError(mapped.errorCode, mapped.message)
+                destroyAndroidSpeechRecognizerOnMain()
+                initError.set(mapAnyException(t, "Android 온디바이스 음성 인식 시작 실패"))
+            } finally {
+                initLatch.countDown()
             }
+        }
+
+        initLatch.await(4L, TimeUnit.SECONDS)
+        initError.get()?.let { throw it }
+    }
+
+    private fun destroyAndroidSpeechRecognizerOnMain() {
+        androidSpeechActive = false
+        val rec = androidSpeechRecognizer
+        androidSpeechRecognizer = null
+        if (rec != null) {
+            runCatching { rec.stopListening() }
+            runCatching { rec.cancel() }
+            runCatching { rec.destroy() }
         }
     }
 
@@ -1191,6 +1455,13 @@ internal class KoraMlKitGenAiBridge(
         val job = speechJob
         speechJob = null
         job?.cancel()
+        if (androidSpeechRecognizer != null || androidSpeechActive) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                destroyAndroidSpeechRecognizerOnMain()
+            } else {
+                mainHandler.post { destroyAndroidSpeechRecognizerOnMain() }
+            }
+        }
         val client = speechRecognizer ?: return
         runCatching {
             runBlocking { withTimeout(3_000L) { client.stopRecognition() } }

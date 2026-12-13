@@ -300,6 +300,7 @@ export interface MlKitFeatureCapabilityInfo {
   reason: string;
   errorCode: string;
   loaded: boolean;
+  engineMode?: 'native' | 'device_ondevice' | 'hybrid' | string;
 }
 
 export interface MlKitCapabilitiesResult {
@@ -520,6 +521,7 @@ export interface RpgMakerNativeGame {
   pcExeCandidates?: string[];
   pcContainerId?: number;
   pcScreenSize?: string;
+  pcOverrideContainerConfig?: boolean;
   pcExecArgs?: string;
   pcLaunchMode?: 'wrapper' | 'direct_exe';
 }
@@ -535,7 +537,7 @@ export interface KoraOnDevicePlugin {
     scannedRoots: string[];
     hasAllFilesAccess: boolean;
   }>;
-  pickModelFile(): Promise<PickedLocalFile>;
+  pickModelFile(options?: { strictModelExt?: boolean }): Promise<PickedLocalFile>;
   deleteLocalModelFile(options: {
     filePath?: string;
     fileName?: string;
@@ -591,6 +593,16 @@ export interface KoraOnDevicePlugin {
   releaseMlKitGenAiFeature(options?: {
     feature?: MlKitGenAiFeatureId | 'all';
   }): Promise<{ ok: boolean; released: string[] }>;
+  setMlKitFeatureModelSlot?(options: {
+    feature: MlKitGenAiFeatureId;
+    path?: string;
+    name?: string;
+    sizeBytes?: number;
+  }): Promise<{ ok: boolean }>;
+  getMlKitFeatureModelSlots?(): Promise<{
+    ok: boolean;
+    slots: Record<string, { name: string; path: string; sizeBytes?: number; registeredAt?: number }>;
+  }>;
   runMlKitAgentTurn(options: {
     sessionId?: string;
     systemInstruction?: string;
@@ -828,6 +840,7 @@ export interface KoraOnDevicePlugin {
     packageName?: string;
     containerId?: number;
     screenSize?: string;
+    overrideContainerConfig?: boolean;
     locale?: string;
     execArgs?: string;
     launchMode?: 'wrapper' | 'direct_exe';
@@ -860,6 +873,7 @@ export interface KoraOnDevicePlugin {
     exePath?: string;
     containerId?: number;
     screenSize?: string;
+    overrideContainerConfig?: boolean;
     execArgs?: string;
     launchMode?: 'wrapper' | 'direct_exe';
   }): Promise<RpgMakerNativeGame>;

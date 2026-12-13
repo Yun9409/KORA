@@ -3498,7 +3498,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => handleSelectChatAgent('')}
-              className="px-2 py-0.5 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-[11px] font-semibold shrink-0"
+              className="inline-flex items-center justify-center min-h-[28px] px-2.5 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-[11px] font-semibold leading-none whitespace-nowrap shrink-0"
             >
               해제
             </button>
@@ -3849,31 +3849,31 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     {/* Message Action Bar */}
                     {!isEditingThis && (
                       <div
-                        className={`flex flex-wrap items-center gap-2.5 px-1 ${
+                        className={`flex flex-wrap items-center gap-x-2.5 gap-y-1 px-1 ${
                           isUser ? 'justify-end' : 'justify-start'
                         }`}
                       >
                         {/* Greeting Swipe (< 1 / N >) for explicit alternateGreetings OR {{firstmsgindex}} */}
                         {!isUser && idx === 0 && totalGreetingsCount > 1 && (
-                          <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                          <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums shrink-0">
                             <button
                               type="button"
                               onClick={() => handleSwipeGreeting(-1)}
-                              className="min-h-[32px] min-w-[28px] flex items-center justify-center rounded-lg hover:bg-white/50 dark:hover:bg-white/[0.08]"
+                              className="min-h-[30px] min-w-[28px] flex items-center justify-center rounded-lg hover:bg-white/50 dark:hover:bg-white/[0.08] shrink-0"
                               aria-label="이전 인사말"
                             >
-                              <ChevronLeft className="w-3.5 h-3.5" />
+                              <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
                             </button>
-                            <span>
+                            <span className="leading-none whitespace-nowrap">
                               {(msg.greetingIndex ?? 0) + 1} / {totalGreetingsCount}
                             </span>
                             <button
                               type="button"
                               onClick={() => handleSwipeGreeting(1)}
-                              className="min-h-[32px] min-w-[28px] flex items-center justify-center rounded-lg hover:bg-white/50 dark:hover:bg-white/[0.08]"
+                              className="min-h-[30px] min-w-[28px] flex items-center justify-center rounded-lg hover:bg-white/50 dark:hover:bg-white/[0.08] shrink-0"
                               aria-label="다음 인사말"
                             >
-                              <ChevronRight className="w-3.5 h-3.5" />
+                              <ChevronRight className="w-3.5 h-3.5 shrink-0" />
                             </button>
                           </div>
                         )}
@@ -3883,9 +3883,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             type="button"
                             disabled={isSending}
                             onClick={() => void handleRegenerateLast()}
-                            className="min-h-[32px] text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center justify-center gap-1 disabled:opacity-40"
+                            className="min-h-[30px] text-xs leading-none whitespace-nowrap shrink-0 text-slate-500 hover:text-[#3B9EFF] transition-colors inline-flex items-center justify-center gap-1 disabled:opacity-40"
                           >
-                            <RotateCcw className="w-3.5 h-3.5" />
+                            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                             재생성
                           </button>
                         )}
@@ -3895,9 +3895,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             type="button"
                             disabled={isSending}
                             onClick={() => void handleContinueLast()}
-                            className="min-h-[32px] text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center justify-center gap-1 disabled:opacity-40"
+                            className="min-h-[30px] text-xs leading-none whitespace-nowrap shrink-0 text-slate-500 hover:text-[#3B9EFF] transition-colors inline-flex items-center justify-center gap-1 disabled:opacity-40"
                           >
-                            <FastForward className="w-3.5 h-3.5" />
+                            <FastForward className="w-3.5 h-3.5 shrink-0" />
                             이어서 작성
                           </button>
                         )}
@@ -3907,11 +3907,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             type="button"
                             disabled={isSending || Boolean(generatingSceneMsgId)}
                             onClick={() => void handleGenerateSceneImage(msg.id)}
-                            className="min-h-[32px] text-xs text-slate-500 hover:text-[#3B9EFF] transition-colors flex items-center justify-center gap-1 disabled:opacity-40"
+                            className="min-h-[30px] text-xs leading-none whitespace-nowrap shrink-0 text-slate-500 hover:text-[#3B9EFF] transition-colors inline-flex items-center justify-center gap-1 disabled:opacity-40"
                             title="이 대화 장면을 이미지로 생성"
                           >
                             <Wand2
-                              className={`w-3.5 h-3.5 ${
+                              className={`w-3.5 h-3.5 shrink-0 ${
                                 generatingSceneMsgId === msg.id ? 'animate-spin text-[#3B9EFF]' : ''
                               }`}
                             />
@@ -3935,9 +3935,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             type="button"
                             disabled={isSending}
                             onClick={() => void runCompletionForHistory(messages)}
-                            className="min-h-[32px] text-xs text-[#3B9EFF] hover:underline transition-colors flex items-center justify-center gap-1 disabled:opacity-40"
+                            className="min-h-[30px] text-xs leading-none whitespace-nowrap shrink-0 text-[#3B9EFF] hover:underline transition-colors inline-flex items-center justify-center gap-1 disabled:opacity-40"
                           >
-                            <RotateCcw className="w-3.5 h-3.5" />
+                            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                             답변 생성
                           </button>
                         )}
@@ -3949,9 +3949,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             setEditingMsgId(msg.id);
                             setEditingMsgDraft(msg.content);
                           }}
-                          className="min-h-[32px] text-xs text-slate-400 hover:text-[#3B9EFF] transition-colors flex items-center justify-center gap-1 disabled:opacity-40"
+                          className="min-h-[30px] text-xs leading-none whitespace-nowrap shrink-0 text-slate-400 hover:text-[#3B9EFF] transition-colors inline-flex items-center justify-center gap-1 disabled:opacity-40"
                         >
-                          <Edit3 className="w-3.5 h-3.5" />
+                          <Edit3 className="w-3.5 h-3.5 shrink-0" />
                           수정
                         </button>
 
@@ -3963,16 +3963,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                               isUser ? msg.content : processed.plainText || msg.content
                             )
                           }
-                          className="min-h-[32px] text-xs text-slate-400 hover:text-[#3B9EFF] transition-colors flex items-center justify-center gap-1"
+                          className="min-h-[30px] text-xs leading-none whitespace-nowrap shrink-0 text-slate-400 hover:text-[#3B9EFF] transition-colors inline-flex items-center justify-center gap-1"
                         >
                           {copiedMsgId === msg.id ? (
                             <>
-                              <Check className="w-3.5 h-3.5 text-emerald-500" />
+                              <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                               복사됨
                             </>
                           ) : (
                             <>
-                              <Copy className="w-3.5 h-3.5" />
+                              <Copy className="w-3.5 h-3.5 shrink-0" />
                               복사
                             </>
                           )}
@@ -3982,17 +3982,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={() => handleToggleDisableMessage(msg.id)}
-                            className="min-h-[32px] text-xs text-slate-400 hover:text-amber-500 transition-colors flex items-center justify-center gap-1"
+                            className="min-h-[30px] text-xs leading-none whitespace-nowrap shrink-0 text-slate-400 hover:text-amber-500 transition-colors inline-flex items-center justify-center gap-1"
                             title="삭제하지 않고 LLM 프롬프트 컨텍스트에서만 제외/포함"
                           >
                             {msg.disabled ? (
                               <>
-                                <Eye className="w-3.5 h-3.5 text-amber-500" />
+                                <Eye className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                                 포함
                               </>
                             ) : (
                               <>
-                                <EyeOff className="w-3.5 h-3.5" />
+                                <EyeOff className="w-3.5 h-3.5 shrink-0" />
                                 제외
                               </>
                             )}
@@ -4003,10 +4003,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={() => handleBranchSessionAt(idx)}
-                            className="min-h-[32px] text-xs text-slate-400 hover:text-[#3B9EFF] transition-colors flex items-center justify-center gap-1"
+                            className="min-h-[30px] text-xs leading-none whitespace-nowrap shrink-0 text-slate-400 hover:text-[#3B9EFF] transition-colors inline-flex items-center justify-center gap-1"
                             title="이 지점까지의 대화를 새 채팅방으로 복제·분기"
                           >
-                            <GitBranch className="w-3.5 h-3.5" />
+                            <GitBranch className="w-3.5 h-3.5 shrink-0" />
                             분기
                           </button>
                         )}
@@ -4016,9 +4016,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             type="button"
                             disabled={isSending}
                             onClick={() => handleDeleteMessage(msg.id)}
-                            className="min-h-[32px] text-xs text-slate-400 hover:text-rose-500 transition-colors flex items-center justify-center gap-1 disabled:opacity-40"
+                            className="min-h-[30px] text-xs leading-none whitespace-nowrap shrink-0 text-slate-400 hover:text-rose-500 transition-colors inline-flex items-center justify-center gap-1 disabled:opacity-40"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
                             삭제
                           </button>
                         )}

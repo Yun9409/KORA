@@ -400,8 +400,8 @@ export const MlKitTextAssistBar: React.FC<MlKitTextAssistBarProps> = ({
   };
 
   const btnBase = compact
-    ? 'inline-flex items-center gap-1 min-h-[30px] px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 kora-press disabled:opacity-40'
-    : 'inline-flex items-center gap-1 min-h-[32px] px-3 py-1 rounded-full text-[11.5px] font-medium whitespace-nowrap shrink-0 kora-press disabled:opacity-40';
+    ? 'inline-flex items-center justify-center gap-1 min-h-[30px] px-2.5 py-1 rounded-full text-[11px] font-medium leading-none whitespace-nowrap shrink-0 kora-press disabled:opacity-40'
+    : 'inline-flex items-center justify-center gap-1 min-h-[32px] px-3 py-1 rounded-full text-[11.5px] font-medium leading-none whitespace-nowrap shrink-0 kora-press disabled:opacity-40';
 
   const neutralBtn =
     `${btnBase} bg-black/[0.045] dark:bg-white/[0.06] text-zinc-700 dark:text-zinc-200 border border-black/[0.06] dark:border-white/[0.09]`;
@@ -613,8 +613,8 @@ export const MlKitTtsButton: React.FC<MlKitTtsButtonProps> = ({
       type="button"
       onClick={() => void handleToggle()}
       disabled={starting}
-      className={`inline-flex items-center gap-1 ${
-        compact ? 'px-1.5 py-0.5 text-[10.5px] rounded-md' : 'px-2 py-1 text-[11px] rounded-lg'
+      className={`inline-flex items-center justify-center gap-1 leading-none whitespace-nowrap shrink-0 ${
+        compact ? 'min-h-[30px] px-2 text-[11px] rounded-lg' : 'min-h-[32px] px-2.5 text-[11.5px] rounded-lg'
       } font-medium transition border ${
         isPlayingThis
           ? 'bg-sky-500/20 border-sky-500/40 text-sky-600 dark:text-sky-300'
@@ -623,11 +623,11 @@ export const MlKitTtsButton: React.FC<MlKitTtsButtonProps> = ({
       title={isPlayingThis ? '음성 읽기 중지' : 'ML Kit 온디바이스 음성으로 듣기'}
     >
       {starting ? (
-        <Loader2 className="w-3 h-3 animate-spin" />
+        <Loader2 className="w-3 h-3 animate-spin shrink-0" />
       ) : isPlayingThis ? (
-        <Square className="w-3 h-3 fill-current" />
+        <Square className="w-3 h-3 fill-current shrink-0" />
       ) : (
-        <Volume2 className="w-3 h-3" />
+        <Volume2 className="w-3 h-3 shrink-0" />
       )}
       <span>{isPlayingThis ? '중지' : '읽기'}</span>
       <FeatureStatusDot feature="text_to_speech" />
@@ -705,12 +705,12 @@ export const MlKitImageDescribeButton: React.FC<MlKitImageDescribeButtonProps> =
       type="button"
       onClick={() => void handleClick()}
       disabled={disabled || running}
-      className={`inline-flex items-center gap-1.5 ${
-        compact ? 'px-2.5 py-1 text-[11px] rounded-lg' : 'px-3 py-1.5 text-[11.5px] rounded-xl'
+      className={`inline-flex items-center justify-center gap-1.5 leading-none whitespace-nowrap shrink-0 ${
+        compact ? 'min-h-[32px] px-2.5 text-[11px] rounded-lg' : 'min-h-[36px] px-3 text-[11.5px] rounded-xl'
       } font-semibold bg-sky-500/12 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/25 transition disabled:opacity-50 ${className}`}
       title="ML Kit Image Description API로 mmproj 없이 즉시 묘사 추출"
     >
-      {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+      {running ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : <Sparkles className="w-3.5 h-3.5 shrink-0" />}
       <span>{running ? '묘사 추출 중…' : label}</span>
       <FeatureStatusDot feature="image_description" />
     </button>

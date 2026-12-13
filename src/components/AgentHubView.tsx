@@ -549,11 +549,11 @@ export const AgentHubView: React.FC<AgentHubViewProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 p-1 rounded-2xl kora-surface">
+            <div className="flex items-center gap-1.5 p-1 rounded-2xl kora-surface shrink-0">
               <button
                 type="button"
                 onClick={() => setActiveTab('agents')}
-                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold transition ${
+                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold leading-none inline-flex items-center justify-center whitespace-nowrap shrink-0 transition ${
                   activeTab === 'agents'
                     ? 'bg-[#7C3AED] text-white'
                     : 'text-slate-600 dark:text-slate-300'
@@ -564,7 +564,7 @@ export const AgentHubView: React.FC<AgentHubViewProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('skills')}
-                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold transition ${
+                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold leading-none inline-flex items-center justify-center whitespace-nowrap shrink-0 transition ${
                   activeTab === 'skills'
                     ? 'bg-[#7C3AED] text-white'
                     : 'text-slate-600 dark:text-slate-300'
@@ -887,16 +887,16 @@ export const AgentHubView: React.FC<AgentHubViewProps> = ({
                               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                                 {agent.name}
                               </h3>
-                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-700 dark:text-sky-300">
+                              <span className="inline-flex items-center text-[10px] font-semibold leading-none whitespace-nowrap shrink-0 px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-700 dark:text-sky-300">
                                 {ENGINE_LABELS[agent.engineMode].label}
                               </span>
                               {isChatActive && (
-                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                                <span className="inline-flex items-center text-[10px] font-semibold leading-none whitespace-nowrap shrink-0 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
                                   1:1 채팅 활성
                                 </span>
                               )}
                               {isWorkshopActive && (
-                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                <span className="inline-flex items-center text-[10px] font-semibold leading-none whitespace-nowrap shrink-0 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300">
                                   공방 활성
                                 </span>
                               )}
@@ -936,7 +936,7 @@ export const AgentHubView: React.FC<AgentHubViewProps> = ({
                             type="button"
                             onClick={() => openEditAgentForm(agent)}
                             title="편집"
-                            className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/10"
+                            className="w-8 h-8 rounded-xl inline-flex items-center justify-center shrink-0 text-slate-600 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/10"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
@@ -944,7 +944,7 @@ export const AgentHubView: React.FC<AgentHubViewProps> = ({
                             type="button"
                             onClick={() => handleDuplicateAgent(agent)}
                             title="복제"
-                            className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/10"
+                            className="w-8 h-8 rounded-xl inline-flex items-center justify-center shrink-0 text-slate-600 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/10"
                           >
                             <Copy className="w-3.5 h-3.5" />
                           </button>
@@ -952,7 +952,7 @@ export const AgentHubView: React.FC<AgentHubViewProps> = ({
                             type="button"
                             onClick={() => handleDeleteAgent(agent)}
                             title="삭제"
-                            className="p-2 rounded-xl text-rose-500 hover:bg-rose-500/10"
+                            className="w-8 h-8 rounded-xl inline-flex items-center justify-center shrink-0 text-rose-500 hover:bg-rose-500/10"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -968,9 +968,9 @@ export const AgentHubView: React.FC<AgentHubViewProps> = ({
                             setTestOutput('');
                             setTestLogs([]);
                           }}
-                          className="kora-btn-primary min-h-[34px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                          className="kora-btn-primary min-h-[36px] px-3 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5"
                         >
-                          <Play className="w-3.5 h-3.5" />
+                          <Play className="w-3.5 h-3.5 shrink-0" />
                           <span>{isTesting ? '테스트 닫기' : '테스트 실행'}</span>
                         </button>
 
@@ -986,13 +986,13 @@ export const AgentHubView: React.FC<AgentHubViewProps> = ({
                             );
                             if (nextId && onOpenChat) onOpenChat();
                           }}
-                          className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 ${
+                          className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 ${
                             isChatActive
                               ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35'
                               : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                           }`}
                         >
-                          <MessageSquare className="w-3.5 h-3.5" />
+                          <MessageSquare className="w-3.5 h-3.5 shrink-0" />
                           <span>{isChatActive ? '1:1 채팅 연결됨' : '1:1 채팅에 적용'}</span>
                         </button>
 
@@ -1008,13 +1008,13 @@ export const AgentHubView: React.FC<AgentHubViewProps> = ({
                             );
                             if (nextId && onOpenWorkshop) onOpenWorkshop();
                           }}
-                          className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 ${
+                          className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 ${
                             isWorkshopActive
                               ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/35'
                               : 'kora-btn-glass text-slate-700 dark:text-slate-200'
                           }`}
                         >
-                          <Wand2 className="w-3.5 h-3.5" />
+                          <Wand2 className="w-3.5 h-3.5 shrink-0" />
                           <span>{isWorkshopActive ? '공방 연결됨' : '캐릭터 공방에 적용'}</span>
                         </button>
                       </div>
@@ -1080,9 +1080,9 @@ export const AgentHubView: React.FC<AgentHubViewProps> = ({
                 <button
                   type="button"
                   onClick={() => skillFileInputRef.current?.click()}
-                  className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5"
+                  className="kora-btn-glass min-h-[36px] px-3 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5"
                 >
-                  <FileUp className="w-3.5 h-3.5" />
+                  <FileUp className="w-3.5 h-3.5 shrink-0" />
                   <span>.md / SKILL.md 가져오기</span>
                 </button>
                 <input
@@ -1095,9 +1095,9 @@ export const AgentHubView: React.FC<AgentHubViewProps> = ({
                 <button
                   type="button"
                   onClick={openNewSkillForm}
-                  className="kora-btn-primary min-h-[36px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                  className="kora-btn-primary min-h-[36px] px-3.5 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
                   <span>새 스킬 등록</span>
                 </button>
               </div>
@@ -1222,11 +1222,11 @@ export const AgentHubView: React.FC<AgentHubViewProps> = ({
                             {skill.name}
                           </h3>
                           {skill.sourceFileName && (
-                            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-black/5 dark:bg-white/10 text-slate-600 dark:text-slate-300">
+                            <span className="inline-flex items-center text-[10px] font-mono leading-none whitespace-nowrap shrink-0 px-2 py-0.5 rounded-full bg-black/5 dark:bg-white/10 text-slate-600 dark:text-slate-300">
                               {skill.sourceFileName}
                             </span>
                           )}
-                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-700 dark:text-violet-300">
+                          <span className="inline-flex items-center text-[10px] font-semibold leading-none whitespace-nowrap shrink-0 px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-700 dark:text-violet-300">
                             장착 에이전트 {usedBy.length}개
                           </span>
                         </div>
@@ -1243,13 +1243,13 @@ export const AgentHubView: React.FC<AgentHubViewProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer px-2 py-1 rounded-xl bg-black/5 dark:bg-white/5">
+                        <label className="inline-flex items-center justify-center gap-1.5 min-h-[32px] px-2.5 rounded-xl text-[11px] font-semibold leading-none whitespace-nowrap shrink-0 text-slate-700 dark:text-slate-200 cursor-pointer bg-black/5 dark:bg-white/5">
                           <input
                             type="checkbox"
                             checked={skill.enabled}
                             onChange={() => handleToggleSkill(skill.id)}
                             aria-label={`${skill.name} 활성화 토글`}
-                            className="w-3.5 h-3.5 accent-[#7C3AED]"
+                            className="w-3.5 h-3.5 accent-[#7C3AED] shrink-0"
                           />
                           <span>{skill.enabled ? 'ON' : 'OFF'}</span>
                         </label>
@@ -1257,7 +1257,7 @@ export const AgentHubView: React.FC<AgentHubViewProps> = ({
                           type="button"
                           onClick={() => openEditSkillForm(skill)}
                           title="편집"
-                          className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/10"
+                          className="w-8 h-8 rounded-xl inline-flex items-center justify-center shrink-0 text-slate-600 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/10"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
@@ -1265,7 +1265,7 @@ export const AgentHubView: React.FC<AgentHubViewProps> = ({
                           type="button"
                           onClick={() => handleDeleteSkill(skill)}
                           title="삭제"
-                          className="p-2 rounded-xl text-rose-500 hover:bg-rose-500/10"
+                          className="w-8 h-8 rounded-xl inline-flex items-center justify-center shrink-0 text-rose-500 hover:bg-rose-500/10"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>

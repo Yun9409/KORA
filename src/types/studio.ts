@@ -599,6 +599,14 @@ export type MlKitAgentToolId =
   | 'prepare_scene_prompt'
   | 'search_worldview_lore';
 
+export interface MlKitCustomSlotModel {
+  name: string;
+  path: string;
+  sizeBytes?: number;
+  format?: string;
+  registeredAt: number;
+}
+
 export interface MlKitGenAiSettings {
   enabled: boolean;
   disabledFeatures: MlKitGenAiFeatureId[];
@@ -610,6 +618,7 @@ export interface MlKitGenAiSettings {
   preferredTtsVoice?: string;
   preferredTtsRate?: number;
   preferredTtsPitch?: number;
+  customFeatureModels?: Partial<Record<MlKitGenAiFeatureId, MlKitCustomSlotModel>>;
 }
 
 export type CustomAgentEngineMode = 'aicore' | 'local' | 'api';
@@ -1002,6 +1011,8 @@ export interface RpgMakerGameEntry {
   pcContainerId?: number;
   /** Screen resolution passed to GameNative launch config (e.g. '1280x720') */
   pcScreenSize?: string;
+  /** When true, pass container_config Extra to GameNative (default false to preserve user's GameNative container settings) */
+  pcOverrideContainerConfig?: boolean;
   /** Extra CLI args passed to the Windows executable */
   pcExecArgs?: string;
   /** Launch mode: 'wrapper' runs kora_launch.bat (Korean IME + cheat), 'direct_exe' bypasses wrapper for compatibility */

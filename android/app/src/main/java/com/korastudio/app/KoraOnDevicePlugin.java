@@ -1971,7 +1971,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     lower.endsWith(".task") ||
                     lower.endsWith(".tflite") ||
                     lower.endsWith(".onnx");
-                long minBytes = isGguf ? (8L * 1024L * 1024L) : (512L * 1024L);
+                long minBytes = isGguf ? (8L * 1024L * 1024L) : (64L * 1024L);
                 if ((isGguf || isEdgeModel) && f.length() >= minBytes && !isImageDiffusionModelName(lower)) {
                     String path;
                     try {
@@ -2029,9 +2029,22 @@ public class KoraOnDevicePlugin extends Plugin {
                 String displayName = queryDisplayName(getContext(), uri);
                 long displaySize = queryDisplaySize(getContext(), uri);
                 String lowerDisplay = displayName != null ? displayName.toLowerCase(Locale.ROOT) : "";
+                final boolean strictModelExt = safeBool(call, "strictModelExt", false);
                 if (lowerDisplay.endsWith(".safetensors") || lowerDisplay.endsWith(".ckpt")) {
                     call.reject("로컬 모델 관리는 온디바이스 모델(.gguf, .litertlm, .task, .tflite, .onnx) 전용입니다. 이미지 디퓨전 모델은 Nightmare 또는 ComfyUI에서 관리해 주세요.");
                     return;
+                }
+                if (strictModelExt) {
+                    boolean validSlotExt =
+                        lowerDisplay.endsWith(".task") ||
+                        lowerDisplay.endsWith(".tflite") ||
+                        lowerDisplay.endsWith(".litertlm") ||
+                        lowerDisplay.endsWith(".gguf") ||
+                        lowerDisplay.endsWith(".onnx");
+                    if (!validSlotExt) {
+                        call.reject("지원하는 온디바이스 모델 파일(.task, .tflite, .litertlm, .gguf, .onnx)을 선택해 주세요.");
+                        return;
+                    }
                 }
 
                 String directPath = resolveRealPathFromUri(getContext(), uri, displayName);
@@ -6532,6 +6545,7 @@ public class KoraOnDevicePlugin extends Plugin {
                     item.put("reason", cap.getReason());
                     item.put("errorCode", cap.getErrorCode());
                     item.put("loaded", cap.getLoaded());
+                    item.put("engineMode", cap.getEngineMode());
                     featuresArr.put(item);
                 }
                 ret.put("features", featuresArr);
@@ -6654,6 +6668,58 @@ public class KoraOnDevicePlugin extends Plugin {
             ret.put("ok", true);
             ret.put("released", arr);
             call.resolve(ret);
+        });
+    }
+
+    private static final String PREFS_MLKIT_FEATURE_SLOTS = "kora_mlkit_feature_slots";
+
+    @PluginMethod
+    public void setMlKitFeatureModelSlot(PluginCall call) {
+        final String feature = call.getString("feature", "").trim();
+        if (feature.isEmpty()) {
+            call.reject("기능 슬롯 ID가 필요합니다.");
+            return;
+        }
+        final String path = call.getString("path", "").trim();
+        final String name = call.getString("name", "").trim();
+        final long sizeBytes = Math.max(0L, (long) safeDouble(call, "sizeBytes", 0.0));
+        IO_EXECUTOR.execute(() -> {
+            try {
+                SharedPreferences prefs = getContext().getSharedPreferences(PREFS_MLKIT_FEATURE_SLOTS, Context.MODE_PRIVATE);
+                JSONObject map = new JSONObject(prefs.getString("slots_json", "{}"));
+                if (path.isEmpty()) {
+                    map.remove(feature);
+                } else {
+                    JSONObject entry = new JSONObject();
+                    entry.put("path", path);
+                    entry.put("name", !name.isEmpty() ? name : new File(path).getName());
+                    entry.put("sizeBytes", sizeBytes);
+                    entry.put("registeredAt", System.currentTimeMillis());
+                    map.put(feature, entry);
+                }
+                prefs.edit().putString("slots_json", map.toString()).apply();
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("기능 모델 슬롯 저장 실패: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getMlKitFeatureModelSlots(PluginCall call) {
+        IO_EXECUTOR.execute(() -> {
+            try {
+                SharedPreferences prefs = getContext().getSharedPreferences(PREFS_MLKIT_FEATURE_SLOTS, Context.MODE_PRIVATE);
+                JSObject slots = new JSObject(prefs.getString("slots_json", "{}"));
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("slots", slots);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("기능 모델 슬롯 조회 실패: " + e.getMessage());
+            }
         });
     }
 
@@ -11163,6 +11229,7 @@ public class KoraOnDevicePlugin extends Plugin {
             obj.put("pcExeCandidates", candArr);
             obj.put("pcContainerId", 1);
             obj.put("pcScreenSize", "1280x720");
+            obj.put("pcOverrideContainerConfig", false);
             obj.put("pcExecArgs", "");
             obj.put("addedAt", System.currentTimeMillis());
             obj.put("exists", true);
@@ -11201,6 +11268,12 @@ public class KoraOnDevicePlugin extends Plugin {
                         }
                         if (!existing.optString("pcScreenSize", "").isEmpty()) {
                             entry.put("pcScreenSize", existing.optString("pcScreenSize"));
+                        }
+                        if (existing.has("pcOverrideContainerConfig")) {
+                            entry.put("pcOverrideContainerConfig", existing.optBoolean("pcOverrideContainerConfig", false));
+                        }
+                        if (!existing.optString("pcLaunchMode", "").isEmpty()) {
+                            entry.put("pcLaunchMode", existing.optString("pcLaunchMode"));
                         }
                         if (!existing.optString("pcExecArgs", "").isEmpty()) {
                             entry.put("pcExecArgs", existing.optString("pcExecArgs"));
@@ -13500,6 +13573,7 @@ public class KoraOnDevicePlugin extends Plugin {
         final String rawRootPath = call.getString("rootPath", "").trim();
         final String prefPkg = call.getString("packageName", "");
         final String screenSize = call.getString("screenSize", "1280x720");
+        final boolean overrideContainerConfig = safeBool(call, "overrideContainerConfig", false);
         final String execArgs = call.getString("execArgs", "");
         final String reqLaunchMode = call.getString("launchMode", "wrapper").trim().toLowerCase(Locale.ROOT);
         final boolean directExeMode = "direct_exe".equals(reqLaunchMode) || "direct".equals(reqLaunchMode);
@@ -13565,12 +13639,14 @@ public class KoraOnDevicePlugin extends Plugin {
                     if (directExeMode && !effectiveExecArgs.isEmpty()) {
                         direct.putExtra("exec_args", effectiveExecArgs);
                     }
-                    try {
-                        JSONObject cfg = new JSONObject();
-                        cfg.put("screenSize", safeScreenSize);
-                        direct.putExtra("container_config", cfg.toString());
-                    } catch (Throwable ignored) {
-                        // Optional container override
+                    if (overrideContainerConfig) {
+                        try {
+                            JSONObject cfg = new JSONObject();
+                            cfg.put("screenSize", safeScreenSize);
+                            direct.putExtra("container_config", cfg.toString());
+                        } catch (Throwable ignored) {
+                            // Optional container override
+                        }
                     }
                     direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                     if (pm.resolveActivity(direct, 0) != null) {
@@ -13688,6 +13764,9 @@ public class KoraOnDevicePlugin extends Plugin {
         final String newExe = call.getString("exePath", null);
         final Integer newCid = (call.getData() != null && call.getData().has("containerId") && !call.getData().isNull("containerId")) ? Math.max(1, safeInt(call, "containerId", 1)) : null;
         final String newScreen = call.getString("screenSize", null);
+        final Boolean newOverrideContainerConfig = (call.getData() != null && call.getData().has("overrideContainerConfig") && !call.getData().isNull("overrideContainerConfig"))
+            ? Boolean.valueOf(safeBool(call, "overrideContainerConfig", false))
+            : null;
         final String newArgs = call.getString("execArgs", null);
         final String newLaunchMode = call.getString("launchMode", null);
 
@@ -13701,6 +13780,9 @@ public class KoraOnDevicePlugin extends Plugin {
                             if (newExe != null && !newExe.trim().isEmpty()) item.put("exePath", newExe.trim());
                             if (newCid != null) item.put("pcContainerId", newCid);
                             if (newScreen != null && !newScreen.trim().isEmpty()) item.put("pcScreenSize", newScreen.trim());
+                            if (newOverrideContainerConfig != null) {
+                                item.put("pcOverrideContainerConfig", newOverrideContainerConfig.booleanValue());
+                            }
                             if (newArgs != null) item.put("pcExecArgs", newArgs);
                             if (newLaunchMode != null && ("wrapper".equals(newLaunchMode) || "direct_exe".equals(newLaunchMode))) {
                                 item.put("pcLaunchMode", newLaunchMode);

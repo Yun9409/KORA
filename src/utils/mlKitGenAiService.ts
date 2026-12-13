@@ -136,6 +136,19 @@ export async function refreshMlKitCapabilities(force = false): Promise<MlKitCapa
           nextMap[f.id] = f;
         }
       }
+      if (
+        nextMap.speech_recognition?.status === 'available' &&
+        nextMap.speech_translation?.status !== 'available'
+      ) {
+        nextMap.speech_translation = {
+          ...nextMap.speech_translation,
+          status: 'available',
+          engineMode: 'hybrid',
+          errorCode: '',
+          reason:
+            '음성 인식(STT) + 활성 AI Core/LLM 온디바이스 하이브리드 번역 파이프라인 사용 가능',
+        };
+      }
       capabilitiesSnapshot = {
         checked: true,
         loading: false,
@@ -737,12 +750,127 @@ export async function startMlKitStt(options: {
 
 let activeSpeechTranslationListenerHandle: { remove: () => Promise<void> } | null = null;
 let activeSpeechTranslationRequestId = '';
+let hybridSpeechTranslationAbort: AbortController | null = null;
+let hybridSpeechTranslationActive = false;
+
+function localeTagToLangName(tag?: string): string {
+  const lower = (tag || '').trim().toLowerCase();
+  if (lower.startsWith('ko')) return 'Korean';
+  if (lower.startsWith('ja')) return 'Japanese';
+  if (lower.startsWith('zh')) return 'Chinese';
+  if (lower.startsWith('fr')) return 'French';
+  if (lower.startsWith('de')) return 'German';
+  if (lower.startsWith('es')) return 'Spanish';
+  if (lower.startsWith('en')) return 'English';
+  return tag || 'English';
+}
+
+function cleanTranslatedSpeechOutput(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  return trimmed
+    .replace(/^```[a-z]*\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .replace(/^["'「『]+|["'」』]+$/g, '')
+    .trim();
+}
+
+async function translateSpeechUtteranceHybrid(options: {
+  text: string;
+  sourceLocale: string;
+  targetLocale: string;
+  settings?: EngineSettings;
+  models?: LocalModel[];
+  signal?: AbortSignal;
+}): Promise<string> {
+  const clean = options.text.trim();
+  if (!clean) return '';
+  const srcName = localeTagToLangName(options.sourceLocale);
+  const dstName = localeTagToLangName(options.targetLocale);
+  const systemInstruction =
+    `You are an on-device real-time speech translator. ` +
+    `Translate the spoken input from ${srcName} into natural ${dstName}. ` +
+    `Output ONLY the translated sentence with no explanation, quotes, or markdown.`;
+
+  const aiCoreReady =
+    isNativeAndroidApp() &&
+    (capabilitiesSnapshot.features.prompt?.status === 'available' ||
+      options.settings?.activeLlmRuntime === 'aicore');
+
+  if (aiCoreReady) {
+    try {
+      const reqId = `st-hybrid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const res = await KoraOnDevice.generateAiCoreStream({
+        systemInstruction,
+        messages: [{ role: 'user', content: clean }],
+        temperature: 0.1,
+        maxOutputTokens: 256,
+        requestId: reqId,
+      });
+      const out = cleanTranslatedSpeechOutput(res?.text || '');
+      if (out) return out;
+    } catch {
+      // Fall through to active default LLM runtime
+    }
+  }
+
+  if (options.signal?.aborted) return '';
+
+  if (options.settings) {
+    const [{ sendLocalLlmChat }, { runWithLocalLlmLifecycle }] = await Promise.all([
+      import('./localBackends'),
+      import('./onDeviceLifecycle'),
+    ]);
+    const translateSettings: EngineSettings = {
+      ...options.settings,
+      temperature: 0.1,
+      maxTokens: 256,
+      streamEnabled: false,
+      enableThinking: false,
+    };
+    const runCall = async () =>
+      await sendLocalLlmChat(
+        translateSettings,
+        systemInstruction,
+        [{ role: 'user', content: clean }],
+        options.signal,
+        options.settings?.userPersonaName || '사용자'
+      );
+
+    const res =
+      translateSettings.activeLlmRuntime === 'llama_native' ||
+      translateSettings.activeLlmRuntime === 'litert_native'
+        ? await runWithLocalLlmLifecycle(
+            translateSettings,
+            options.models || [],
+            async () => await runCall(),
+            { activityLabel: '실시간 음성 번역 중…' }
+          )
+        : await runCall();
+
+    const out = cleanTranslatedSpeechOutput(res?.text || '');
+    if (out) return out;
+  }
+
+  throw new Error(
+    '번역할 AI Core(Gemini Nano) 또는 기본 LLM 모델이 준비되지 않았습니다. 설정에서 모델을 연결해 주세요.'
+  );
+}
 
 export async function stopMlKitSpeechTranslation(): Promise<void> {
   activeSpeechTranslationRequestId = '';
+  if (hybridSpeechTranslationAbort) {
+    hybridSpeechTranslationAbort.abort();
+    hybridSpeechTranslationAbort = null;
+  }
+  const wasHybrid = hybridSpeechTranslationActive;
+  hybridSpeechTranslationActive = false;
   if (activeSpeechTranslationListenerHandle) {
     await activeSpeechTranslationListenerHandle.remove().catch(() => {});
     activeSpeechTranslationListenerHandle = null;
+  }
+  if (wasHybrid) {
+    await stopMlKitStt().catch(() => {});
   }
   if (isNativeAndroidApp()) {
     await KoraOnDevice.stopMlKitSpeechTranslation().catch(() => {});
@@ -763,7 +891,102 @@ export async function startMlKitSpeechTranslation(options?: {
   const reqId = `st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   activeSpeechTranslationRequestId = reqId;
 
-  const launch = async () => {
+  const sourceLocale =
+    options?.sourceLocale ||
+    options?.settings?.mlKitGenAi?.preferredSpeechLocale ||
+    'ko-KR';
+  const targetLocale =
+    options?.targetLocale ||
+    (sourceLocale.toLowerCase().startsWith('en') ? 'ko-KR' : 'en-US');
+
+  const launchHybrid = async () => {
+    const abortCtrl = new AbortController();
+    hybridSpeechTranslationAbort = abortCtrl;
+    hybridSpeechTranslationActive = true;
+
+    let latestPartial = '';
+    let gotAnyFinal = false;
+    let pendingTranslateChain: Promise<void> = Promise.resolve();
+
+    const enqueueTranslation = (spokenText: string) => {
+      const clean = spokenText.trim();
+      if (!clean || abortCtrl.signal.aborted || activeSpeechTranslationRequestId !== reqId) {
+        return;
+      }
+      pendingTranslateChain = pendingTranslateChain.then(async () => {
+        if (abortCtrl.signal.aborted || activeSpeechTranslationRequestId !== reqId) return;
+        try {
+          const translated = await translateSpeechUtteranceHybrid({
+            text: clean,
+            sourceLocale,
+            targetLocale,
+            settings: options?.settings,
+            models: options?.models,
+            signal: abortCtrl.signal,
+          });
+          if (
+            translated &&
+            !abortCtrl.signal.aborted &&
+            activeSpeechTranslationRequestId === reqId
+          ) {
+            options?.onText?.(translated, targetLocale);
+          }
+        } catch (err) {
+          if (!abortCtrl.signal.aborted && activeSpeechTranslationRequestId === reqId) {
+            options?.onError?.(formatMlKitError(err));
+          }
+        }
+      });
+    };
+
+    const effectiveSettings = options?.settings ?? ({ mlKitGenAi: DEFAULT_MLKIT_GENAI_SETTINGS } as EngineSettings);
+    await startMlKitStt({
+      settings: effectiveSettings,
+      models: options?.models,
+      locale: sourceLocale,
+      onPartial: (partial) => {
+        latestPartial = partial;
+      },
+      onFinal: (finalText) => {
+        gotAnyFinal = true;
+        latestPartial = '';
+        enqueueTranslation(finalText);
+      },
+      onCompleted: () => {
+        if (!gotAnyFinal && latestPartial.trim()) {
+          enqueueTranslation(latestPartial);
+          latestPartial = '';
+        }
+        void pendingTranslateChain.finally(() => {
+          if (activeSpeechTranslationRequestId === reqId) {
+            hybridSpeechTranslationActive = false;
+            hybridSpeechTranslationAbort = null;
+            activeSpeechTranslationRequestId = '';
+            options?.onCompleted?.();
+          }
+        });
+      },
+      onError: (msg) => {
+        if (activeSpeechTranslationRequestId === reqId) {
+          hybridSpeechTranslationActive = false;
+          hybridSpeechTranslationAbort = null;
+          activeSpeechTranslationRequestId = '';
+          options?.onError?.(msg);
+        }
+      },
+    });
+  };
+
+  const cap = capabilitiesSnapshot.features.speech_translation;
+  const shouldUseHybrid =
+    !cap || cap.engineMode === 'hybrid' || cap.status !== 'available';
+
+  if (shouldUseHybrid) {
+    await launchHybrid();
+    return;
+  }
+
+  const launchNative = async () => {
     if (typeof KoraOnDevice.addListener === 'function') {
       activeSpeechTranslationListenerHandle = await KoraOnDevice.addListener(
         'mlKitSpeechTranslationEvent',
@@ -785,14 +1008,26 @@ export async function startMlKitSpeechTranslation(options?: {
         }
       );
     }
-    await KoraOnDevice.startMlKitSpeechTranslation({
-      sourceLocale:
-        options?.sourceLocale ||
-        options?.settings?.mlKitGenAi?.preferredSpeechLocale ||
-        'ko-KR',
-      targetLocale: options?.targetLocale || 'en-US',
-      requestId: reqId,
-    });
+    try {
+      await KoraOnDevice.startMlKitSpeechTranslation({
+        sourceLocale,
+        targetLocale,
+        requestId: reqId,
+      });
+    } catch (nativeErr) {
+      if (activeSpeechTranslationListenerHandle) {
+        await activeSpeechTranslationListenerHandle.remove().catch(() => {});
+        activeSpeechTranslationListenerHandle = null;
+      }
+      const code =
+        typeof nativeErr === 'object' && nativeErr !== null && 'code' in nativeErr
+          ? String((nativeErr as { code?: unknown }).code || '').toUpperCase()
+          : '';
+      if (code === 'PERMISSION_DENIED') {
+        throw nativeErr;
+      }
+      await launchHybrid();
+    }
   };
 
   if (options?.settings) {
@@ -802,10 +1037,10 @@ export async function startMlKitSpeechTranslation(options?: {
       models: options.models,
       activityLabel: '온디바이스 실시간 음성 번역 중…',
       keepResident: true,
-      task: launch,
+      task: launchNative,
     });
   } else {
-    await launch();
+    await launchNative();
   }
 }
 

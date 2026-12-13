@@ -5,6 +5,7 @@ import {
   Cpu,
   Download,
   FileText,
+  FolderOpen,
   HardDriveDownload,
   Image as ImageIcon,
   Languages,
@@ -20,6 +21,7 @@ import {
   Volume2,
   Wand2,
   Wrench,
+  X,
 } from 'lucide-react';
 import { DEFAULT_MLKIT_GENAI_SETTINGS } from '../data/defaults';
 import type {
@@ -38,6 +40,7 @@ import {
   type MlKitTtsVoiceInfo,
 } from '../utils/nativeBridge';
 import { ModelHubPanel } from './ModelHubPanel';
+import { MlKitSlotModelPickerModal } from './AiCoreAndRoutingPanel';
 import {
   type ActiveAiCoreRuntimeInfo,
   refreshAiCoreStatus,
@@ -58,7 +61,9 @@ import {
   releaseMlKitFeature,
   rewriteWithMlKit,
   speakWithMlKitTts,
+  startMlKitSpeechTranslation,
   startMlKitStt,
+  stopMlKitSpeechTranslation,
   stopMlKitStt,
   stopMlKitTts,
   subscribeMlKitCapabilities,
@@ -225,18 +230,44 @@ function getSystemStatusBadge(
 function getFeatureBadge(
   status: MlKitFeatureAvailabilityStatus | undefined,
   isAndroid: boolean,
-  dlState?: MlKitFeatureDownloadState
+  dlState?: MlKitFeatureDownloadState,
+  engineMode?: string,
+  hasCustomModel?: boolean
 ): { label: string; cls: string } {
   if (!isAndroid) {
+    if (hasCustomModel) {
+      return {
+        label: '로컬 모델 등록됨',
+        cls: 'bg-teal-500/15 text-teal-700 dark:text-teal-300',
+      };
+    }
     return {
       label: 'Android APK 전용',
       cls: 'bg-zinc-500/15 text-zinc-600 dark:text-zinc-300',
     };
   }
   if (status === 'available') {
+    if (engineMode === 'device_ondevice') {
+      return {
+        label: '사용 가능 (기기 온디바이스)',
+        cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+      };
+    }
+    if (engineMode === 'hybrid') {
+      return {
+        label: '사용 가능 (하이브리드)',
+        cls: 'bg-teal-500/15 text-teal-700 dark:text-teal-300',
+      };
+    }
     return {
       label: '사용 가능',
       cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+    };
+  }
+  if (hasCustomModel) {
+    return {
+      label: '사용 가능 (로컬 등록)',
+      cls: 'bg-teal-500/15 text-teal-700 dark:text-teal-300',
     };
   }
   if (status === 'unavailable') {
@@ -300,6 +331,10 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
   const [checkingAll, setCheckingAll] = useState(false);
   const [releasingAll, setReleasingAll] = useState(false);
   const [downloadingBase, setDownloadingBase] = useState(false);
+  const [slotModalTarget, setSlotModalTarget] = useState<{
+    id: MlKitGenAiFeatureId;
+    label: string;
+  } | null>(null);
 
   // Playground state
   const [playgroundTab, setPlaygroundTab] = useState<PlaygroundTab>('prompt');
@@ -316,6 +351,7 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
 
   const [audioText, setAudioText] = useState('안녕하세요. 온디바이스 AI Core 음성 테스트입니다.');
   const [sttActive, setSttActive] = useState(false);
+  const [speechTranslateActive, setSpeechTranslateActive] = useState(false);
   const [ttsState, setTtsState] = useState<{ activeItemId: string | null; speaking: boolean }>({
     activeItemId: null,
     speaking: false,
@@ -422,6 +458,7 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
       unsubDl();
       unsubTts();
       void stopMlKitStt();
+      void stopMlKitSpeechTranslation();
     };
   }, [isAndroid]);
 
@@ -625,6 +662,10 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
       setSttActive(false);
       return;
     }
+    if (speechTranslateActive) {
+      await stopMlKitSpeechTranslation();
+      setSpeechTranslateActive(false);
+    }
     const gate = await checkMlKitFeatureReadyOrExplain('speech_recognition');
     if (!gate.ready) {
       setNotice(gate.message || '음성 인식 기능을 사용할 수 없습니다.');
@@ -645,6 +686,43 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
       });
     } catch (err) {
       setSttActive(false);
+      setNotice(formatMlKitError(err));
+    }
+  };
+
+  const togglePlaygroundSpeechTranslate = async () => {
+    if (speechTranslateActive) {
+      await stopMlKitSpeechTranslation();
+      setSpeechTranslateActive(false);
+      return;
+    }
+    if (sttActive) {
+      await stopMlKitStt();
+      setSttActive(false);
+    }
+    const gate = await checkMlKitFeatureReadyOrExplain('speech_translation');
+    if (!gate.ready) {
+      setNotice(gate.message || '실시간 음성 번역 기능을 사용할 수 없습니다.');
+      return;
+    }
+    setSpeechTranslateActive(true);
+    try {
+      const sourceLocale = cfg.preferredSpeechLocale || 'ko-KR';
+      const targetLocale = sourceLocale.toLowerCase().startsWith('en') ? 'ko-KR' : 'en-US';
+      await startMlKitSpeechTranslation({
+        settings,
+        models,
+        sourceLocale,
+        targetLocale,
+        onText: (translated) => setAudioText(translated),
+        onCompleted: () => setSpeechTranslateActive(false),
+        onError: (msg) => {
+          setSpeechTranslateActive(false);
+          setNotice(msg);
+        },
+      });
+    } catch (err) {
+      setSpeechTranslateActive(false);
       setNotice(formatMlKitError(err));
     }
   };
@@ -747,14 +825,14 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
               </div>
             </div>
 
-            <label className="inline-flex items-center gap-1.5 shrink-0 cursor-pointer pt-0.5">
+            <label className="inline-flex items-center gap-1.5 min-h-[32px] shrink-0 cursor-pointer whitespace-nowrap">
               <input
                 type="checkbox"
                 checked={cfg.enabled !== false}
                 onChange={(e) => updateMlKit({ enabled: e.target.checked })}
-                className="w-4 h-4 accent-[#0284C7] rounded"
+                className="w-4 h-4 accent-[#0284C7] rounded shrink-0"
               />
-              <span className="text-xs font-semibold text-slate-800 dark:text-[#E3E3E3]">
+              <span className="text-xs font-semibold leading-none text-slate-800 dark:text-[#E3E3E3]">
                 {cfg.enabled !== false ? '켜짐' : '꺼짐'}
               </span>
             </label>
@@ -828,9 +906,9 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
                 type="button"
                 onClick={() => void handleScanAll()}
                 disabled={checkingAll}
-                className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-[#E3E3E3] flex items-center gap-1.5 disabled:opacity-50"
+                className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 text-slate-700 dark:text-[#E3E3E3] inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${checkingAll ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${checkingAll ? 'animate-spin' : ''}`} />
                 <span>상태 스캔</span>
               </button>
             )}
@@ -840,20 +918,20 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
                 type="button"
                 onClick={() => void handleDownloadBase()}
                 disabled={downloadingBase}
-                className="kora-btn-primary kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                className="kora-btn-primary kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
               >
                 {downloadingBase ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                 ) : (
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5 shrink-0" />
                 )}
                 <span>Gemini Nano 다운로드</span>
               </button>
             )}
 
             {settings.activeLlmRuntime === 'aicore' ? (
-              <span className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl text-xs font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                <CheckCircle2 className="w-3.5 h-3.5" />
+              <span className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 <span>메인 채팅 모델로 사용 중</span>
               </span>
             ) : (
@@ -864,9 +942,9 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
                   setNotice('메인 대화 엔진을 Android AICore (Gemini Nano)로 전환했습니다.');
                 }}
                 disabled={isAndroid && aiCoreInfo?.status !== 'available'}
-                className="kora-btn-tonal kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40"
+                className="kora-btn-tonal kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 disabled:opacity-40"
               >
-                <HardDriveDownload className="w-3.5 h-3.5" />
+                <HardDriveDownload className="w-3.5 h-3.5 shrink-0" />
                 <span>메인 모델로 선택</span>
               </button>
             )}
@@ -876,9 +954,9 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
                 type="button"
                 onClick={() => void handleReleaseAll()}
                 disabled={releasingAll}
-                className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-300 flex items-center gap-1.5 disabled:opacity-50"
+                className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 text-rose-600 dark:text-rose-300 inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
                 <span>세션 해제</span>
               </button>
             )}
@@ -887,9 +965,9 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenSettings}
-                className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-medium text-slate-600 dark:text-[#C4C7C5] flex items-center gap-1.5 ml-auto"
+                className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-medium leading-none whitespace-nowrap shrink-0 text-slate-600 dark:text-[#C4C7C5] inline-flex items-center justify-center gap-1.5"
               >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
                 <span>전체 설정</span>
               </button>
             )}
@@ -925,7 +1003,14 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
               {group.items.map((item) => {
                 const cap = capSnap?.features?.[item.id];
                 const dlState = downloadStates[item.id];
-                const badge = getFeatureBadge(cap?.status, isAndroid, dlState);
+                const customModel = cfg.customFeatureModels?.[item.id];
+                const badge = getFeatureBadge(
+                  cap?.status,
+                  isAndroid,
+                  dlState,
+                  cap?.engineMode,
+                  Boolean(customModel)
+                );
                 const enabledItem = !(cfg.disabledFeatures || []).includes(item.id);
                 const isDlThis = dlState?.status === 'downloading';
                 const canDownloadOrRetry =
@@ -943,28 +1028,37 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
                 return (
                   <div
                     key={item.id}
-                    className="kora-glass-tile rounded-2xl px-3.5 py-3 space-y-2"
+                    data-testid={`aicore-feature-card-${item.id}`}
+                    className="kora-glass-tile rounded-2xl px-3.5 py-3 space-y-2.5"
                   >
                     <div className="flex items-start justify-between gap-2.5">
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[13px] font-semibold text-slate-900 dark:text-[#E3E3E3]">
+                          <span className="text-[13px] font-semibold leading-snug text-slate-900 dark:text-[#E3E3E3]">
                             {item.title}
                           </span>
                           <span
-                            className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${badge.cls}`}
+                            className={`inline-flex items-center text-[10px] font-semibold leading-none px-2 py-1 rounded-full whitespace-nowrap shrink-0 ${badge.cls}`}
                           >
                             {badge.label}
                           </span>
                           {cap?.loaded && (
-                            <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+                            <span className="inline-flex items-center text-[10px] font-medium leading-none px-2 py-1 rounded-full whitespace-nowrap shrink-0 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
                               메모리 로드됨
                             </span>
                           )}
                         </div>
-                        <p className="text-[11px] text-slate-500 dark:text-[#9AA0A6]">
+                        <p className="text-[11px] text-slate-500 dark:text-[#9AA0A6] leading-snug">
                           배치: {item.usage}
                         </p>
+                        {customModel && (
+                          <div className="flex items-center gap-1.5 pt-0.5 min-w-0">
+                            <span className="inline-flex items-center gap-1.5 max-w-full px-2.5 py-1 rounded-lg text-[10.5px] font-mono font-medium bg-teal-500/12 text-teal-700 dark:text-teal-300 border border-teal-500/20 truncate">
+                              <FolderOpen className="w-3 h-3 shrink-0" />
+                              <span className="truncate">로컬: {customModel.name}</span>
+                            </span>
+                          </div>
+                        )}
                         {detailReason && (
                           <p
                             className={`text-[11px] leading-snug ${
@@ -978,71 +1072,101 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        {isDlThis ? (
+                      {cap?.status !== 'sdk_unavailable' && (
+                        <label className="inline-flex items-center justify-center min-h-[30px] cursor-pointer px-1 shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={cfg.enabled !== false && enabledItem}
+                            disabled={cfg.enabled === false}
+                            onChange={() => toggleFeature(item.id)}
+                            aria-label={`${item.title} 사용 전환`}
+                            className="w-4 h-4 accent-[#0284C7] rounded cursor-pointer"
+                          />
+                        </label>
+                      )}
+                    </div>
+
+                    {/* Aligned Component Action Row: Download/Retry + Local Model Registration */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isDlThis ? (
+                        <button
+                          type="button"
+                          onClick={() => void cancelMlKitFeatureDownload(item.id)}
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3 rounded-xl text-[11px] font-semibold leading-none whitespace-nowrap shrink-0 bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300"
+                        >
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          <span>
+                            {dlState?.percent !== null && dlState?.percent !== undefined
+                              ? `${dlState.percent}% · 취소`
+                              : '취소'}
+                          </span>
+                        </button>
+                      ) : (
+                        canDownloadOrRetry && (
                           <button
                             type="button"
-                            onClick={() => void cancelMlKitFeatureDownload(item.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300"
+                            onClick={() => void handleDownloadFeature(item.id)}
+                            disabled={anyActiveDownload}
+                            className="inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3 rounded-xl text-[11px] font-semibold leading-none whitespace-nowrap shrink-0 bg-[#0284C7] hover:bg-[#0369A1] text-white disabled:opacity-45"
                           >
-                            <Loader2 className="w-3 h-3 animate-spin" />
+                            <Download className="w-3.5 h-3.5 shrink-0" />
                             <span>
-                              {dlState?.percent !== null && dlState?.percent !== undefined
-                                ? `${dlState.percent}% · 취소`
-                                : '취소'}
+                              {dlState?.status === 'error'
+                                ? '재시도'
+                                : cap?.status === 'downloading'
+                                  ? '재확인'
+                                  : '다운로드'}
                             </span>
                           </button>
-                        ) : (
-                          canDownloadOrRetry && (
-                            <button
-                              type="button"
-                              onClick={() => void handleDownloadFeature(item.id)}
-                              disabled={anyActiveDownload}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-[#0284C7] hover:bg-[#0369A1] text-white disabled:opacity-45"
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>
-                                {dlState?.status === 'error'
-                                  ? '재시도'
-                                  : cap?.status === 'downloading'
-                                    ? '재확인'
-                                    : '다운로드'}
-                              </span>
-                            </button>
-                          )
-                        )}
+                        )
+                      )}
 
-                        {cap?.status !== 'sdk_unavailable' && (
-                          <label className="inline-flex items-center cursor-pointer p-1">
-                            <input
-                              type="checkbox"
-                              checked={cfg.enabled !== false && enabledItem}
-                              disabled={cfg.enabled === false}
-                              onChange={() => toggleFeature(item.id)}
-                              aria-label={`${item.title} 사용 전환`}
-                              className="w-4 h-4 accent-[#0284C7] rounded cursor-pointer"
-                            />
-                          </label>
-                        )}
-                      </div>
+                      <button
+                        type="button"
+                        data-testid={`aicore-register-model-${item.id}`}
+                        onClick={() => setSlotModalTarget({ id: item.id, label: item.title })}
+                        className="kora-btn-glass kora-press inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3 rounded-xl text-[11px] font-semibold leading-none whitespace-nowrap shrink-0 text-slate-700 dark:text-slate-200"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                        <span>{customModel ? '모델 교체' : '모델 등록'}</span>
+                      </button>
+
+                      {customModel && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextMap = { ...(cfg.customFeatureModels || {}) };
+                            delete nextMap[item.id];
+                            updateMlKit({ customFeatureModels: nextMap });
+                            if (isAndroid && typeof KoraOnDevice.setMlKitFeatureModelSlot === 'function') {
+                              void KoraOnDevice.setMlKitFeatureModelSlot({ feature: item.id, path: '' }).catch(() => {});
+                            }
+                            setNotice(`[${item.title}] 슬롯의 로컬 모델 연결을 해제했습니다.`);
+                          }}
+                          className="inline-flex items-center justify-center gap-1 min-h-[34px] px-2.5 rounded-xl text-[11px] font-semibold leading-none whitespace-nowrap shrink-0 bg-rose-500/12 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300"
+                        >
+                          <X className="w-3.5 h-3.5 shrink-0" />
+                          <span>연결 해제</span>
+                        </button>
+                      )}
                     </div>
 
                     {/* Text to Speech Voice Profile, Rate/Pitch, Preview Controls */}
                     {item.id === 'text_to_speech' && (
                       <div className="pt-2.5 border-t border-black/[0.06] dark:border-white/[0.08] space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-700 dark:text-slate-200">
-                            <Volume2 className="w-3.5 h-3.5 text-sky-500" />
-                            TTS 음성 프로필 · 속도/피치 ({ttsVoices.length}개 음성)
+                          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 min-w-0 truncate">
+                            <Volume2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                            <span className="truncate">TTS 음성 프로필 · 속도/피치 ({ttsVoices.length}개)</span>
                           </span>
                           <button
                             type="button"
                             onClick={() => void refreshTtsVoices(cfg.preferredSpeechLocale || 'ko-KR')}
                             disabled={loadingTtsVoices}
-                            className="text-[11px] font-medium text-sky-600 dark:text-sky-400 inline-flex items-center gap-1 hover:underline disabled:opacity-50"
+                            className="min-h-[30px] px-2 rounded-lg text-[11px] font-medium leading-none whitespace-nowrap shrink-0 text-sky-600 dark:text-sky-400 inline-flex items-center gap-1 hover:bg-sky-500/10 disabled:opacity-50"
                           >
-                            <RefreshCw className={`w-3 h-3 ${loadingTtsVoices ? 'animate-spin' : ''}`} />
-                            음성 새로고침
+                            <RefreshCw className={`w-3 h-3 shrink-0 ${loadingTtsVoices ? 'animate-spin' : ''}`} />
+                            <span>새로고침</span>
                           </button>
                         </div>
 
@@ -1115,28 +1239,28 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
                           </label>
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                           <button
                             type="button"
                             onClick={() => updateMlKit({ preferredTtsRate: 1.0, preferredTtsPitch: 1.0 })}
-                            className="text-[11px] font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                            className="kora-btn-glass min-h-[34px] px-3 rounded-xl text-[11px] font-medium leading-none whitespace-nowrap shrink-0 text-slate-600 dark:text-slate-300 inline-flex items-center justify-center"
                           >
-                            속도/피치 초기화 (1.0x)
+                            속도/피치 초기화
                           </button>
                           <button
                             type="button"
                             onClick={() => void handlePreviewSelectedTtsVoice()}
-                            className="kora-btn-primary kora-press min-h-[34px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                            className="kora-btn-primary kora-press min-h-[34px] px-3.5 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5"
                           >
                             {ttsState.speaking && ttsState.activeItemId === 'aicore-tts-card-preview' ? (
-                              <Square className="w-3.5 h-3.5 fill-current" />
+                              <Square className="w-3.5 h-3.5 fill-current shrink-0" />
                             ) : (
-                              <Play className="w-3.5 h-3.5" />
+                              <Play className="w-3.5 h-3.5 shrink-0" />
                             )}
                             <span>
                               {ttsState.speaking && ttsState.activeItemId === 'aicore-tts-card-preview'
                                 ? '미리듣기 중지'
-                                : '선택한 음성 미리듣기'}
+                                : '음성 미리듣기'}
                             </span>
                           </button>
                         </div>
@@ -1308,7 +1432,7 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setPlaygroundTab(tab.id)}
-                  className={`kora-press min-h-[36px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition ${
+                  className={`kora-press min-h-[36px] px-3 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 transition ${
                     active
                       ? 'kora-btn-primary'
                       : 'kora-btn-glass text-slate-700 dark:text-[#C4C7C5]'
@@ -1433,29 +1557,41 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
                 <button
                   type="button"
                   onClick={() => void togglePlaygroundStt()}
-                  className={`kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 ${
+                  className={`kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 ${
                     sttActive
                       ? 'bg-rose-500/20 text-rose-600 dark:text-rose-300 border border-rose-500/35'
                       : 'kora-btn-glass text-slate-800 dark:text-[#E3E3E3]'
                   }`}
                 >
-                  {sttActive ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-                  <span>{sttActive ? '음성 입력 중지' : 'STT 마이크 테스트'}</span>
+                  {sttActive ? <MicOff className="w-3.5 h-3.5 shrink-0" /> : <Mic className="w-3.5 h-3.5 shrink-0" />}
+                  <span>{sttActive ? '음성 입력 중지' : 'STT 테스트'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void togglePlaygroundSpeechTranslate()}
+                  className={`kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 ${
+                    speechTranslateActive
+                      ? 'bg-sky-500/20 text-sky-600 dark:text-sky-300 border border-sky-500/35'
+                      : 'kora-btn-glass text-slate-800 dark:text-[#E3E3E3]'
+                  }`}
+                >
+                  <Languages className="w-3.5 h-3.5 shrink-0" />
+                  <span>{speechTranslateActive ? '음성 번역 중지' : '음성 번역 테스트'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => void togglePlaygroundTts()}
-                  className="kora-btn-primary kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                  className="kora-btn-primary kora-press min-h-[38px] px-3.5 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5"
                 >
                   {ttsState.speaking && ttsState.activeItemId === 'aicore-hub-tts-test' ? (
-                    <Square className="w-3.5 h-3.5 fill-current" />
+                    <Square className="w-3.5 h-3.5 fill-current shrink-0" />
                   ) : (
-                    <Volume2 className="w-3.5 h-3.5" />
+                    <Volume2 className="w-3.5 h-3.5 shrink-0" />
                   )}
                   <span>
                     {ttsState.speaking && ttsState.activeItemId === 'aicore-hub-tts-test'
                       ? 'TTS 중지'
-                      : 'TTS 읽기 테스트'}
+                      : 'TTS 테스트'}
                   </span>
                 </button>
               </div>
@@ -1512,6 +1648,29 @@ export const AiCoreHubView: React.FC<AiCoreHubViewProps> = ({
           )}
         </section>
       </div>
+
+      <MlKitSlotModelPickerModal
+        featureId={slotModalTarget?.id ?? null}
+        featureLabel={slotModalTarget?.label ?? ''}
+        currentModel={
+          slotModalTarget ? cfg.customFeatureModels?.[slotModalTarget.id] ?? null : null
+        }
+        onRegister={(fid, model) =>
+          updateMlKit({
+            customFeatureModels: {
+              ...(cfg.customFeatureModels || {}),
+              [fid]: model,
+            },
+          })
+        }
+        onClear={(fid) => {
+          const nextMap = { ...(cfg.customFeatureModels || {}) };
+          delete nextMap[fid];
+          updateMlKit({ customFeatureModels: nextMap });
+        }}
+        onClose={() => setSlotModalTarget(null)}
+        onNotice={(msg) => setNotice(msg)}
+      />
     </div>
   );
 };

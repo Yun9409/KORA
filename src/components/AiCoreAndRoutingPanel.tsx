@@ -1,14 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Cpu,
   Download,
+  FileUp,
+  FolderOpen,
+  FolderSearch,
   HardDriveDownload,
   Loader2,
   RefreshCw,
   ShieldCheck,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   AuxiliaryEngineChoice,
@@ -16,6 +20,7 @@ import type {
   AuxiliaryRouteSlot,
   EngineSettings,
   LocalModel,
+  MlKitCustomSlotModel,
   MlKitFeatureAvailabilityStatus,
   MlKitGenAiFeatureId,
   MlKitGenAiSettings,
@@ -29,6 +34,7 @@ import {
   KoraOnDevice,
   type AiCoreAvailabilityStatus,
   type AiCoreDownloadEvent,
+  type ScannedLocalFile,
 } from '../utils/nativeBridge';
 import {
   type ActiveAiCoreRuntimeInfo,
@@ -310,10 +316,10 @@ export const AiCoreStatusCard: React.FC<AiCoreStatusCardProps> = ({
             type="button"
             onClick={() => void handleCheckStatus()}
             disabled={checking}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11.5px] font-medium bg-black/[0.05] dark:bg-white/[0.07] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-zinc-700 dark:text-zinc-200 transition disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 rounded-xl text-xs font-medium leading-none whitespace-nowrap shrink-0 bg-black/[0.05] dark:bg-white/[0.07] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-zinc-700 dark:text-zinc-200 transition disabled:opacity-50"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
-            상태 확인
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${checking ? 'animate-spin' : ''}`} />
+            <span>상태 확인</span>
           </button>
         )}
 
@@ -322,27 +328,27 @@ export const AiCoreStatusCard: React.FC<AiCoreStatusCardProps> = ({
             type="button"
             onClick={() => void handleDownload()}
             disabled={downloading}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11.5px] font-semibold bg-sky-500 hover:bg-sky-600 text-white transition disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 bg-sky-500 hover:bg-sky-600 text-white transition disabled:opacity-50"
           >
-            <Download className="w-3.5 h-3.5" />
-            모델 다운로드
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span>모델 다운로드</span>
           </button>
         )}
 
         {isSelectedAsMain ? (
-          <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11.5px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            메인 모델로 선택됨
+          <span className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span>메인 모델로 선택됨</span>
           </span>
         ) : (
           <button
             type="button"
             onClick={onSelectAiCore}
             disabled={isAndroid && info?.status !== 'available'}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11.5px] font-semibold bg-indigo-500 hover:bg-indigo-600 text-white transition disabled:opacity-40"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 rounded-xl text-xs font-semibold leading-none whitespace-nowrap shrink-0 bg-indigo-500 hover:bg-indigo-600 text-white transition disabled:opacity-40"
           >
-            <HardDriveDownload className="w-3.5 h-3.5" />
-            메인 모델로 선택
+            <HardDriveDownload className="w-3.5 h-3.5 shrink-0" />
+            <span>메인 모델로 선택</span>
           </button>
         )}
 
@@ -351,10 +357,10 @@ export const AiCoreStatusCard: React.FC<AiCoreStatusCardProps> = ({
             type="button"
             onClick={() => void handleUnload()}
             disabled={unloading}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11.5px] font-medium bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 transition disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 rounded-xl text-xs font-medium leading-none whitespace-nowrap shrink-0 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 transition disabled:opacity-50"
           >
-            <Trash2 className="w-3.5 h-3.5" />
-            세션 해제
+            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+            <span>세션 해제</span>
           </button>
         )}
       </div>
@@ -395,18 +401,44 @@ const MLKIT_HUB_GROUPS: Array<{
 function getMlKitHubBadge(
   status: MlKitFeatureAvailabilityStatus | undefined,
   isAndroid: boolean,
-  dlState?: MlKitFeatureDownloadState
+  dlState?: MlKitFeatureDownloadState,
+  engineMode?: string,
+  hasCustomModel?: boolean
 ): { label: string; badgeClass: string } {
   if (!isAndroid) {
+    if (hasCustomModel) {
+      return {
+        label: '로컬 모델 등록됨',
+        badgeClass: 'bg-teal-500/15 text-teal-600 dark:text-teal-300',
+      };
+    }
     return {
       label: 'Android APK 전용',
       badgeClass: 'bg-zinc-500/15 text-zinc-600 dark:text-zinc-300',
     };
   }
   if (status === 'available') {
+    if (engineMode === 'device_ondevice') {
+      return {
+        label: '사용 가능 (기기 온디바이스)',
+        badgeClass: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
+      };
+    }
+    if (engineMode === 'hybrid') {
+      return {
+        label: '사용 가능 (하이브리드)',
+        badgeClass: 'bg-teal-500/15 text-teal-600 dark:text-teal-300',
+      };
+    }
     return {
       label: '사용 가능',
       badgeClass: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
+    };
+  }
+  if (hasCustomModel) {
+    return {
+      label: '사용 가능 (로컬 등록)',
+      badgeClass: 'bg-teal-500/15 text-teal-600 dark:text-teal-300',
     };
   }
   if (status === 'unavailable') {
@@ -451,6 +483,316 @@ function getMlKitHubBadge(
   };
 }
 
+export const MLKIT_SLOT_MODEL_EXTENSIONS = ['.task', '.tflite', '.litertlm', '.gguf', '.onnx'] as const;
+
+export function extractModelExt(fileName: string): string {
+  const lower = (fileName || '').trim().toLowerCase();
+  for (const ext of MLKIT_SLOT_MODEL_EXTENSIONS) {
+    if (lower.endsWith(ext)) return ext;
+  }
+  return '';
+}
+
+function formatSlotFileSize(sizeBytes?: number): string {
+  if (!sizeBytes || !Number.isFinite(sizeBytes) || sizeBytes <= 0) return '';
+  if (sizeBytes >= 1024 * 1024 * 1024) {
+    return `${(sizeBytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+  if (sizeBytes >= 1024 * 1024) {
+    return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(sizeBytes / 1024))} KB`;
+}
+
+export interface MlKitSlotModelPickerModalProps {
+  featureId: MlKitGenAiFeatureId | null;
+  featureLabel: string;
+  currentModel?: MlKitCustomSlotModel | null;
+  onRegister: (featureId: MlKitGenAiFeatureId, model: MlKitCustomSlotModel) => void;
+  onClear: (featureId: MlKitGenAiFeatureId) => void;
+  onClose: () => void;
+  onNotice?: (msg: string) => void;
+}
+
+export const MlKitSlotModelPickerModal: React.FC<MlKitSlotModelPickerModalProps> = ({
+  featureId,
+  featureLabel,
+  currentModel,
+  onRegister,
+  onClear,
+  onClose,
+  onNotice,
+}) => {
+  const isAndroid = isNativeAndroidApp();
+  const webFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [scannedFiles, setScannedFiles] = useState<ScannedLocalFile[] | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setScannedFiles(null);
+    setModalError(null);
+  }, [featureId]);
+
+  if (!featureId) return null;
+
+  const commitSlotModel = async (model: MlKitCustomSlotModel) => {
+    if (isAndroid && typeof KoraOnDevice.setMlKitFeatureModelSlot === 'function') {
+      await KoraOnDevice.setMlKitFeatureModelSlot({
+        feature: featureId,
+        path: model.path,
+        name: model.name,
+        sizeBytes: model.sizeBytes,
+      }).catch(() => undefined);
+    }
+    onRegister(featureId, model);
+    onNotice?.(`[${featureLabel}] 슬롯에 로컬 모델(${model.name})을 등록했습니다.`);
+    onClose();
+  };
+
+  const handleClearSlot = async () => {
+    if (isAndroid && typeof KoraOnDevice.setMlKitFeatureModelSlot === 'function') {
+      await KoraOnDevice.setMlKitFeatureModelSlot({
+        feature: featureId,
+        path: '',
+      }).catch(() => undefined);
+    }
+    onClear(featureId);
+    onNotice?.(`[${featureLabel}] 슬롯의 로컬 모델 연결을 해제했습니다.`);
+    onClose();
+  };
+
+  const handlePickFromDevice = async () => {
+    setModalError(null);
+    if (!isAndroid) {
+      webFileInputRef.current?.click();
+      return;
+    }
+    setPicking(true);
+    try {
+      const picked = await KoraOnDevice.pickModelFile({ strictModelExt: true });
+      const ext = extractModelExt(picked.name || picked.path);
+      if (!ext) {
+        setModalError('지원하는 모델 형식(.task, .tflite, .litertlm, .gguf, .onnx)만 등록할 수 있습니다.');
+        return;
+      }
+      await commitSlotModel({
+        name: picked.name || picked.path.split(/[/\\]/).pop() || 'custom_model',
+        path: picked.path,
+        sizeBytes: picked.sizeBytes,
+        format: ext,
+        registeredAt: Date.now(),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '파일 선택에 실패했습니다.');
+      if (!msg.includes('취소')) {
+        setModalError(msg);
+      }
+    } finally {
+      setPicking(false);
+    }
+  };
+
+  const handleWebFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const ext = extractModelExt(file.name);
+    if (!ext) {
+      setModalError('지원하는 모델 형식(.task, .tflite, .litertlm, .gguf, .onnx)만 등록할 수 있습니다.');
+      return;
+    }
+    await commitSlotModel({
+      name: file.name,
+      path: `local://${file.name}`,
+      sizeBytes: file.size,
+      format: ext,
+      registeredAt: Date.now(),
+    });
+  };
+
+  const handleScanKoraModels = async () => {
+    setModalError(null);
+    if (!isAndroid) {
+      setScannedFiles([]);
+      setModalError('Download/KoraModels/ 폴더 스캔은 Android APK에서 지원됩니다. 웹에서는 [기기 파일 선택기]를 사용해 주세요.');
+      return;
+    }
+    setScanning(true);
+    try {
+      const res = await KoraOnDevice.scanLocalModels();
+      const filtered = (res.files || [])
+        .filter((f) => Boolean(extractModelExt(f.name || f.path)))
+        .sort((a, b) => {
+          const aInKora = (a.folder || a.path || '').toLowerCase().includes('koramodels') ? 0 : 1;
+          const bInKora = (b.folder || b.path || '').toLowerCase().includes('koramodels') ? 0 : 1;
+          if (aInKora !== bInKora) return aInKora - bInKora;
+          return (a.name || '').localeCompare(b.name || '');
+        });
+      setScannedFiles(filtered);
+      if (filtered.length === 0) {
+        setModalError('Download/KoraModels/ 및 공용 폴더에서 등록 가능한 모델 파일을 찾지 못했습니다.');
+      }
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : '공용 폴더 스캔에 실패했습니다.');
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 sm:p-4"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${featureLabel} 로컬 모델 등록`}
+    >
+      <div
+        className="kora-sheet w-full max-w-md rounded-3xl p-4 sm:p-5 space-y-3.5 max-h-[82vh] overflow-y-auto"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <input
+          ref={webFileInputRef}
+          type="file"
+          accept=".task,.tflite,.litertlm,.gguf,.onnx"
+          className="hidden"
+          onChange={(e) => void handleWebFileSelected(e)}
+        />
+
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 space-y-0.5">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+              로컬 모델 등록 · {featureLabel}
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-[#9AA0A6] leading-snug">
+              직접 준비한 <span className="font-mono">.task · .tflite · .litertlm · .gguf · .onnx</span> 파일을 이 기능 슬롯에 영구 연결합니다.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-500 hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+            aria-label="닫기"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {currentModel && (
+          <div className="rounded-2xl border border-teal-500/30 bg-teal-500/10 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-teal-700 dark:text-teal-300">
+                  현재 등록된 로컬 모델
+                </div>
+                <div className="text-xs font-mono font-semibold text-slate-900 dark:text-white truncate mt-0.5">
+                  {currentModel.name}
+                </div>
+                <div className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                  {currentModel.path}
+                  {currentModel.sizeBytes ? ` · ${formatSlotFileSize(currentModel.sizeBytes)}` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleClearSlot()}
+                className="min-h-[34px] px-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 text-[11px] font-semibold leading-none whitespace-nowrap inline-flex items-center justify-center gap-1 shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>연결 해제</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => void handlePickFromDevice()}
+            disabled={picking}
+            className="kora-btn-primary kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold leading-none whitespace-nowrap inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+          >
+            {picking ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <FileUp className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>기기 파일 선택</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleScanKoraModels()}
+            disabled={scanning}
+            className="kora-btn-glass kora-press min-h-[38px] px-3 rounded-xl text-xs font-semibold leading-none whitespace-nowrap text-slate-800 dark:text-slate-100 inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+          >
+            {scanning ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <FolderSearch className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+            )}
+            <span>KoraModels 스캔</span>
+          </button>
+        </div>
+
+        {modalError && (
+          <div className="rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-600 dark:text-rose-300 leading-snug">
+            {modalError}
+          </div>
+        )}
+
+        {scannedFiles && scannedFiles.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              발견된 로컬 모델 ({scannedFiles.length}개) · 탭하여 연결
+            </div>
+            <div className="max-h-52 overflow-y-auto space-y-1.5 pr-0.5">
+              {scannedFiles.map((file) => {
+                const ext = extractModelExt(file.name || file.path);
+                const isSelected = currentModel?.path === file.path;
+                return (
+                  <button
+                    key={file.path}
+                    type="button"
+                    onClick={() =>
+                      void commitSlotModel({
+                        name: file.name,
+                        path: file.path,
+                        sizeBytes: file.sizeBytes,
+                        format: ext,
+                        registeredAt: Date.now(),
+                      })
+                    }
+                    className={`w-full rounded-xl border px-3 py-2 text-left flex items-center justify-between gap-2 transition ${
+                      isSelected
+                        ? 'border-teal-500/45 bg-teal-500/12'
+                        : 'border-black/[0.06] dark:border-white/[0.08] bg-white/60 dark:bg-white/[0.04] hover:border-sky-500/40'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                        {file.name}
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        {file.folder || file.path}
+                      </div>
+                    </div>
+                    <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-sky-500/12 text-sky-700 dark:text-sky-300 whitespace-nowrap shrink-0">
+                      {formatSlotFileSize(file.sizeBytes) || ext}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
 export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
   settings,
   onUpdateMlKitSettings,
@@ -465,6 +807,10 @@ export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
     Partial<Record<MlKitGenAiFeatureId, MlKitFeatureDownloadState>>
   >({});
   const [releasingAll, setReleasingAll] = useState(false);
+  const [slotModalTarget, setSlotModalTarget] = useState<{
+    id: MlKitGenAiFeatureId;
+    label: string;
+  } | null>(null);
 
   useEffect(() => {
     const unsubCap = subscribeMlKitCapabilities(setSnap);
@@ -530,15 +876,15 @@ export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
         compact ? 'p-3.5' : 'p-4'
       } space-y-3.5`}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2.5">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <Sparkles className="w-4 h-4 text-sky-500 shrink-0" />
-            <h4 className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
+            <h4 className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
               ML Kit GenAI 기능 허브
             </h4>
             <span
-              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+              className={`inline-flex items-center text-[10px] font-semibold leading-none whitespace-nowrap shrink-0 px-2 py-0.5 rounded-full ${
                 cfg.enabled !== false
                   ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
                   : 'bg-zinc-500/15 text-zinc-500 dark:text-zinc-400'
@@ -571,10 +917,10 @@ export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
             <button
               type="button"
               onClick={onOpenAiCoreHub}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-semibold bg-sky-500/12 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/20 transition"
+              className="inline-flex items-center justify-center gap-1 min-h-[32px] px-2.5 rounded-xl text-[11px] font-semibold leading-none whitespace-nowrap shrink-0 bg-sky-500/12 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/20 transition"
             >
-              <Cpu className="w-3 h-3" />
-              AI Core 허브
+              <Cpu className="w-3 h-3 shrink-0" />
+              <span>AI Core 허브</span>
             </button>
           )}
           {isAndroid && (
@@ -582,13 +928,13 @@ export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
               type="button"
               onClick={() => void refreshMlKitCapabilities(true)}
               disabled={snap?.loading}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-medium bg-black/[0.05] dark:bg-white/[0.07] hover:bg-black/[0.09] text-zinc-700 dark:text-zinc-200 transition"
+              className="inline-flex items-center justify-center gap-1 min-h-[32px] px-2.5 rounded-xl text-[11px] font-medium leading-none whitespace-nowrap shrink-0 bg-black/[0.05] dark:bg-white/[0.07] hover:bg-black/[0.09] text-zinc-700 dark:text-zinc-200 transition"
             >
-              <RefreshCw className={`w-3 h-3 ${snap?.loading ? 'animate-spin' : ''}`} />
-              스캔
+              <RefreshCw className={`w-3 h-3 shrink-0 ${snap?.loading ? 'animate-spin' : ''}`} />
+              <span>스캔</span>
             </button>
           )}
-          <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+          <label className="inline-flex items-center gap-1.5 min-h-[32px] px-1 cursor-pointer text-[11px] font-semibold leading-none whitespace-nowrap shrink-0 text-zinc-800 dark:text-zinc-200">
             <input
               type="checkbox"
               checked={cfg.enabled !== false}
@@ -598,7 +944,7 @@ export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
                   enabled: e.target.checked,
                 })
               }
-              className="w-4 h-4 accent-sky-500 rounded"
+              className="w-4 h-4 accent-sky-500 rounded shrink-0"
             />
             <span>사용</span>
           </label>
@@ -618,7 +964,14 @@ export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
               {grp.items.map((fid) => {
                 const cap = snap?.features?.[fid];
                 const dlState = downloadStates[fid];
-                const badge = getMlKitHubBadge(cap?.status, isAndroid, dlState);
+                const customModel = cfg.customFeatureModels?.[fid];
+                const badge = getMlKitHubBadge(
+                  cap?.status,
+                  isAndroid,
+                  dlState,
+                  cap?.engineMode,
+                  Boolean(customModel)
+                );
                 const enabledItem = !(cfg.disabledFeatures || []).includes(fid);
                 const isDlThis = dlState?.status === 'downloading';
                 const canRetryOrDownload =
@@ -630,48 +983,72 @@ export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
                   dlState?.status === 'error' && dlState.errorMessage
                     ? dlState.errorMessage
                     : cap?.reason;
+                const featureLabel = cap?.label || fid;
                 return (
                   <div
                     key={fid}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-2 bg-white/70 dark:bg-zinc-900/60 border border-black/[0.04] dark:border-white/[0.05]"
+                    className="rounded-lg px-2.5 py-2.5 bg-white/70 dark:bg-zinc-900/60 border border-black/[0.04] dark:border-white/[0.05] space-y-2"
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11.5px] font-semibold text-zinc-800 dark:text-zinc-100">
-                          {cap?.label || fid}
-                        </span>
-                        <span
-                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${badge.badgeClass}`}
-                        >
-                          {badge.label}
-                        </span>
-                        {cap?.loaded && (
-                          <span className="text-[9.5px] px-1.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
-                            로드됨
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11.5px] font-semibold text-zinc-800 dark:text-zinc-100 leading-snug">
+                            {featureLabel}
                           </span>
+                          <span
+                            className={`inline-flex items-center text-[10px] font-semibold leading-none px-2 py-1 rounded-full whitespace-nowrap shrink-0 ${badge.badgeClass}`}
+                          >
+                            {badge.label}
+                          </span>
+                          {cap?.loaded && (
+                            <span className="inline-flex items-center text-[9.5px] leading-none px-1.5 py-1 rounded-full whitespace-nowrap shrink-0 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+                              로드됨
+                            </span>
+                          )}
+                        </div>
+                        {customModel && (
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-md text-[10px] font-mono font-medium bg-teal-500/12 text-teal-700 dark:text-teal-300 border border-teal-500/20 truncate">
+                              <FolderOpen className="w-3 h-3 shrink-0" />
+                              <span className="truncate">{customModel.name}</span>
+                            </span>
+                          </div>
+                        )}
+                        {detailReason && (
+                          <div
+                            className={`text-[10px] leading-snug line-clamp-2 ${
+                              dlState?.status === 'error'
+                                ? 'text-rose-600 dark:text-rose-300'
+                                : 'text-zinc-500 dark:text-zinc-400'
+                            }`}
+                          >
+                            {detailReason}
+                          </div>
                         )}
                       </div>
-                      {detailReason && (
-                        <div
-                          className={`text-[10px] mt-0.5 leading-snug line-clamp-2 ${
-                            dlState?.status === 'error'
-                              ? 'text-rose-600 dark:text-rose-300'
-                              : 'text-zinc-500 dark:text-zinc-400'
-                          }`}
-                        >
-                          {detailReason}
-                        </div>
+
+                      {cap?.status !== 'sdk_unavailable' && (
+                        <label className="inline-flex items-center justify-center min-h-[28px] px-0.5 shrink-0 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={cfg.enabled !== false && enabledItem}
+                            disabled={cfg.enabled === false}
+                            onChange={() => toggleFeatureEnabled(fid)}
+                            title="이 기능 UI/연동 활성화"
+                            className="w-4 h-4 accent-sky-500 rounded cursor-pointer"
+                          />
+                        </label>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {isDlThis ? (
                         <button
                           type="button"
                           onClick={() => void handleCancelDownload(fid)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300"
+                          className="inline-flex items-center justify-center gap-1 min-h-[32px] px-2.5 rounded-lg text-[10.5px] font-semibold leading-none whitespace-nowrap shrink-0 bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300"
                         >
-                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <Loader2 className="w-3 h-3 animate-spin shrink-0" />
                           <span>
                             {dlState?.percent !== null && dlState?.percent !== undefined
                               ? `${dlState.percent}% · 취소`
@@ -684,9 +1061,9 @@ export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
                             type="button"
                             onClick={() => void handleDownloadFeature(fid)}
                             disabled={anyActiveDownload}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-semibold bg-sky-500 hover:bg-sky-600 text-white disabled:opacity-50"
+                            className="inline-flex items-center justify-center gap-1 min-h-[32px] px-2.5 rounded-lg text-[10.5px] font-semibold leading-none whitespace-nowrap shrink-0 bg-sky-500 hover:bg-sky-600 text-white disabled:opacity-50"
                           >
-                            <Download className="w-3 h-3" />
+                            <Download className="w-3 h-3 shrink-0" />
                             <span>
                               {dlState?.status === 'error'
                                 ? '재시도'
@@ -697,15 +1074,36 @@ export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
                           </button>
                         )
                       )}
-                      {cap?.status !== 'sdk_unavailable' && (
-                        <input
-                          type="checkbox"
-                          checked={cfg.enabled !== false && enabledItem}
-                          disabled={cfg.enabled === false}
-                          onChange={() => toggleFeatureEnabled(fid)}
-                          title="이 기능 UI/연동 활성화"
-                          className="w-3.5 h-3.5 accent-sky-500 rounded cursor-pointer"
-                        />
+
+                      <button
+                        type="button"
+                        onClick={() => setSlotModalTarget({ id: fid, label: featureLabel })}
+                        className="inline-flex items-center justify-center gap-1 min-h-[32px] px-2.5 rounded-lg text-[10.5px] font-semibold leading-none whitespace-nowrap shrink-0 bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.09] dark:hover:bg-white/[0.14] text-zinc-700 dark:text-zinc-200 border border-black/[0.06] dark:border-white/[0.09] transition"
+                      >
+                        <FolderOpen className="w-3 h-3 text-teal-600 dark:text-teal-400 shrink-0" />
+                        <span>{customModel ? '모델 교체' : '모델 등록'}</span>
+                      </button>
+
+                      {customModel && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextMap = { ...(cfg.customFeatureModels || {}) };
+                            delete nextMap[fid];
+                            onUpdateMlKitSettings({
+                              ...cfg,
+                              customFeatureModels: nextMap,
+                            });
+                            if (isAndroid && typeof KoraOnDevice.setMlKitFeatureModelSlot === 'function') {
+                              void KoraOnDevice.setMlKitFeatureModelSlot({ feature: fid, path: '' }).catch(() => {});
+                            }
+                            onStatusChange?.(`[${featureLabel}] 로컬 모델 연결을 해제했습니다.`);
+                          }}
+                          className="inline-flex items-center justify-center gap-1 min-h-[32px] px-2 rounded-lg text-[10.5px] font-medium leading-none whitespace-nowrap shrink-0 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 transition"
+                        >
+                          <X className="w-3 h-3 shrink-0" />
+                          <span>해제</span>
+                        </button>
                       )}
                     </div>
                   </div>
@@ -767,13 +1165,40 @@ export const MlKitGenAiHubCard: React.FC<MlKitGenAiHubCardProps> = ({
             type="button"
             onClick={() => void handleReleaseAll()}
             disabled={releasingAll}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-medium bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 transition disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-1 min-h-[32px] px-2.5 rounded-xl text-[11px] font-medium leading-none whitespace-nowrap shrink-0 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 transition disabled:opacity-50"
           >
-            <Trash2 className="w-3 h-3" />
-            전체 세션 해제
+            <Trash2 className="w-3 h-3 shrink-0" />
+            <span>전체 세션 해제</span>
           </button>
         )}
       </div>
+
+      <MlKitSlotModelPickerModal
+        featureId={slotModalTarget?.id ?? null}
+        featureLabel={slotModalTarget?.label ?? ''}
+        currentModel={
+          slotModalTarget ? cfg.customFeatureModels?.[slotModalTarget.id] ?? null : null
+        }
+        onRegister={(fid, model) =>
+          onUpdateMlKitSettings({
+            ...cfg,
+            customFeatureModels: {
+              ...(cfg.customFeatureModels || {}),
+              [fid]: model,
+            },
+          })
+        }
+        onClear={(fid) => {
+          const nextMap = { ...(cfg.customFeatureModels || {}) };
+          delete nextMap[fid];
+          onUpdateMlKitSettings({
+            ...cfg,
+            customFeatureModels: nextMap,
+          });
+        }}
+        onClose={() => setSlotModalTarget(null)}
+        onNotice={onStatusChange}
+      />
     </div>
   );
 };

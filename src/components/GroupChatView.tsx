@@ -1475,7 +1475,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                   disabled={isSending}
                   onClick={() => void runCharacterTurns(activeGroup, char.id, 1)}
                   title={`${char.name} 바로 발언시키기`}
-                  className="kora-btn-glass kora-press h-8 pl-1.5 pr-2.5 rounded-full text-xs font-medium text-slate-800 dark:text-[#E3E3E3] flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-45"
+                  className="kora-btn-glass kora-press h-8 pl-1.5 pr-2.5 rounded-full text-xs font-medium leading-none text-slate-800 dark:text-[#E3E3E3] inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-45"
                 >
                   {char.avatar ? (
                     <CharacterAvatar
@@ -1497,7 +1497,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                   type="button"
                   disabled={isSending}
                   onClick={() => void runCharacterTurns(activeGroup, undefined, 1)}
-                  className="kora-press h-8 px-3 rounded-full bg-[var(--kora-tonal-bg)] text-[var(--kora-tonal-text)] text-[11px] font-semibold whitespace-nowrap shrink-0 disabled:opacity-45"
+                  className="kora-press h-8 px-3 rounded-full bg-[var(--kora-tonal-bg)] text-[var(--kora-tonal-text)] text-[11px] font-semibold leading-none inline-flex items-center justify-center whitespace-nowrap shrink-0 disabled:opacity-45"
                 >
                   + 이어 말하기
                 </button>
@@ -1837,14 +1837,14 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setCreatePanelOpen(true)}
-                  className="kora-btn-primary min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center whitespace-nowrap"
+                  className="kora-btn-primary min-h-[40px] px-3 rounded-xl text-xs font-semibold leading-none flex items-center justify-center whitespace-nowrap shrink-0"
                 >
                   첫 그룹방 만들기
                 </button>
                 <button
                   type="button"
                   onClick={onOpenWorldviewEditor}
-                  className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  className="kora-btn-glass min-h-[40px] px-3 rounded-xl text-xs font-semibold leading-none text-slate-700 dark:text-slate-100 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <BookOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                   그룹 세계관 설정
@@ -1916,9 +1916,9 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                             </span>
                           )}
                         </div>
-                        <div className="flex items-center gap-1.5 text-slate-400 shrink-0">
+                        <div className="flex items-center gap-1 text-slate-400 shrink-0">
                           {settings.showMessageTimestamps !== false && (
-                            <span className="tabular-nums">{msg.createdAt}</span>
+                            <span className="tabular-nums leading-none whitespace-nowrap">{msg.createdAt}</span>
                           )}
                           <button
                             type="button"
@@ -1927,7 +1927,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                               setEditingMsgId(msg.id);
                               setEditingContent(msg.content);
                             }}
-                            className="hover:text-[#3B9EFF] disabled:opacity-35 disabled:pointer-events-none"
+                            className="w-6 h-6 rounded-md inline-flex items-center justify-center shrink-0 hover:text-[#3B9EFF] disabled:opacity-35 disabled:pointer-events-none"
                             aria-label="메시지 편집"
                           >
                             <Edit3 className="w-3 h-3" />
@@ -1936,7 +1936,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                             type="button"
                             disabled={isSending}
                             onClick={() => handleDeleteMsg(msg.id)}
-                            className="hover:text-rose-500 disabled:opacity-35 disabled:pointer-events-none"
+                            className="w-6 h-6 rounded-md inline-flex items-center justify-center shrink-0 hover:text-rose-500 disabled:opacity-35 disabled:pointer-events-none"
                             aria-label="메시지 삭제"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -1993,14 +1993,14 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                             <button
                               type="button"
                               onClick={() => setEditingMsgId(null)}
-                              className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px]"
+                              className="kora-btn-glass min-h-[30px] px-2.5 rounded-lg text-[11px] font-medium leading-none inline-flex items-center justify-center whitespace-nowrap shrink-0"
                             >
                               취소
                             </button>
                             <button
                               type="button"
                               onClick={() => handleSaveEditMsg(msg.id)}
-                              className="kora-btn-primary h-7 px-2.5 rounded-lg text-[11px]"
+                              className="kora-btn-primary min-h-[30px] px-2.5 rounded-lg text-[11px] font-semibold leading-none inline-flex items-center justify-center whitespace-nowrap shrink-0"
                             >
                               저장
                             </button>
