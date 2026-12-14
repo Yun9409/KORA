@@ -2,6 +2,7 @@ export type CartridgeKind =
   | 'builtin_risu'
   | 'builtin_aicore'
   | 'builtin_agents'
+  | 'builtin_sd_studio'
   | 'builtin_nightmare'
   | 'builtin_image'
   | 'builtin_chat'

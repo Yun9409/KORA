@@ -7,6 +7,7 @@ import type {
   MlKitGenAiSettings,
   RisuPreset,
 } from '../types/studio';
+import { DEFAULT_SD_STUDIO_SETTINGS } from '../utils/sdStudioHelpers';
 
 export const DEFAULT_AUXILIARY_MODEL_ROUTING: AuxiliaryModelRouting = {
   ltm: { engine: 'main' },
@@ -172,6 +173,7 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
 
   sdBaseUrl: 'http://127.0.0.1:8081',
   sdModelName: '',
+  sdStudio: DEFAULT_SD_STUDIO_SETTINGS,
   nightmareBaseUrl: 'http://127.0.0.1:8820',
   nightmareModelName: '',
   nightmareFlow: 'current',

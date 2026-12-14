@@ -1,0 +1,1025 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Cpu,
+  FileCode2,
+  FolderSync,
+  HardDrive,
+  Layers,
+  Plus,
+  Sliders,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {
+  ActiveLoraItem,
+  SdEmbeddingItem,
+  SdLoraApplyMode,
+  SdModelConfig,
+  SdSharedStoragePaths,
+  SdTriState,
+} from '../types/studio';
+import { useOverlayBackHandler } from '../utils/backNavigation';
+import type { EmbeddedNightmareSharedFile } from '../utils/nativeBridge';
+import {
+  createSdModelConfig,
+  isDitModelCandidate,
+  SD_LORA_APPLY_MODES,
+  SD_PREDICTION_PILLS,
+  SD_RUNTIME_BACKEND_PILLS,
+  SD_VAE_FORMAT_PILLS,
+  SD_WEIGHT_TYPE_PILLS,
+} from '../utils/sdStudioHelpers';
+
+interface SdModelConfigModalProps {
+  open: boolean;
+  model: SdModelConfig | null;
+  isNew?: boolean;
+  sharedPaths: SdSharedStoragePaths;
+  nightmareSharedFiles?: EmbeddedNightmareSharedFile[];
+  onClose: () => void;
+  onSave: (updated: SdModelConfig) => void;
+  onDelete?: (id: string) => void;
+}
+
+const TRI_LABELS: Array<{ id: SdTriState; label: string }> = [
+  { id: 'default', label: '기본값' },
+  { id: 'on', label: '켬' },
+  { id: 'off', label: '끔' },
+];
+
+const TriPillSelector: React.FC<{
+  label: string;
+  hint?: string;
+  value?: SdTriState;
+  onChange: (next: SdTriState) => void;
+}> = ({ label, hint, value = 'default', onChange }) => (
+  <div className="space-y-1">
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+        {label}
+      </span>
+      {hint && <span className="text-[10px] text-slate-400 truncate">{hint}</span>}
+    </div>
+    <div className="inline-flex rounded-xl p-0.5 bg-slate-900/[0.06] dark:bg-white/[0.06] border border-slate-200/70 dark:border-white/[0.08]">
+      {TRI_LABELS.map((opt) => {
+        const active = value === opt.id;
+        return (
+          <button
+            key={opt.id}
+            type="button"
+            onClick={() => onChange(opt.id)}
+            className={`px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+              active
+                ? 'bg-[#3B9EFF] text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  </div>
+);
+
+export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
+  open,
+  model,
+  isNew = false,
+  sharedPaths,
+  nightmareSharedFiles = [],
+  onClose,
+  onSave,
+  onDelete,
+}) => {
+  useOverlayBackHandler(open, onClose);
+
+  const [draft, setDraft] = useState<SdModelConfig | null>(null);
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>({
+    files: true,
+    encoders: false,
+    loras: true,
+    adapters: false,
+    runtime: false,
+    precision: true,
+    performance: false,
+  });
+  const [newLoraName, setNewLoraName] = useState('');
+  const [newLoraWeight, setNewLoraWeight] = useState('1.0');
+  const [newEmbName, setNewEmbName] = useState('');
+  const [newEmbPath, setNewEmbPath] = useState('');
+
+  useEffect(() => {
+    if (open && model) {
+      setDraft({ ...model, tags: [...(model.tags || [])], runtimeTags: [...(model.runtimeTags || [])] });
+    } else if (!open) {
+      setDraft(null);
+    }
+  }, [open, model]);
+
+  const sharedModelHints = useMemo(
+    () => nightmareSharedFiles.filter((f) => f.kind === 'model'),
+    [nightmareSharedFiles]
+  );
+  const sharedVaeHints = useMemo(
+    () => nightmareSharedFiles.filter((f) => f.kind === 'vae'),
+    [nightmareSharedFiles]
+  );
+  const sharedLoraHints = useMemo(
+    () => nightmareSharedFiles.filter((f) => f.kind === 'lora'),
+    [nightmareSharedFiles]
+  );
+  const sharedEncoderHints = useMemo(
+    () => nightmareSharedFiles.filter((f) => f.kind === 'encoder'),
+    [nightmareSharedFiles]
+  );
+
+  if (!open || !draft) return null;
+
+  const toggleSection = (key: string) => {
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const patchDraft = (patch: Partial<SdModelConfig>) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, ...patch };
+      // Apply automatic q4_0 quantization if user switches to DiT or enters a DiT path while weightType is default
+      const becameDit =
+        patch.kind === 'dit' ||
+        (typeof patch.diffusionModelPath === 'string' && patch.diffusionModelPath.trim().length > 0);
+      if (becameDit && (!next.weightType || next.weightType === 'default')) {
+        next.weightType = 'q4_0';
+        const tagSet = new Set(next.tags || []);
+        tagSet.add('dit');
+        tagSet.add('q4_0');
+        next.tags = Array.from(tagSet);
+      }
+      return next;
+    });
+  };
+
+  const isDit = isDitModelCandidate(draft);
+
+  const handleSave = () => {
+    const finalized = createSdModelConfig(draft);
+    onSave(finalized);
+    onClose();
+  };
+
+  const addPinnedLora = () => {
+    const clean = newLoraName.trim();
+    if (!clean) return;
+    const parsedWeight = Number(newLoraWeight);
+    const weight = Number.isFinite(parsedWeight) ? parsedWeight : 1;
+    const item: ActiveLoraItem = {
+      id: `pin-lora-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: clean,
+      filePath: clean,
+      weight,
+      enabled: true,
+    };
+    patchDraft({ pinnedLoras: [...(draft.pinnedLoras || []), item] });
+    setNewLoraName('');
+    setNewLoraWeight('1.0');
+  };
+
+  const addEmbedding = () => {
+    const clean = newEmbName.trim();
+    if (!clean) return;
+    const item: SdEmbeddingItem = {
+      id: `emb-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: clean,
+      path: newEmbPath.trim() || undefined,
+    };
+    patchDraft({ embeddings: [...(draft.embeddings || []), item] });
+    setNewEmbName('');
+    setNewEmbPath('');
+  };
+
+  const renderAccordionHeader = (
+    key: string,
+    icon: React.ReactNode,
+    title: string,
+    badge?: string
+  ) => {
+    const expanded = Boolean(openSections[key]);
+    return (
+      <button
+        type="button"
+        onClick={() => toggleSection(key)}
+        className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          {icon}
+          <span className="text-xs font-bold tracking-wide text-slate-900 dark:text-white truncate">
+            {title}
+          </span>
+          {badge && (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF]">
+              {badge}
+            </span>
+          )}
+        </div>
+        {expanded ? (
+          <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+        ) : (
+          <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+        )}
+      </button>
+    );
+  };
+
+  const inputCls =
+    'kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none';
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="SD 모델 설정"
+    >
+      <div className="kora-surface w-full sm:max-w-2xl h-[92vh] sm:h-[88vh] rounded-t-3xl sm:rounded-3xl border border-slate-200/80 dark:border-white/[0.1] flex flex-col overflow-hidden shadow-2xl">
+        {/* Header */}
+        <div className="kora-header shrink-0 px-4 py-3 flex items-center justify-between gap-3 border-b border-slate-200/70 dark:border-white/[0.08]">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Sliders className="w-4 h-4 text-[#3B9EFF] shrink-0" />
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                {isNew ? '새 SD 모델 설정' : `모델 설정 · ${draft.name}`}
+              </h2>
+              {isDit && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-violet-500/18 text-violet-600 dark:text-violet-300">
+                  DiT · {draft.weightType && draft.weightType !== 'default' ? draft.weightType : 'q4_0'}
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+              기본값이 아닌 활성 항목만 `sd` 로드/생성 페이로드에 포함됩니다.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="kora-btn-glass h-8 w-8 rounded-xl flex items-center justify-center text-slate-500 dark:text-slate-300 shrink-0"
+            aria-label="닫기"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3">
+          {/* Basic Name & Kind */}
+          <div className="kora-glass-tile rounded-2xl p-3.5 space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  모델 표시 이름
+                </label>
+                <input
+                  type="text"
+                  value={draft.name}
+                  onChange={(e) => patchDraft({ name: e.target.value })}
+                  placeholder="예: [MOSS] Miaomiao Harem"
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  모델 아키텍처 종류
+                </label>
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: 'checkpoint', label: 'Checkpoint' },
+                      { id: 'dit', label: 'DiT (q4_0)' },
+                      { id: 'api', label: 'API/원격' },
+                    ] as const
+                  ).map((k) => {
+                    const active = draft.kind === k.id;
+                    return (
+                      <button
+                        key={k.id}
+                        type="button"
+                        onClick={() => patchDraft({ kind: k.id })}
+                        className={`h-9 rounded-xl text-[11px] font-semibold border transition-colors ${
+                          active
+                            ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                            : 'kora-btn-glass text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {k.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {sharedPaths.shareNightmarePaths && (
+              <div className="flex items-start gap-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-3 py-2 text-[11px] text-emerald-700 dark:text-emerald-300">
+                <FolderSync className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <span className="font-semibold">Nightmare 모델·VAE·LoRA 경로 공유 활성</span>
+                  {sharedPaths.modelsDir ? (
+                    <p className="font-mono text-[10px] opacity-85 truncate">
+                      {sharedPaths.modelsDir}
+                    </p>
+                  ) : (
+                    <p className="text-[10px] opacity-85">
+                      상대 파일명만 입력해도 Nightmare와 동일한 저장 폴더를 참조해 중복 복사를 방지합니다.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <datalist id="kora-sd-shared-models">
+            {sharedModelHints.map((f) => (
+              <option key={f.path} value={f.path}>
+                {f.name} (Nightmare 공유)
+              </option>
+            ))}
+          </datalist>
+          <datalist id="kora-sd-shared-vaes">
+            {sharedVaeHints.map((f) => (
+              <option key={f.path} value={f.path}>
+                {f.name} (Nightmare 공유)
+              </option>
+            ))}
+          </datalist>
+          <datalist id="kora-sd-shared-loras">
+            {sharedLoraHints.map((f) => (
+              <option key={f.path} value={f.path}>
+                {f.name} (Nightmare 공유)
+              </option>
+            ))}
+          </datalist>
+          <datalist id="kora-sd-shared-encoders">
+            {sharedEncoderHints.map((f) => (
+              <option key={f.path} value={f.path}>
+                {f.name} (Nightmare 공유)
+              </option>
+            ))}
+          </datalist>
+
+          {/* 1. 모델 파일 */}
+          <div className="kora-glass-tile rounded-2xl overflow-hidden">
+            {renderAccordionHeader(
+              'files',
+              <HardDrive className="w-4 h-4 text-[#3B9EFF] shrink-0" />,
+              '모델 파일',
+              draft.checkpointPath || draft.diffusionModelPath ? '지정됨' : undefined
+            )}
+            {openSections.files && (
+              <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 border-t border-slate-200/60 dark:border-white/[0.06]">
+                <div>
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Checkpoint (SD 1.5 / SDXL / Illustrious)
+                  </label>
+                  <input
+                    type="text"
+                    list="kora-sd-shared-models"
+                    value={draft.checkpointPath || ''}
+                    onChange={(e) => patchDraft({ checkpointPath: e.target.value })}
+                    placeholder="모델 파일명 또는 공유 경로"
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Diffusion model (DiT · FLUX / MOSS / Z-Image / Qwen)
+                    </label>
+                    <span className="text-[10px] font-mono text-violet-500 dark:text-violet-300">
+                      미지정 시 q4_0 자동 적용
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    list="kora-sd-shared-models"
+                    value={draft.diffusionModelPath || ''}
+                    onChange={(e) => patchDraft({ diffusionModelPath: e.target.value })}
+                    placeholder="DiT standalone diffusion 파일 경로"
+                    className={inputCls}
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      High-noise diffusion model
+                    </label>
+                    <input
+                      type="text"
+                      list="kora-sd-shared-models"
+                      value={draft.highNoiseDiffusionModelPath || ''}
+                      onChange={(e) => patchDraft({ highNoiseDiffusionModelPath: e.target.value })}
+                      placeholder="선택 사항"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      Unconditional diffusion model
+                    </label>
+                    <input
+                      type="text"
+                      list="kora-sd-shared-models"
+                      value={draft.uncondDiffusionModelPath || ''}
+                      onChange={(e) => patchDraft({ uncondDiffusionModelPath: e.target.value })}
+                      placeholder="선택 사항"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      VAE
+                    </label>
+                    <input
+                      type="text"
+                      list="kora-sd-shared-vaes"
+                      value={draft.vaePath || ''}
+                      onChange={(e) => patchDraft({ vaePath: e.target.value })}
+                      placeholder="Nightmare 공유 VAE 또는 경로"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      TAE (Tiny AutoEncoder)
+                    </label>
+                    <input
+                      type="text"
+                      list="kora-sd-shared-vaes"
+                      value={draft.taePath || ''}
+                      onChange={(e) => patchDraft({ taePath: e.target.value })}
+                      placeholder="선택 사항"
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 2. TEXT & VISION ENCODERS */}
+          <div className="kora-glass-tile rounded-2xl overflow-hidden">
+            {renderAccordionHeader(
+              'encoders',
+              <FileCode2 className="w-4 h-4 text-sky-400 shrink-0" />,
+              'TEXT & VISION ENCODERS'
+            )}
+            {openSections.encoders && (
+              <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-slate-200/60 dark:border-white/[0.06]">
+                {(
+                  [
+                    ['clipLPath', 'CLIP-L'],
+                    ['clipGPath', 'CLIP-G'],
+                    ['t5xxlPath', 'T5-XXL'],
+                    ['llmPath', 'LLM text encoder (GGUF)'],
+                    ['llmVisionPath', 'LLM vision encoder (mmproj)'],
+                    ['clipVisionPath', 'CLIP vision'],
+                    ['tokenizerPath', 'Tokenizer (tokenizer.json)'],
+                  ] as const
+                ).map(([field, label]) => (
+                  <div key={field}>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      {label}
+                    </label>
+                    <input
+                      type="text"
+                      list="kora-sd-shared-encoders"
+                      value={draft[field] || ''}
+                      onChange={(e) => patchDraft({ [field]: e.target.value })}
+                      placeholder="기본값 (자동)"
+                      className={inputCls}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 3. LORAS & EMBEDDINGS */}
+          <div className="kora-glass-tile rounded-2xl overflow-hidden">
+            {renderAccordionHeader(
+              'loras',
+              <Layers className="w-4 h-4 text-pink-400 shrink-0" />,
+              'LORAS & EMBEDDINGS',
+              (draft.pinnedLoras?.length || 0) > 0
+                ? `${draft.pinnedLoras!.length}개 고정`
+                : undefined
+            )}
+            {openSections.loras && (
+              <div className="px-3.5 pb-3.5 pt-2 space-y-3 border-t border-slate-200/60 dark:border-white/[0.06]">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                    LoRA Apply Mode
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SD_LORA_APPLY_MODES.map((mode) => {
+                      const active = (draft.loraApplyMode || 'default') === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => patchDraft({ loraApplyMode: mode as SdLoraApplyMode })}
+                          className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold border transition-colors ${
+                            active
+                              ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                              : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {mode === 'default' ? '기본값' : mode}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Model Pinned LoRAs */}
+                <div className="space-y-2">
+                  <span className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    모델 고정 LoRA (가중치 범위 제한 없음 · Slider LoRA 지원)
+                  </span>
+                  {(draft.pinnedLoras || []).map((l, idx) => (
+                    <div
+                      key={l.id}
+                      className="flex items-center gap-2 rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] px-2.5 py-2 border border-slate-200/60 dark:border-white/[0.06]"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={l.enabled !== false}
+                        onChange={(e) => {
+                          const next = [...(draft.pinnedLoras || [])];
+                          next[idx] = { ...l, enabled: e.target.checked };
+                          patchDraft({ pinnedLoras: next });
+                        }}
+                        className="accent-[#3B9EFF] shrink-0"
+                        aria-label={`${l.name} 활성`}
+                      />
+                      <span className="flex-1 min-w-0 text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
+                        {l.name}
+                      </span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={l.weight}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          const next = [...(draft.pinnedLoras || [])];
+                          next[idx] = { ...l, weight: Number.isFinite(v) ? v : 0 };
+                          patchDraft({ pinnedLoras: next });
+                        }}
+                        className="kora-input w-20 h-8 px-2 rounded-lg text-xs font-mono text-right text-slate-900 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchDraft({
+                            pinnedLoras: (draft.pinnedLoras || []).filter((_, i) => i !== idx),
+                          })
+                        }
+                        className="text-slate-400 hover:text-rose-500 p-1"
+                        aria-label="고정 LoRA 제거"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <input
+                      type="text"
+                      list="kora-sd-shared-loras"
+                      value={newLoraName}
+                      onChange={(e) => setNewLoraName(e.target.value)}
+                      placeholder="LoRA 파일명 또는 Nightmare 공유 경로"
+                      className={`${inputCls} flex-1 min-w-[160px]`}
+                    />
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={newLoraWeight}
+                      onChange={(e) => setNewLoraWeight(e.target.value)}
+                      placeholder="강도"
+                      className="kora-input w-20 h-9 px-2 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={addPinnedLora}
+                      className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      추가
+                    </button>
+                  </div>
+                </div>
+
+                {/* Textual Inversion Embeddings */}
+                <div className="space-y-2 pt-1 border-t border-slate-200/50 dark:border-white/[0.06]">
+                  <span className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Textual Inversion 임베딩
+                  </span>
+                  {(draft.embeddings || []).map((emb, idx) => (
+                    <div
+                      key={emb.id}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-mono text-slate-800 dark:text-slate-100 truncate">
+                          {emb.name}
+                        </p>
+                        {emb.path && (
+                          <p className="text-[10px] font-mono text-slate-400 truncate">
+                            {emb.path}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchDraft({
+                            embeddings: (draft.embeddings || []).filter((_, i) => i !== idx),
+                          })
+                        }
+                        className="text-slate-400 hover:text-rose-500 p-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={newEmbName}
+                      onChange={(e) => setNewEmbName(e.target.value)}
+                      placeholder="임베딩 트리거명"
+                      className={`${inputCls} flex-1 min-w-[120px]`}
+                    />
+                    <input
+                      type="text"
+                      value={newEmbPath}
+                      onChange={(e) => setNewEmbPath(e.target.value)}
+                      placeholder="파일 경로 (선택)"
+                      className={`${inputCls} flex-1 min-w-[140px]`}
+                    />
+                    <button
+                      type="button"
+                      onClick={addEmbedding}
+                      className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      임베딩 추가
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 4. ADAPTERS */}
+          <div className="kora-glass-tile rounded-2xl overflow-hidden">
+            {renderAccordionHeader(
+              'adapters',
+              <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />,
+              'ADAPTERS'
+            )}
+            {openSections.adapters && (
+              <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-slate-200/60 dark:border-white/[0.06]">
+                {(
+                  [
+                    ['controlNetPath', 'ControlNet'],
+                    ['ipAdapterPath', 'IP-Adapter'],
+                    ['photoMakerPath', 'PhotoMaker'],
+                    ['pulidPath', 'PuLID'],
+                    ['motionModulePath', 'Motion module'],
+                  ] as const
+                ).map(([field, label]) => (
+                  <div key={field}>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      {label}
+                    </label>
+                    <input
+                      type="text"
+                      value={draft[field] || ''}
+                      onChange={(e) => patchDraft({ [field]: e.target.value })}
+                      placeholder="기본값 (미사용)"
+                      className={inputCls}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 5. RUNTIME & DEVICES */}
+          <div className="kora-glass-tile rounded-2xl overflow-hidden">
+            {renderAccordionHeader(
+              'runtime',
+              <Cpu className="w-4 h-4 text-emerald-400 shrink-0" />,
+              'RUNTIME & DEVICES'
+            )}
+            {openSections.runtime && (
+              <div className="px-3.5 pb-3.5 pt-2 space-y-3 border-t border-slate-200/60 dark:border-white/[0.06]">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                    Backend
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SD_RUNTIME_BACKEND_PILLS.map((b) => {
+                      const active = (draft.backend || 'default') === b;
+                      return (
+                        <button
+                          key={b}
+                          type="button"
+                          onClick={() => patchDraft({ backend: b })}
+                          className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold border transition-colors ${
+                            active
+                              ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                              : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {b === 'default' ? '기본값' : b}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      Devices
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.devices || ''}
+                      onChange={(e) => patchDraft({ devices: e.target.value })}
+                      placeholder="auto / cuda:0"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      VRAM budget (MB)
+                    </label>
+                    <input
+                      type="number"
+                      value={draft.vramBudgetMb ?? ''}
+                      onChange={(e) =>
+                        patchDraft({
+                          vramBudgetMb: e.target.value === '' ? undefined : Number(e.target.value),
+                        })
+                      }
+                      placeholder="자동"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      CPU threads
+                    </label>
+                    <input
+                      type="number"
+                      value={draft.cpuThreads ?? ''}
+                      onChange={(e) =>
+                        patchDraft({
+                          cpuThreads: e.target.value === '' ? undefined : Number(e.target.value),
+                        })
+                      }
+                      placeholder="자동"
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
+
+                <TriPillSelector
+                  label="Auto-fit to memory"
+                  value={draft.autoFit}
+                  onChange={(autoFit) => patchDraft({ autoFit })}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* 6. PRECISION & FORMAT */}
+          <div className="kora-glass-tile rounded-2xl overflow-hidden">
+            {renderAccordionHeader(
+              'precision',
+              <Sliders className="w-4 h-4 text-violet-400 shrink-0" />,
+              'PRECISION & FORMAT',
+              draft.weightType && draft.weightType !== 'default' ? draft.weightType : undefined
+            )}
+            {openSections.precision && (
+              <div className="px-3.5 pb-3.5 pt-2 space-y-3 border-t border-slate-200/60 dark:border-white/[0.06]">
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      Weight type (양자화)
+                    </label>
+                    {isDit && (
+                      <span className="text-[10px] text-violet-500 dark:text-violet-300">
+                        DiT 등록 시 기본 q4_0 자동 선택됨
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SD_WEIGHT_TYPE_PILLS.map((wt) => {
+                      const active = (draft.weightType || 'default') === wt;
+                      return (
+                        <button
+                          key={wt}
+                          type="button"
+                          onClick={() => patchDraft({ weightType: wt })}
+                          className={`px-2.5 py-1 rounded-xl text-[11px] font-mono font-semibold border transition-colors ${
+                            active
+                              ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                              : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {wt === 'default' ? '기본값' : wt}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                    Prediction
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SD_PREDICTION_PILLS.map((pred) => {
+                      const active = (draft.prediction || 'default') === pred;
+                      return (
+                        <button
+                          key={pred}
+                          type="button"
+                          onClick={() => patchDraft({ prediction: pred })}
+                          className={`px-2.5 py-1 rounded-xl text-[11px] font-mono font-semibold border transition-colors ${
+                            active
+                              ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                              : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {pred === 'default' ? '기본값' : pred}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                    VAE format
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SD_VAE_FORMAT_PILLS.map((vf) => {
+                      const active = (draft.vaeFormat || 'default') === vf;
+                      return (
+                        <button
+                          key={vf}
+                          type="button"
+                          onClick={() => patchDraft({ vaeFormat: vf })}
+                          className={`px-2.5 py-1 rounded-xl text-[11px] font-mono font-semibold border transition-colors ${
+                            active
+                              ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                              : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {vf === 'default' ? '기본값' : vf}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Tensor type rules (예: #.*attn.*=f16)
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.tensorTypeRules || ''}
+                    onChange={(e) => patchDraft({ tensorTypeRules: e.target.value })}
+                    placeholder="선택 사항"
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 7. PERFORMANCE & MEMORY */}
+          <div className="kora-glass-tile rounded-2xl overflow-hidden">
+            {renderAccordionHeader(
+              'performance',
+              <Cpu className="w-4 h-4 text-cyan-400 shrink-0" />,
+              'PERFORMANCE & MEMORY'
+            )}
+            {openSections.performance && (
+              <div className="px-3.5 pb-3.5 pt-2 space-y-3 border-t border-slate-200/60 dark:border-white/[0.06]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <TriPillSelector
+                    label="Flash Attention"
+                    value={draft.flashAttn}
+                    onChange={(flashAttn) => patchDraft({ flashAttn })}
+                  />
+                  <TriPillSelector
+                    label="Memory-map weights (mmap)"
+                    value={draft.mmap}
+                    onChange={(mmap) => patchDraft({ mmap })}
+                  />
+                  <TriPillSelector
+                    label="Offload params to CPU"
+                    value={draft.offloadParamsToCpu}
+                    onChange={(offloadParamsToCpu) => patchDraft({ offloadParamsToCpu })}
+                  />
+                  <TriPillSelector
+                    label="Keep CLIP on CPU"
+                    value={draft.keepClipOnCpu}
+                    onChange={(keepClipOnCpu) => patchDraft({ keepClipOnCpu })}
+                  />
+                  <TriPillSelector
+                    label="Keep ControlNet on CPU"
+                    value={draft.keepControlNetOnCpu}
+                    onChange={(keepControlNetOnCpu) => patchDraft({ keepControlNetOnCpu })}
+                  />
+                  <TriPillSelector
+                    label="Keep VAE on CPU"
+                    value={draft.keepVaeOnCpu}
+                    onChange={(keepVaeOnCpu) => patchDraft({ keepVaeOnCpu })}
+                  />
+                  <TriPillSelector
+                    label="Diffusion Flash Attention"
+                    value={draft.diffusionFlashAttn}
+                    onChange={(diffusionFlashAttn) => patchDraft({ diffusionFlashAttn })}
+                  />
+                  <TriPillSelector
+                    label="VAE Tiling (모델 기본값)"
+                    value={draft.vaeTilingDefault}
+                    onChange={(vaeTilingDefault) => patchDraft({ vaeTilingDefault })}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Extra load args
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.extraLoadArgs || ''}
+                    onChange={(e) => patchDraft({ extraLoadArgs: e.target.value })}
+                    placeholder="추가 모델 로드 플래그"
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="shrink-0 px-4 py-3 border-t border-slate-200/70 dark:border-white/[0.08] flex items-center justify-between gap-2">
+          {!isNew && onDelete ? (
+            <button
+              type="button"
+              onClick={() => {
+                onDelete(draft.id);
+                onClose();
+              }}
+              className="h-9 px-3 rounded-xl border border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              삭제
+            </button>
+          ) : (
+            <div />
+          )}
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="kora-btn-glass h-9 px-4 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200"
+            >
+              취소
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              className="kora-btn-primary h-9 px-5 rounded-xl text-xs font-semibold"
+            >
+              설정 저장
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -13,7 +13,9 @@ import type {
   EngineSettings,
   ExtractedImageMeta,
   ExtractedImageModel,
+  LocalModel,
 } from '../types/studio';
+import { ImagePromptRefineControl } from './ImagePromptRefineControl';
 import {
   ALL_IMAGE_SAMPLERS,
   ALL_IMAGE_SCHEDULERS,
@@ -46,6 +48,8 @@ interface ImageMetaGenerateModalProps {
   isOpen: boolean;
   meta: ExtractedImageMeta | null;
   settings: EngineSettings;
+  models?: LocalModel[];
+  fixedAppearance?: string;
   onClose: () => void;
   onGenerate: (submission: MetaGenerateSubmission) => void;
   onSchemaUpdated?: (cache: ComfyPcWorkflowSchemaCache) => void;
@@ -107,6 +111,8 @@ export const ImageMetaGenerateModal: React.FC<ImageMetaGenerateModalProps> = ({
   isOpen,
   meta,
   settings,
+  models = [],
+  fixedAppearance,
   onClose,
   onGenerate,
   onSchemaUpdated,
@@ -311,9 +317,20 @@ export const ImageMetaGenerateModal: React.FC<ImageMetaGenerateModalProps> = ({
           {/* Prompts */}
           <div className="space-y-2.5">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                Positive 프롬프트
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  Positive 프롬프트
+                </label>
+                <ImagePromptRefineControl
+                  value={positive}
+                  onChange={setPositive}
+                  settings={settings}
+                  models={models}
+                  stylePrefix={settings.imgPromptPrefix}
+                  fixedAppearance={fixedAppearance}
+                  compact
+                />
+              </div>
               <textarea
                 rows={4}
                 value={positive}

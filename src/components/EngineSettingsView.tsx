@@ -26,6 +26,7 @@ import {
   Settings,
   ShieldCheck,
   Sliders,
+  Sparkles,
   Square,
   Sun,
   Trash2,
@@ -115,6 +116,7 @@ import {
   DEFAULT_CHAT_TEXT_COLORS,
 } from './ChatFormattedText';
 import { CollapsibleBlock } from './CollapsibleBlock';
+import { ImagePromptRefineControl } from './ImagePromptRefineControl';
 import { LocalModelsView } from './LocalModelsView';
 import { NumericInput } from './NumericInput';
 import { formatSamplingSummary, PresetSamplingEditor } from './PresetSamplingEditor';
@@ -151,6 +153,7 @@ interface EngineSettingsViewProps {
   onClearSavedTokens: () => void;
   onOpenChat: () => void;
   onOpenImageStudio: () => void;
+  onOpenSdStudio?: () => void;
   onOpenAiCore?: () => void;
   wallpaperDataUrl?: string;
   wallpaperDim?: number;
@@ -229,6 +232,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   onClearSavedTokens,
   onOpenChat,
   onOpenImageStudio,
+  onOpenSdStudio,
   onOpenAiCore,
   wallpaperDataUrl = '',
   wallpaperDim = 45,
@@ -3528,17 +3532,37 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
 
             {/* Layla SD / Local Dream Connection */}
             <div className="p-3.5 rounded-xl border border-[#3B9EFF]/30 bg-[#3B9EFF]/5 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-semibold text-slate-900 dark:text-white">
-                  Layla SD (Local Dream · SDAPI)
-                </label>
-                <span className="text-[11px] font-mono text-[#1A7FE8] dark:text-[#7CC4FF]">
-                  기본 백엔드
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <label className="text-xs font-semibold text-slate-900 dark:text-white">
+                    Layla SD (Local Dream · SDAPI)
+                  </label>
+                  <span className="text-[11px] font-mono text-[#1A7FE8] dark:text-[#7CC4FF]">
+                    기본 백엔드
+                  </span>
+                </div>
+                {onOpenSdStudio && (
+                  <button
+                    type="button"
+                    onClick={onOpenSdStudio}
+                    className="kora-btn-primary h-7 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    Local Dream 스튜디오 열기
+                  </button>
+                )}
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Local Dream / SD WebUI 호환 주소(기본 127.0.0.1:8081)를 연결합니다. Android에서는 미응답 시 내장 엔진으로 자동 폴백합니다.
+                Local Dream / SD WebUI 호환 주소(기본 127.0.0.1:8081)를 연결합니다. Android에서는 미응답 시 Nightmare 공유 모델 엔진으로 자동 전환됩니다.
               </p>
+              {settings.sdStudio?.sharedPaths?.shareNightmarePaths && (
+                <div className="text-[10.5px] text-emerald-600 dark:text-emerald-300 font-medium">
+                  Nightmare 모델·VAE·LoRA 경로 공유 활성화됨
+                  {settings.sdStudio.sharedPaths.modelsDir
+                    ? ` (${settings.sdStudio.sharedPaths.modelsDir})`
+                    : ''}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <input
                   type="text"
@@ -3563,42 +3587,68 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 />
               </div>
               {settings.imageBackend === 'sd' && (
-                <div className="space-y-1 pt-1">
-                  <label className="block text-[11px] text-slate-600 dark:text-slate-300">
-                    Layla SD 모델 체크포인트 (선택)
-                  </label>
-                  {(fetchedImageModelsByBackend.sd || []).length > 0 && (
-                    <select
-                      value={
-                        (fetchedImageModelsByBackend.sd || []).includes(settings.sdModelName)
-                          ? settings.sdModelName
-                          : '__custom__'
-                      }
-                      onChange={(e) => {
-                        if (e.target.value !== '__custom__') {
-                          onUpdateSettings({ sdModelName: e.target.value });
+                <div className="space-y-2.5 pt-1">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-600 dark:text-slate-300">
+                      Layla SD 모델 체크포인트 (선택)
+                    </label>
+                    {(fetchedImageModelsByBackend.sd || []).length > 0 && (
+                      <select
+                        value={
+                          (fetchedImageModelsByBackend.sd || []).includes(settings.sdModelName)
+                            ? settings.sdModelName
+                            : '__custom__'
                         }
-                      }}
-                      className={numInputClass}
-                      aria-label="Layla SD 모델 목록 선택"
-                    >
-                      <option value="__custom__">
-                        직접 입력 ({settings.sdModelName || '기본 모델'})
-                      </option>
-                      {(fetchedImageModelsByBackend.sd || []).map((id) => (
-                        <option key={id} value={id}>
-                          {id}
+                        onChange={(e) => {
+                          if (e.target.value !== '__custom__') {
+                            onUpdateSettings({ sdModelName: e.target.value });
+                          }
+                        }}
+                        className={numInputClass}
+                        aria-label="Layla SD 모델 목록 선택"
+                      >
+                        <option value="__custom__">
+                          직접 입력 ({settings.sdModelName || '기본 모델'})
                         </option>
-                      ))}
-                    </select>
-                  )}
-                  <input
-                    type="text"
-                    value={settings.sdModelName}
-                    onChange={(e) => onUpdateSettings({ sdModelName: e.target.value })}
-                    placeholder="비워두면 서버 활성 모델 사용"
-                    className={numInputClass}
-                  />
+                        {(fetchedImageModelsByBackend.sd || []).map((id) => (
+                          <option key={id} value={id}>
+                            {id}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <input
+                      type="text"
+                      value={settings.sdModelName}
+                      onChange={(e) => onUpdateSettings({ sdModelName: e.target.value })}
+                      placeholder="비워두면 서버 활성 모델 사용"
+                      className={numInputClass}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                        SD Positive 프롬프트
+                      </label>
+                      <ImagePromptRefineControl
+                        value={settings.imgPositivePrompt}
+                        onChange={(next) => onUpdateSettings({ imgPositivePrompt: next })}
+                        settings={settings}
+                        models={models}
+                        stylePrefix={settings.imgPromptPrefix}
+                        fixedAppearance={activeCharacter?.visualAppearance}
+                        compact
+                      />
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={settings.imgPositivePrompt}
+                      onChange={(e) => onUpdateSettings({ imgPositivePrompt: e.target.value })}
+                      placeholder="한글로 대충 입력 후 [AI 다듬기 & 영문 번역]을 누르거나 영문 프롬프트를 입력하세요"
+                      className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
                 </div>
               )}
             </div>

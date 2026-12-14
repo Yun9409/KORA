@@ -217,6 +217,7 @@ interface ChatWorkspaceProps {
   onOpenSettingsApp: () => void;
   onOpenAiCore?: () => void;
   onOpenImageStudio?: () => void;
+  onOpenSdStudio?: () => void;
   onOpenFullRisu?: () => void;
   ltmMemories?: LtmMemoryNode[];
   ltmSettings?: LtmSettings;
@@ -277,6 +278,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onOpenSettingsApp,
   onOpenAiCore,
   onOpenImageStudio,
+  onOpenSdStudio,
   onOpenFullRisu,
   ltmMemories = [],
   ltmSettings,
@@ -4405,9 +4407,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
                   {settings.imageBackend === 'sd' && (
                     <div className="space-y-1.5">
-                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                        Layla SD / Local Dream 엔드포인트
-                      </label>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          Layla SD / Local Dream 엔드포인트
+                        </label>
+                        {onOpenSdStudio && (
+                          <button
+                            type="button"
+                            onClick={onOpenSdStudio}
+                            className="text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline"
+                          >
+                            Local Dream 스튜디오
+                          </button>
+                        )}
+                      </div>
                       <input
                         type="text"
                         inputMode="url"
@@ -5405,6 +5418,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         isOpen={Boolean(metaGenerateModalState)}
         meta={metaGenerateModalState?.meta || null}
         settings={settings}
+        models={models}
+        fixedAppearance={activeChar?.visualAppearance}
         onClose={() => setMetaGenerateModalState(null)}
         onSchemaUpdated={(cache) => setComfySchemaCache(cache)}
         onGenerate={(sub) => {

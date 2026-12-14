@@ -6,7 +6,14 @@ import type {
   CustomImageApiProtocol,
   EngineSettings,
   ImageBackendMode,
+  LocalModel,
 } from '../types/studio';
+import {
+  buildActiveSdPayloadExtensions,
+  getEffectiveActiveSdLoras,
+  getSelectedSdModelConfig,
+  resolveSdStudioSettings,
+} from './sdStudioHelpers';
 import {
   applyComfyWorkflowOverridesToGraph,
   buildComfyOverridesFromExtractedSpec,
@@ -36,6 +43,7 @@ import {
   sendLocalLlmChat,
 } from './localBackends';
 import { isNativeAndroidApp, KoraOnDevice } from './nativeBridge';
+import { runWithAuxiliaryRouting } from './onDeviceLifecycle';
 
 export interface ImageGenerationProgress {
   step?: number;
@@ -66,6 +74,10 @@ export interface GenerateImageParams {
   comfyDynamicModelLoraOverride?: ComfyDynamicOverrideSpec;
   /** When true, also injects resolution/steps/CFG/sampler/scheduler into ComfyUI workflow nodes */
   comfyApplyGenerationParams?: boolean;
+  /** Optional runtime ControlNet reference image (data URL) for Local Dream / sd backend */
+  sdControlNetImageDataUrl?: string;
+  /** Optional runtime IP-Adapter reference image (data URL) for Local Dream / sd backend */
+  sdIpAdapterImageDataUrl?: string;
   signal?: AbortSignal;
   onProgress?: (progress: ImageGenerationProgress) => void;
 }
@@ -123,6 +135,7 @@ export const ALL_IMAGE_SAMPLERS: SamplerOption[] = [
   { value: 'dpm2', label: 'DPM2', forge: 'DPM2', comfy: 'dpm_2', nai: 'k_dpm_2' },
   { value: 'dpm++2s_a', label: 'DPM++ 2S Ancestral', forge: 'DPM++ 2S a', comfy: 'dpmpp_2s_ancestral', nai: 'k_dpmpp_2s_ancestral' },
   { value: 'dpm++2m', label: 'DPM++ 2M', forge: 'DPM++ 2M', comfy: 'dpmpp_2m', nai: 'k_dpmpp_2m' },
+  { value: 'dpm++2mv2', label: 'DPM++ 2M v2', forge: 'DPM++ 2M', comfy: 'dpmpp_2m', nai: 'k_dpmpp_2m' },
   { value: 'dpm++2m_sde', label: 'DPM++ 2M SDE', forge: 'DPM++ 2M SDE', comfy: 'dpmpp_2m_sde', nai: 'k_dpmpp_2m_sde' },
   { value: 'dpm++3m_sde', label: 'DPM++ 3M SDE', forge: 'DPM++ 3M SDE', comfy: 'dpmpp_3m_sde', nai: 'k_dpmpp_2m_sde' },
   { value: 'dpm++_sde', label: 'DPM++ SDE', forge: 'DPM++ SDE', comfy: 'dpmpp_sde', nai: 'k_dpmpp_sde' },
@@ -155,6 +168,10 @@ export const ALL_IMAGE_SCHEDULERS: SchedulerOption[] = [
   { value: 'exponential', label: 'Exponential', forge: 'Exponential', comfy: 'exponential', nai: 'exponential' },
   { value: 'polyexponential', label: 'Polyexponential (NovelAI / Forge)', forge: 'Polyexponential', comfy: 'exponential', nai: 'polyexponential' },
   { value: 'ays', label: 'AYS (Align Your Steps · 저스텝 고품질)', forge: 'Align Your Steps', comfy: 'ays', nai: 'karras' },
+  { value: 'gits', label: 'GITS', forge: 'GITS', comfy: 'gits', nai: 'karras' },
+  { value: 'lcm', label: 'LCM', forge: 'LCM', comfy: 'normal', nai: 'native' },
+  { value: 'flux2', label: 'FLUX 2', forge: 'Simple', comfy: 'simple', nai: 'native' },
+  { value: 'flux', label: 'FLUX', forge: 'Simple', comfy: 'simple', nai: 'native' },
   { value: 'kl_optimal', label: 'KL Optimal', forge: 'KL Optimal', comfy: 'kl_optimal', nai: 'karras' },
   { value: 'bong_tangent', label: 'Bong Tangent (Anima / 최신 DiT)', forge: 'Beta', comfy: 'bong_tangent', nai: 'karras' },
   { value: 'ddim_uniform', label: 'DDIM Uniform', forge: 'DDIM', comfy: 'ddim_uniform', nai: 'native' },
@@ -278,10 +295,11 @@ export function appendActiveLorasToPrompt(
 ): string {
   let out = basePrompt.trim();
   for (const lora of activeLoras) {
+    if (lora.enabled === false) continue;
     const cleanName = lora.name
       .replace(/\.(safetensors|ckpt|pt|gguf)$/i, '')
       .trim();
-    if (!cleanName || lora.weight === 0) continue;
+    if (!cleanName || !Number.isFinite(lora.weight) || lora.weight === 0) continue;
     const tagPattern = new RegExp(`<lora:${cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:`, 'i');
     if (!tagPattern.test(out)) {
       const weightStr = Number(lora.weight).toFixed(2).replace(/\.?0+$/, '');
@@ -910,9 +928,20 @@ async function generateViaSdApi(
 
   const usedSeed = resolveSeed(settings.imgSeed);
   const rootUrl = clean.replace(/\/sdapi\/v1.*$/i, '');
-  const promptWithLoras = params.promptOnly
-    ? params.prompt.trim()
-    : appendActiveLorasToPrompt(params.prompt, settings.activeLoras);
+  const sdStudio = backendTag === 'sd' ? resolveSdStudioSettings(settings.sdStudio) : null;
+  const showPreview = backendTag === 'sd' ? (sdStudio?.showDiffusionProcess ?? true) : true;
+  const previewStride = backendTag === 'sd' ? Math.max(1, Math.round(sdStudio?.previewStride ?? 1)) : 1;
+
+  const basePrompt =
+    backendTag === 'sd' && settings.imgPromptPrefix?.trim()
+      ? combineImagePrompt(settings.imgPromptPrefix.trim(), params.prompt)
+      : params.prompt.trim();
+  const effectiveLoras =
+    backendTag === 'sd' ? getEffectiveActiveSdLoras(settings) : settings.activeLoras;
+  const promptWithLoras =
+    params.promptOnly && backendTag !== 'sd'
+      ? basePrompt
+      : appendActiveLorasToPrompt(basePrompt, effectiveLoras);
   const samplerName = mapSamplerForBackend(settings.imgSampler, backendTag);
   const schedulerName = mapSchedulerForBackend(settings.imgScheduler, backendTag);
 
@@ -925,46 +954,66 @@ async function generateViaSdApi(
           : 'SD API 요청 전송 중...',
   });
 
-  const payload: Record<string, unknown> = params.promptOnly
-    ? {
-        prompt: promptWithLoras,
-        ...((backendTag === 'forge' || backendTag === 'sd' || settings.comfyPreserveWorkflowNegative === false) &&
-        (params.negativePrompt ?? settings.imgNegativePrompt).trim()
-          ? { negative_prompt: (params.negativePrompt ?? settings.imgNegativePrompt).trim() }
-          : {}),
-        seed: usedSeed,
-        batch_size: 1,
-        ...(backendTag === 'forge' || backendTag === 'sd'
-          ? { send_images: true, save_images: false }
-          : {}),
-      }
-    : {
-        prompt: promptWithLoras,
-        negative_prompt: (params.negativePrompt ?? settings.imgNegativePrompt).trim(),
-        width: Math.max(256, Math.round(settings.imgWidth / 8) * 8),
-        height: Math.max(256, Math.round(settings.imgHeight / 8) * 8),
-        steps: Math.max(1, settings.imgSteps),
-        cfg_scale: settings.imgCfgScale,
-        distilled_cfg_scale: settings.imgDistilledCfg,
-        ...(settings.imgSampler !== 'default' && samplerName && samplerName !== 'default'
-          ? { sampler_name: samplerName }
-          : {}),
-        ...(schedulerName && schedulerName !== 'default' ? { scheduler: schedulerName } : {}),
-        seed: usedSeed,
-        batch_size: 1,
-        ...(backendTag === 'forge' || backendTag === 'sd'
-          ? { send_images: true, save_images: false }
-          : {}),
-      };
+  const payload: Record<string, unknown> =
+    params.promptOnly && backendTag !== 'sd'
+      ? {
+          prompt: promptWithLoras,
+          ...((backendTag === 'forge' || settings.comfyPreserveWorkflowNegative === false) &&
+          (params.negativePrompt ?? settings.imgNegativePrompt).trim()
+            ? { negative_prompt: (params.negativePrompt ?? settings.imgNegativePrompt).trim() }
+            : {}),
+          seed: usedSeed,
+          batch_size: 1,
+          ...(backendTag === 'forge'
+            ? { send_images: true, save_images: false }
+            : {}),
+        }
+      : {
+          prompt: promptWithLoras,
+          negative_prompt: (params.negativePrompt ?? settings.imgNegativePrompt).trim(),
+          width: Math.max(256, Math.round(settings.imgWidth / 8) * 8),
+          height: Math.max(256, Math.round(settings.imgHeight / 8) * 8),
+          steps: Math.max(1, settings.imgSteps),
+          cfg_scale: settings.imgCfgScale,
+          distilled_cfg_scale: settings.imgDistilledCfg,
+          ...(settings.imgSampler !== 'default' && samplerName && samplerName !== 'default'
+            ? { sampler_name: samplerName }
+            : {}),
+          ...(schedulerName && schedulerName !== 'default' ? { scheduler: schedulerName } : {}),
+          seed: usedSeed,
+          batch_size: 1,
+          ...(backendTag === 'forge' || backendTag === 'sd'
+            ? { send_images: true, save_images: false }
+            : {}),
+        };
 
-  if (!params.promptOnly && backendTag === 'forge' && settings.forgeModelName.trim()) {
+  if (backendTag === 'sd') {
+    payload.show_diffusion_process = showPreview;
+    if (showPreview) {
+      payload.show_diffusion_stride = previewStride;
+      payload.preview_format = 'jpeg';
+    }
+    const sdExt = buildActiveSdPayloadExtensions(settings, {
+      controlNetImageDataUrl: params.sdControlNetImageDataUrl,
+      ipAdapterImageDataUrl: params.sdIpAdapterImageDataUrl,
+    });
+    Object.assign(payload, sdExt.topLevel);
+    if (Object.keys(sdExt.overrideSettings).length > 0 || settings.sdModelName.trim()) {
+      payload.override_settings = {
+        ...(settings.sdModelName.trim()
+          ? { sd_model_checkpoint: settings.sdModelName.trim() }
+          : {}),
+        ...sdExt.overrideSettings,
+      };
+      payload.override_settings_restore_afterwards = false;
+    }
+    if (sdExt.sdcppExt) {
+      payload.sdcpp = sdExt.sdcppExt;
+      payload.kora_sd_ext = sdExt.sdcppExt;
+    }
+  } else if (!params.promptOnly && backendTag === 'forge' && settings.forgeModelName.trim()) {
     payload.override_settings = {
       sd_model_checkpoint: settings.forgeModelName.trim(),
-    };
-    payload.override_settings_restore_afterwards = false;
-  } else if (backendTag === 'sd' && settings.sdModelName.trim()) {
-    payload.override_settings = {
-      sd_model_checkpoint: settings.sdModelName.trim(),
     };
     payload.override_settings_restore_afterwards = false;
   }
@@ -999,7 +1048,7 @@ async function generateViaSdApi(
     ? window.setInterval(() => {
           if (pollStopped || pollInFlight || params.signal?.aborted) return;
           pollInFlight = true;
-          const progressUrl = `${rootUrl}/sdapi/v1/progress?skip_current_image=false`;
+          const progressUrl = `${rootUrl}/sdapi/v1/progress?skip_current_image=${showPreview ? 'false' : 'true'}`;
 
           void resolveRemoteOrJsonCall({
             targetUrl: progressUrl,
@@ -1023,8 +1072,12 @@ async function generateViaSdApi(
                   }
                 | undefined;
 
-              let previewDataUrl = lastPreviewDataUrl;
-              if (typeof pData?.current_image === 'string' && pData.current_image.trim().length > 64) {
+              let previewDataUrl = showPreview ? lastPreviewDataUrl : undefined;
+              if (
+                showPreview &&
+                typeof pData?.current_image === 'string' &&
+                pData.current_image.trim().length > 64
+              ) {
                 const rawImg = pData.current_image.trim();
                 if (rawImg.startsWith('data:image/')) {
                   previewDataUrl = rawImg;
@@ -1062,7 +1115,9 @@ async function generateViaSdApi(
 
               const phase =
                 step !== undefined && totalSteps > 0
-                  ? `Forge 샘플링 중 (${step}/${totalSteps})`
+                  ? backendTag === 'sd'
+                    ? `SD 샘플링 중 (${step}/${totalSteps})`
+                    : `Forge 샘플링 중 (${step}/${totalSteps})`
                   : pData?.state?.job || '이미지 생성 중...';
 
               params.onProgress?.({
@@ -1080,7 +1135,7 @@ async function generateViaSdApi(
             .finally(() => {
               pollInFlight = false;
             });
-        }, 1000)
+        }, backendTag === 'sd' ? 450 : 1000)
       : null;
 
   let res: { isBinary: boolean; contentType: string; data?: unknown; bytes?: Uint8Array };
@@ -1126,10 +1181,13 @@ async function generateViaSdApi(
 
   const bytes = base64ToUint8(firstImg);
   const mime = detectImageMime(bytes);
+  const selectedSdConfig = backendTag === 'sd' ? getSelectedSdModelConfig(settings) : null;
   const resolvedSdModel =
     backendTag === 'custom_api'
       ? settings.customImageApiModel.trim() || settings.forgeModelName.trim() || 'Custom SD API'
-      : settings.forgeModelName.trim() || 'SD WebUI / Forge (현재 모델)';
+      : backendTag === 'sd'
+        ? selectedSdConfig?.name || settings.sdModelName.trim() || 'Layla SD (Local Dream)'
+        : settings.forgeModelName.trim() || 'SD WebUI / Forge (현재 모델)';
   return {
     dataUrl: ensureDataUrl(firstImg, mime),
     seed: actualSeed,
@@ -2669,6 +2727,8 @@ async function generateViaNightmare(
   let pollStopped = false;
   let pollInFlight = false;
   let lastPreviewDataUrl: string | undefined;
+  const showPreview = settings.sdStudio?.showDiffusionProcess ?? true;
+  const previewStride = Math.max(1, Math.round(settings.sdStudio?.previewStride ?? 1));
 
   params.onProgress?.({
     phase: conn.embedded
@@ -2682,7 +2742,7 @@ async function generateViaNightmare(
         if (pollStopped || pollInFlight || params.signal?.aborted) return;
         pollInFlight = true;
         void resolveRemoteOrJsonCall({
-          targetUrl: `${base}/sdapi/v1/progress`,
+          targetUrl: `${base}/sdapi/v1/progress?skip_current_image=${showPreview ? 'false' : 'true'}`,
           method: 'GET',
           token,
           extraHeaders,
@@ -2703,8 +2763,12 @@ async function generateViaNightmare(
                 }
               | undefined;
 
-            let previewDataUrl = lastPreviewDataUrl;
-            if (typeof pData?.current_image === 'string' && pData.current_image.trim().length > 64) {
+            let previewDataUrl = showPreview ? lastPreviewDataUrl : undefined;
+            if (
+              showPreview &&
+              typeof pData?.current_image === 'string' &&
+              pData.current_image.trim().length > 64
+            ) {
               const rawImg = pData.current_image.trim();
               if (rawImg.startsWith('data:image/')) {
                 previewDataUrl = rawImg;
@@ -2757,7 +2821,7 @@ async function generateViaNightmare(
           .finally(() => {
             pollInFlight = false;
           });
-      }, 700)
+      }, 450)
     : null;
 
   const callWithBootRetry = async (
@@ -2787,6 +2851,8 @@ async function generateViaNightmare(
           ...(negText ? { negative_prompt: negText } : {}),
           seed: usedSeed,
           batch_size: 1,
+          show_diffusion_process: showPreview,
+          ...(showPreview ? { show_diffusion_stride: previewStride, preview_format: 'jpeg' } : {}),
         }
       : {
           prompt: params.prompt.trim(),
@@ -2797,6 +2863,8 @@ async function generateViaNightmare(
           height: Math.max(256, Math.round(settings.imgHeight / 16) * 16),
           seed: usedSeed,
           batch_size: 1,
+          show_diffusion_process: showPreview,
+          ...(showPreview ? { show_diffusion_stride: previewStride, preview_format: 'jpeg' } : {}),
           ...(samplerName && samplerName !== 'default' ? { sampler_name: samplerName } : {}),
           ...(settings.nightmareModelName.trim()
             ? { override_settings: { sd_model_checkpoint: settings.nightmareModelName.trim() } }
@@ -2839,6 +2907,8 @@ async function generateViaNightmare(
       prompt: params.prompt.trim(),
       ...(shouldSendNegative ? { negative: negText } : {}),
       seed: usedSeed,
+      show_diffusion_process: showPreview,
+      ...(showPreview ? { show_diffusion_stride: previewStride, preview_format: 'jpeg' } : {}),
     };
 
     // Preserve ALL model/LoRA/steps/CFG/resolution settings on workflow runs & chat prompt-only runs
@@ -2999,9 +3069,46 @@ async function generateViaLaylaSd(
   params: GenerateImageParams
 ): Promise<GenerateImageResult> {
   const targetBase = normalizeUrl(settings.sdBaseUrl || 'http://127.0.0.1:8081') || 'http://127.0.0.1:8081';
+  const rootBase = targetBase.replace(/\/sdapi\/v1.*$/i, '');
   const token = getEffectiveImageToken(settings, 'sd');
+  const sdStudio = resolveSdStudioSettings(settings.sdStudio);
   try {
-    return await generateViaSdApi(targetBase, settings, params, 'sd', token);
+    let result = await generateViaSdApi(targetBase, settings, params, 'sd', token);
+    if (sdStudio.autoUpscale && !params.signal?.aborted) {
+      try {
+        params.onProgress?.({
+          phase: `자동 업스케일 (${sdStudio.autoUpscaleScale || 2}x) 처리 중...`,
+        });
+        const upscaleRes = await resolveRemoteOrJsonCall({
+          targetUrl: `${rootBase}/sdapi/v1/extra-single-image`,
+          method: 'POST',
+          token,
+          payload: {
+            image: stripDataUrlPrefix(result.dataUrl),
+            upscaling_resize: sdStudio.autoUpscaleScale || 2,
+            upscaler_1:
+              sdStudio.hiresFix?.upscalerModel?.trim() ||
+              (sdStudio.hiresFix?.upscaler && sdStudio.hiresFix.upscaler !== 'default'
+                ? sdStudio.hiresFix.upscaler
+                : 'R-ESRGAN 4x+'),
+          },
+          timeoutMs: 120000,
+          signal: params.signal,
+        });
+        const upData = upscaleRes.data as { image?: string } | undefined;
+        if (typeof upData?.image === 'string' && upData.image.trim().length > 64) {
+          const upBytes = base64ToUint8(upData.image);
+          const upMime = detectImageMime(upBytes);
+          result = {
+            ...result,
+            dataUrl: ensureDataUrl(upData.image, upMime),
+          };
+        }
+      } catch {
+        // Keep original generated image when endpoint does not support extra-single-image
+      }
+    }
+    return result;
   } catch (err) {
     const isAbort =
       params.signal?.aborted ||
@@ -3009,9 +3116,13 @@ async function generateViaLaylaSd(
     const isDefaultLoopback = /^https?:\/\/(127\.0\.0\.1|localhost):8081(\/|$)/i.test(targetBase);
     if (!isAbort && isNativeAndroidApp() && isDefaultLoopback) {
       params.onProgress?.({
-        phase: 'Local Dream (8081) 미응답 · 내장 SD/Nightmare 엔진으로 전환 중...',
+        phase: 'Local Dream (8081) 미응답 · 내장 Nightmare 공유 모델 엔진으로 전환 중...',
       });
-      const fallbackRes = await generateViaNightmare(settings, params);
+      const sharedNightmareSettings: EngineSettings = {
+        ...settings,
+        nightmareModelName: settings.sdModelName.trim() || settings.nightmareModelName,
+      };
+      const fallbackRes = await generateViaNightmare(sharedNightmareSettings, params);
       return {
         ...fallbackRes,
         backend: 'sd',
@@ -3019,6 +3130,80 @@ async function generateViaLaylaSd(
     }
     throw err;
   }
+}
+
+export async function fetchSdBackendCatalog(settings: EngineSettings): Promise<{
+  models: string[];
+  loras: string[];
+  upscalers: string[];
+  samplers: string[];
+  schedulers: string[];
+}> {
+  const base = normalizeUrl(settings.sdBaseUrl || 'http://127.0.0.1:8081').replace(
+    /\/sdapi\/v1.*$/i,
+    ''
+  );
+  const token = getEffectiveImageToken(settings, 'sd');
+  const [modelsRes, lorasRes, upscalersRes, samplersRes, schedulersRes] = await Promise.all([
+    resolveRemoteOrJsonCall({
+      targetUrl: `${base}/sdapi/v1/sd-models`,
+      method: 'GET',
+      token,
+      timeoutMs: 8000,
+    }).catch(() => null),
+    resolveRemoteOrJsonCall({
+      targetUrl: `${base}/sdapi/v1/loras`,
+      method: 'GET',
+      token,
+      timeoutMs: 6000,
+    }).catch(() => null),
+    resolveRemoteOrJsonCall({
+      targetUrl: `${base}/sdapi/v1/upscalers`,
+      method: 'GET',
+      token,
+      timeoutMs: 6000,
+    }).catch(() => null),
+    resolveRemoteOrJsonCall({
+      targetUrl: `${base}/sdapi/v1/samplers`,
+      method: 'GET',
+      token,
+      timeoutMs: 6000,
+    }).catch(() => null),
+    resolveRemoteOrJsonCall({
+      targetUrl: `${base}/sdapi/v1/schedulers`,
+      method: 'GET',
+      token,
+      timeoutMs: 6000,
+    }).catch(() => null),
+  ]);
+
+  const models = Array.isArray(modelsRes?.data)
+    ? (modelsRes!.data as Array<{ title?: string; model_name?: string; name?: string }>)
+        .map((m) => m.title || m.model_name || m.name || '')
+        .filter(Boolean)
+    : [];
+  const loras = Array.isArray(lorasRes?.data)
+    ? (lorasRes!.data as Array<{ name?: string; alias?: string; path?: string }>)
+        .map((l) => l.name || l.alias || l.path || '')
+        .filter(Boolean)
+    : [];
+  const upscalers = Array.isArray(upscalersRes?.data)
+    ? (upscalersRes!.data as Array<{ name?: string }>)
+        .map((u) => u.name || '')
+        .filter(Boolean)
+    : [];
+  const samplers = Array.isArray(samplersRes?.data)
+    ? (samplersRes!.data as Array<{ name?: string }>)
+        .map((s) => s.name || '')
+        .filter(Boolean)
+    : [];
+  const schedulers = Array.isArray(schedulersRes?.data)
+    ? (schedulersRes!.data as Array<{ name?: string; label?: string }>)
+        .map((s) => s.name || s.label || '')
+        .filter(Boolean)
+    : [];
+
+  return { models, loras, upscalers, samplers, schedulers };
 }
 
 /**
@@ -3641,6 +3826,151 @@ export async function enhanceImagePromptWithLlm(
     { role: 'user', content: rawPrompt.trim() },
   ]);
   return res.text.replace(/^["'`]+|["'`]+$/g, '').trim();
+}
+
+const GENERIC_QUALITY_TOKENS = new Set([
+  'masterpiece',
+  'best quality',
+  'high quality',
+  'absurdres',
+  'highres',
+  'ultra detailed',
+  'ultra-detailed',
+  'extremely detailed',
+  '8k',
+  '4k',
+  'official art',
+]);
+
+export function cleanRefinedImagePromptOutput(
+  raw: string,
+  opts?: { stylePrefix?: string; fixedAppearance?: string }
+): string {
+  let text = (raw || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
+    .replace(/```[a-zA-Z0-9_-]*\s*([\s\S]*?)```/g, '$1')
+    .trim();
+
+  // Strip common conversational preambles if the model added one
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .filter(
+      (l) =>
+        !/^(here(?:'s| is)|sure[,!.]?|certainly[,!.]?|below is|output|refined prompt|english prompt|translated prompt)\b[:\s-]*/i.test(
+          l
+        ) || l.includes(',')
+    );
+  text = lines.join(', ');
+  text = text
+    .replace(
+      /^(?:here(?:'s| is)(?:\s+the)?(?:\s+refined|\s+english)?(?:\s+image)?\s+prompt|prompt|english prompt|translated)\s*:\s*/i,
+      ''
+    )
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const prefixSet = new Set<string>();
+  const prefixText = (opts?.stylePrefix || '').trim();
+  if (prefixText) {
+    for (const part of prefixText.split(',')) {
+      const k = part.trim().toLowerCase();
+      if (k) prefixSet.add(k);
+    }
+  }
+  const fixedSet = new Set<string>();
+  const fixedText = (opts?.fixedAppearance || '').trim();
+  if (fixedText) {
+    for (const part of fixedText.split(',')) {
+      const k = part.trim().toLowerCase();
+      if (k) fixedSet.add(k);
+    }
+  }
+
+  const seen = new Set<string>();
+  const deduped = text
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .filter((token) => {
+      const key = token.toLowerCase();
+      if (seen.has(key)) return false;
+      if (prefixSet.size > 0 && (prefixSet.has(key) || GENERIC_QUALITY_TOKENS.has(key))) {
+        return false;
+      }
+      if (fixedSet.size > 0 && fixedSet.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+
+  return deduped.join(', ');
+}
+
+export async function refineAndTranslateImagePrompt(options: {
+  settings: EngineSettings;
+  models: LocalModel[];
+  rawPrompt: string;
+  stylePrefix?: string;
+  fixedAppearance?: string;
+  signal?: AbortSignal;
+  onStatus?: (msg: string) => void;
+}): Promise<string> {
+  const cleanInput = options.rawPrompt.trim();
+  if (!cleanInput) {
+    throw new Error('다듬을 이미지 프롬프트 초안을 먼저 입력해 주세요.');
+  }
+
+  const hasPrefix = Boolean(options.stylePrefix?.trim());
+  const hasFixed = Boolean(options.fixedAppearance?.trim());
+  const useNatural =
+    options.settings.imageBackend === 'openrouter' ||
+    options.settings.imageBackend === 'custom_api';
+
+  const systemInstruction = [
+    useNatural
+      ? 'You are an expert visual prompt director for diffusion & multimodal image generation models (MOSS-Image, FLUX.2, SDXL, Illustrious, Nano Banana). Translate and enrich the user Korean/mixed draft into one vivid, cohesive English image prompt covering subject action, facial expression, outfit details, camera framing/composition, background environment, lighting, and atmosphere.'
+      : 'You are an expert anime/illustration prompt engineer for diffusion models (Local Dream, MOSS-Image, SDXL, Illustrious, NovelAI, FLUX). Translate and enrich the user Korean/mixed draft into clean, vivid comma-separated English image prompt tags/phrases covering subject pose/action, facial expression, outfit details, composition/camera angle, background, lighting, and mood.',
+    hasPrefix
+      ? `A Style Prefix is ALREADY prepended by KORA ("${options.stylePrefix!.trim().slice(0, 220)}"). Do NOT repeat quality tags (like masterpiece, best quality, absurdres) or style tags already covered by that prefix.`
+      : '',
+    hasFixed
+      ? `A character Fixed Appearance is ALREADY prepended by KORA ("${options.fixedAppearance!.trim().slice(0, 260)}"). Do NOT repeat or contradict hair color, eye color, body build, or permanent facial features; focus ONLY on action, expression, outfit details, pose, background, composition, and lighting.`
+      : '',
+    'CRITICAL: Output ONLY the pure English prompt text. Do NOT include greetings, explanations, labels like "Prompt:", quotation marks, or markdown code fences.',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const res = await runWithAuxiliaryRouting({
+    baseSettings: options.settings,
+    models: options.models,
+    taskKind: 'scene_prompt',
+    activityLabel: '이미지 프롬프트 AI 다듬기 · 영문 번역 중…',
+    onStatus: options.onStatus,
+    signal: options.signal,
+    allowFallbackToMain: true,
+    task: (effectiveSettings, sig) =>
+      sendLocalLlmChat(
+        effectiveSettings,
+        systemInstruction,
+        [{ role: 'user', content: cleanInput }],
+        sig
+      ),
+  });
+
+  const cleaned = cleanRefinedImagePromptOutput(res.text, {
+    stylePrefix: options.stylePrefix,
+    fixedAppearance: options.fixedAppearance,
+  });
+  if (!cleaned) {
+    throw new Error('LLM이 유효한 영문 프롬프트를 반환하지 않았습니다.');
+  }
+  return cleaned;
 }
 
 /**

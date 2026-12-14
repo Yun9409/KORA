@@ -113,6 +113,7 @@ import {
   type UnifiedRagTraceEntry,
 } from '../utils/unifiedRagEngine';
 import { RagContextBadge } from './RagContextBadge';
+import { ImagePromptRefineControl } from './ImagePromptRefineControl';
 import { PresetSamplingEditor } from './PresetSamplingEditor';
 import { WorkshopLorebookList } from './WorkshopLorebookList';
 import { WorkshopCopilotTab } from './WorkshopCopilotTab';
@@ -4206,11 +4207,26 @@ export const CharacterWorkshopView: React.FC<CharacterWorkshopViewProps> = ({
                 )}
 
                 <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      조합된 이미지 생성 프롬프트 (Positive)
+                    </label>
+                    <ImagePromptRefineControl
+                      value={composedImagePrompt}
+                      onChange={setComposedImagePrompt}
+                      settings={settings}
+                      models={models}
+                      stylePrefix={settings.imgPromptPrefix}
+                      fixedAppearance={activeChar?.visualAppearance}
+                      disabled={generatingWorkshopImg}
+                      compact
+                    />
+                  </div>
                   <textarea
                     rows={3}
                     value={composedImagePrompt}
                     onChange={(e) => setComposedImagePrompt(e.target.value)}
-                    placeholder="[RAG 프롬프트 조합]을 누르면 Base 외형 + RAG 외형/세계관·로어북 맥락 + 사용자 지정 옵션이 결합된 프롬프트가 채워집니다."
+                    placeholder="[RAG 프롬프트 조합]을 누르거나 한글 장면 초안을 입력한 뒤 [AI 다듬기 & 영문 번역]을 눌러 보세요."
                     className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
                   />
                   {lastVisualComposition && (

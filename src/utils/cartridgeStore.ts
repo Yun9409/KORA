@@ -130,6 +130,19 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
     createdAt: 'builtin',
   },
   {
+    id: 'pack-sd-studio',
+    name: 'Local Dream',
+    subtitle: 'SD 이미지 생성 · 모델 제어',
+    version: 'builtin',
+    author: 'Kora',
+    kind: 'builtin_sd_studio',
+    icon: 'sparkles',
+    accent: '#3B9EFF',
+    mounted: true,
+    builtin: true,
+    createdAt: 'builtin',
+  },
+  {
     id: 'pack-nightmare',
     name: '이미지 생성',
     subtitle: '기기 내 그림 생성 (Nightmare)',
@@ -347,6 +360,13 @@ function mergeCartridgesList(savedList: KoraCartridge[]): KoraCartridge[] {
         const aiCoreIdx = merged.findIndex((m) => m.id === 'pack-aicore');
         if (aiCoreIdx >= 0) {
           merged.splice(aiCoreIdx + 1, 0, { ...b });
+          continue;
+        }
+      }
+      if (b.id === 'pack-sd-studio') {
+        const nmIdx = merged.findIndex((m) => m.id === 'pack-nightmare');
+        if (nmIdx >= 0) {
+          merged.splice(nmIdx, 0, { ...b });
           continue;
         }
       }

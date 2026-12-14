@@ -1,0 +1,708 @@
+import type {
+  ActiveLoraItem,
+  EngineSettings,
+  GeneratedImageItem,
+  SdModelConfig,
+  SdModelKind,
+  SdSharedStoragePaths,
+  SdStudioSettings,
+  SdTriState,
+} from '../types/studio';
+import { resolveGalleryPosterUrl } from './imageGalleryIdb';
+
+export const SD_RESOLUTION_PRESETS: Array<{ label: string; w: number; h: number }> = [
+  { label: '512×512', w: 512, h: 512 },
+  { label: '768×1024', w: 768, h: 1024 },
+  { label: '1024×1024', w: 1024, h: 1024 },
+  { label: '1024×1536', w: 1024, h: 1536 },
+  { label: '1536×2048', w: 1536, h: 2048 },
+  { label: '2048×2048', w: 2048, h: 2048 },
+];
+
+export const SD_SAMPLER_PILLS: string[] = [
+  'default',
+  'euler',
+  'euler_a',
+  'heun',
+  'dpm2',
+  'dpm++2s_a',
+  'dpm++2m',
+  'dpm++2mv2',
+  'dpm++2m_sde',
+  'ipndm',
+  'ipndm_v',
+  'lcm',
+  'ddim_trailing',
+  'tcd',
+  'res_multistep',
+  'res_2s',
+  'er_sde',
+  'uni_pc',
+];
+
+export const SD_SCHEDULER_PILLS: string[] = [
+  'default',
+  'discrete',
+  'karras',
+  'exponential',
+  'ays',
+  'gits',
+  'sgm_uniform',
+  'simple',
+  'kl_optimal',
+  'lcm',
+  'flux2',
+  'flux',
+  'beta',
+];
+
+export const SD_WEIGHT_TYPE_PILLS: string[] = [
+  'default',
+  'f32',
+  'f16',
+  'bf16',
+  'q8_0',
+  'q6_k',
+  'q5_k',
+  'q5_0',
+  'q4_k',
+  'q4_0',
+  'q3_k',
+  'q2_k',
+  'iq4_xs',
+  'iq4_nl',
+  'fp8_e4m3',
+  'fp8_e5m2',
+];
+
+export const SD_PREDICTION_PILLS: string[] = [
+  'default',
+  'eps',
+  'v',
+  'edm_v',
+  'sd3_flow',
+  'flux_flow',
+  'flux2_flow',
+];
+
+export const SD_VAE_FORMAT_PILLS: string[] = ['default', 'auto', 'f32', 'f16', 'bf16'];
+
+export const SD_RUNTIME_BACKEND_PILLS: string[] = [
+  'default',
+  'sdcpp',
+  'sdapi',
+  'cuda',
+  'vulkan',
+  'opencl',
+  'cpu',
+  'npu',
+];
+
+export const SD_LORA_APPLY_MODES: Array<'default' | 'auto' | 'immediately' | 'at_runtime'> = [
+  'default',
+  'auto',
+  'immediately',
+  'at_runtime',
+];
+
+export const SD_HIRES_UPSCALERS: string[] = [
+  'default',
+  'latent',
+  'esrgan',
+  'realesrgan',
+  'lanczos',
+  'nearest',
+  'bilinear',
+];
+
+export const SD_STEP_CACHE_MODES: string[] = [
+  'default',
+  'disabled',
+  'easycache',
+  'ucache',
+  'dbcache',
+  'taylorseer',
+  'cache_dit',
+];
+
+export const SD_PULID_MODES: string[] = ['default', 'fidelity', 'extremely_style'];
+
+export const DEFAULT_SD_STUDIO_SETTINGS: SdStudioSettings = {
+  models: [],
+  selectedModelId: '',
+  autoUpscale: false,
+  autoUpscaleScale: 2,
+  showDiffusionProcess: true,
+  previewStride: 1,
+  sharedPaths: {
+    shareNightmarePaths: true,
+    modelsDir: '',
+    vaeDir: '',
+    lorasDir: '',
+  },
+  hiresFix: {
+    enabled: 'default',
+    upscaler: 'default',
+    upscalerModel: '',
+  },
+  generationOptions: {
+    seamlessH: 'default',
+    seamlessV: 'default',
+  },
+  advancedSampling: {},
+  slg: {},
+  controlNet: {
+    canny: 'default',
+  },
+  photoMaker: {
+    normalizeInput: 'default',
+  },
+  pulid: {
+    mode: 'default',
+  },
+  vaeTiling: {
+    enabled: 'default',
+  },
+  stepCache: {
+    mode: 'default',
+  },
+};
+
+export function resolveSdStudioSettings(raw?: Partial<SdStudioSettings>): SdStudioSettings {
+  return {
+    models: Array.isArray(raw?.models) ? raw!.models : [],
+    selectedModelId: typeof raw?.selectedModelId === 'string' ? raw.selectedModelId : '',
+    autoUpscale: Boolean(raw?.autoUpscale),
+    autoUpscaleScale:
+      typeof raw?.autoUpscaleScale === 'number' && raw.autoUpscaleScale > 1
+        ? raw.autoUpscaleScale
+        : 2,
+    showDiffusionProcess: raw?.showDiffusionProcess ?? true,
+    previewStride:
+      typeof raw?.previewStride === 'number' && raw.previewStride >= 1
+        ? Math.round(raw.previewStride)
+        : 1,
+    sharedPaths: {
+      shareNightmarePaths: raw?.sharedPaths?.shareNightmarePaths ?? true,
+      modelsDir: raw?.sharedPaths?.modelsDir || '',
+      vaeDir: raw?.sharedPaths?.vaeDir || '',
+      lorasDir: raw?.sharedPaths?.lorasDir || '',
+    },
+    hiresFix: {
+      ...DEFAULT_SD_STUDIO_SETTINGS.hiresFix,
+      ...(raw?.hiresFix || {}),
+    },
+    generationOptions: {
+      ...DEFAULT_SD_STUDIO_SETTINGS.generationOptions,
+      ...(raw?.generationOptions || {}),
+    },
+    advancedSampling: {
+      ...(raw?.advancedSampling || {}),
+    },
+    slg: {
+      ...(raw?.slg || {}),
+    },
+    controlNet: {
+      ...DEFAULT_SD_STUDIO_SETTINGS.controlNet,
+      ...(raw?.controlNet || {}),
+    },
+    photoMaker: {
+      ...DEFAULT_SD_STUDIO_SETTINGS.photoMaker,
+      ...(raw?.photoMaker || {}),
+    },
+    pulid: {
+      ...DEFAULT_SD_STUDIO_SETTINGS.pulid,
+      ...(raw?.pulid || {}),
+    },
+    vaeTiling: {
+      ...DEFAULT_SD_STUDIO_SETTINGS.vaeTiling,
+      ...(raw?.vaeTiling || {}),
+    },
+    stepCache: {
+      ...DEFAULT_SD_STUDIO_SETTINGS.stepCache,
+      ...(raw?.stepCache || {}),
+    },
+  };
+}
+
+const DIT_MODEL_NAME_RE =
+  /\b(dit|flux|moss|qwen|z-?image|chroma|wan|ltx|lumina|hidream|anima|sd3|sd3\.5)\b/i;
+
+export function isDitModelCandidate(input: {
+  kind?: SdModelKind;
+  name?: string;
+  diffusionModelPath?: string;
+  checkpointPath?: string;
+  tags?: string[];
+}): boolean {
+  if (input.kind === 'dit') return true;
+  if (input.diffusionModelPath?.trim() && !input.checkpointPath?.trim()) return true;
+  if (Array.isArray(input.tags) && input.tags.some((t) => t.trim().toLowerCase() === 'dit')) {
+    return true;
+  }
+  const haystack = `${input.name || ''} ${input.diffusionModelPath || ''}`;
+  return DIT_MODEL_NAME_RE.test(haystack);
+}
+
+export function createSdModelConfig(
+  input: Partial<SdModelConfig> & { name: string }
+): SdModelConfig {
+  const cleanName = input.name.trim() || 'Untitled SD Model';
+  const tags = new Set(
+    (input.tags || []).map((t) => t.trim()).filter(Boolean)
+  );
+  const isDit = isDitModelCandidate({
+    kind: input.kind,
+    name: cleanName,
+    diffusionModelPath: input.diffusionModelPath,
+    checkpointPath: input.checkpointPath,
+    tags: Array.from(tags),
+  });
+  const kind: SdModelKind = input.kind || (isDit ? 'dit' : 'checkpoint');
+
+  let weightType = input.weightType?.trim();
+  if (isDit && (!weightType || weightType === 'default')) {
+    weightType = 'q4_0';
+  }
+  if (isDit) {
+    tags.add('dit');
+    if (weightType === 'q4_0') {
+      tags.add('q4_0');
+    }
+  }
+
+  const runtimeTags = Array.isArray(input.runtimeTags) && input.runtimeTags.length > 0
+    ? input.runtimeTags
+    : input.downloaded
+      ? (['downloaded'] as SdModelConfig['runtimeTags'])
+      : ([] as SdModelConfig['runtimeTags']);
+
+  return {
+    ...input,
+    id:
+      input.id?.trim() ||
+      `sd-model-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: cleanName,
+    kind,
+    tags: Array.from(tags),
+    runtimeTags,
+    downloaded: input.downloaded ?? runtimeTags.includes('downloaded'),
+    weightType: weightType || 'default',
+    prediction: input.prediction || 'default',
+    vaeFormat: input.vaeFormat || 'default',
+    backend: input.backend || 'default',
+    autoFit: input.autoFit || 'default',
+    loraApplyMode: input.loraApplyMode || 'default',
+    flashAttn: input.flashAttn || 'default',
+    mmap: input.mmap || 'default',
+    offloadParamsToCpu: input.offloadParamsToCpu || 'default',
+    keepClipOnCpu: input.keepClipOnCpu || 'default',
+    keepControlNetOnCpu: input.keepControlNetOnCpu || 'default',
+    keepVaeOnCpu: input.keepVaeOnCpu || 'default',
+    diffusionFlashAttn: input.diffusionFlashAttn || 'default',
+    vaeTilingDefault: input.vaeTilingDefault || 'default',
+  };
+}
+
+export function resolveSharedSdFilePath(
+  rawPath: string | undefined,
+  kind: 'model' | 'vae' | 'lora',
+  sharedPaths?: SdSharedStoragePaths
+): string {
+  const trimmed = (rawPath || '').trim();
+  if (!trimmed) return '';
+  // Leave absolute POSIX/Windows paths or URI-prefixed paths as-is
+  if (/^(\/|[a-zA-Z]:[\\/]|file:\/\/|content:\/\/)/.test(trimmed)) {
+    return trimmed;
+  }
+  if (!sharedPaths?.shareNightmarePaths) return trimmed;
+  const baseDir =
+    kind === 'vae'
+      ? sharedPaths.vaeDir || sharedPaths.modelsDir
+      : kind === 'lora'
+        ? sharedPaths.lorasDir || sharedPaths.modelsDir
+        : sharedPaths.modelsDir;
+  if (!baseDir.trim()) return trimmed;
+  const cleanBase = baseDir.trim().replace(/[\\/]+$/, '');
+  const cleanRel = trimmed.replace(/^[\\/]+/, '');
+  return `${cleanBase}/${cleanRel}`;
+}
+
+export function normalizeModelMatchKey(raw?: string): string {
+  if (!raw) return '';
+  let s = raw.trim();
+  // Take filename if a path is given
+  const slashIdx = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+  if (slashIdx >= 0) s = s.slice(slashIdx + 1);
+  // Strip A1111 checkpoint hash suffix like ` [a1b2c3d4]`
+  s = s.replace(/\s*\[[0-9a-f]{6,16}\]\s*$/i, '');
+  // Strip known weight file extensions
+  s = s.replace(/\.(safetensors|gguf|ckpt|pt|pth|bin|mnn)$/i, '');
+  return s.trim().toLowerCase();
+}
+
+export function buildModelLatestImageMap(
+  galleryItems: GeneratedImageItem[]
+): Map<string, string> {
+  const map = new Map<string, string>();
+  const sorted = [...galleryItems].sort((a, b) => {
+    const ta = Date.parse(a.createdAt || '') || 0;
+    const tb = Date.parse(b.createdAt || '') || 0;
+    return tb - ta;
+  });
+  for (const item of sorted) {
+    const poster = resolveGalleryPosterUrl(item);
+    if (!poster) continue;
+    const key = normalizeModelMatchKey(item.model);
+    if (key && !map.has(key)) {
+      map.set(key, poster);
+    }
+  }
+  return map;
+}
+
+export function findLatestGalleryImageForModel(
+  model: Pick<SdModelConfig, 'id' | 'name' | 'checkpointPath' | 'diffusionModelPath'>,
+  latestMap: Map<string, string>,
+  galleryItems?: GeneratedImageItem[]
+): string | null {
+  const candidates = [
+    model.name,
+    model.id,
+    model.checkpointPath,
+    model.diffusionModelPath,
+  ]
+    .map(normalizeModelMatchKey)
+    .filter(Boolean);
+
+  for (const key of candidates) {
+    const hit = latestMap.get(key);
+    if (hit) return hit;
+  }
+
+  if (galleryItems && galleryItems.length > 0 && candidates.length > 0) {
+    for (const [galKey, poster] of latestMap.entries()) {
+      if (
+        candidates.some(
+          (c) =>
+            c.length >= 4 &&
+            galKey.length >= 4 &&
+            (galKey.includes(c) || c.includes(galKey))
+        )
+      ) {
+        return poster;
+      }
+    }
+  }
+  return null;
+}
+
+export function getSelectedSdModelConfig(settings: EngineSettings): SdModelConfig | null {
+  const studio = resolveSdStudioSettings(settings.sdStudio);
+  if (studio.models.length === 0) return null;
+  if (studio.selectedModelId) {
+    const byId = studio.models.find((m) => m.id === studio.selectedModelId);
+    if (byId) return byId;
+  }
+  if (settings.sdModelName.trim()) {
+    const targetKey = normalizeModelMatchKey(settings.sdModelName);
+    const byName = studio.models.find(
+      (m) =>
+        normalizeModelMatchKey(m.name) === targetKey ||
+        normalizeModelMatchKey(m.checkpointPath) === targetKey ||
+        normalizeModelMatchKey(m.diffusionModelPath) === targetKey
+    );
+    if (byName) return byName;
+  }
+  return null;
+}
+
+export function getEffectiveActiveSdLoras(settings: EngineSettings): ActiveLoraItem[] {
+  const selectedModel = getSelectedSdModelConfig(settings);
+  const pinned = (selectedModel?.pinnedLoras || []).filter((l) => l.enabled !== false);
+  const studioLoras = (settings.activeLoras || []).filter((l) => l.enabled !== false);
+
+  const byKey = new Map<string, ActiveLoraItem>();
+  for (const l of pinned) {
+    const k = normalizeModelMatchKey(l.name);
+    if (k) byKey.set(k, l);
+  }
+  for (const l of studioLoras) {
+    const k = normalizeModelMatchKey(l.name);
+    if (k) byKey.set(k, l);
+  }
+  return Array.from(byKey.values());
+}
+
+function triToBool(val?: SdTriState): boolean | undefined {
+  if (val === 'on') return true;
+  if (val === 'off') return false;
+  return undefined;
+}
+
+function putIfDefined(obj: Record<string, unknown>, key: string, val: unknown): void {
+  if (val === undefined || val === null) return;
+  if (typeof val === 'string' && !val.trim()) return;
+  if (typeof val === 'number' && !Number.isFinite(val)) return;
+  obj[key] = val;
+}
+
+export function buildActiveSdPayloadExtensions(
+  settings: EngineSettings,
+  runtimeImages?: {
+    controlNetImageDataUrl?: string;
+    ipAdapterImageDataUrl?: string;
+  }
+): {
+  topLevel: Record<string, unknown>;
+  overrideSettings: Record<string, unknown>;
+  sdcppExt?: Record<string, unknown>;
+} {
+  const studio = resolveSdStudioSettings(settings.sdStudio);
+  const model = getSelectedSdModelConfig(settings);
+  const topLevel: Record<string, unknown> = {};
+  const overrideSettings: Record<string, unknown> = {};
+  const loadExt: Record<string, unknown> = {};
+  const genExt: Record<string, unknown> = {};
+
+  // 1. Selected model load fields (non-default only)
+  if (model) {
+    putIfDefined(
+      loadExt,
+      'checkpointPath',
+      resolveSharedSdFilePath(model.checkpointPath, 'model', studio.sharedPaths)
+    );
+    putIfDefined(
+      loadExt,
+      'diffusionModelPath',
+      resolveSharedSdFilePath(model.diffusionModelPath, 'model', studio.sharedPaths)
+    );
+    putIfDefined(
+      loadExt,
+      'highNoiseDiffusionModelPath',
+      resolveSharedSdFilePath(model.highNoiseDiffusionModelPath, 'model', studio.sharedPaths)
+    );
+    putIfDefined(
+      loadExt,
+      'uncondDiffusionModelPath',
+      resolveSharedSdFilePath(model.uncondDiffusionModelPath, 'model', studio.sharedPaths)
+    );
+    putIfDefined(
+      loadExt,
+      'vaePath',
+      resolveSharedSdFilePath(model.vaePath, 'vae', studio.sharedPaths)
+    );
+    putIfDefined(
+      loadExt,
+      'taePath',
+      resolveSharedSdFilePath(model.taePath, 'vae', studio.sharedPaths)
+    );
+    putIfDefined(loadExt, 'clipLPath', model.clipLPath);
+    putIfDefined(loadExt, 'clipGPath', model.clipGPath);
+    putIfDefined(loadExt, 't5xxlPath', model.t5xxlPath);
+    putIfDefined(loadExt, 'llmPath', model.llmPath);
+    putIfDefined(loadExt, 'llmVisionPath', model.llmVisionPath);
+    putIfDefined(loadExt, 'clipVisionPath', model.clipVisionPath);
+    putIfDefined(loadExt, 'tokenizerPath', model.tokenizerPath);
+    putIfDefined(loadExt, 'controlNetPath', model.controlNetPath);
+    putIfDefined(loadExt, 'ipAdapterPath', model.ipAdapterPath);
+    putIfDefined(loadExt, 'photoMakerPath', model.photoMakerPath);
+    putIfDefined(loadExt, 'pulidPath', model.pulidPath);
+    putIfDefined(loadExt, 'motionModulePath', model.motionModulePath);
+
+    if (model.backend && model.backend !== 'default') loadExt.backend = model.backend;
+    putIfDefined(loadExt, 'devices', model.devices);
+    putIfDefined(loadExt, 'vramBudgetMb', model.vramBudgetMb);
+    putIfDefined(loadExt, 'autoFit', triToBool(model.autoFit));
+    putIfDefined(loadExt, 'cpuThreads', model.cpuThreads);
+    if (model.weightType && model.weightType !== 'default') loadExt.weightType = model.weightType;
+    if (model.prediction && model.prediction !== 'default') loadExt.prediction = model.prediction;
+    if (model.vaeFormat && model.vaeFormat !== 'default') loadExt.vaeFormat = model.vaeFormat;
+    if (model.rngType && model.rngType !== 'default') loadExt.rngType = model.rngType;
+    putIfDefined(loadExt, 'tensorTypeRules', model.tensorTypeRules);
+    putIfDefined(loadExt, 'flashAttn', triToBool(model.flashAttn));
+    putIfDefined(loadExt, 'mmap', triToBool(model.mmap));
+    putIfDefined(loadExt, 'offloadParamsToCpu', triToBool(model.offloadParamsToCpu));
+    putIfDefined(loadExt, 'keepClipOnCpu', triToBool(model.keepClipOnCpu));
+    putIfDefined(loadExt, 'keepControlNetOnCpu', triToBool(model.keepControlNetOnCpu));
+    putIfDefined(loadExt, 'keepVaeOnCpu', triToBool(model.keepVaeOnCpu));
+    putIfDefined(loadExt, 'diffusionFlashAttn', triToBool(model.diffusionFlashAttn));
+    putIfDefined(loadExt, 'vaeTiling', triToBool(model.vaeTilingDefault));
+    putIfDefined(loadExt, 'extraArgs', model.extraLoadArgs);
+    if (model.loraApplyMode && model.loraApplyMode !== 'default') {
+      genExt.loraApplyMode = model.loraApplyMode;
+    }
+    if (Array.isArray(model.embeddings) && model.embeddings.length > 0) {
+      loadExt.embeddings = model.embeddings;
+    }
+  }
+
+  // 2. Shared storage paths hint for native / local-dream servers
+  if (
+    studio.sharedPaths.shareNightmarePaths &&
+    (studio.sharedPaths.modelsDir || studio.sharedPaths.vaeDir || studio.sharedPaths.lorasDir)
+  ) {
+    loadExt.sharedPaths = {
+      ...(studio.sharedPaths.modelsDir ? { modelsDir: studio.sharedPaths.modelsDir } : {}),
+      ...(studio.sharedPaths.vaeDir ? { vaeDir: studio.sharedPaths.vaeDir } : {}),
+      ...(studio.sharedPaths.lorasDir ? { lorasDir: studio.sharedPaths.lorasDir } : {}),
+    };
+  }
+
+  // 3. Active LoRAs (model-pinned + studio) with unrestricted weights
+  const activeLoras = getEffectiveActiveSdLoras(settings);
+  if (activeLoras.length > 0) {
+    genExt.loras = activeLoras.map((l) => ({
+      name: l.name,
+      path: resolveSharedSdFilePath(l.filePath || l.name, 'lora', studio.sharedPaths),
+      strength: l.weight,
+    }));
+  }
+
+  // 4. Generation Options
+  const go = studio.generationOptions;
+  if (typeof go.clipSkip === 'number' && go.clipSkip >= 1) {
+    overrideSettings.CLIP_stop_at_last_layers = Math.round(go.clipSkip);
+    genExt.clipSkip = Math.round(go.clipSkip);
+  }
+  const seamlessH = triToBool(go.seamlessH);
+  const seamlessV = triToBool(go.seamlessV);
+  if (seamlessH !== undefined) {
+    topLevel.tiling = seamlessH;
+    genExt.seamlessH = seamlessH;
+  }
+  if (seamlessV !== undefined) {
+    genExt.seamlessV = seamlessV;
+  }
+  if (typeof go.batchCount === 'number' && go.batchCount > 1) {
+    topLevel.n_iter = Math.round(go.batchCount);
+  }
+
+  // 5. Hires Fix
+  const hr = studio.hiresFix;
+  const hrEnabled = triToBool(hr.enabled);
+  if (hrEnabled !== undefined) {
+    topLevel.enable_hr = hrEnabled;
+    if (hrEnabled) {
+      if (hr.upscaler && hr.upscaler !== 'default') topLevel.hr_upscaler = hr.upscaler;
+      if (hr.upscalerModel?.trim()) topLevel.hr_upscaler = hr.upscalerModel.trim();
+      if (typeof hr.scale === 'number' && hr.scale > 0) topLevel.hr_scale = hr.scale;
+      if (typeof hr.width === 'number' && hr.width > 0) topLevel.hr_resize_x = Math.round(hr.width);
+      if (typeof hr.height === 'number' && hr.height > 0) topLevel.hr_resize_y = Math.round(hr.height);
+      if (typeof hr.steps === 'number' && hr.steps > 0) topLevel.hr_second_pass_steps = Math.round(hr.steps);
+      if (typeof hr.denoisingStrength === 'number') topLevel.denoising_strength = hr.denoisingStrength;
+      const hiresObj: Record<string, unknown> = { enabled: true };
+      if (hr.upscaler && hr.upscaler !== 'default') hiresObj.upscaler = hr.upscaler;
+      putIfDefined(hiresObj, 'upscalerModel', hr.upscalerModel);
+      putIfDefined(hiresObj, 'scale', hr.scale);
+      putIfDefined(hiresObj, 'width', hr.width);
+      putIfDefined(hiresObj, 'height', hr.height);
+      putIfDefined(hiresObj, 'steps', hr.steps);
+      putIfDefined(hiresObj, 'denoisingStrength', hr.denoisingStrength);
+      putIfDefined(hiresObj, 'tileSize', hr.tileSize);
+      putIfDefined(hiresObj, 'customSigmas', hr.customSigmas);
+      genExt.hiresFix = hiresObj;
+    }
+  }
+
+  // 6. Advanced Sampling
+  const adv = studio.advancedSampling;
+  putIfDefined(topLevel, 'eta', adv.eta);
+  putIfDefined(topLevel, 'image_cfg_scale', adv.imageCfgScale);
+  putIfDefined(genExt, 'flowShift', adv.flowShift);
+  putIfDefined(genExt, 'timestepShift', adv.timestepShift);
+  putIfDefined(genExt, 'customSigmas', adv.customSigmas);
+  putIfDefined(genExt, 'extraArgs', adv.extraArgs);
+  if (adv.flowShift !== undefined) topLevel.flow_shift = adv.flowShift;
+  if (adv.timestepShift !== undefined) topLevel.timestep_shift = adv.timestepShift;
+  if (adv.customSigmas?.trim()) topLevel.custom_sigmas = adv.customSigmas.trim();
+  if (adv.extraArgs?.trim()) {
+    try {
+      const parsed = JSON.parse(adv.extraArgs);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        Object.assign(topLevel, parsed);
+      }
+    } catch {
+      // Non-JSON CLI args stay in genExt.extraArgs
+    }
+  }
+
+  // 7. Skip Layer Guidance
+  const slgObj: Record<string, unknown> = {};
+  putIfDefined(slgObj, 'scale', studio.slg.scale);
+  putIfDefined(slgObj, 'skipLayers', studio.slg.skipLayers);
+  putIfDefined(slgObj, 'layerStart', studio.slg.layerStart);
+  putIfDefined(slgObj, 'layerEnd', studio.slg.layerEnd);
+  if (Object.keys(slgObj).length > 0) genExt.slg = slgObj;
+
+  // 8. ControlNet & IP-Adapter
+  const cnObj: Record<string, unknown> = {};
+  putIfDefined(cnObj, 'strength', studio.controlNet.strength);
+  putIfDefined(cnObj, 'canny', triToBool(studio.controlNet.canny));
+  putIfDefined(cnObj, 'ipAdapterScale', studio.controlNet.ipAdapterScale);
+  if (runtimeImages?.controlNetImageDataUrl) {
+    cnObj.image = runtimeImages.controlNetImageDataUrl;
+  }
+  if (runtimeImages?.ipAdapterImageDataUrl) {
+    cnObj.ipAdapterImage = runtimeImages.ipAdapterImageDataUrl;
+  }
+  if (Object.keys(cnObj).length > 0) genExt.controlNet = cnObj;
+
+  // 9. PhotoMaker
+  const pmObj: Record<string, unknown> = {};
+  putIfDefined(pmObj, 'idImagesPath', studio.photoMaker.idImagesPath);
+  putIfDefined(pmObj, 'styleStrength', studio.photoMaker.styleStrength);
+  putIfDefined(pmObj, 'styleRatio', studio.photoMaker.styleRatio);
+  putIfDefined(pmObj, 'normalizeInput', triToBool(studio.photoMaker.normalizeInput));
+  if (Object.keys(pmObj).length > 0) genExt.photoMaker = pmObj;
+
+  // 10. PuLID
+  const puObj: Record<string, unknown> = {};
+  putIfDefined(puObj, 'weight', studio.pulid.weight);
+  putIfDefined(puObj, 'startAt', studio.pulid.startAt);
+  putIfDefined(puObj, 'endAt', studio.pulid.endAt);
+  if (studio.pulid.mode && studio.pulid.mode !== 'default') puObj.mode = studio.pulid.mode;
+  if (Object.keys(puObj).length > 0) genExt.pulid = puObj;
+
+  // 11. VAE Tiling
+  const vtEnabled = triToBool(studio.vaeTiling.enabled);
+  const vtObj: Record<string, unknown> = {};
+  if (vtEnabled !== undefined) vtObj.enabled = vtEnabled;
+  putIfDefined(vtObj, 'tileSizeX', studio.vaeTiling.tileSizeX);
+  putIfDefined(vtObj, 'tileSizeY', studio.vaeTiling.tileSizeY);
+  putIfDefined(vtObj, 'targetOverlap', studio.vaeTiling.targetOverlap);
+  putIfDefined(vtObj, 'relSizeX', studio.vaeTiling.relSizeX);
+  putIfDefined(vtObj, 'relSizeY', studio.vaeTiling.relSizeY);
+  if (Object.keys(vtObj).length > 0) genExt.vaeTiling = vtObj;
+
+  // 12. Step Cache
+  const sc = studio.stepCache;
+  const scObj: Record<string, unknown> = {};
+  if (sc.mode && sc.mode !== 'default') scObj.mode = sc.mode;
+  putIfDefined(scObj, 'reuseThreshold', sc.reuseThreshold);
+  putIfDefined(scObj, 'startPercent', sc.startPercent);
+  putIfDefined(scObj, 'endPercent', sc.endPercent);
+  putIfDefined(scObj, 'errorDecayRate', sc.errorDecayRate);
+  putIfDefined(scObj, 'relativeL1Threshold', sc.relativeL1Threshold);
+  putIfDefined(scObj, 'maxCachedSteps', sc.maxCachedSteps);
+  putIfDefined(scObj, 'fnComputeBlocks', sc.fnComputeBlocks);
+  putIfDefined(scObj, 'bnComputeBlocks', sc.bnComputeBlocks);
+  putIfDefined(scObj, 'residualDiffThreshold', sc.residualDiffThreshold);
+  putIfDefined(scObj, 'maxWarmupSteps', sc.maxWarmupSteps);
+  putIfDefined(scObj, 'maxContinuousCachedSteps', sc.maxContinuousCachedSteps);
+  putIfDefined(scObj, 'scmMask', sc.scmMask);
+  putIfDefined(scObj, 'scmPolicy', sc.scmPolicy);
+  if (Object.keys(scObj).length > 0) genExt.stepCache = scObj;
+
+  const hasLoad = Object.keys(loadExt).length > 0;
+  const hasGen = Object.keys(genExt).length > 0;
+  const sdcppExt =
+    hasLoad || hasGen
+      ? {
+          ...(hasLoad ? { load: loadExt } : {}),
+          ...(hasGen ? { generate: genExt } : {}),
+        }
+      : undefined;
+
+  return { topLevel, overrideSettings, sdcppExt };
+}

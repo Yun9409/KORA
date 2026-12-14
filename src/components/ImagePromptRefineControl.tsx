@@ -1,0 +1,145 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Loader2, RotateCcw, Sparkles, X } from 'lucide-react';
+import type { EngineSettings, LocalModel } from '../types/studio';
+import { refineAndTranslateImagePrompt } from '../utils/imageBackends';
+
+interface ImagePromptRefineControlProps {
+  value: string;
+  onChange: (next: string) => void;
+  settings: EngineSettings;
+  models: LocalModel[];
+  stylePrefix?: string;
+  fixedAppearance?: string;
+  disabled?: boolean;
+  compact?: boolean;
+}
+
+export const ImagePromptRefineControl: React.FC<ImagePromptRefineControlProps> = ({
+  value,
+  onChange,
+  settings,
+  models,
+  stylePrefix,
+  fixedAppearance,
+  disabled = false,
+  compact = false,
+}) => {
+  const [refining, setRefining] = useState(false);
+  const [undoDraft, setUndoDraft] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!value.trim() && undoDraft !== null) {
+      setUndoDraft(null);
+    }
+  }, [value, undoDraft]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const handleRefine = async () => {
+    if (refining || disabled) return;
+    const raw = value.trim();
+    if (!raw) {
+      setErrorMsg('다듬을 한글이나 초안 문장을 먼저 입력해 주세요.');
+      return;
+    }
+
+    setErrorMsg(null);
+    setRefining(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const refined = await refineAndTranslateImagePrompt({
+        settings,
+        models,
+        rawPrompt: raw,
+        stylePrefix,
+        fixedAppearance,
+        signal: controller.signal,
+      });
+      setUndoDraft(value);
+      onChange(refined);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'AI 프롬프트 다듬기에 실패했습니다. 활성 LLM/보조 모델 설정을 확인해 주세요.'
+      );
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      setRefining(false);
+    }
+  };
+
+  const handleUndo = () => {
+    if (undoDraft === null || refining) return;
+    const prev = undoDraft;
+    setUndoDraft(null);
+    setErrorMsg(null);
+    onChange(prev);
+  };
+
+  return (
+    <div className="inline-flex flex-col items-end gap-1">
+      <div className="inline-flex flex-wrap items-center gap-1.5">
+        {undoDraft !== null && !refining && (
+          <button
+            type="button"
+            onClick={handleUndo}
+            className={`${
+              compact ? 'h-7 px-2 text-[10.5px]' : 'h-8 px-2.5 text-[11px]'
+            } kora-btn-glass rounded-lg font-semibold text-amber-600 dark:text-amber-300 flex items-center gap-1 whitespace-nowrap`}
+            title="변환 전 원본 문장으로 되돌리기"
+          >
+            <RotateCcw className="w-3 h-3 shrink-0" />
+            원문 되돌리기
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={disabled || refining || !value.trim()}
+          onClick={() => void handleRefine()}
+          className={`${
+            compact ? 'h-7 px-2.5 text-[10.5px]' : 'h-8 px-2.5 text-[11px]'
+          } rounded-lg border border-[#3B9EFF]/45 bg-[#3B9EFF]/14 hover:bg-[#3B9EFF]/22 text-[#1A7FE8] dark:text-[#7CC4FF] font-semibold flex items-center gap-1 whitespace-nowrap transition-colors disabled:opacity-45`}
+          title="한글 초안을 디테일한 영문 이미지 생성 프롬프트로 다듬어 번역합니다"
+        >
+          {refining ? (
+            <>
+              <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+              다듬는 중...
+            </>
+          ) : (
+            <>
+              <Sparkles className="w-3 h-3 shrink-0" />
+              AI 다듬기 &amp; 영문 번역
+            </>
+          )}
+        </button>
+      </div>
+
+      {errorMsg && (
+        <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-rose-500/12 border border-rose-500/30 text-[10.5px] text-rose-600 dark:text-rose-300 max-w-xs">
+          <span className="truncate">{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="shrink-0 hover:opacity-75"
+            aria-label="오류 닫기"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};

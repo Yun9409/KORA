@@ -1,0 +1,2783 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
+  Dices,
+  Eye,
+  FolderSync,
+  Image as ImageIcon,
+  Layers,
+  Loader2,
+  Lock,
+  Minus,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  Sliders,
+  Sparkles,
+  Square,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { loadActiveKoreanTagDictionary, type KoreanTagEntry } from '../data/koreanTagCsv';
+import type {
+  ActiveLoraItem,
+  CharacterCard,
+  EngineSettings,
+  GeneratedImageItem,
+  LocalModel,
+  SdModelConfig,
+  SdStudioSettings,
+  SdTriState,
+} from '../types/studio';
+import {
+  fetchSdBackendCatalog,
+  generateStudioImage,
+  testImageBackendConnection,
+  type ImageGenerationProgress,
+} from '../utils/imageBackends';
+import {
+  loadGalleryImagesFromIdb,
+  probeImageDimensions,
+  saveGalleryImageToIdb,
+} from '../utils/imageGalleryIdb';
+import {
+  isNativeAndroidApp,
+  KoraOnDevice,
+  type EmbeddedNightmareModelInfo,
+  type EmbeddedNightmareSharedFile,
+} from '../utils/nativeBridge';
+import { runWithImageBackendLifecycle } from '../utils/onDeviceLifecycle';
+import {
+  buildModelLatestImageMap,
+  findLatestGalleryImageForModel,
+  getSelectedSdModelConfig,
+  isDitModelCandidate,
+  normalizeModelMatchKey,
+  resolveSdStudioSettings,
+  SD_HIRES_UPSCALERS,
+  SD_PULID_MODES,
+  SD_RESOLUTION_PRESETS,
+  SD_SAMPLER_PILLS,
+  SD_SCHEDULER_PILLS,
+  SD_STEP_CACHE_MODES,
+} from '../utils/sdStudioHelpers';
+import { ImagePromptRefineControl } from './ImagePromptRefineControl';
+import { SdModelConfigModal } from './SdModelConfigModal';
+import { SdModelPickerSheet } from './SdModelPickerSheet';
+
+interface SdStudioViewProps {
+  settings: EngineSettings;
+  models: LocalModel[];
+  activeCharacter?: CharacterCard | null;
+  onUpdateSettings: (patch: Partial<EngineSettings>) => void;
+  onBack: () => void;
+  onOpenGallery: () => void;
+  onOpenSettings: () => void;
+}
+
+const TRI_OPTIONS: Array<{ id: SdTriState; label: string }> = [
+  { id: 'default', label: '기본값' },
+  { id: 'on', label: '켬' },
+  { id: 'off', label: '끔' },
+];
+
+const TriTogglePills: React.FC<{
+  label: string;
+  value?: SdTriState;
+  onChange: (next: SdTriState) => void;
+}> = ({ label, value = 'default', onChange }) => (
+  <div className="flex items-center justify-between gap-2 py-0.5">
+    <span className="text-xs font-medium text-slate-700 dark:text-slate-200">{label}</span>
+    <div className="inline-flex rounded-xl p-0.5 bg-slate-900/[0.06] dark:bg-white/[0.06] border border-slate-200/70 dark:border-white/[0.08]">
+      {TRI_OPTIONS.map((opt) => (
+        <button
+          key={opt.id}
+          type="button"
+          onClick={() => onChange(opt.id)}
+          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+            value === opt.id
+              ? 'bg-[#3B9EFF] text-white shadow-sm'
+              : 'text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          {opt.label}
+        </button>
+      ))}
+    </div>
+  </div>
+);
+
+export const SdStudioView: React.FC<SdStudioViewProps> = ({
+  settings,
+  models,
+  activeCharacter,
+  onUpdateSettings,
+  onBack,
+  onOpenGallery,
+  onOpenSettings,
+}) => {
+  const studio = useMemo(() => resolveSdStudioSettings(settings.sdStudio), [settings.sdStudio]);
+  const selectedModel = useMemo(() => getSelectedSdModelConfig(settings), [settings]);
+
+  const patchStudio = useCallback(
+    (patch: Partial<SdStudioSettings>) => {
+      onUpdateSettings({
+        sdStudio: {
+          ...resolveSdStudioSettings(settings.sdStudio),
+          ...patch,
+        },
+      });
+    },
+    [settings.sdStudio, onUpdateSettings]
+  );
+
+  // Accordion state (PROMPT & PARAMETERS open by default, Advanced collapsed by default)
+  const [openCards, setOpenCards] = useState<Record<string, boolean>>({
+    prompt: true,
+    loras: false,
+    sampling: false,
+    hires: false,
+    advanced: false,
+    genOpts: false,
+    advSampling: false,
+    slg: false,
+    controlNet: false,
+    photoMaker: false,
+    pulid: false,
+    vaeTiling: false,
+    stepCache: false,
+  });
+
+  const toggleCard = (id: string) =>
+    setOpenCards((prev) => ({ ...prev, [id]: !prev[id] }));
+
+  // Live catalog, gallery tile mapping, Nightmare shared storage discovery
+  const [galleryItems, setGalleryItems] = useState<GeneratedImageItem[]>([]);
+  const [serverModels, setServerModels] = useState<string[]>([]);
+  const [serverLoras, setServerLoras] = useState<string[]>([]);
+  const [serverUpscalers, setServerUpscalers] = useState<string[]>([]);
+  const [loadingCatalog, setLoadingCatalog] = useState(false);
+  const [nightmareModels, setNightmareModels] = useState<EmbeddedNightmareModelInfo[]>([]);
+  const [nightmareSharedFiles, setNightmareSharedFiles] = useState<EmbeddedNightmareSharedFile[]>([]);
+  const [probeMsg, setProbeMsg] = useState<string | null>(null);
+
+  // Modals / Pickers
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerOpenAdd, setPickerOpenAdd] = useState(false);
+  const [editingModel, setEditingModel] = useState<SdModelConfig | null>(null);
+  const [editingIsNew, setEditingIsNew] = useState(false);
+  const [tagDictOpen, setTagDictOpen] = useState(false);
+  const [tagSearch, setTagSearch] = useState('');
+  const [loraPickerOpen, setLoraPickerOpen] = useState(false);
+  const [newLoraInput, setNewLoraInput] = useState('');
+  const [newLoraWeightInput, setNewLoraWeightInput] = useState('1.0');
+  const [advancedSearch, setAdvancedSearch] = useState('');
+
+  // Transient runtime images (NOT stored in localStorage settings)
+  const [initImageDataUrl, setInitImageDataUrl] = useState<string>('');
+  const [controlNetImageDataUrl, setControlNetImageDataUrl] = useState<string>('');
+  const [ipAdapterImageDataUrl, setIpAdapterImageDataUrl] = useState<string>('');
+
+  // Generation state & live step-by-step preview
+  const [generating, setGenerating] = useState(false);
+  const [genProgress, setGenProgress] = useState<ImageGenerationProgress | null>(null);
+  const [genError, setGenError] = useState<string | null>(null);
+  const [resultImageUrl, setResultImageUrl] = useState<string>('');
+  const [resultSeed, setResultSeed] = useState<number | null>(null);
+  const [resultModelName, setResultModelName] = useState<string>('');
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const loadGallery = useCallback(async () => {
+    try {
+      const list = await loadGalleryImagesFromIdb();
+      setGalleryItems(list);
+    } catch {
+      // Ignore IDB errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadGallery();
+    const onUpdated = () => void loadGallery();
+    window.addEventListener('kora:gallery-updated', onUpdated);
+    return () => window.removeEventListener('kora:gallery-updated', onUpdated);
+  }, [loadGallery]);
+
+  const galleryLatestByModel = useMemo(
+    () => buildModelLatestImageMap(galleryItems),
+    [galleryItems]
+  );
+
+  // Discover shared Nightmare paths & models on Android (zero duplicate storage)
+  useEffect(() => {
+    if (!isNativeAndroidApp()) return;
+    let active = true;
+    KoraOnDevice.getNightmareStatus()
+      .then((st) => {
+        if (!active || !st) return;
+        setNightmareModels(Array.isArray(st.installedModels) ? st.installedModels : []);
+        setNightmareSharedFiles(
+          Array.isArray(st.sharedModelFiles) ? st.sharedModelFiles : []
+        );
+        if (
+          studio.sharedPaths.shareNightmarePaths &&
+          (st.modelsRoot || st.vaeDir || st.lorasDir) &&
+          (!studio.sharedPaths.modelsDir ||
+            !studio.sharedPaths.vaeDir ||
+            !studio.sharedPaths.lorasDir)
+        ) {
+          patchStudio({
+            sharedPaths: {
+              ...studio.sharedPaths,
+              modelsDir: studio.sharedPaths.modelsDir || st.modelsRoot || '',
+              vaeDir: studio.sharedPaths.vaeDir || st.vaeDir || '',
+              lorasDir: studio.sharedPaths.lorasDir || st.lorasDir || '',
+            },
+          });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [studio.sharedPaths, patchStudio]);
+
+  const refreshServerCatalog = useCallback(async () => {
+    setLoadingCatalog(true);
+    try {
+      const cat = await fetchSdBackendCatalog(settings);
+      setServerModels(cat.models);
+      setServerLoras(cat.loras);
+      setServerUpscalers(cat.upscalers);
+    } finally {
+      setLoadingCatalog(false);
+    }
+  }, [settings]);
+
+  useEffect(() => {
+    void refreshServerCatalog();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.sdBaseUrl]);
+
+  const handleProbeConnection = async () => {
+    setProbeMsg('연결 확인 중...');
+    const res = await testImageBackendConnection(settings, 'sd');
+    setProbeMsg(res.message);
+    if (res.models && res.models.length > 0) {
+      setServerModels(res.models);
+    }
+  };
+
+  const activeModelPoster = useMemo(() => {
+    if (selectedModel) {
+      return findLatestGalleryImageForModel(selectedModel, galleryLatestByModel, galleryItems);
+    }
+    if (settings.sdModelName.trim()) {
+      return findLatestGalleryImageForModel(
+        { id: settings.sdModelName, name: settings.sdModelName },
+        galleryLatestByModel,
+        galleryItems
+      );
+    }
+    return null;
+  }, [selectedModel, settings.sdModelName, galleryLatestByModel, galleryItems]);
+
+  const tagDictEntries = useMemo<KoreanTagEntry[]>(() => {
+    if (!tagDictOpen) return [];
+    const { entries } = loadActiveKoreanTagDictionary();
+    const q = tagSearch.trim().toLowerCase();
+    const qNoSpace = q.replace(/\s+/g, '');
+    if (!q) return entries.slice(0, 80);
+    return entries
+      .filter(
+        (e) =>
+          e.searchEn.includes(q) ||
+          e.searchKo.includes(qNoSpace) ||
+          e.ko.toLowerCase().includes(q)
+      )
+      .slice(0, 80);
+  }, [tagDictOpen, tagSearch]);
+
+  const appendTagToPrompt = (tag: string) => {
+    const cur = settings.imgPositivePrompt.trim();
+    const next = cur ? `${cur}, ${tag}` : tag;
+    onUpdateSettings({ imgPositivePrompt: next });
+  };
+
+  const adjustDimension = (field: 'imgWidth' | 'imgHeight', delta: number) => {
+    const cur = settings[field];
+    const next = Math.min(2048, Math.max(512, Math.round((cur + delta) / 8) * 8));
+    onUpdateSettings({ [field]: next });
+  };
+
+  const handleFileToDataUrl = async (
+    file: File | undefined,
+    setter: (val: string) => void
+  ) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') setter(reader.result);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSelectModel = (model: SdModelConfig) => {
+    const existing = studio.models.find((m) => m.id === model.id);
+    const nextModels = existing ? studio.models : [model, ...studio.models];
+    const checkpointOrName =
+      model.checkpointPath || model.diffusionModelPath || model.name;
+    onUpdateSettings({
+      sdModelName: checkpointOrName,
+      sdStudio: {
+        ...studio,
+        models: nextModels,
+        selectedModelId: model.id,
+      },
+    });
+  };
+
+  const handleSaveModelConfig = (updated: SdModelConfig) => {
+    const exists = studio.models.some((m) => m.id === updated.id);
+    const nextModels = exists
+      ? studio.models.map((m) => (m.id === updated.id ? updated : m))
+      : [updated, ...studio.models];
+    const shouldSyncName =
+      studio.selectedModelId === updated.id || !studio.selectedModelId;
+    onUpdateSettings({
+      ...(shouldSyncName
+        ? {
+            sdModelName:
+              updated.checkpointPath || updated.diffusionModelPath || updated.name,
+          }
+        : {}),
+      sdStudio: {
+        ...studio,
+        models: nextModels,
+        selectedModelId: shouldSyncName ? updated.id : studio.selectedModelId,
+      },
+    });
+  };
+
+  const handleDeleteModel = (id: string) => {
+    const nextModels = studio.models.filter((m) => m.id !== id);
+    const clearedSelection = studio.selectedModelId === id;
+    onUpdateSettings({
+      ...(clearedSelection ? { sdModelName: '' } : {}),
+      sdStudio: {
+        ...studio,
+        models: nextModels,
+        selectedModelId: clearedSelection ? '' : studio.selectedModelId,
+      },
+    });
+  };
+
+  const handleAddLora = (nameOrPath: string, weightVal?: number) => {
+    const clean = nameOrPath.trim();
+    if (!clean) return;
+    const w = typeof weightVal === 'number' && Number.isFinite(weightVal) ? weightVal : 1;
+    const item: ActiveLoraItem = {
+      id: `sd-lora-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: clean,
+      filePath: clean,
+      weight: w,
+      enabled: true,
+    };
+    onUpdateSettings({ activeLoras: [...(settings.activeLoras || []), item] });
+  };
+
+  const handleGenerate = async () => {
+    if (generating) {
+      abortControllerRef.current?.abort();
+      return;
+    }
+    const rawPositive = settings.imgPositivePrompt.trim();
+    if (!rawPositive) {
+      setGenError('생성할 Positive 프롬프트를 입력해 주세요.');
+      return;
+    }
+
+    setGenError(null);
+    setGenerating(true);
+    setGenProgress({
+      step: 0,
+      totalSteps: settings.imgSteps,
+      percent: 0,
+      phase: 'SD 요청 준비 중...',
+    });
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    // Use `sd` backend for generation inside SdStudioView without clobbering user's global choice
+    const sdRunSettings: EngineSettings = {
+      ...settings,
+      imageBackend: 'sd',
+    };
+
+    try {
+      const res = await runWithImageBackendLifecycle(
+        sdRunSettings,
+        () =>
+          generateStudioImage(sdRunSettings, {
+            prompt: rawPositive,
+            negativePrompt: settings.imgNegativePrompt,
+            initImageDataUrl: initImageDataUrl || undefined,
+            sdControlNetImageDataUrl: controlNetImageDataUrl || undefined,
+            sdIpAdapterImageDataUrl: ipAdapterImageDataUrl || undefined,
+            signal: controller.signal,
+            onProgress: (prog) => {
+              setGenProgress((prev) => ({
+                ...prog,
+                previewDataUrl: studio.showDiffusionProcess
+                  ? prog.previewDataUrl || prev?.previewDataUrl
+                  : undefined,
+              }));
+            },
+          }),
+        {
+          signal: controller.signal,
+          activityLabel: 'Local Dream SD 이미지 생성 중…',
+        }
+      );
+
+      if (controller.signal.aborted) return;
+
+      setResultImageUrl(res.dataUrl);
+      setResultSeed(res.seed);
+      setResultModelName(res.model);
+
+      const dims = await probeImageDimensions(res.dataUrl);
+      await saveGalleryImageToIdb(
+        {
+          id: `sd-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          dataUrl: res.dataUrl,
+          mediaType: 'image',
+          prompt: rawPositive,
+          negativePrompt: settings.imgNegativePrompt,
+          width: dims.width,
+          height: dims.height,
+          steps: settings.imgSteps,
+          cfgScale: settings.imgCfgScale,
+          sampler: settings.imgSampler,
+          seed: res.seed,
+          model: selectedModel?.name || res.model,
+          backend: 'sd',
+          source: 'webui',
+          createdAt: new Date().toISOString(),
+        },
+        { force: true }
+      );
+      window.dispatchEvent(
+        new CustomEvent('kora:gallery-updated', { detail: { addedCount: 1 } })
+      );
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        setGenError('이미지 생성을 중단했습니다.');
+      } else {
+        setGenError(
+          err instanceof Error ? err.message : '이미지 생성 중 오류가 발생했습니다.'
+        );
+      }
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      setGenerating(false);
+    }
+  };
+
+  const sharedLoraSuggestions = useMemo(
+    () => nightmareSharedFiles.filter((f) => f.kind === 'lora'),
+    [nightmareSharedFiles]
+  );
+
+  const advQuery = advancedSearch.trim().toLowerCase();
+  const matchesAdvanced = (keywords: string) =>
+    !advQuery || keywords.toLowerCase().includes(advQuery);
+
+  const activeLoraCount = (settings.activeLoras || []).filter((l) => l.enabled !== false).length;
+  const currentStep = genProgress?.step ?? 0;
+  const totalSteps = genProgress?.totalSteps ?? Math.max(1, settings.imgSteps);
+  const progressPercent =
+    typeof genProgress?.percent === 'number'
+      ? genProgress.percent
+      : totalSteps > 0
+        ? Math.round((currentStep / totalSteps) * 100)
+        : 0;
+  const livePreviewUrl =
+    generating && studio.showDiffusionProcess ? genProgress?.previewDataUrl : undefined;
+
+  const inputCls =
+    'kora-input w-full h-9 px-2.5 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none';
+
+  return (
+    <div className="kora-studio-canvas flex-1 flex flex-col min-h-0 overflow-hidden">
+      {/* Top Bar */}
+      <header className="kora-header shrink-0 px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2 border-b border-slate-200/70 dark:border-white/[0.08]">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={onBack}
+            className="kora-btn-glass h-9 w-9 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
+            aria-label="홈으로 돌아가기"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <div className="min-w-0">
+            <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+              Local Dream
+            </h1>
+            <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+              {settings.sdBaseUrl || 'http://127.0.0.1:8081'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setPickerOpenAdd(true);
+              setPickerOpen(true);
+            }}
+            className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            모델 추가
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleProbeConnection()}
+            className="kora-btn-glass h-9 w-9 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-200"
+            title="연결 테스트"
+            aria-label="연결 테스트"
+          >
+            <RefreshCw className={`w-4 h-4 ${loadingCatalog ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="kora-btn-glass h-9 w-9 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-200"
+            title="엔진 설정"
+            aria-label="엔진 설정"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Scroll Area */}
+      <div className="flex-1 overflow-y-auto overscroll-contain">
+        <div className="max-w-2xl mx-auto px-3.5 sm:px-5 py-4 pb-14 space-y-3.5">
+          {/* Global backend notice (non-destructive) */}
+          {settings.imageBackend !== 'sd' && (
+            <div className="kora-glass-tile rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 border border-amber-500/35 bg-amber-500/10">
+              <span className="text-[11px] text-amber-700 dark:text-amber-300">
+                현재 KORA 전역 백엔드는 <strong className="font-mono">{settings.imageBackend}</strong>입니다. (여기서 생성 시 `sd`로 실행됩니다)
+              </span>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ imageBackend: 'sd' })}
+                className="px-2.5 py-1 rounded-lg bg-[#3B9EFF] text-white text-[11px] font-semibold"
+              >
+                기본 백엔드를 sd로 설정
+              </button>
+            </div>
+          )}
+
+          {probeMsg && (
+            <div className="kora-glass-tile rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-[#1A7FE8] dark:text-[#7CC4FF]">
+              <span className="truncate">{probeMsg}</span>
+              <button type="button" onClick={() => setProbeMsg(null)}>
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* MODEL Card */}
+          <section className="space-y-2">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-[11px] font-bold tracking-wider uppercase text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                <Cpu className="w-3.5 h-3.5" />
+                MODEL
+              </span>
+              {studio.sharedPaths.shareNightmarePaths && (
+                <span className="text-[10.5px] font-medium text-emerald-600 dark:text-emerald-300 flex items-center gap-1">
+                  <FolderSync className="w-3 h-3" />
+                  Nightmare 경로 공유
+                </span>
+              )}
+            </div>
+
+            <div className="kora-surface rounded-2xl p-3 space-y-2.5 border border-slate-200/75 dark:border-white/[0.08]">
+              <div className="flex items-center gap-3">
+                {activeModelPoster ? (
+                  <img
+                    src={activeModelPoster}
+                    alt={selectedModel?.name || settings.sdModelName || 'SD Model'}
+                    className="w-12 h-12 rounded-xl object-cover shrink-0 border border-white/15"
+                  />
+                ) : (
+                  <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-violet-600 to-indigo-800 flex items-center justify-center shrink-0">
+                    <Sparkles className="w-5 h-5 text-white" />
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    {selectedModel?.name || settings.sdModelName || '서버 기본 활성 모델'}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1 mt-1">
+                    {selectedModel ? (
+                      <>
+                        <span className="px-1.5 py-0.5 rounded-md bg-slate-900/[0.06] dark:bg-white/[0.08] text-[10px] font-mono text-slate-600 dark:text-slate-300">
+                          {selectedModel.kind === 'dit' ? 'DiT' : selectedModel.kind}
+                        </span>
+                        {selectedModel.weightType && selectedModel.weightType !== 'default' && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-violet-500/15 text-[10px] font-mono text-violet-600 dark:text-violet-300">
+                            {selectedModel.weightType}
+                          </span>
+                        )}
+                        {(selectedModel.tags || []).slice(0, 3).map((t) => (
+                          <span
+                            key={t}
+                            className="px-1.5 py-0.5 rounded-md bg-slate-900/[0.05] dark:bg-white/[0.06] text-[10px] text-slate-500 dark:text-slate-400"
+                          >
+                            {t}
+                          </span>
+                        ))}
+                      </>
+                    ) : (
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        모델을 선택하거나 [+ 모델 추가]로 등록하세요
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedModel) {
+                      setEditingIsNew(false);
+                      setEditingModel(selectedModel);
+                    } else {
+                      setEditingIsNew(true);
+                      setEditingModel({
+                        id: `sd-model-${Date.now()}`,
+                        name: settings.sdModelName || 'Custom SD Model',
+                        kind: isDitModelCandidate({ name: settings.sdModelName })
+                          ? 'dit'
+                          : 'checkpoint',
+                        checkpointPath: settings.sdModelName || undefined,
+                        weightType: isDitModelCandidate({ name: settings.sdModelName })
+                          ? 'q4_0'
+                          : 'default',
+                        tags: [],
+                        runtimeTags: ['downloaded'],
+                        downloaded: true,
+                      });
+                    }
+                  }}
+                  className="kora-btn-glass h-9 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+                >
+                  <Sliders className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                  모델 설정
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPickerOpenAdd(false);
+                    setPickerOpen(true);
+                  }}
+                  className="kora-btn-glass h-9 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+                >
+                  <ImageIcon className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                  모델 선택
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* 1. PROMPT & PARAMETERS Accordion */}
+          <section className="kora-surface rounded-2xl border border-slate-200/75 dark:border-white/[0.08] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleCard('prompt')}
+              className="w-full px-4 py-3 flex items-center justify-between text-left"
+            >
+              <span className="text-xs font-bold tracking-wider uppercase text-slate-700 dark:text-slate-200">
+                PROMPT &amp; PARAMETERS
+              </span>
+              {openCards.prompt ? (
+                <ChevronUp className="w-4 h-4 text-slate-400" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
+
+            {openCards.prompt && (
+              <div className="px-4 pb-4 pt-1 space-y-3.5 border-t border-slate-200/60 dark:border-white/[0.06]">
+                {/* Positive Prompt + AI Refine & Tag Dictionary */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      Positive 프롬프트
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <ImagePromptRefineControl
+                        value={settings.imgPositivePrompt}
+                        onChange={(next) => onUpdateSettings({ imgPositivePrompt: next })}
+                        settings={settings}
+                        models={models}
+                        stylePrefix={settings.imgPromptPrefix}
+                        fixedAppearance={activeCharacter?.visualAppearance}
+                        compact
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setTagDictOpen(true)}
+                        className="kora-btn-glass h-7 px-2.5 rounded-lg text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1"
+                      >
+                        <BookOpen className="w-3 h-3 text-pink-400" />
+                        태그 사전
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={settings.imgPositivePrompt}
+                    onChange={(e) => onUpdateSettings({ imgPositivePrompt: e.target.value })}
+                    placeholder="한글로 대충 입력한 뒤 [AI 다듬기 & 영문 번역]을 누르거나 영문 태그를 직접 입력하세요..."
+                    className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100 leading-relaxed"
+                  />
+                </div>
+
+                {/* Negative Prompt */}
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Negative 프롬프트
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={settings.imgNegativePrompt}
+                    onChange={(e) => onUpdateSettings({ imgNegativePrompt: e.target.value })}
+                    placeholder="제외할 요소 (lowres, worst quality...)"
+                    className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-800 dark:text-slate-200 leading-relaxed"
+                  />
+                </div>
+
+                {/* Resolution Presets & Continuous Sliders (512..2048) */}
+                <div className="space-y-2.5 pt-1">
+                  <span className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    해상도 (512px ~ 2048px)
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SD_RESOLUTION_PRESETS.map((p) => {
+                      const active = settings.imgWidth === p.w && settings.imgHeight === p.h;
+                      return (
+                        <button
+                          key={p.label}
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({ imgWidth: p.w, imgHeight: p.h })
+                          }
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold border transition-colors ${
+                            active
+                              ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                              : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Width Slider + -/+ buttons */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-slate-500 dark:text-slate-400">너비 (Width)</span>
+                      <span className="font-mono font-bold text-slate-900 dark:text-white">
+                        {settings.imgWidth} px
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => adjustDimension('imgWidth', -64)}
+                        className="kora-btn-glass w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
+                        aria-label="너비 감소"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <input
+                        type="range"
+                        min={512}
+                        max={2048}
+                        step={8}
+                        value={Math.min(2048, Math.max(512, settings.imgWidth))}
+                        onChange={(e) =>
+                          onUpdateSettings({ imgWidth: Number(e.target.value) })
+                        }
+                        className="flex-1 accent-[#3B9EFF]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => adjustDimension('imgWidth', 64)}
+                        className="kora-btn-glass w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
+                        aria-label="너비 증가"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Height Slider + -/+ buttons */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-slate-500 dark:text-slate-400">높이 (Height)</span>
+                      <span className="font-mono font-bold text-slate-900 dark:text-white">
+                        {settings.imgHeight} px
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => adjustDimension('imgHeight', -64)}
+                        className="kora-btn-glass w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
+                        aria-label="높이 감소"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <input
+                        type="range"
+                        min={512}
+                        max={2048}
+                        step={8}
+                        value={Math.min(2048, Math.max(512, settings.imgHeight))}
+                        onChange={(e) =>
+                          onUpdateSettings({ imgHeight: Number(e.target.value) })
+                        }
+                        className="flex-1 accent-[#3B9EFF]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => adjustDimension('imgHeight', 64)}
+                        className="kora-btn-glass w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
+                        aria-label="높이 증가"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Steps, CFG, Seed */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Steps
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={150}
+                      value={settings.imgSteps}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          imgSteps: Math.max(1, Math.min(150, Number(e.target.value) || 20)),
+                        })
+                      }
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      CFG Scale
+                    </label>
+                    <input
+                      type="number"
+                      step={0.5}
+                      min={0}
+                      max={30}
+                      value={settings.imgCfgScale}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          imgCfgScale: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Seed (-1 = 랜덤)
+                    </label>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        value={settings.imgSeed}
+                        onChange={(e) =>
+                          onUpdateSettings({
+                            imgSeed: Number.isFinite(Number(e.target.value))
+                              ? Number(e.target.value)
+                              : -1,
+                          })
+                        }
+                        className={`${inputCls} flex-1`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ imgSeed: -1 })}
+                        className="kora-btn-glass h-9 w-9 rounded-xl flex items-center justify-center text-[#3B9EFF]"
+                        title="랜덤 시드 (-1)"
+                      >
+                        <Dices className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Source Image (img2img) */}
+                <div className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] p-3 space-y-2 border border-slate-200/60 dark:border-white/[0.06]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      소스 이미지 (img2img)
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <label className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer">
+                        <Upload className="w-3 h-3 text-[#3B9EFF]" />
+                        이미지 선택
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            void handleFileToDataUrl(e.target.files?.[0], setInitImageDataUrl);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      {initImageDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setInitImageDataUrl('')}
+                          className="h-7 px-2 rounded-lg bg-rose-500/15 text-rose-500 text-[11px] font-semibold"
+                        >
+                          제거
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {initImageDataUrl && (
+                    <div className="flex items-center gap-3">
+                      <img
+                        src={initImageDataUrl}
+                        alt="img2img source"
+                        className="w-14 h-14 rounded-lg object-cover border border-white/10"
+                      />
+                      <div className="flex-1 space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            디노이즈 강도
+                          </span>
+                          <span className="font-mono font-bold text-slate-900 dark:text-white">
+                            {settings.imgDenoisingStrength.toFixed(2)}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.05}
+                          max={1}
+                          step={0.05}
+                          value={settings.imgDenoisingStrength}
+                          onChange={(e) =>
+                            onUpdateSettings({ imgDenoisingStrength: Number(e.target.value) })
+                          }
+                          className="w-full accent-[#3B9EFF]"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Auto Upscale + Live Step-by-Step Preview Toggles */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] p-2.5 flex items-center justify-between gap-2 border border-slate-200/60 dark:border-white/[0.06]">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        자동 업스케일
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        생성 완료 후 자동 확대
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {studio.autoUpscale && (
+                        <div className="inline-flex rounded-lg overflow-hidden border border-slate-300/60 dark:border-white/15">
+                          {[2, 4].map((sc) => (
+                            <button
+                              key={sc}
+                              type="button"
+                              onClick={() => patchStudio({ autoUpscaleScale: sc })}
+                              className={`px-2 py-0.5 text-[10px] font-mono font-bold ${
+                                studio.autoUpscaleScale === sc
+                                  ? 'bg-[#3B9EFF] text-white'
+                                  : 'text-slate-500 dark:text-slate-300'
+                              }`}
+                            >
+                              {sc}x
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => patchStudio({ autoUpscale: !studio.autoUpscale })}
+                        className={`w-10 h-6 rounded-full transition-colors p-0.5 ${
+                          studio.autoUpscale ? 'bg-[#3B9EFF]' : 'bg-slate-400/40'
+                        }`}
+                        aria-label="자동 업스케일 토글"
+                      >
+                        <div
+                          className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                            studio.autoUpscale ? 'translate-x-4' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] p-2.5 flex items-center justify-between gap-2 border border-slate-200/60 dark:border-white/[0.06]">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1">
+                        <Eye className="w-3.5 h-3.5 text-[#3B9EFF]" />
+                        생성 중 이미지 표시
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        매 스텝 중간 미리보기 실시간 표시
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {studio.showDiffusionProcess && (
+                        <div className="inline-flex rounded-lg overflow-hidden border border-slate-300/60 dark:border-white/15">
+                          {[1, 2, 4].map((st) => (
+                            <button
+                              key={st}
+                              type="button"
+                              onClick={() => patchStudio({ previewStride: st })}
+                              className={`px-1.5 py-0.5 text-[10px] font-mono font-bold ${
+                                studio.previewStride === st
+                                  ? 'bg-[#3B9EFF] text-white'
+                                  : 'text-slate-500 dark:text-slate-300'
+                              }`}
+                              title={`${st} 스텝마다 미리보기`}
+                            >
+                              {st}s
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchStudio({ showDiffusionProcess: !studio.showDiffusionProcess })
+                        }
+                        className={`w-10 h-6 rounded-full transition-colors p-0.5 ${
+                          studio.showDiffusionProcess ? 'bg-[#3B9EFF]' : 'bg-slate-400/40'
+                        }`}
+                        aria-label="생성 중 이미지 표시 토글"
+                      >
+                        <div
+                          className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                            studio.showDiffusionProcess ? 'translate-x-4' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* 2. LORAS Accordion */}
+          <section className="kora-surface rounded-2xl border border-slate-200/75 dark:border-white/[0.08] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleCard('loras')}
+              className="w-full px-4 py-3 flex items-center justify-between text-left"
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold tracking-wider uppercase text-slate-700 dark:text-slate-200">
+                  LORAS
+                </span>
+                {activeLoraCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-pink-500/15 text-pink-500 dark:text-pink-300">
+                    {activeLoraCount}개 활성
+                  </span>
+                )}
+              </div>
+              {openCards.loras ? (
+                <ChevronUp className="w-4 h-4 text-slate-400" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
+
+            {openCards.loras && (
+              <div className="px-4 pb-4 pt-2 space-y-2.5 border-t border-slate-200/60 dark:border-white/[0.06]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Slider LoRA 포함 `-15 ~ +15` 이상 자유 입력 지원
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLoraPickerOpen((v) => !v)}
+                    className="kora-btn-primary h-8 px-2.5 rounded-xl text-[11px] font-semibold flex items-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    LoRA 추가
+                  </button>
+                </div>
+
+                {loraPickerOpen && (
+                  <div className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] p-2.5 space-y-2 border border-[#3B9EFF]/35">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        type="text"
+                        list="kora-studio-lora-list"
+                        value={newLoraInput}
+                        onChange={(e) => setNewLoraInput(e.target.value)}
+                        placeholder="LoRA 이름 또는 Nightmare 공유 경로"
+                        className={`${inputCls} flex-1 min-w-[160px]`}
+                      />
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={newLoraWeightInput}
+                        onChange={(e) => setNewLoraWeightInput(e.target.value)}
+                        className="kora-input w-20 h-9 px-2 rounded-xl text-xs font-mono text-slate-900 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleAddLora(newLoraInput, Number(newLoraWeightInput));
+                          setNewLoraInput('');
+                          setNewLoraWeightInput('1.0');
+                        }}
+                        className="kora-btn-primary h-9 px-3 rounded-xl text-xs font-semibold"
+                      >
+                        추가
+                      </button>
+                    </div>
+                    <datalist id="kora-studio-lora-list">
+                      {sharedLoraSuggestions.map((f) => (
+                        <option key={f.path} value={f.path}>
+                          {f.name} (Nightmare 공유)
+                        </option>
+                      ))}
+                      {serverLoras.map((l) => (
+                        <option key={l} value={l} />
+                      ))}
+                    </datalist>
+                    {(serverLoras.length > 0 || sharedLoraSuggestions.length > 0) && (
+                      <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                        {sharedLoraSuggestions.map((f) => (
+                          <button
+                            key={f.path}
+                            type="button"
+                            onClick={() => handleAddLora(f.path, 1)}
+                            className="px-2 py-0.5 rounded-lg bg-violet-500/15 border border-violet-500/30 text-[10px] font-mono text-violet-600 dark:text-violet-300"
+                          >
+                            + {f.name} (공유)
+                          </button>
+                        ))}
+                        {serverLoras.map((l) => (
+                          <button
+                            key={l}
+                            type="button"
+                            onClick={() => handleAddLora(l, 1)}
+                            className="kora-btn-glass px-2 py-0.5 rounded-lg text-[10px] font-mono text-slate-700 dark:text-slate-200"
+                          >
+                            + {l}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(settings.activeLoras || []).length === 0 ? (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 py-1">
+                    활성화된 LoRA가 없습니다.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {(settings.activeLoras || []).map((lora, idx) => {
+                      const enabled = lora.enabled !== false;
+                      return (
+                        <div
+                          key={lora.id}
+                          className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] p-2.5 space-y-2 border border-slate-200/60 dark:border-white/[0.06]"
+                        >
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={enabled}
+                              onChange={(e) => {
+                                const next = [...(settings.activeLoras || [])];
+                                next[idx] = { ...lora, enabled: e.target.checked };
+                                onUpdateSettings({ activeLoras: next });
+                              }}
+                              className="accent-[#3B9EFF]"
+                            />
+                            <span
+                              className={`flex-1 min-w-0 text-xs font-mono truncate ${
+                                enabled
+                                  ? 'text-slate-900 dark:text-white'
+                                  : 'text-slate-400 line-through'
+                              }`}
+                            >
+                              {lora.name}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateSettings({
+                                  activeLoras: (settings.activeLoras || []).filter(
+                                    (_, i) => i !== idx
+                                  ),
+                                })
+                              }
+                              className="text-slate-400 hover:text-rose-500 p-1"
+                              aria-label={`${lora.name} 제거`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = [...(settings.activeLoras || [])];
+                                next[idx] = {
+                                  ...lora,
+                                  weight: Number((lora.weight - 0.5).toFixed(2)),
+                                };
+                                onUpdateSettings({ activeLoras: next });
+                              }}
+                              className="kora-btn-glass w-7 h-7 rounded-lg flex items-center justify-center text-xs"
+                            >
+                              -
+                            </button>
+                            <input
+                              type="range"
+                              min={-15}
+                              max={15}
+                              step={0.1}
+                              value={Math.min(15, Math.max(-15, lora.weight))}
+                              onChange={(e) => {
+                                const next = [...(settings.activeLoras || [])];
+                                next[idx] = { ...lora, weight: Number(e.target.value) };
+                                onUpdateSettings({ activeLoras: next });
+                              }}
+                              className="flex-1 accent-pink-500"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = [...(settings.activeLoras || [])];
+                                next[idx] = {
+                                  ...lora,
+                                  weight: Number((lora.weight + 0.5).toFixed(2)),
+                                };
+                                onUpdateSettings({ activeLoras: next });
+                              }}
+                              className="kora-btn-glass w-7 h-7 rounded-lg flex items-center justify-center text-xs"
+                            >
+                              +
+                            </button>
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={lora.weight}
+                              onChange={(e) => {
+                                const parsed = Number(e.target.value);
+                                const next = [...(settings.activeLoras || [])];
+                                next[idx] = {
+                                  ...lora,
+                                  weight: Number.isFinite(parsed) ? parsed : 0,
+                                };
+                                onUpdateSettings({ activeLoras: next });
+                              }}
+                              className="kora-input w-20 h-8 px-2 rounded-lg text-xs font-mono text-right text-slate-900 dark:text-white"
+                              aria-label={`${lora.name} 강도`}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {selectedModel?.pinnedLoras && selectedModel.pinnedLoras.length > 0 && (
+                  <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                    + 모델 고정 LoRA {selectedModel.pinnedLoras.length}개가 함께 적용됩니다 (모델 설정에서 편집).
+                  </p>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* 3. 샘플링 Accordion */}
+          <section className="kora-surface rounded-2xl border border-slate-200/75 dark:border-white/[0.08] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleCard('sampling')}
+              className="w-full px-4 py-3 flex items-center justify-between text-left"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-xs font-bold tracking-wider uppercase text-slate-700 dark:text-slate-200">
+                  샘플링
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-900/[0.06] dark:bg-white/[0.08] text-slate-600 dark:text-slate-300 truncate">
+                  {settings.imgSampler} · {settings.imgScheduler}
+                </span>
+              </div>
+              {openCards.sampling ? (
+                <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+              )}
+            </button>
+
+            {openCards.sampling && (
+              <div className="px-4 pb-4 pt-2 space-y-3 border-t border-slate-200/60 dark:border-white/[0.06]">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                    샘플러 (Sampler)
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SD_SAMPLER_PILLS.map((sp) => {
+                      const active = settings.imgSampler === sp;
+                      return (
+                        <button
+                          key={sp}
+                          type="button"
+                          onClick={() => onUpdateSettings({ imgSampler: sp })}
+                          className={`px-2.5 py-1 rounded-xl text-[11px] font-mono font-semibold border transition-colors ${
+                            active
+                              ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                              : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {sp === 'default' ? '기본값' : sp}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                    스케줄러 (Scheduler)
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SD_SCHEDULER_PILLS.map((sc) => {
+                      const active = settings.imgScheduler === sc;
+                      return (
+                        <button
+                          key={sc}
+                          type="button"
+                          onClick={() => onUpdateSettings({ imgScheduler: sc })}
+                          className={`px-2.5 py-1 rounded-xl text-[11px] font-mono font-semibold border transition-colors ${
+                            active
+                              ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                              : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {sc === 'default' ? '기본값' : sc}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* 4. HIRES FIX Accordion */}
+          <section className="kora-surface rounded-2xl border border-slate-200/75 dark:border-white/[0.08] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleCard('hires')}
+              className="w-full px-4 py-3 flex items-center justify-between text-left"
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold tracking-wider uppercase text-slate-700 dark:text-slate-200">
+                  HIRES FIX
+                </span>
+                {studio.hiresFix.enabled === 'on' && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-500">
+                    켬
+                  </span>
+                )}
+              </div>
+              {openCards.hires ? (
+                <ChevronUp className="w-4 h-4 text-slate-400" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
+
+            {openCards.hires && (
+              <div className="px-4 pb-4 pt-2 space-y-3 border-t border-slate-200/60 dark:border-white/[0.06]">
+                <TriTogglePills
+                  label="Enabled"
+                  value={studio.hiresFix.enabled}
+                  onChange={(enabled) =>
+                    patchStudio({ hiresFix: { ...studio.hiresFix, enabled } })
+                  }
+                />
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                    Upscaler
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SD_HIRES_UPSCALERS.map((up) => {
+                      const active = (studio.hiresFix.upscaler || 'default') === up;
+                      return (
+                        <button
+                          key={up}
+                          type="button"
+                          onClick={() =>
+                            patchStudio({ hiresFix: { ...studio.hiresFix, upscaler: up } })
+                          }
+                          className={`px-2.5 py-1 rounded-xl text-[11px] font-mono font-semibold border transition-colors ${
+                            active
+                              ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                              : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {up === 'default' ? '기본값' : up}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Upscaler model
+                  </label>
+                  <input
+                    type="text"
+                    list="kora-sd-upscalers"
+                    value={studio.hiresFix.upscalerModel || ''}
+                    onChange={(e) =>
+                      patchStudio({
+                        hiresFix: { ...studio.hiresFix, upscalerModel: e.target.value },
+                      })
+                    }
+                    placeholder="기본값"
+                    className={inputCls}
+                  />
+                  <datalist id="kora-sd-upscalers">
+                    {serverUpscalers.map((u) => (
+                      <option key={u} value={u} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      Scale
+                    </label>
+                    <input
+                      type="number"
+                      step={0.1}
+                      value={studio.hiresFix.scale ?? ''}
+                      onChange={(e) =>
+                        patchStudio({
+                          hiresFix: {
+                            ...studio.hiresFix,
+                            scale: e.target.value === '' ? undefined : Number(e.target.value),
+                          },
+                        })
+                      }
+                      placeholder="기본값"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      너비 (Width)
+                    </label>
+                    <input
+                      type="number"
+                      value={studio.hiresFix.width ?? ''}
+                      onChange={(e) =>
+                        patchStudio({
+                          hiresFix: {
+                            ...studio.hiresFix,
+                            width: e.target.value === '' ? undefined : Number(e.target.value),
+                          },
+                        })
+                      }
+                      placeholder="기본값"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      높이 (Height)
+                    </label>
+                    <input
+                      type="number"
+                      value={studio.hiresFix.height ?? ''}
+                      onChange={(e) =>
+                        patchStudio({
+                          hiresFix: {
+                            ...studio.hiresFix,
+                            height: e.target.value === '' ? undefined : Number(e.target.value),
+                          },
+                        })
+                      }
+                      placeholder="기본값"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      단계 (Steps)
+                    </label>
+                    <input
+                      type="number"
+                      value={studio.hiresFix.steps ?? ''}
+                      onChange={(e) =>
+                        patchStudio({
+                          hiresFix: {
+                            ...studio.hiresFix,
+                            steps: e.target.value === '' ? undefined : Number(e.target.value),
+                          },
+                        })
+                      }
+                      placeholder="기본값"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      디노이즈 강도
+                    </label>
+                    <input
+                      type="number"
+                      step={0.05}
+                      value={studio.hiresFix.denoisingStrength ?? ''}
+                      onChange={(e) =>
+                        patchStudio({
+                          hiresFix: {
+                            ...studio.hiresFix,
+                            denoisingStrength:
+                              e.target.value === '' ? undefined : Number(e.target.value),
+                          },
+                        })
+                      }
+                      placeholder="기본값"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                      타일 크기
+                    </label>
+                    <input
+                      type="number"
+                      value={studio.hiresFix.tileSize ?? ''}
+                      onChange={(e) =>
+                        patchStudio({
+                          hiresFix: {
+                            ...studio.hiresFix,
+                            tileSize: e.target.value === '' ? undefined : Number(e.target.value),
+                          },
+                        })
+                      }
+                      placeholder="기본값"
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    Custom sigmas
+                  </label>
+                  <input
+                    type="text"
+                    value={studio.hiresFix.customSigmas || ''}
+                    onChange={(e) =>
+                      patchStudio({
+                        hiresFix: { ...studio.hiresFix, customSigmas: e.target.value },
+                      })
+                    }
+                    placeholder="쉼표로 구분된 시그마 값"
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* 5. 고급 설정 Master Accordion */}
+          <section className="kora-surface rounded-2xl border border-slate-200/75 dark:border-white/[0.08] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleCard('advanced')}
+              className="w-full px-4 py-3 flex items-center justify-between text-left"
+            >
+              <span className="text-xs font-bold tracking-wider text-slate-700 dark:text-slate-200">
+                고급 설정
+              </span>
+              {openCards.advanced ? (
+                <ChevronUp className="w-4 h-4 text-slate-400" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
+
+            {openCards.advanced && (
+              <div className="px-4 pb-4 pt-2 space-y-3 border-t border-slate-200/60 dark:border-white/[0.06]">
+                {/* Prompt Prefix */}
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    프롬프트 접두사 (Prompt Prefix)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={settings.imgPromptPrefix}
+                    onChange={(e) => onUpdateSettings({ imgPromptPrefix: e.target.value })}
+                    placeholder="모든 Positive 프롬프트 맨 앞에 자동 결합됩니다."
+                    className="kora-input w-full rounded-xl p-2.5 text-xs font-mono text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                {/* Search generation settings */}
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={advancedSearch}
+                    onChange={(e) => setAdvancedSearch(e.target.value)}
+                    placeholder="설정 검색 (Search generation settings)"
+                    className="kora-input w-full h-9 pl-8 pr-3 rounded-xl text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                {/* 5.1 GENERATION OPTIONS */}
+                {matchesAdvanced('generation options clip skip seamless batch count') && (
+                  <div className="kora-glass-tile rounded-xl overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => toggleCard('genOpts')}
+                      className="w-full px-3 py-2.5 flex items-center justify-between text-left"
+                    >
+                      <span className="text-[11px] font-bold uppercase text-slate-700 dark:text-slate-200">
+                        GENERATION OPTIONS
+                      </span>
+                      {openCards.genOpts ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </button>
+                    {openCards.genOpts && (
+                      <div className="px-3 pb-3 pt-1 space-y-2 border-t border-slate-200/50 dark:border-white/[0.05]">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              CLIP skip
+                            </label>
+                            <input
+                              type="number"
+                              value={studio.generationOptions.clipSkip ?? ''}
+                              onChange={(e) =>
+                                patchStudio({
+                                  generationOptions: {
+                                    ...studio.generationOptions,
+                                    clipSkip:
+                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                  },
+                                })
+                              }
+                              placeholder="기본값"
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              Batch count
+                            </label>
+                            <input
+                              type="number"
+                              value={studio.generationOptions.batchCount ?? ''}
+                              onChange={(e) =>
+                                patchStudio({
+                                  generationOptions: {
+                                    ...studio.generationOptions,
+                                    batchCount:
+                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                  },
+                                })
+                              }
+                              placeholder="1"
+                              className={inputCls}
+                            />
+                          </div>
+                        </div>
+                        <TriTogglePills
+                          label="Seamless H"
+                          value={studio.generationOptions.seamlessH}
+                          onChange={(seamlessH) =>
+                            patchStudio({
+                              generationOptions: { ...studio.generationOptions, seamlessH },
+                            })
+                          }
+                        />
+                        <TriTogglePills
+                          label="Seamless V"
+                          value={studio.generationOptions.seamlessV}
+                          onChange={(seamlessV) =>
+                            patchStudio({
+                              generationOptions: { ...studio.generationOptions, seamlessV },
+                            })
+                          }
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 5.2 ADVANCED SAMPLING */}
+                {matchesAdvanced('advanced sampling image cfg distilled guidance eta flow shift timestep sigmas extra args') && (
+                  <div className="kora-glass-tile rounded-xl overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => toggleCard('advSampling')}
+                      className="w-full px-3 py-2.5 flex items-center justify-between text-left"
+                    >
+                      <span className="text-[11px] font-bold uppercase text-slate-700 dark:text-slate-200">
+                        ADVANCED SAMPLING
+                      </span>
+                      {openCards.advSampling ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </button>
+                    {openCards.advSampling && (
+                      <div className="px-3 pb-3 pt-1 space-y-2 border-t border-slate-200/50 dark:border-white/[0.05]">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              Image CFG
+                            </label>
+                            <input
+                              type="number"
+                              step={0.1}
+                              value={studio.advancedSampling.imageCfgScale ?? ''}
+                              onChange={(e) =>
+                                patchStudio({
+                                  advancedSampling: {
+                                    ...studio.advancedSampling,
+                                    imageCfgScale:
+                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                  },
+                                })
+                              }
+                              placeholder="기본값"
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              Distilled guidance
+                            </label>
+                            <input
+                              type="number"
+                              step={0.1}
+                              value={settings.imgDistilledCfg}
+                              onChange={(e) =>
+                                onUpdateSettings({
+                                  imgDistilledCfg: Number(e.target.value) || 0,
+                                })
+                              }
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              Eta
+                            </label>
+                            <input
+                              type="number"
+                              step={0.05}
+                              value={studio.advancedSampling.eta ?? ''}
+                              onChange={(e) =>
+                                patchStudio({
+                                  advancedSampling: {
+                                    ...studio.advancedSampling,
+                                    eta:
+                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                  },
+                                })
+                              }
+                              placeholder="기본값"
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              Flow shift
+                            </label>
+                            <input
+                              type="number"
+                              step={0.1}
+                              value={studio.advancedSampling.flowShift ?? ''}
+                              onChange={(e) =>
+                                patchStudio({
+                                  advancedSampling: {
+                                    ...studio.advancedSampling,
+                                    flowShift:
+                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                  },
+                                })
+                              }
+                              placeholder="기본값"
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              Timestep shift
+                            </label>
+                            <input
+                              type="number"
+                              step={0.1}
+                              value={studio.advancedSampling.timestepShift ?? ''}
+                              onChange={(e) =>
+                                patchStudio({
+                                  advancedSampling: {
+                                    ...studio.advancedSampling,
+                                    timestepShift:
+                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                  },
+                                })
+                              }
+                              placeholder="기본값"
+                              className={inputCls}
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                            Custom sigmas
+                          </label>
+                          <input
+                            type="text"
+                            value={studio.advancedSampling.customSigmas || ''}
+                            onChange={(e) =>
+                              patchStudio({
+                                advancedSampling: {
+                                  ...studio.advancedSampling,
+                                  customSigmas: e.target.value,
+                                },
+                              })
+                            }
+                            placeholder="선택 사항"
+                            className={inputCls}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                            Extra args (JSON 또는 CLI 인자)
+                          </label>
+                          <input
+                            type="text"
+                            value={studio.advancedSampling.extraArgs || ''}
+                            onChange={(e) =>
+                              patchStudio({
+                                advancedSampling: {
+                                  ...studio.advancedSampling,
+                                  extraArgs: e.target.value,
+                                },
+                              })
+                            }
+                            placeholder="선택 사항"
+                            className={inputCls}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 5.3 SKIP LAYER GUIDANCE */}
+                {matchesAdvanced('skip layer guidance slg scale layers start end') && (
+                  <div className="kora-glass-tile rounded-xl overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => toggleCard('slg')}
+                      className="w-full px-3 py-2.5 flex items-center justify-between text-left"
+                    >
+                      <span className="text-[11px] font-bold uppercase text-slate-700 dark:text-slate-200">
+                        SKIP LAYER GUIDANCE
+                      </span>
+                      {openCards.slg ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </button>
+                    {openCards.slg && (
+                      <div className="px-3 pb-3 pt-1 grid grid-cols-2 gap-2 border-t border-slate-200/50 dark:border-white/[0.05]">
+                        <div>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                            SLG Scale
+                          </label>
+                          <input
+                            type="number"
+                            step={0.1}
+                            value={studio.slg.scale ?? ''}
+                            onChange={(e) =>
+                              patchStudio({
+                                slg: {
+                                  ...studio.slg,
+                                  scale:
+                                    e.target.value === '' ? undefined : Number(e.target.value),
+                                },
+                              })
+                            }
+                            placeholder="기본값"
+                            className={inputCls}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                            Skip layers
+                          </label>
+                          <input
+                            type="text"
+                            value={studio.slg.skipLayers || ''}
+                            onChange={(e) =>
+                              patchStudio({ slg: { ...studio.slg, skipLayers: e.target.value } })
+                            }
+                            placeholder="예: 7,8,9"
+                            className={inputCls}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                            Layer start
+                          </label>
+                          <input
+                            type="number"
+                            step={0.05}
+                            value={studio.slg.layerStart ?? ''}
+                            onChange={(e) =>
+                              patchStudio({
+                                slg: {
+                                  ...studio.slg,
+                                  layerStart:
+                                    e.target.value === '' ? undefined : Number(e.target.value),
+                                },
+                              })
+                            }
+                            placeholder="0.01"
+                            className={inputCls}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                            Layer end
+                          </label>
+                          <input
+                            type="number"
+                            step={0.05}
+                            value={studio.slg.layerEnd ?? ''}
+                            onChange={(e) =>
+                              patchStudio({
+                                slg: {
+                                  ...studio.slg,
+                                  layerEnd:
+                                    e.target.value === '' ? undefined : Number(e.target.value),
+                                },
+                              })
+                            }
+                            placeholder="0.2"
+                            className={inputCls}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 5.4 CONTROLNET & IP-ADAPTER */}
+                {matchesAdvanced('controlnet ip-adapter canny strength scale') && (
+                  <div className="kora-glass-tile rounded-xl overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => toggleCard('controlNet')}
+                      className="w-full px-3 py-2.5 flex items-center justify-between text-left"
+                    >
+                      <span className="text-[11px] font-bold uppercase text-slate-700 dark:text-slate-200">
+                        CONTROLNET &amp; IP-ADAPTER
+                      </span>
+                      {openCards.controlNet ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </button>
+                    {openCards.controlNet && (
+                      <div className="px-3 pb-3 pt-1 space-y-2.5 border-t border-slate-200/50 dark:border-white/[0.05]">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              ControlNet strength
+                            </label>
+                            <input
+                              type="number"
+                              step={0.05}
+                              value={studio.controlNet.strength ?? ''}
+                              onChange={(e) =>
+                                patchStudio({
+                                  controlNet: {
+                                    ...studio.controlNet,
+                                    strength:
+                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                  },
+                                })
+                              }
+                              placeholder="기본값"
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              IP-Adapter scale
+                            </label>
+                            <input
+                              type="number"
+                              step={0.05}
+                              value={studio.controlNet.ipAdapterScale ?? ''}
+                              onChange={(e) =>
+                                patchStudio({
+                                  controlNet: {
+                                    ...studio.controlNet,
+                                    ipAdapterScale:
+                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                  },
+                                })
+                              }
+                              placeholder="기본값"
+                              className={inputCls}
+                            />
+                          </div>
+                        </div>
+                        <TriTogglePills
+                          label="ControlNet canny"
+                          value={studio.controlNet.canny}
+                          onChange={(canny) =>
+                            patchStudio({ controlNet: { ...studio.controlNet, canny } })
+                          }
+                        />
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer">
+                            <Upload className="w-3 h-3 text-[#3B9EFF]" />
+                            {controlNetImageDataUrl ? 'ControlNet 교체' : 'ControlNet 이미지'}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                void handleFileToDataUrl(
+                                  e.target.files?.[0],
+                                  setControlNetImageDataUrl
+                                );
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                          <label className="kora-btn-glass h-8 px-2.5 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer">
+                            <Upload className="w-3 h-3 text-[#3B9EFF]" />
+                            {ipAdapterImageDataUrl ? 'IP-Adapter 교체' : 'IP-Adapter 이미지'}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                void handleFileToDataUrl(
+                                  e.target.files?.[0],
+                                  setIpAdapterImageDataUrl
+                                );
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 5.5 PHOTOMAKER */}
+                {matchesAdvanced('photomaker id images style strength ratio normalize') && (
+                  <div className="kora-glass-tile rounded-xl overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => toggleCard('photoMaker')}
+                      className="w-full px-3 py-2.5 flex items-center justify-between text-left"
+                    >
+                      <span className="text-[11px] font-bold uppercase text-slate-700 dark:text-slate-200">
+                        PHOTOMAKER
+                      </span>
+                      {openCards.photoMaker ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </button>
+                    {openCards.photoMaker && (
+                      <div className="px-3 pb-3 pt-1 space-y-2 border-t border-slate-200/50 dark:border-white/[0.05]">
+                        <div>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                            ID images path
+                          </label>
+                          <input
+                            type="text"
+                            value={studio.photoMaker.idImagesPath || ''}
+                            onChange={(e) =>
+                              patchStudio({
+                                photoMaker: { ...studio.photoMaker, idImagesPath: e.target.value },
+                              })
+                            }
+                            placeholder="선택 사항"
+                            className={inputCls}
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              Style strength
+                            </label>
+                            <input
+                              type="number"
+                              value={studio.photoMaker.styleStrength ?? ''}
+                              onChange={(e) =>
+                                patchStudio({
+                                  photoMaker: {
+                                    ...studio.photoMaker,
+                                    styleStrength:
+                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                  },
+                                })
+                              }
+                              placeholder="기본값"
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              Style ratio
+                            </label>
+                            <input
+                              type="number"
+                              step={0.05}
+                              value={studio.photoMaker.styleRatio ?? ''}
+                              onChange={(e) =>
+                                patchStudio({
+                                  photoMaker: {
+                                    ...studio.photoMaker,
+                                    styleRatio:
+                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                  },
+                                })
+                              }
+                              placeholder="기본값"
+                              className={inputCls}
+                            />
+                          </div>
+                        </div>
+                        <TriTogglePills
+                          label="Normalize input"
+                          value={studio.photoMaker.normalizeInput}
+                          onChange={(normalizeInput) =>
+                            patchStudio({
+                              photoMaker: { ...studio.photoMaker, normalizeInput },
+                            })
+                          }
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 5.6 PULID */}
+                {matchesAdvanced('pulid id weight start end mode fidelity') && (
+                  <div className="kora-glass-tile rounded-xl overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => toggleCard('pulid')}
+                      className="w-full px-3 py-2.5 flex items-center justify-between text-left"
+                    >
+                      <span className="text-[11px] font-bold uppercase text-slate-700 dark:text-slate-200">
+                        PULID
+                      </span>
+                      {openCards.pulid ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </button>
+                    {openCards.pulid && (
+                      <div className="px-3 pb-3 pt-1 space-y-2 border-t border-slate-200/50 dark:border-white/[0.05]">
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              ID weight
+                            </label>
+                            <input
+                              type="number"
+                              step={0.05}
+                              value={studio.pulid.weight ?? ''}
+                              onChange={(e) =>
+                                patchStudio({
+                                  pulid: {
+                                    ...studio.pulid,
+                                    weight:
+                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                  },
+                                })
+                              }
+                              placeholder="기본값"
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              Start at
+                            </label>
+                            <input
+                              type="number"
+                              step={0.05}
+                              value={studio.pulid.startAt ?? ''}
+                              onChange={(e) =>
+                                patchStudio({
+                                  pulid: {
+                                    ...studio.pulid,
+                                    startAt:
+                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                  },
+                                })
+                              }
+                              placeholder="0.0"
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              End at
+                            </label>
+                            <input
+                              type="number"
+                              step={0.05}
+                              value={studio.pulid.endAt ?? ''}
+                              onChange={(e) =>
+                                patchStudio({
+                                  pulid: {
+                                    ...studio.pulid,
+                                    endAt:
+                                      e.target.value === '' ? undefined : Number(e.target.value),
+                                  },
+                                })
+                              }
+                              placeholder="1.0"
+                              className={inputCls}
+                            />
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {SD_PULID_MODES.map((pm) => {
+                            const active = (studio.pulid.mode || 'default') === pm;
+                            return (
+                              <button
+                                key={pm}
+                                type="button"
+                                onClick={() =>
+                                  patchStudio({ pulid: { ...studio.pulid, mode: pm } })
+                                }
+                                className={`px-2.5 py-1 rounded-xl text-[11px] font-mono font-semibold border ${
+                                  active
+                                    ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                                    : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {pm === 'default' ? '기본값' : pm}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 5.7 VAE TILING */}
+                {matchesAdvanced('vae tiling tile size overlap rel size') && (
+                  <div className="kora-glass-tile rounded-xl overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => toggleCard('vaeTiling')}
+                      className="w-full px-3 py-2.5 flex items-center justify-between text-left"
+                    >
+                      <span className="text-[11px] font-bold uppercase text-slate-700 dark:text-slate-200">
+                        VAE TILING
+                      </span>
+                      {openCards.vaeTiling ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </button>
+                    {openCards.vaeTiling && (
+                      <div className="px-3 pb-3 pt-1 space-y-2 border-t border-slate-200/50 dark:border-white/[0.05]">
+                        <TriTogglePills
+                          label="Enabled"
+                          value={studio.vaeTiling.enabled}
+                          onChange={(enabled) =>
+                            patchStudio({ vaeTiling: { ...studio.vaeTiling, enabled } })
+                          }
+                        />
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          {(
+                            [
+                              ['tileSizeX', 'Tile size X'],
+                              ['tileSizeY', 'Tile size Y'],
+                              ['targetOverlap', 'Target overlap'],
+                              ['relSizeX', 'Rel size X'],
+                              ['relSizeY', 'Rel size Y'],
+                            ] as const
+                          ).map(([field, lbl]) => (
+                            <div key={field}>
+                              <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                                {lbl}
+                              </label>
+                              <input
+                                type="number"
+                                step={field === 'targetOverlap' || field.startsWith('rel') ? 0.05 : 16}
+                                value={studio.vaeTiling[field] ?? ''}
+                                onChange={(e) =>
+                                  patchStudio({
+                                    vaeTiling: {
+                                      ...studio.vaeTiling,
+                                      [field]:
+                                        e.target.value === ''
+                                          ? undefined
+                                          : Number(e.target.value),
+                                    },
+                                  })
+                                }
+                                placeholder="기본값"
+                                className={inputCls}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 5.8 STEP CACHE */}
+                {matchesAdvanced('step cache easycache ucache dbcache taylorseer cache_dit threshold') && (
+                  <div className="kora-glass-tile rounded-xl overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => toggleCard('stepCache')}
+                      className="w-full px-3 py-2.5 flex items-center justify-between text-left"
+                    >
+                      <span className="text-[11px] font-bold uppercase text-slate-700 dark:text-slate-200">
+                        STEP CACHE
+                      </span>
+                      {openCards.stepCache ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </button>
+                    {openCards.stepCache && (
+                      <div className="px-3 pb-3 pt-1 space-y-2.5 border-t border-slate-200/50 dark:border-white/[0.05]">
+                        <div>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                            Mode
+                          </label>
+                          <div className="flex flex-wrap gap-1.5">
+                            {SD_STEP_CACHE_MODES.map((m) => {
+                              const active = (studio.stepCache.mode || 'default') === m;
+                              return (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() =>
+                                    patchStudio({
+                                      stepCache: { ...studio.stepCache, mode: m },
+                                    })
+                                  }
+                                  className={`px-2.5 py-1 rounded-xl text-[11px] font-mono font-semibold border ${
+                                    active
+                                      ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                                      : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {m === 'default' ? '기본값' : m}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          {(
+                            [
+                              ['reuseThreshold', 'Reuse threshold'],
+                              ['startPercent', 'Start percent'],
+                              ['endPercent', 'End percent'],
+                              ['errorDecayRate', 'Error decay rate'],
+                              ['relativeL1Threshold', 'Relative L1 threshold'],
+                              ['maxCachedSteps', 'Max cached steps'],
+                              ['fnComputeBlocks', 'Fn compute blocks'],
+                              ['bnComputeBlocks', 'Bn compute blocks'],
+                              ['residualDiffThreshold', 'Residual diff threshold'],
+                              ['maxWarmupSteps', 'Max warmup steps'],
+                              ['maxContinuousCachedSteps', 'Max continuous steps'],
+                            ] as const
+                          ).map(([field, lbl]) => (
+                            <div key={field}>
+                              <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                                {lbl}
+                              </label>
+                              <input
+                                type="number"
+                                step={0.05}
+                                value={studio.stepCache[field] ?? ''}
+                                onChange={(e) =>
+                                  patchStudio({
+                                    stepCache: {
+                                      ...studio.stepCache,
+                                      [field]:
+                                        e.target.value === ''
+                                          ? undefined
+                                          : Number(e.target.value),
+                                    },
+                                  })
+                                }
+                                placeholder="기본값"
+                                className={inputCls}
+                              />
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              SCM mask
+                            </label>
+                            <input
+                              type="text"
+                              value={studio.stepCache.scmMask || ''}
+                              onChange={(e) =>
+                                patchStudio({
+                                  stepCache: { ...studio.stepCache, scmMask: e.target.value },
+                                })
+                              }
+                              placeholder="기본값"
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                              SCM policy
+                            </label>
+                            <input
+                              type="text"
+                              value={studio.stepCache.scmPolicy || ''}
+                              onChange={(e) =>
+                                patchStudio({
+                                  stepCache: { ...studio.stepCache, scmPolicy: e.target.value },
+                                })
+                              }
+                              placeholder="기본값"
+                              className={inputCls}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* Primary Generate / Stop CTA */}
+          <button
+            type="button"
+            onClick={() => void handleGenerate()}
+            className={`w-full h-12 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 transition-all shadow-lg ${
+              generating
+                ? 'bg-rose-500 hover:bg-rose-600 text-white'
+                : 'kora-btn-primary'
+            }`}
+          >
+            {generating ? (
+              <>
+                <Square className="w-4 h-4 fill-current" />
+                생성 중단 ({currentStep} / {totalSteps})
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-4 h-4" />
+                이미지 생성
+              </>
+            )}
+          </button>
+
+          {genError && (
+            <div className="rounded-2xl border border-rose-500/35 bg-rose-500/12 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-300">
+              {genError}
+            </div>
+          )}
+
+          {/* Generation Waiting Card (Live Step Counter + Live Thumbnail Preview) */}
+          {generating && (
+            <section className="kora-surface rounded-2xl p-3.5 border border-[#3B9EFF]/40 bg-[#3B9EFF]/8 space-y-2.5">
+              <div className="flex items-center gap-3">
+                {livePreviewUrl ? (
+                  <img
+                    src={livePreviewUrl}
+                    alt={`Step ${currentStep}/${totalSteps} 미리보기`}
+                    className="w-16 h-16 rounded-xl object-cover border border-[#3B9EFF]/40 shrink-0 bg-black/40"
+                  />
+                ) : (
+                  <div className="w-16 h-16 rounded-xl bg-[#3B9EFF]/15 border border-[#3B9EFF]/30 flex items-center justify-center shrink-0">
+                    <Loader2 className="w-6 h-6 text-[#3B9EFF] animate-spin" />
+                  </div>
+                )}
+                <div className="flex-1 min-w-0 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#1A7FE8] dark:text-[#7CC4FF] truncate">
+                      {genProgress?.phase || '생성 대기 중...'}
+                    </span>
+                    <span className="text-xs font-mono font-bold text-slate-900 dark:text-white shrink-0">
+                      {currentStep} / {totalSteps}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-slate-900/10 dark:bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full bg-[#3B9EFF] transition-all duration-200"
+                      style={{ width: `${Math.min(100, Math.max(0, progressPercent))}%` }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-[10.5px] font-mono text-slate-500 dark:text-slate-400">
+                    <span>{progressPercent}%</span>
+                    <span>
+                      {typeof genProgress?.etaSeconds === 'number'
+                        ? `남은 시간 약 ${genProgress.etaSeconds}초`
+                        : studio.showDiffusionProcess
+                          ? '실시간 스텝 미리보기 활성'
+                          : '미리보기 꺼짐'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Result Preview Area */}
+          {(livePreviewUrl || resultImageUrl) && (
+            <section className="kora-surface rounded-2xl p-3.5 border border-slate-200/75 dark:border-white/[0.08] space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold tracking-wider uppercase text-slate-600 dark:text-slate-300">
+                  {livePreviewUrl ? '실시간 생성 미리보기' : '생성 결과'}
+                </span>
+                {livePreviewUrl ? (
+                  <span className="px-2 py-0.5 rounded-full text-[10.5px] font-mono font-bold bg-[#3B9EFF]/18 text-[#1A7FE8] dark:text-[#7CC4FF]">
+                    LIVE · Step {currentStep} / {totalSteps}
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                    {resultModelName} {resultSeed !== null ? `· seed ${resultSeed}` : ''}
+                  </span>
+                )}
+              </div>
+
+              <div className="rounded-xl overflow-hidden bg-black/40 border border-white/10 flex items-center justify-center">
+                <img
+                  src={livePreviewUrl || resultImageUrl}
+                  alt="Generated result preview"
+                  className="w-full max-h-[520px] object-contain"
+                />
+              </div>
+
+              {!livePreviewUrl && resultImageUrl && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onOpenGallery}
+                    className="kora-btn-primary h-9 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    갤러리에서 보기
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInitImageDataUrl(resultImageUrl);
+                      setOpenCards((prev) => ({ ...prev, prompt: true }));
+                    }}
+                    className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    img2img 소스로 사용
+                  </button>
+                  {resultSeed !== null && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings({ imgSeed: resultSeed })}
+                      className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1"
+                    >
+                      <Lock className="w-3 h-3 text-[#3B9EFF]" />
+                      시드 고정 ({resultSeed})
+                    </button>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      </div>
+
+      {/* Model Picker Bottom Sheet */}
+      <SdModelPickerSheet
+        open={pickerOpen}
+        initialShowAddModal={pickerOpenAdd}
+        models={studio.models}
+        serverModels={serverModels}
+        nightmareModels={nightmareModels}
+        nightmareSharedFiles={nightmareSharedFiles}
+        selectedModelId={studio.selectedModelId}
+        selectedModelName={settings.sdModelName}
+        galleryLatestByModel={galleryLatestByModel}
+        galleryItems={galleryItems}
+        loadingServer={loadingCatalog}
+        onRefreshServer={() => void refreshServerCatalog()}
+        onSelectModel={handleSelectModel}
+        onOpenModelConfig={(m) => {
+          setPickerOpen(false);
+          setEditingIsNew(false);
+          setEditingModel(m);
+        }}
+        onAddModel={(created) => {
+          const exists = studio.models.some(
+            (x) => normalizeModelMatchKey(x.name) === normalizeModelMatchKey(created.name)
+          );
+          const nextModels = exists ? studio.models : [created, ...studio.models];
+          patchStudio({ models: nextModels, selectedModelId: created.id });
+        }}
+        onClose={() => {
+          setPickerOpen(false);
+          setPickerOpenAdd(false);
+        }}
+      />
+
+      {/* Model Settings Modal */}
+      <SdModelConfigModal
+        open={Boolean(editingModel)}
+        model={editingModel}
+        isNew={editingIsNew}
+        sharedPaths={studio.sharedPaths}
+        nightmareSharedFiles={nightmareSharedFiles}
+        onClose={() => setEditingModel(null)}
+        onSave={handleSaveModelConfig}
+        onDelete={handleDeleteModel}
+      />
+
+      {/* Danbooru Tag Dictionary Modal */}
+      {tagDictOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-4"
+          onClick={() => setTagDictOpen(false)}
+        >
+          <div
+            className="kora-surface w-full sm:max-w-lg max-h-[80vh] rounded-t-3xl sm:rounded-3xl border border-slate-200/80 dark:border-white/[0.1] flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 flex items-center justify-between border-b border-slate-200/70 dark:border-white/[0.08]">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <BookOpen className="w-4 h-4 text-pink-400" />
+                한/영 Danbooru 태그 사전
+              </h3>
+              <button
+                type="button"
+                onClick={() => setTagDictOpen(false)}
+                className="kora-btn-glass h-8 w-8 rounded-xl flex items-center justify-center text-slate-400"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 border-b border-slate-200/60 dark:border-white/[0.06]">
+              <input
+                type="text"
+                value={tagSearch}
+                onChange={(e) => setTagSearch(e.target.value)}
+                placeholder="한국어 또는 영문 태그 검색 (예: 긴머리, 야간, backlight)"
+                className="kora-input w-full h-9 px-3 rounded-xl text-xs text-slate-900 dark:text-white"
+              />
+            </div>
+            <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
+              {tagDictEntries.map((entry) => (
+                <button
+                  key={`${entry.rawTag}-${entry.ko}`}
+                  type="button"
+                  onClick={() => appendTagToPrompt(entry.tag)}
+                  className="w-full text-left px-3 py-2 rounded-xl kora-glass-tile hover:border-[#3B9EFF]/55 flex items-center justify-between gap-2"
+                >
+                  <span className="text-xs font-mono font-semibold text-slate-900 dark:text-white truncate">
+                    {entry.tag}
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {entry.ko}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1111,16 +1111,62 @@ object KoraBridge {
     }
 
     private fun buildStatusJson(ctx: Context, running: Boolean, baseUrl: String, token: String): String {
+        val modelsRootFile = runCatching { ModelCatalog.root(ctx) }.getOrNull()
+        val modelsRootPath = modelsRootFile?.absolutePath ?: ""
+        val vaeDirPath = modelsRootFile?.let { java.io.File(it, "vae").absolutePath } ?: ""
+        val lorasDirPath = modelsRootFile?.let { java.io.File(it, "loras").absolutePath } ?: ""
+
         val installedArr = JSONArray()
         val installedList = runCatching { ModelCatalog.installed(ctx) }.getOrDefault(emptyList())
         for (spec in installedList) {
+            val modelPath = modelsRootFile?.let { root ->
+                runCatching { java.io.File(root, spec.id).absolutePath }.getOrDefault("")
+            } ?: ""
             installedArr.put(
                 JSONObject()
                     .put("id", spec.id)
                     .put("label", spec.label)
-                    .put("family", spec.family.name),
+                    .put("family", spec.family.name)
+                    .put("path", modelPath),
             )
         }
+
+        val sharedFilesArr = JSONArray()
+        if (modelsRootFile != null && modelsRootFile.isDirectory) {
+            runCatching {
+                val allowedExts = setOf(".safetensors", ".gguf", ".ckpt", ".pt", ".bin", ".mnn")
+                fun scanDir(dir: java.io.File, depth: Int) {
+                    if (depth > 3 || sharedFilesArr.length() >= 250) return
+                    val children = dir.listFiles() ?: return
+                    for (child in children) {
+                        if (sharedFilesArr.length() >= 250) break
+                        if (child.isDirectory) {
+                            scanDir(child, depth + 1)
+                        } else if (child.isFile) {
+                            val lowerName = child.name.lowercase()
+                            if (allowedExts.any { lowerName.endsWith(it) }) {
+                                val lowerPath = child.absolutePath.lowercase()
+                                val kind = when {
+                                    lowerPath.contains("vae") || lowerPath.contains("tae") -> "vae"
+                                    lowerPath.contains("lora") -> "lora"
+                                    lowerPath.contains("clip") || lowerPath.contains("t5") || lowerPath.contains("llm") || lowerPath.contains("tokenizer") -> "encoder"
+                                    else -> "model"
+                                }
+                                sharedFilesArr.put(
+                                    JSONObject()
+                                        .put("name", child.name)
+                                        .put("path", child.absolutePath)
+                                        .put("kind", kind)
+                                        .put("sizeBytes", child.length()),
+                                )
+                            }
+                        }
+                    }
+                }
+                scanDir(modelsRootFile, 0)
+            }
+        }
+
         val tagState = runCatching { TagDictionary.state(ctx) }.getOrNull()
         val obj = JSONObject()
             .put("embedded", true)
@@ -1132,6 +1178,10 @@ object KoraBridge {
             .put("installedCount", installedList.size)
             .put("installedModels", installedArr)
             .put("koreanTagCount", tagState?.translationCount ?: 0)
+            .put("modelsRoot", modelsRootPath)
+            .put("vaeDir", vaeDirPath)
+            .put("lorasDir", lorasDirPath)
+            .put("sharedModelFiles", sharedFilesArr)
         return obj.toString()
     }
 }

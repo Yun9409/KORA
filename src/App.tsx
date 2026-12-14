@@ -78,6 +78,9 @@ const LtmConstellationView = lazy(() =>
 const UnifiedGalleryView = lazy(() =>
   import('./components/UnifiedGalleryView').then((m) => ({ default: m.UnifiedGalleryView }))
 );
+const SdStudioView = lazy(() =>
+  import('./components/SdStudioView').then((m) => ({ default: m.SdStudioView }))
+);
 const WebUiBrowserPanel = lazy(() =>
   import('./components/WebUiBrowserPanel').then((m) => ({ default: m.WebUiBrowserPanel }))
 );
@@ -276,6 +279,7 @@ const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
   group: '그룹',
   ltm: '기억',
   image: '갤러리',
+  sd_studio: 'Local Dream',
   webui: '웹 스튜디오',
   workshop: '공방',
   rpgmaker: '게임',
@@ -1478,6 +1482,9 @@ export default function App() {
         case 'builtin_image':
           navigateToTab('image');
           return;
+        case 'builtin_sd_studio':
+          navigateToTab('sd_studio');
+          return;
         case 'builtin_webui':
           navigateToTab('webui');
           return;
@@ -2020,6 +2027,7 @@ export default function App() {
     group: t('app.group'),
     ltm: t('app.ltm'),
     image: t('app.image'),
+    sd_studio: 'Local Dream',
     webui: t('app.webui'),
     workshop: t('app.workshop'),
     rpgmaker: t('app.rpgmaker'),
@@ -2305,6 +2313,7 @@ export default function App() {
                 onOpenSettingsApp={() => navigateToTab('settings')}
                 onOpenAiCore={() => navigateToTab('aicore')}
                 onOpenImageStudio={() => navigateToTab('image')}
+                onOpenSdStudio={() => navigateToTab('sd_studio')}
                 onOpenFullRisu={() => navigateToTab('risu')}
                 ltmMemories={ltmMemories}
                 ltmSettings={ltmSettings}
@@ -2457,7 +2466,22 @@ export default function App() {
                   setActiveCharId(card.id);
                 }}
                 onOpenWebUi={() => navigateToTab('webui')}
+                onOpenSdStudio={() => navigateToTab('sd_studio')}
                 onSetWallpaper={(dataUrl) => handleChangeWallpaper(dataUrl)}
+              />
+            )}
+
+            {activeTab === 'sd_studio' && (
+              <SdStudioView
+                settings={settings}
+                models={models}
+                activeCharacter={
+                  characters.find((c) => c.id === activeCharId) || characters[0] || null
+                }
+                onUpdateSettings={updateSettings}
+                onBack={() => navigateToTab('home')}
+                onOpenGallery={() => navigateToTab('image')}
+                onOpenSettings={() => navigateToTab('settings')}
               />
             )}
 
@@ -2684,6 +2708,7 @@ export default function App() {
                 }}
                 onOpenChat={() => navigateToTab('chat')}
                 onOpenImageStudio={() => navigateToTab('image')}
+                onOpenSdStudio={() => navigateToTab('sd_studio')}
                 onOpenAiCore={() => navigateToTab('aicore')}
                 wallpaperDataUrl={wallpaper.dataUrl}
                 wallpaperDim={wallpaper.dim}

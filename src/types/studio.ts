@@ -5,6 +5,7 @@ export type AppTab =
   | 'group'
   | 'ltm'
   | 'image'
+  | 'sd_studio'
   | 'webui'
   | 'workshop'
   | 'rpgmaker'
@@ -132,6 +133,192 @@ export interface ActiveLoraItem {
   name: string;
   weight: number;
   filePath?: string;
+  enabled?: boolean;
+}
+
+export type SdTriState = 'default' | 'on' | 'off';
+export type SdModelRuntimeTag = 'downloaded' | 'cpu' | 'npu' | 'cloud';
+export type SdModelKind = 'checkpoint' | 'dit' | 'api';
+export type SdLoraApplyMode = 'default' | 'auto' | 'immediately' | 'at_runtime';
+
+export interface SdEmbeddingItem {
+  id: string;
+  name: string;
+  path?: string;
+}
+
+export interface SdModelConfig {
+  id: string;
+  name: string;
+  kind: SdModelKind;
+  tags: string[];
+  runtimeTags: SdModelRuntimeTag[];
+  downloaded?: boolean;
+  description?: string;
+  apiEndpoint?: string;
+  isNightmareShared?: boolean;
+
+  // Model files
+  checkpointPath?: string;
+  diffusionModelPath?: string;
+  highNoiseDiffusionModelPath?: string;
+  uncondDiffusionModelPath?: string;
+  vaePath?: string;
+  taePath?: string;
+
+  // Text & Vision Encoders
+  clipLPath?: string;
+  clipGPath?: string;
+  t5xxlPath?: string;
+  llmPath?: string;
+  llmVisionPath?: string;
+  clipVisionPath?: string;
+  tokenizerPath?: string;
+
+  // LoRAs & Embeddings
+  pinnedLoras?: ActiveLoraItem[];
+  loraApplyMode?: SdLoraApplyMode;
+  embeddings?: SdEmbeddingItem[];
+
+  // Adapters
+  controlNetPath?: string;
+  ipAdapterPath?: string;
+  photoMakerPath?: string;
+  pulidPath?: string;
+  motionModulePath?: string;
+
+  // Runtime & Devices
+  backend?: string;
+  devices?: string;
+  vramBudgetMb?: number;
+  autoFit?: SdTriState;
+  cpuThreads?: number;
+
+  // Precision & Format
+  weightType?: string;
+  prediction?: string;
+  vaeFormat?: string;
+  rngType?: string;
+  tensorTypeRules?: string;
+
+  // Performance & Memory
+  flashAttn?: SdTriState;
+  mmap?: SdTriState;
+  offloadParamsToCpu?: SdTriState;
+  keepClipOnCpu?: SdTriState;
+  keepControlNetOnCpu?: SdTriState;
+  keepVaeOnCpu?: SdTriState;
+  diffusionFlashAttn?: SdTriState;
+  vaeTilingDefault?: SdTriState;
+  extraLoadArgs?: string;
+}
+
+export interface SdHiresFixConfig {
+  enabled: SdTriState;
+  upscaler?: string;
+  upscalerModel?: string;
+  scale?: number;
+  width?: number;
+  height?: number;
+  steps?: number;
+  denoisingStrength?: number;
+  tileSize?: number;
+  customSigmas?: string;
+}
+
+export interface SdGenerationOptionsConfig {
+  clipSkip?: number;
+  seamlessH: SdTriState;
+  seamlessV: SdTriState;
+  batchCount?: number;
+}
+
+export interface SdAdvancedSamplingConfig {
+  imageCfgScale?: number;
+  eta?: number;
+  flowShift?: number;
+  timestepShift?: number;
+  customSigmas?: string;
+  extraArgs?: string;
+}
+
+export interface SdSlgConfig {
+  scale?: number;
+  skipLayers?: string;
+  layerStart?: number;
+  layerEnd?: number;
+}
+
+export interface SdControlNetConfig {
+  strength?: number;
+  canny: SdTriState;
+  ipAdapterScale?: number;
+}
+
+export interface SdPhotoMakerConfig {
+  idImagesPath?: string;
+  styleStrength?: number;
+  styleRatio?: number;
+  normalizeInput: SdTriState;
+}
+
+export interface SdPulidConfig {
+  weight?: number;
+  startAt?: number;
+  endAt?: number;
+  mode?: string;
+}
+
+export interface SdVaeTilingConfig {
+  enabled: SdTriState;
+  tileSizeX?: number;
+  tileSizeY?: number;
+  targetOverlap?: number;
+  relSizeX?: number;
+  relSizeY?: number;
+}
+
+export interface SdStepCacheConfig {
+  mode?: string;
+  reuseThreshold?: number;
+  startPercent?: number;
+  endPercent?: number;
+  errorDecayRate?: number;
+  relativeL1Threshold?: number;
+  maxCachedSteps?: number;
+  fnComputeBlocks?: number;
+  bnComputeBlocks?: number;
+  residualDiffThreshold?: number;
+  maxWarmupSteps?: number;
+  maxContinuousCachedSteps?: number;
+  scmMask?: string;
+  scmPolicy?: string;
+}
+
+export interface SdSharedStoragePaths {
+  shareNightmarePaths: boolean;
+  modelsDir: string;
+  vaeDir: string;
+  lorasDir: string;
+}
+
+export interface SdStudioSettings {
+  models: SdModelConfig[];
+  selectedModelId: string;
+  autoUpscale: boolean;
+  autoUpscaleScale: number;
+  showDiffusionProcess: boolean;
+  previewStride: number;
+  sharedPaths: SdSharedStoragePaths;
+  hiresFix: SdHiresFixConfig;
+  generationOptions: SdGenerationOptionsConfig;
+  advancedSampling: SdAdvancedSamplingConfig;
+  slg: SdSlgConfig;
+  controlNet: SdControlNetConfig;
+  photoMaker: SdPhotoMakerConfig;
+  pulid: SdPulidConfig;
+  vaeTiling: SdVaeTilingConfig;
+  stepCache: SdStepCacheConfig;
 }
 
 export type GallerySourceType = 'nightmare' | 'webui' | 'chat' | 'import';
@@ -713,6 +900,7 @@ export interface EngineSettings {
 
   sdBaseUrl: string;
   sdModelName: string;
+  sdStudio?: SdStudioSettings;
   nightmareBaseUrl: string;
   nightmareModelName: string;
   nightmareFlow: string;

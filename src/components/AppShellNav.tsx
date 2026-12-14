@@ -41,6 +41,8 @@ export function getWorkspaceBadgeMeta(
       return { bg: '#7C3AED', meta: '에이전트 · 스킬' };
     case 'builtin_chat':
       return { bg: '#EA4335', meta: '1:1 대화' };
+    case 'builtin_sd_studio':
+      return { bg: '#3B9EFF', meta: 'SD 스튜디오' };
     case 'builtin_nightmare':
       return { bg: '#E37400', meta: '로컬 생성' };
     case 'builtin_image':
@@ -78,6 +80,8 @@ export function isCartridgeTabActive(
       return activeTab === 'chat';
     case 'builtin_image':
       return activeTab === 'image';
+    case 'builtin_sd_studio':
+      return activeTab === 'sd_studio';
     case 'builtin_webui':
       return activeTab === 'webui';
     case 'builtin_workshop':

@@ -75,6 +75,7 @@ interface UnifiedGalleryViewProps {
   onAddCharacterAsset: (charId: string, assetName: string, dataUrl: string) => void;
   onImportCharacterCard?: (card: CharacterCard) => void;
   onOpenWebUi: () => void;
+  onOpenSdStudio?: () => void;
   onSetWallpaper?: (dataUrl: string) => void;
 }
 
@@ -322,6 +323,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
   onAddCharacterAsset,
   onImportCharacterCard,
   onOpenWebUi,
+  onOpenSdStudio,
   onSetWallpaper,
 }) => {
   const isNative = isNativeAndroidApp();
@@ -1164,6 +1166,16 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
               >
                 <Sparkles className="w-3.5 h-3.5 shrink-0" />
                 Nightmare
+              </button>
+            )}
+            {onOpenSdStudio && (
+              <button
+                type="button"
+                onClick={onOpenSdStudio}
+                className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center justify-center gap-1.5 whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                Local Dream
               </button>
             )}
             <button

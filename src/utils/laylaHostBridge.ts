@@ -506,9 +506,19 @@ export function createLaylaHostBridge(
     const sorted = [...candidates].sort((a, b) =>
       a.backend === s.imageBackend ? -1 : b.backend === s.imageBackend ? 1 : 0
     );
-    return sorted
+    const baseEntries = sorted
       .filter((c) => c.enabled || c.backend === s.imageBackend)
       .map((c) => makeEntry(c.backend, c.name, c.desc));
+
+    const sdModels = s.sdStudio?.models || [];
+    for (const m of sdModels) {
+      if (!m?.name) continue;
+      if (m.name === s.sdModelName) continue;
+      baseEntries.push(
+        makeEntry('sd', m.name, `Local Dream 등록 모델 (${m.kind === 'dit' ? 'DiT' : m.kind})`)
+      );
+    }
+    return baseEntries;
   };
 
   const handleChatCompletion = async (

@@ -459,6 +459,14 @@ export interface EmbeddedNightmareModelInfo {
   id: string;
   label: string;
   family: string;
+  path?: string;
+}
+
+export interface EmbeddedNightmareSharedFile {
+  name: string;
+  path: string;
+  kind: 'model' | 'vae' | 'lora' | 'encoder';
+  sizeBytes?: number;
 }
 
 export interface EmbeddedNightmareStatus {
@@ -471,6 +479,10 @@ export interface EmbeddedNightmareStatus {
   installedCount: number;
   installedModels: EmbeddedNightmareModelInfo[];
   koreanTagCount: number;
+  modelsRoot?: string;
+  vaeDir?: string;
+  lorasDir?: string;
+  sharedModelFiles?: EmbeddedNightmareSharedFile[];
 }
 
 export interface PcRuntimeStatus {
