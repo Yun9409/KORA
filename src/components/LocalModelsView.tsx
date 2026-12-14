@@ -32,7 +32,7 @@ import {
   syncActiveLlamaRuntimeFromStatus,
   unloadAllLocalLlm,
 } from '../utils/onDeviceLifecycle';
-import { isSdVaultModelPath } from '../utils/sdStudioHelpers';
+import { isExcludedImageModelPath } from '../utils/sdStudioHelpers';
 import { CollapsibleBlock } from './CollapsibleBlock';
 import { AiCoreStatusCard, MlKitGenAiHubCard } from './AiCoreAndRoutingPanel';
 import { ModelHubPanel } from './ModelHubPanel';
@@ -170,7 +170,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       models.filter(
         (m) =>
           Boolean(m.filePath) &&
-          !isSdVaultModelPath(m.filePath) &&
+          !isExcludedImageModelPath(m.filePath) &&
           (m.category === 'llm' || m.category === 'encoder') &&
           isSupportedLocalLlmFile(m.fileName)
       ),
@@ -182,7 +182,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     [validModels]
   );
   const mmprojCount = useMemo(
-    () => validModels.filter((m) => m.category === 'encoder').length,
+    () => validModels.filter((m) => isMmprojName(m.fileName.toLowerCase())).length,
     [validModels]
   );
 
@@ -191,7 +191,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       return validModels.filter((m) => m.category === 'llm');
     }
     if (filterTab === 'mmproj') {
-      return validModels.filter((m) => m.category === 'encoder');
+      return validModels.filter((m) => isMmprojName(m.fileName.toLowerCase()));
     }
     return validModels;
   }, [validModels, filterTab]);
@@ -274,6 +274,12 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     const isLiteRt = /\.(litertlm|task)$/i.test(model.fileName);
     if (isLiteRt) return;
     const nextCategory: 'llm' | 'encoder' = model.category === 'llm' ? 'encoder' : 'llm';
+    if (nextCategory === 'encoder' && !isMmprojName(model.fileName.toLowerCase())) {
+      setError(
+        `파일명에 mmproj 또는 projector 키워드가 없는 일반 LLM 본체(${model.fileName})는 비전 프로젝터(mmproj)로 지정할 수 없습니다.`
+      );
+      return;
+    }
     onUpdateModel({
       ...model,
       category: nextCategory,
@@ -329,7 +335,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
       const seenScanPaths = new Set<string>();
       const seenScanNames = new Set<string>();
       for (const f of res.files || []) {
-        if (isSdVaultModelPath(f.path)) continue;
+        if (isExcludedImageModelPath(f.path)) continue;
         if (!isSupportedLocalLlmFile(f.name)) continue;
         const normPath = (f.path || '').trim().toLowerCase();
         const normName = f.name.trim().toLowerCase();
@@ -375,7 +381,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     try {
       const picked = await KoraOnDevice.pickModelFile();
       const lower = picked.name.toLowerCase();
-      if (!isSupportedLocalLlmFile(lower)) {
+      if (isExcludedImageModelPath(picked.path) || !isSupportedLocalLlmFile(lower)) {
         setError(
           `지원하지 않는 파일입니다 (${picked.name}). 로컬 모델 관리는 언어 모델(.gguf, .litertlm, .task) 전용이며, 이미지 모델은 Nightmare 또는 ComfyUI/Forge에서 관리해 주세요.`
         );
@@ -426,6 +432,12 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
     setNotice(null);
 
     if (model.category === 'encoder') {
+      if (!isMmprojName(model.fileName.toLowerCase())) {
+        setError(
+          `${model.fileName}은(는) mmproj 비전 프로젝터 파일이 아닙니다. 일반 LLM 본체는 LLM 채팅 모델로 선택해 주세요.`
+        );
+        return;
+      }
       onUpdateSettings({ llamaMmprojModelId: model.id });
       setNotice(
         `로컬 비전 프로젝터(mmproj)로 지정됨: ${model.fileName} (로컬 이미지 번역 및 비전 추론에 자동 연결)`
@@ -852,7 +864,9 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                 const isLiteRt =
                   model.format === 'LITERT' ||
                   /\.(litertlm|task)$/i.test(model.fileName);
-                const isMmproj = model.category === 'encoder';
+                const isMmproj =
+                  model.category === 'encoder' &&
+                  isMmprojName(model.fileName.toLowerCase());
                 const running = isModelRunning(model);
                 const isSelected =
                   (model.category === 'llm' &&
@@ -863,7 +877,8 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                 const canSwitchCategory =
                   !isLiteRt &&
                   Boolean(onUpdateModel) &&
-                  (model.format === 'GGUF' || /\.gguf$/i.test(model.fileName));
+                  (model.format === 'GGUF' || /\.gguf$/i.test(model.fileName)) &&
+                  (model.category === 'encoder' || isMmprojName(model.fileName.toLowerCase()));
 
                 const engineLabel = isMmproj
                   ? '비전 프로젝터 (mmproj)'

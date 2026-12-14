@@ -7,6 +7,7 @@ import type {
   LorebookSettings,
   LtmMemoryNode,
 } from '../types/studio';
+import { inferLtmCategory, LTM_CATEGORY_META } from './ltmEngine';
 import { estimateTextTokens } from './localBackends';
 import { getEffectiveContextSizeForRuntime } from './onDeviceLifecycle';
 import {
@@ -593,6 +594,7 @@ function computeLtmSignature(m: LtmMemoryNode): string {
     m.scope,
     m.sessionId,
     m.primaryCharId || '',
+    m.category || '',
     m.pinned ? 1 : 0,
     m.importance,
     m.turnRange.join('-'),
@@ -1081,11 +1083,12 @@ export class UnifiedRagIndex {
     const participantNames = m.participants
       .filter((p) => p.kind === 'char')
       .map((p) => p.name);
+    const catLabel = LTM_CATEGORY_META[inferLtmCategory(m)].label;
     const rels = m.interactions
       .slice(0, 3)
       .map((l) => `${l.fromName}↔${l.toName}: ${l.label}`)
       .join(' / ');
-    const content = rels ? `${m.summary} | 관계: ${rels}` : m.summary;
+    const content = rels ? `[${catLabel}] ${m.summary} | 관계: ${rels}` : `[${catLabel}] ${m.summary}`;
 
     return this.makeChunk({
       id: `ltm:${m.id}`,
@@ -1102,7 +1105,7 @@ export class UnifiedRagIndex {
       ltmTurnRange: m.turnRange,
       title: m.title,
       content,
-      keywords: [...(m.keywords || []), ...participantNames].filter(Boolean),
+      keywords: [...(m.keywords || []), catLabel, ...participantNames].filter(Boolean),
       aliases: [],
       alwaysInclude: Boolean(m.pinned),
       insertionOrder: 200,

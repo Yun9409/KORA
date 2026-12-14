@@ -87,8 +87,9 @@ import {
   resolveActivePreset,
 } from '../utils/presetUtils';
 import {
+  clampLtmTurnInterval,
   formatLtmPromptBlock,
-  summarizeTurnsToLtmNode,
+  summarizeTurnsWithLtmRouting,
   type LtmTurnInput,
 } from '../utils/ltmEngine';
 import {
@@ -2206,7 +2207,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           dialogMsgs.length,
           Math.max(baselineCount, ltmSummarizedCountRef.current[activeSession.id] ?? 0)
         );
-        const interval = ltmSettings.turnInterval || 4;
+        const interval = clampLtmTurnInterval(ltmSettings.turnInterval);
         if (dialogMsgs.length - prevCount >= interval) {
           ltmPendingChunk = dialogMsgs.slice(prevCount);
           ltmTurnStart = prevCount + 1;
@@ -2244,36 +2245,27 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           speakerKind: m.role === 'user' ? 'user' : 'char',
           content: m.content,
         }));
-        void runWithAuxiliaryRouting({
-          baseSettings: effectiveChatSettings,
+        void summarizeTurnsWithLtmRouting({
+          settings: effectiveChatSettings,
+          ltmSettings,
           models,
-          taskKind: 'ltm',
+          activePreset,
+          scope: 'solo',
+          sessionId: sessionIdSnap,
+          sessionName: `${effectiveCharName} · ${sessionNameSnap}`,
+          primaryCharId: activeChar.id,
+          turnRange: [ltmTurnStart, turnEndSnap],
+          turns,
+          participants: [
+            { id: 'user', name: effectiveUserName, kind: 'user' },
+            {
+              id: activeChar.id,
+              name: effectiveCharName,
+              kind: 'char',
+            },
+          ],
+          userName: effectiveUserName,
           signal: ltmAbortCtrl.signal,
-          activityLabel: 'LTM 요약 중…',
-          task: (routedSettings, auxSignal, meta) =>
-            summarizeTurnsToLtmNode({
-              settings: routedSettings,
-              ltmSettings,
-              models,
-              activePreset,
-              scope: 'solo',
-              sessionId: sessionIdSnap,
-              sessionName: `${effectiveCharName} · ${sessionNameSnap}`,
-              primaryCharId: activeChar.id,
-              turnRange: [ltmTurnStart, turnEndSnap],
-              turns,
-              participants: [
-                { id: 'user', name: effectiveUserName, kind: 'user' },
-                {
-                  id: activeChar.id,
-                  name: effectiveCharName,
-                  kind: 'char',
-                },
-              ],
-              userName: effectiveUserName,
-              signal: auxSignal,
-              rethrowOnLlmError: meta.usedAuxModel,
-            }),
         })
           .then((node) => {
             if (ltmAbortCtrl.signal.aborted) return;
@@ -2352,7 +2344,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       dialogMsgs.length,
       Math.max(baselineCount, ltmSummarizedCountRef.current[targetSessionId] ?? 0)
     );
-    const interval = ltmSettings?.turnInterval || 4;
+    const interval = clampLtmTurnInterval(ltmSettings?.turnInterval);
     const sliceStart =
       dialogMsgs.length - prevCount >= 2
         ? prevCount
@@ -2371,37 +2363,28 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         content: m.content,
       }));
       const manualSettings = applyPresetSampling(settings, activePreset);
-      const node = await runWithAuxiliaryRouting({
-        baseSettings: manualSettings,
+      const node = await summarizeTurnsWithLtmRouting({
+        settings: manualSettings,
+        ltmSettings,
         models,
-        taskKind: 'ltm',
+        activePreset,
+        scope: 'solo',
+        sessionId: targetSessionId,
+        sessionName: `${effectiveCharName} · ${targetSessionName}`,
+        primaryCharId: targetCharId,
+        turnRange: [sliceStart + 1, dialogMsgs.length],
+        turns,
+        participants: [
+          { id: 'user', name: effectiveUserName, kind: 'user' },
+          {
+            id: targetCharId,
+            name: effectiveCharName,
+            kind: 'char',
+          },
+        ],
+        userName: effectiveUserName,
         signal: controller.signal,
         onStatus: (msg) => setImportNotice(msg),
-        activityLabel: 'LTM 요약 중…',
-        task: (routedSettings, auxSignal, meta) =>
-          summarizeTurnsToLtmNode({
-            settings: routedSettings,
-            ltmSettings,
-            models,
-            activePreset,
-            scope: 'solo',
-            sessionId: targetSessionId,
-            sessionName: `${effectiveCharName} · ${targetSessionName}`,
-            primaryCharId: targetCharId,
-            turnRange: [sliceStart + 1, dialogMsgs.length],
-            turns,
-            participants: [
-              { id: 'user', name: effectiveUserName, kind: 'user' },
-              {
-                id: targetCharId,
-                name: effectiveCharName,
-                kind: 'char',
-              },
-            ],
-            userName: effectiveUserName,
-            signal: auxSignal,
-            rethrowOnLlmError: meta.usedAuxModel,
-          }),
       });
       if (controller.signal.aborted) return;
       ltmSummarizedCountRef.current[targetSessionId] = Math.max(
@@ -2695,7 +2678,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       onUpdateSettings({ imgPositivePrompt: finalPrompt });
 
       const toolLabelMap: Record<EngineSettings['imageBackend'], string> = {
-        sd: 'Layla SD',
+        sd: '로컬 이미지 (SD)',
         nightmare: 'Nightmare',
         comfyui: 'ComfyUI',
         forge: 'WebUI Forge Neo',
@@ -2890,7 +2873,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setSceneProgress(null);
 
     const toolLabelMap: Record<EngineSettings['imageBackend'], string> = {
-      sd: 'Layla SD',
+      sd: '로컬 이미지 (SD)',
       nightmare: 'Nightmare',
       comfyui: 'ComfyUI',
       forge: 'WebUI Forge Neo',
@@ -3758,7 +3741,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             onCardButtonClick={handleCardButtonClick}
                           />
                         ) : (
-                          <div data-no-i18n="true" className="break-words">
+                          <div data-no-i18n="true" className="min-w-0 max-w-full break-words">
                             <ChatFormattedText
                               text={
                                 isUser
@@ -4378,7 +4361,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   <div className="grid grid-cols-3 gap-1.5">
                     {(
                       [
-                        { id: 'sd', label: 'Layla SD' },
+                        { id: 'sd', label: '로컬 SD' },
                         { id: 'nightmare', label: 'Nightmare' },
                         { id: 'comfyui', label: 'ComfyUI' },
                         { id: 'forge', label: 'Forge Neo' },
@@ -4409,7 +4392,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                          Layla SD / Local Dream 엔드포인트
+                          로컬 이미지 (SD) 연결 주소
                         </label>
                         {onOpenSdStudio && (
                           <button
@@ -4417,7 +4400,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             onClick={onOpenSdStudio}
                             className="text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline"
                           >
-                            Local Dream 스튜디오
+                            이미지 스튜디오
                           </button>
                         )}
                       </div>

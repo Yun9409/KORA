@@ -139,7 +139,22 @@ export interface ActiveLoraItem {
 export type SdTriState = 'default' | 'on' | 'off';
 export type SdModelRuntimeTag = 'downloaded' | 'cpu' | 'npu' | 'cloud';
 export type SdModelKind = 'checkpoint' | 'dit' | 'api';
+export type SdDitArch =
+  | 'moss'
+  | 'anima_qwen'
+  | 'flux'
+  | 'sd3'
+  | 'wan'
+  | 'z_image'
+  | 'other_dit';
+export type SdCheckpointArch = 'sdxl' | 'sd15';
 export type SdLoraApplyMode = 'default' | 'auto' | 'immediately' | 'at_runtime';
+
+export interface SdApiBodyTemplatePreset {
+  id: string;
+  name: string;
+  templateJson: string;
+}
 
 export interface SdEmbeddingItem {
   id: string;
@@ -151,11 +166,17 @@ export interface SdModelConfig {
   id: string;
   name: string;
   kind: SdModelKind;
+  ditArch?: SdDitArch;
+  checkpointArch?: SdCheckpointArch;
   tags: string[];
   runtimeTags: SdModelRuntimeTag[];
   downloaded?: boolean;
   description?: string;
   apiEndpoint?: string;
+  apiKey?: string;
+  apiModelName?: string;
+  apiBodyTemplate?: string;
+  apiBodyTemplatePresetId?: string;
   isNightmareShared?: boolean;
 
   // Model files
@@ -319,6 +340,7 @@ export interface SdStudioSettings {
   pulid: SdPulidConfig;
   vaeTiling: SdVaeTilingConfig;
   stepCache: SdStepCacheConfig;
+  apiBodyTemplatePresets?: SdApiBodyTemplatePreset[];
 }
 
 export type GallerySourceType = 'nightmare' | 'webui' | 'chat' | 'import';
@@ -1117,6 +1139,8 @@ export type LtmRelationType =
   | 'event'
   | 'neutral';
 
+export type LtmCategory = 'event' | 'emotion' | 'relationship' | 'fact';
+
 export interface LtmEntityRef {
   id: string;
   name: string;
@@ -1143,6 +1167,7 @@ export interface LtmMemoryNode {
   sessionName: string;
   primaryCharId?: string;
   turnRange: [number, number];
+  category?: LtmCategory;
   title: string;
   summary: string;
   detail: string;
@@ -1159,8 +1184,8 @@ export interface LtmMemoryNode {
 export interface LtmSettings {
   enabled: boolean;
   autoSummarize: boolean;
-  /** Summarize every 3, 4, or 5 turns */
-  turnInterval: 3 | 4 | 5;
+  /** Summarize every N turns (2..20, default 4) */
+  turnInterval: number;
   /** Max retrieved LTM nodes injected into prompt context */
   maxInjectedMemories: number;
   includeCharToCharInSolo: boolean;

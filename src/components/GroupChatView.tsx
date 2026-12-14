@@ -73,8 +73,9 @@ import {
   resolveActivePreset,
 } from '../utils/presetUtils';
 import {
+  clampLtmTurnInterval,
   formatLtmPromptBlock,
-  summarizeTurnsToLtmNode,
+  summarizeTurnsWithLtmRouting,
   type LtmTurnInput,
 } from '../utils/ltmEngine';
 import { ChatFormattedText } from './ChatFormattedText';
@@ -615,7 +616,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       (m) => m.role !== 'system' && !m.disabled
     );
     const alreadyDone = Math.min(activeMsgs.length, groupSnapshot.ltmLastSummarizedCount || 0);
-    const interval = ltmSettings.turnInterval;
+    const interval = clampLtmTurnInterval(ltmSettings.turnInterval);
 
     const sliceStart = forceAllRecent
       ? activeMsgs.length - alreadyDone >= 2
@@ -666,28 +667,19 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     ltmAbortRef.current = ltmController;
     registerBackgroundLlmController(ltmController);
     try {
-      const node = await runWithAuxiliaryRouting({
-        baseSettings: settings,
+      const node = await summarizeTurnsWithLtmRouting({
+        turns,
+        scope: 'group',
+        sessionId: groupSnapshot.id,
+        sessionName: groupSnapshot.name,
+        turnRange: [turnStart, turnEnd],
+        participants: [...participantMap.values()],
+        userName,
+        settings,
+        ltmSettings,
         models,
-        taskKind: 'ltm',
+        activePreset,
         signal: ltmController.signal,
-        activityLabel: 'LTM 요약 중…',
-        task: (routedSettings, auxSignal, meta) =>
-          summarizeTurnsToLtmNode({
-            turns,
-            scope: 'group',
-            sessionId: groupSnapshot.id,
-            sessionName: groupSnapshot.name,
-            turnRange: [turnStart, turnEnd],
-            participants: [...participantMap.values()],
-            userName,
-            settings: routedSettings,
-            ltmSettings,
-            models,
-            activePreset,
-            signal: auxSignal,
-            rethrowOnLlmError: meta.usedAuxModel,
-          }),
       });
       if (ltmController.signal.aborted) return;
       onAddLtmMemory(node);
@@ -1262,7 +1254,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
         const countNow = latestForLtm.messages.filter(
           (m) => m.role !== 'system' && !m.disabled
         ).length;
-        if (countNow - (latestForLtm.ltmLastSummarizedCount || 0) >= ltmSettings.turnInterval) {
+        if (countNow - (latestForLtm.ltmLastSummarizedCount || 0) >= clampLtmTurnInterval(ltmSettings.turnInterval)) {
           void triggerLtmSummaryForGroup(latestForLtm, false);
         }
       }
@@ -2013,7 +2005,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                             fontSize: `${settings.chatFontSize ?? 15}px`,
                             lineHeight: settings.chatLineHeight ?? 1.65,
                           }}
-                          className="text-slate-800 dark:text-slate-100 break-words"
+                          className="min-w-0 max-w-full text-slate-800 dark:text-slate-100 break-words"
                         >
                           <ChatFormattedText
                             text={

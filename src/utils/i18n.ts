@@ -91,6 +91,11 @@ export type I18nKey =
   | 'settings.tab.inference'
   | 'settings.tab.system'
   | 'settings.tab.advanced'
+  | 'settings.tab.general'
+  | 'settings.tab.ai_engine'
+  | 'settings.tab.image'
+  | 'settings.tab.memory_rag'
+  | 'settings.tab.data_backup'
   | 'settings.systemPrefs.title'
   | 'settings.themeLabel'
   | 'settings.defaultUserLabel'
@@ -169,6 +174,11 @@ const TRANSLATIONS: Record<AppLanguage, Record<I18nKey, string>> = {
     'settings.tab.inference': '모델',
     'settings.tab.system': '일반',
     'settings.tab.advanced': '고급',
+    'settings.tab.general': '일반',
+    'settings.tab.ai_engine': 'AI 엔진',
+    'settings.tab.image': '이미지',
+    'settings.tab.memory_rag': '기억 · RAG',
+    'settings.tab.data_backup': '데이터 · 백업',
     'settings.systemPrefs.title': '기본 설정',
     'settings.themeLabel': '테마',
     'settings.defaultUserLabel': '기본 사용자 이름',
@@ -246,6 +256,11 @@ const TRANSLATIONS: Record<AppLanguage, Record<I18nKey, string>> = {
     'settings.tab.inference': 'Models',
     'settings.tab.system': 'General',
     'settings.tab.advanced': 'Advanced',
+    'settings.tab.general': 'General',
+    'settings.tab.ai_engine': 'AI Engine',
+    'settings.tab.image': 'Image',
+    'settings.tab.memory_rag': 'Memory · RAG',
+    'settings.tab.data_backup': 'Data · Backup',
     'settings.systemPrefs.title': 'General',
     'settings.themeLabel': 'Theme',
     'settings.defaultUserLabel': 'Default User Name',
@@ -323,6 +338,11 @@ const TRANSLATIONS: Record<AppLanguage, Record<I18nKey, string>> = {
     'settings.tab.inference': 'モデル',
     'settings.tab.system': '一般',
     'settings.tab.advanced': '詳細',
+    'settings.tab.general': '一般',
+    'settings.tab.ai_engine': 'AIエンジン',
+    'settings.tab.image': '画像',
+    'settings.tab.memory_rag': '記憶 · RAG',
+    'settings.tab.data_backup': 'データ · バックアップ',
     'settings.systemPrefs.title': '基本設定',
     'settings.themeLabel': 'テーマ',
     'settings.defaultUserLabel': 'デフォルトユーザー名',
@@ -400,6 +420,11 @@ const TRANSLATIONS: Record<AppLanguage, Record<I18nKey, string>> = {
     'settings.tab.inference': '模型',
     'settings.tab.system': '常规',
     'settings.tab.advanced': '高级',
+    'settings.tab.general': '常规',
+    'settings.tab.ai_engine': 'AI 引擎',
+    'settings.tab.image': '图像',
+    'settings.tab.memory_rag': '记忆 · RAG',
+    'settings.tab.data_backup': '数据 · 备份',
     'settings.systemPrefs.title': '基本设置',
     'settings.themeLabel': '主题',
     'settings.defaultUserLabel': '默认用户名',
@@ -477,6 +502,11 @@ const TRANSLATIONS: Record<AppLanguage, Record<I18nKey, string>> = {
     'settings.tab.inference': 'Modèles',
     'settings.tab.system': 'Général',
     'settings.tab.advanced': 'Avancé',
+    'settings.tab.general': 'Général',
+    'settings.tab.ai_engine': 'Moteur IA',
+    'settings.tab.image': 'Image',
+    'settings.tab.memory_rag': 'Mémoire · RAG',
+    'settings.tab.data_backup': 'Données · Sauvegarde',
     'settings.systemPrefs.title': 'Général',
     'settings.themeLabel': 'Thème',
     'settings.defaultUserLabel': "Nom d'utilisateur par défaut",

@@ -37,7 +37,6 @@ interface CartridgeVaultModalProps {
   onToggleMount: (id: string) => void;
   onAddCartridge: (pack: KoraCartridge) => void;
   onDeleteCartridge: (id: string) => void;
-  onRestoreBuiltinLayla?: () => void;
 }
 
 type VaultTab = 'shelf' | 'create' | 'import';
@@ -73,7 +72,6 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
   onToggleMount,
   onAddCartridge,
   onDeleteCartridge,
-  onRestoreBuiltinLayla,
 }) => {
   const [tab, setTab] = useState<VaultTab>('shelf');
   const [editingPackId, setEditingPackId] = useState<string | null>(null);
@@ -461,24 +459,6 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
                     </div>
                   ))}
 
-                  {onRestoreBuiltinLayla && (
-                    <div className="pt-3 flex items-center justify-between gap-2 border-t border-slate-200/70 dark:border-white/[0.06]">
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                        기본 내장 Layla 미니앱 4종 (삭제한 앱 복원)
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onRestoreBuiltinLayla();
-                          setNotice('기본 Layla 미니앱 4종을 보관함에 복원했습니다.');
-                        }}
-                        className="kora-btn-glass kora-press min-h-[34px] px-3 rounded-xl text-xs font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] whitespace-nowrap"
-                      >
-                        기본 Layla 4종 복원
-                      </button>
-                    </div>
-                  )}
-
                   {/* Optional Native Runtime Modules (Zero Bloat Unless Explicitly Installed) */}
                   <div className="pt-4 mt-2 border-t border-slate-200/80 dark:border-white/[0.08] space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
@@ -798,7 +778,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
 
                   <div className="kora-glass-tile rounded-xl p-3.5 space-y-2 text-xs text-slate-600 dark:text-slate-300">
                     <p className="font-semibold text-slate-800 dark:text-slate-100">
-                      지원 포맷: KORA 팩 · Layla 미니앱 (.zip)
+                      지원 포맷: KORA 팩 · 확장 팩 미니앱 (.zip)
                     </p>
                     <pre className="text-[11px] font-mono overflow-x-auto text-slate-600 dark:text-slate-400 leading-relaxed">{`{
   "schema": "kora-pack-v1",
@@ -809,7 +789,7 @@ export const CartridgeVaultModal: React.FC<CartridgeVaultModalProps> = ({
   "accent": "#3B9EFF"
 }`}</pre>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      <code className="font-mono">app.json</code> + <code className="font-mono">index.html</code>(또는 <code className="font-mono">index.url</code> · 백그라운드 <code className="font-mono">task.js</code>) 구조의 Layla 미니앱 <code className="font-mono">.zip</code>(최대 1GB)도 자동 인식해 <code className="font-mono">window.layla</code> SDK 브릿지로 실행합니다.
+                      <code className="font-mono">app.json</code> + <code className="font-mono">index.html</code>(또는 <code className="font-mono">index.url</code> · 백그라운드 <code className="font-mono">task.js</code>) 구조의 확장 팩 <code className="font-mono">.zip</code>(최대 1GB)도 자동 인식해 샌드박스 브릿지로 실행합니다.
                     </p>
                   </div>
                 </div>

@@ -2,12 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookmarkPlus,
+  Brain,
   Check,
   ChevronsDownUp,
   ChevronsUpDown,
   CloudDownload,
   Copy,
   Cpu,
+  Database,
   Download,
   Edit3,
   Eye,
@@ -15,6 +17,7 @@ import {
   FolderOpen,
   Globe,
   HardDrive,
+  Image as ImageIcon,
   Images,
   Loader2,
   MessageSquare,
@@ -48,18 +51,15 @@ import type {
   ChatTextColorSettings,
   EngineSettings,
   GeneratedImageItem,
-  ImagePrefixPreset,
   KvCacheQuantType,
   LocalModel,
+  LtmSettings,
   RisuPreset,
   SavedComfyWorkflow,
   SdModelConfig,
   UserPersona,
 } from '../types/studio';
-import {
-  DEFAULT_ENGINE_SETTINGS,
-  DEFAULT_IMAGE_PREFIX_PRESETS,
-} from '../data/defaults';
+import { DEFAULT_ENGINE_SETTINGS } from '../data/defaults';
 import { estimateKvCacheMB, parseRisuPresetFile } from '../utils/fileParsers';
 import {
   clearRuntimeHttpCache,
@@ -84,21 +84,25 @@ import {
   type EmbeddedNightmareModelInfo,
   type EmbeddedNightmareSharedFile,
   type OnDeviceEngineStatus,
+  type SdVaultFileEntry,
 } from '../utils/nativeBridge';
 import { loadGalleryImagesFromIdb } from '../utils/imageGalleryIdb';
 import {
+  applyModelSwitchCleanSet,
   buildModelLatestImageMap,
   cleanupUnusedSdVaultFiles,
   collectSdModelVaultPaths,
   findLatestGalleryImageForModel,
   getSelectedSdModelConfig,
-  isSdVaultModelPath,
+  isExcludedImageModelPath,
   normalizeModelMatchKey,
   pickSdFileWithVaultFallback,
   resolveSdStudioSettings,
   stripModelFileExtension,
   syncSdModelsRegistry,
+  type SdCandidateFile,
 } from '../utils/sdStudioHelpers';
+import { clampLtmTurnInterval, DEFAULT_LTM_SETTINGS } from '../utils/ltmEngine';
 import { getStorageDiagnostics } from '../utils/studioPersistenceIdb';
 import {
   DEFAULT_COMPONENT_MANIFEST_URL,
@@ -139,6 +143,7 @@ import {
 } from './ChatFormattedText';
 import { CollapsibleBlock } from './CollapsibleBlock';
 import { ImagePromptRefineControl } from './ImagePromptRefineControl';
+import { PromptPrefixPresetBar } from './PromptPrefixPresetBar';
 import { LocalModelsView } from './LocalModelsView';
 import { NumericInput } from './NumericInput';
 import { formatSamplingSummary, PresetSamplingEditor } from './PresetSamplingEditor';
@@ -150,7 +155,12 @@ import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
 import { SdModelPickerSheet } from './SdModelPickerSheet';
 import { SdModelConfigModal } from './SdModelConfigModal';
 
-export type SettingsSectionTab = 'inference' | 'system' | 'advanced';
+export type SettingsSectionTab =
+  | 'general'
+  | 'ai_engine'
+  | 'image'
+  | 'memory_rag'
+  | 'data_backup';
 
 interface EngineSettingsViewProps {
   settings: EngineSettings;
@@ -185,6 +195,10 @@ interface EngineSettingsViewProps {
   customFontName?: string;
   onChangeCustomFont?: (name: string, dataUrl: string) => void;
   initialSection?: SettingsSectionTab;
+  ltmSettings?: LtmSettings;
+  ltmMemoryCount?: number;
+  onUpdateLtmSettings?: (patch: Partial<LtmSettings>) => void;
+  onOpenLtmView?: () => void;
   messageCount: number;
   modelCount: number;
   activeCharacter?: CharacterCard | null;
@@ -264,34 +278,25 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   customFontName = '',
   onChangeCustomFont,
   initialSection,
+  ltmSettings: ltmSettingsProp,
+  ltmMemoryCount = 0,
+  onUpdateLtmSettings,
+  onOpenLtmView,
   messageCount,
   modelCount,
   activeCharacter,
 }) => {
   const { t } = useI18n();
   const isNative = isNativeAndroidApp();
+  const ltmSettings = ltmSettingsProp ?? DEFAULT_LTM_SETTINGS;
   const [activeSection, setActiveSection] = useState<SettingsSectionTab>(
-    initialSection || 'inference'
+    initialSection || 'general'
   );
   useEffect(() => {
     if (initialSection) setActiveSection(initialSection);
   }, [initialSection]);
 
   const [copiedPositivePlaceholder, setCopiedPositivePlaceholder] = useState(false);
-  const [prefixPresetEditor, setPrefixPresetEditor] = useState<{
-    mode: 'add' | 'edit';
-    id?: string;
-    label: string;
-    prefix: string;
-  } | null>(null);
-
-  const prefixPresets = useMemo<ImagePrefixPreset[]>(
-    () =>
-      settings.imgPromptPrefixPresets && settings.imgPromptPrefixPresets.length > 0
-        ? settings.imgPromptPrefixPresets
-        : DEFAULT_IMAGE_PREFIX_PRESETS,
-    [settings.imgPromptPrefixPresets]
-  );
 
   const previewPromptData = useMemo(() => {
     const samplePrefix = (settings.imgPromptPrefix || '').trim();
@@ -334,15 +339,17 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     imageApi: true,
     updates: true,
     systemPrefs: true,
-    chatDisplay: true,
-    personas: true,
-    chatColors: true,
-    risuPreset: true,
+    chatDisplay: false,
+    personas: false,
+    chatColors: false,
+    risuPreset: false,
+    ltmSettings: true,
+    ragSettings: true,
     backup: true,
-    loader: true,
-    streamDiag: true,
+    loader: false,
+    streamDiag: false,
     template: false,
-    samplingBasic: true,
+    samplingBasic: false,
     samplingAdv: false,
   });
   const [showToken, setShowToken] = useState(false);
@@ -401,6 +408,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   const [sdGalleryItems, setSdGalleryItems] = useState<GeneratedImageItem[]>([]);
   const [sdNightmareModels, setSdNightmareModels] = useState<EmbeddedNightmareModelInfo[]>([]);
   const [sdNightmareSharedFiles, setSdNightmareSharedFiles] = useState<EmbeddedNightmareSharedFile[]>([]);
+  const [sdVaultFiles, setSdVaultFiles] = useState<SdVaultFileEntry[]>([]);
+  const [showSdServerAdvanced, setShowSdServerAdvanced] = useState(false);
   const [sdLoadingCatalog, setSdLoadingCatalog] = useState(false);
   const [sdLoraOpen, setSdLoraOpen] = useState(false);
   const [sdLoraInput, setSdLoraInput] = useState('');
@@ -424,7 +433,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
     };
   }, []);
   const [updateError, setUpdateError] = useState<string | null>(null);
-  const [installedOverview, setInstalledOverview] = useState<string>('버전 정보 확인 대기');
+  const [installedOverview, setInstalledOverview] = useState<string>('v1.0 · 최신 상태');
+  const [installedVersionClean, setInstalledVersionClean] = useState<string>('v1.0');
+  const [diagnosticOverview, setDiagnosticOverview] = useState<string>('');
+  const [versionTapCount, setVersionTapCount] = useState(0);
+  const [showDiagnosticShas, setShowDiagnosticShas] = useState(false);
   const [showManifestEditor, setShowManifestEditor] = useState(false);
   const [resettingOta, setResettingOta] = useState(false);
   const [installingApk, setInstallingApk] = useState(false);
@@ -566,16 +579,22 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       .catch(() => {});
     void inspectInstalledComponents()
       .then((info) => {
-        const appVer =
-          info.installedInfo?.versionName || info.localManifest?.appVersion || '1.0';
+        const appVer = (
+          info.installedInfo?.versionName ||
+          info.localManifest?.appVersion ||
+          '1.0'
+        ).replace(/^v/i, '');
+        const cleanVer = `v${appVer}`;
+        setInstalledVersionClean(cleanVer);
         const rpgVer = info.rpgBridgeVersion || '내장';
         const risuVer =
           info.installedInfo?.risuOtaShortSha ||
           info.risuMeta?.shortSha ||
           info.localManifest?.risu?.shortSha ||
           '내장';
-        setInstalledOverview(
-          `앱 v${appVer} · RPG Maker ${rpgVer} · RisuAI ${risuVer}`
+        setInstalledOverview(`${cleanVer} · 최신 상태`);
+        setDiagnosticOverview(
+          `앱 ${cleanVer} · RPG Maker ${rpgVer} · RisuAI ${risuVer}`
         );
       })
       .catch(() => {});
@@ -610,9 +629,11 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
   }, [isNative]);
 
   const sectionBlockKeys: Record<SettingsSectionTab, Array<keyof typeof openBlocks>> = {
-    inference: ['localModels', 'auxRouting', 'api', 'imageApi'],
-    system: ['updates', 'systemPrefs', 'chatDisplay', 'personas', 'chatColors', 'risuPreset', 'backup'],
-    advanced: ['samplingBasic', 'loader', 'streamDiag', 'template', 'samplingAdv'],
+    general: ['systemPrefs', 'chatDisplay', 'personas', 'chatColors', 'risuPreset', 'updates'],
+    ai_engine: ['localModels', 'api', 'auxRouting', 'loader', 'template', 'samplingBasic', 'samplingAdv', 'streamDiag'],
+    image: ['imageApi'],
+    memory_rag: ['ltmSettings', 'ragSettings'],
+    data_backup: ['backup'],
   };
 
   const currentKeys = sectionBlockKeys[activeSection];
@@ -635,7 +656,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         (m) =>
           m.id === settings.activeLocalModelId &&
           Boolean(m.filePath) &&
-          !isSdVaultModelPath(m.filePath)
+          !isExcludedImageModelPath(m.filePath)
       ) || null,
     [models, settings.activeLocalModelId]
   );
@@ -646,7 +667,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         (m) =>
           m.category === 'llm' &&
           Boolean(m.filePath) &&
-          !isSdVaultModelPath(m.filePath) &&
+          !isExcludedImageModelPath(m.filePath) &&
           !isMmprojModelFile(m.fileName) &&
           ((m.format || '').toUpperCase() === 'GGUF' ||
             (m.format || '').toUpperCase() === 'LITERT' ||
@@ -695,6 +716,13 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
       })
       .catch(() => {});
     if (isNativeAndroidApp()) {
+      KoraOnDevice.listSdVaultFiles()
+        .then((res) => {
+          if (active && res) {
+            setSdVaultFiles(Array.isArray(res.files) ? res.files : []);
+          }
+        })
+        .catch(() => {});
       KoraOnDevice.getNightmareStatus()
         .then((st) => {
           if (!active) return;
@@ -733,7 +761,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
 
   const enginePulseRef = useRef<HTMLSpanElement | null>(null);
   useEffect(() => {
-    if (activeSection !== 'inference' || !isLocalRuntimeActive || !enginePulseRef.current) {
+    if (activeSection !== 'ai_engine' || !isLocalRuntimeActive || !enginePulseRef.current) {
       return;
     }
     if (!shouldRunSmoothMotion(settings.smoothMotionEnabled)) return;
@@ -1213,13 +1241,15 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           </button>
         </div>
 
-        {/* Liquid Glass Segmented Tab Switcher */}
-        <div className="kora-surface p-1 rounded-2xl grid grid-cols-3 gap-1">
+        {/* Modern 5-Category Segmented Tab Switcher */}
+        <div className="kora-surface p-1 rounded-2xl flex items-center gap-1 overflow-x-auto no-scrollbar">
           {(
             [
-              { id: 'inference', label: t('settings.tab.inference'), icon: Cpu },
-              { id: 'system', label: t('settings.tab.system'), icon: Settings },
-              { id: 'advanced', label: t('settings.tab.advanced'), icon: Sliders },
+              { id: 'general', label: t('settings.tab.general'), icon: Settings },
+              { id: 'ai_engine', label: t('settings.tab.ai_engine'), icon: Cpu },
+              { id: 'image', label: t('settings.tab.image'), icon: ImageIcon },
+              { id: 'memory_rag', label: t('settings.tab.memory_rag'), icon: Brain },
+              { id: 'data_backup', label: t('settings.tab.data_backup'), icon: Database },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -1229,7 +1259,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setActiveSection(item.id)}
-                className={`relative min-h-[42px] px-2 sm:px-4 rounded-xl text-xs sm:text-sm font-semibold leading-none flex items-center justify-center whitespace-nowrap transition-colors ${
+                className={`relative flex-1 min-w-[74px] min-h-[40px] px-2.5 sm:px-3 rounded-xl text-[11.5px] sm:text-xs font-semibold leading-none flex items-center justify-center whitespace-nowrap transition-colors ${
                   selected
                     ? 'text-[var(--kora-accent-text)]'
                     : 'text-slate-500 dark:text-[#9AA0A6] hover:text-slate-800 dark:hover:text-[#E3E3E3]'
@@ -1251,8 +1281,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           })}
         </div>
 
-        {/* INFERENCE TAB — Unified Active Backend Status Banner */}
-        {activeSection === 'inference' && (
+        {/* AI ENGINE TAB — Unified Active Backend Status Banner */}
+        {activeSection === 'ai_engine' && (
           <section className="kora-surface rounded-3xl p-4 sm:p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="min-w-0 space-y-1">
@@ -1339,7 +1369,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         )}
 
         {/* INFERENCE TAB — Local Models Management */}
-        {activeSection === 'inference' && (
+        {activeSection === 'ai_engine' && (
           <CollapsibleBlock
             title="로컬 모델"
             subtitle={`등록됨 ${models.length}개`}
@@ -1375,7 +1405,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         )}
 
         {/* INFERENCE TAB — Task-Specific Auxiliary Model Routing & RAM Guard */}
-        {activeSection === 'inference' && (
+        {activeSection === 'ai_engine' && (
           <CollapsibleBlock
             title="보조 모델 · RAM 자동 전환"
             subtitle={
@@ -1399,24 +1429,53 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         )}
 
         {/* SYSTEM TAB — One-Button Component Auto-Updater */}
-        {activeSection === 'system' && (
+        {activeSection === 'general' && (
           <CollapsibleBlock
-            title="업데이트"
+            title="버전 · 업데이트"
             subtitle={installedOverview}
             open={openBlocks.updates}
             onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, updates: v }))}
           >
             <div className="space-y-3.5 pt-2">
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                웹 UI · 게임 플레이어 · RisuAI · 태그 사전을 OTA로 즉시 업데이트합니다.
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] px-3.5 py-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = versionTapCount + 1;
+                    if (next >= 5) {
+                      setVersionTapCount(0);
+                      setShowDiagnosticShas((prev) => !prev);
+                    } else {
+                      setVersionTapCount(next);
+                    }
+                  }}
+                  className="text-left min-w-0 select-none"
+                  title="앱 버전"
+                >
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    KORA Studio {installedVersionClean}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {showDiagnosticShas && diagnosticOverview
+                      ? diagnosticOverview
+                      : '웹 UI · 게임 플레이어 · 태그 사전'}
+                  </p>
+                </button>
+                <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
+                  {updateSummary?.apkUpdateAvailable
+                    ? '업데이트 가능'
+                    : updateSummary?.hasWebOtaApplied || updateSummary?.hasRisuOtaApplied
+                      ? '업데이트 완료'
+                      : '최신 상태'}
+                </span>
+              </div>
 
               <div className="flex flex-col sm:flex-row gap-2">
                 <button
                   type="button"
                   disabled={updatingComponents}
                   onClick={() => void handleOneClickComponentUpdate()}
-                  className="kora-btn-primary flex-1 min-h-[46px] px-4 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60"
+                  className="kora-btn-primary flex-1 min-h-[44px] px-4 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60"
                 >
                   {updatingComponents ? (
                     <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
@@ -1426,7 +1485,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   <span>
                     {updatingComponents
                       ? updateStepText || '최신 버전 확인 · 적용 중...'
-                      : '최신 구성요소 자동 업데이트'}
+                      : '업데이트 확인'}
                   </span>
                 </button>
 
@@ -1542,7 +1601,9 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                             {row.name}
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {row.detail}
+                            {showDiagnosticShas && row.diagnosticVersion
+                              ? `${row.detail} · ${row.diagnosticVersion}`
+                              : row.detail}
                           </div>
                         </div>
                         <div className="text-[11px] font-mono tabular-nums flex items-center gap-1.5 shrink-0">
@@ -1612,7 +1673,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         )}
 
         {/* SYSTEM TAB — Core App, Theme (System/Light/Dark) & Language Preferences */}
-        {activeSection === 'system' && (
+        {activeSection === 'general' && (
           <CollapsibleBlock
             title={t('settings.systemPrefs.title')}
             subtitle={`${t('settings.themeLabel')}: ${
@@ -2017,7 +2078,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         )}
 
         {/* SYSTEM TAB — Granular Chat Display & Input Behavior */}
-        {activeSection === 'system' && (
+        {activeSection === 'general' && (
           <CollapsibleBlock
             title="채팅 화면 · 입력"
             subtitle={`글자 ${settings.chatFontSize ?? 15}px · 줄간격 ${settings.chatLineHeight ?? 1.65} · ${
@@ -2224,7 +2285,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         )}
 
         {/* SYSTEM TAB — User Persona Management (Synced with Chat, Group Chat & LTM) */}
-        {activeSection === 'system' && (
+        {activeSection === 'general' && (
           <CollapsibleBlock
             title={t('persona.sectionTitle')}
             subtitle={`${t('persona.activeLabel')}: ${activePersona?.name || settings.userPersonaName || '사용자'} · ${personas.length}`}
@@ -2432,7 +2493,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         )}
 
         {/* SYSTEM TAB — RisuAI-Style Chat Output Color Settings */}
-        {activeSection === 'system' && (
+        {activeSection === 'general' && (
           <CollapsibleBlock
             title="채팅 텍스트 색상"
             subtitle={`${
@@ -2740,7 +2801,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         )}
 
         {/* Block 1: API Connection (Inference Tab) */}
-        {activeSection === 'inference' && (
+        {activeSection === 'ai_engine' && (
         <CollapsibleBlock
           title="API 연결"
           subtitle={
@@ -3167,7 +3228,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         )}
 
         {/* Block 1A: Global RisuP Preset (System Tab) */}
-        {activeSection === 'system' && (
+        {activeSection === 'general' && (
         <CollapsibleBlock
           title="프리셋"
           subtitle={
@@ -3531,13 +3592,13 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         )}
 
         {/* Block 1B: Default Image Generation Tool & Centralized API Keys (Inference Tab) */}
-        {activeSection === 'inference' && (
+        {activeSection === 'image' && (
         <CollapsibleBlock
           title="이미지 생성"
           subtitle={
             (
               {
-                sd: '기본 툴: Layla SD (Local Dream)',
+                sd: '기본 툴: 로컬 이미지 (SD)',
                 nightmare: '기본 툴: Nightmare',
                 comfyui: '기본 툴: ComfyUI',
                 forge: '기본 툴: WebUI Forge Neo',
@@ -3572,8 +3633,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   [
                     {
                       id: 'sd',
-                      label: 'Layla SD (기본)',
-                      desc: 'Local Dream · SDAPI',
+                      label: '로컬 이미지 (SD)',
+                      desc: '온디바이스 · SDAPI',
                     },
                     {
                       id: 'nightmare',
@@ -3641,69 +3702,81 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </p>
             </div>
 
-            {/* Layla SD / Local Dream Connection */}
-            <div className="p-3.5 rounded-xl border border-[#3B9EFF]/30 bg-[#3B9EFF]/5 space-y-2.5">
+            {/* 로컬 이미지 (SD) Connection */}
+            <div className="p-3.5 rounded-xl bg-slate-900/[0.03] dark:bg-white/[0.03] border border-slate-200/75 dark:border-white/[0.08] space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 min-w-0">
                   <label className="text-xs font-semibold text-slate-900 dark:text-white">
-                    Layla SD (Local Dream · SDAPI)
+                    로컬 이미지 (SD)
                   </label>
-                  <span className="text-[11px] font-mono text-[#1A7FE8] dark:text-[#7CC4FF]">
-                    기본 백엔드
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
+                    {/^https?:\/\/(127\.0\.0\.1|localhost):8081(\/|$)/i.test(
+                      (settings.sdBaseUrl || 'http://127.0.0.1:8081').trim()
+                    )
+                      ? '로컬 연결 준비'
+                      : '사용자 주소 연결'}
                   </span>
                 </div>
-                {onOpenSdStudio && (
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={onOpenSdStudio}
-                    className="kora-btn-primary h-7 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1"
+                    onClick={() => setShowSdServerAdvanced((v) => !v)}
+                    className="kora-btn-glass h-7 px-2.5 rounded-lg text-[11px] font-semibold text-slate-600 dark:text-slate-300"
                   >
-                    <Sparkles className="w-3 h-3" />
-                    Local Dream 스튜디오 열기
+                    {showSdServerAdvanced ? '주소 접기' : '연결 설정'}
                   </button>
-                )}
+                  {onOpenSdStudio && (
+                    <button
+                      type="button"
+                      onClick={onOpenSdStudio}
+                      className="kora-btn-primary h-7 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      이미지 스튜디오 열기
+                    </button>
+                  )}
+                </div>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Local Dream / SD WebUI 호환 주소(기본 127.0.0.1:8081)를 연결합니다. Android에서는 미응답 시 Nightmare 공유 모델 엔진으로 자동 전환됩니다.
+                온디바이스 이미지 생성 엔진을 사용합니다. 미응답 시 공유 모델 엔진으로 자동 전환됩니다.
               </p>
               {settings.sdStudio?.sharedPaths?.shareNightmarePaths && (
                 <div className="text-[10.5px] text-emerald-600 dark:text-emerald-300 font-medium">
-                  Nightmare 모델·VAE·LoRA 경로 공유 활성화됨
-                  {settings.sdStudio.sharedPaths.modelsDir
-                    ? ` (${settings.sdStudio.sharedPaths.modelsDir})`
-                    : ''}
+                  공유 모델·VAE·LoRA 보관함 경로 활성화됨
                 </div>
               )}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <input
-                  type="text"
-                  inputMode="url"
-                  value={settings.sdBaseUrl}
-                  onChange={(e) => onUpdateSettings({ sdBaseUrl: e.target.value })}
-                  placeholder="127.0.0.1:8081"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  className={numInputClass}
-                />
-                <input
-                  type={showImageTokens ? 'text' : 'password'}
-                  value={settings.sdAccessToken}
-                  onChange={(e) => onUpdateSettings({ sdAccessToken: e.target.value })}
-                  onInput={(e) => onUpdateSettings({ sdAccessToken: e.currentTarget.value })}
-                  placeholder="Bearer 토큰 (필요 시에만 입력)"
-                  autoComplete="off"
-                  spellCheck={false}
-                  className={numInputClass}
-                />
-              </div>
+              {showSdServerAdvanced && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                  <input
+                    type="text"
+                    inputMode="url"
+                    value={settings.sdBaseUrl}
+                    onChange={(e) => onUpdateSettings({ sdBaseUrl: e.target.value })}
+                    placeholder="로컬 SD 엔드포인트 주소"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    className={numInputClass}
+                  />
+                  <input
+                    type={showImageTokens ? 'text' : 'password'}
+                    value={settings.sdAccessToken}
+                    onChange={(e) => onUpdateSettings({ sdAccessToken: e.target.value })}
+                    onInput={(e) => onUpdateSettings({ sdAccessToken: e.currentTarget.value })}
+                    placeholder="Bearer 토큰 (필요 시에만 입력)"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className={numInputClass}
+                  />
+                </div>
+              )}
               {settings.imageBackend === 'sd' && (
                 <div className="space-y-3 pt-1">
-                  {/* MODEL Tile Picker Card */}
+                  {/* Active Model Tile Picker Card */}
                   <div className="rounded-xl border border-slate-200/75 dark:border-white/[0.08] bg-slate-900/[0.03] dark:bg-white/[0.03] p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold tracking-wider uppercase text-slate-500 dark:text-slate-400">
-                        MODEL
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        활성 모델
                       </span>
                       <button
                         type="button"
@@ -3779,8 +3852,8 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
                   {/* LORAS Quick Section */}
                   <div className="rounded-xl border border-slate-200/75 dark:border-white/[0.08] bg-slate-900/[0.03] dark:bg-white/[0.03] p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold tracking-wider uppercase text-slate-500 dark:text-slate-400">
-                        LORAS ({(settings.activeLoras || []).filter((l) => l.enabled !== false).length})
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        LoRA ({(settings.activeLoras || []).filter((l) => l.enabled !== false).length})
                       </span>
                       <button
                         type="button"
@@ -4524,198 +4597,14 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
               </div>
 
               {/* (1) API 전송용 지정 프리픽스 (Style Prefix) + 프리셋 */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    API 전송용 지정 프리픽스 (Style Prefix)
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPrefixPresetEditor({
-                          mode: 'add',
-                          label: '',
-                          prefix: settings.imgPromptPrefix || '',
-                        })
-                      }
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 transition-colors"
-                    >
-                      <Plus className="w-3 h-3" />
-                      프리셋 추가
-                    </button>
-                    {settings.imgPromptPrefixPresets && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateSettings({
-                            imgPromptPrefixPresets: DEFAULT_IMAGE_PREFIX_PRESETS,
-                          })
-                        }
-                        title="기본 프리셋으로 복원"
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-500/10 transition-colors"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        기본값
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Preset chips */}
-                <div className="flex flex-wrap gap-1.5">
-                  {prefixPresets.map((preset) => {
-                    const isSelected =
-                      (settings.imgPromptPrefix || '').trim() === preset.prefix.trim();
-                    return (
-                      <div
-                        key={preset.id}
-                        className={`inline-flex items-center rounded-lg border text-[11px] transition-colors ${
-                          isSelected
-                            ? 'border-indigo-500 bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 font-semibold'
-                            : 'border-slate-300/60 dark:border-slate-700/60 bg-white/50 dark:bg-slate-900/40 text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => onUpdateSettings({ imgPromptPrefix: preset.prefix })}
-                          className="px-2.5 py-1 rounded-l-lg hover:opacity-85 transition-opacity"
-                        >
-                          {preset.label}
-                        </button>
-                        <button
-                          type="button"
-                          title="프리셋 수정"
-                          onClick={() =>
-                            setPrefixPresetEditor({
-                              mode: 'edit',
-                              id: preset.id,
-                              label: preset.label,
-                              prefix: preset.prefix,
-                            })
-                          }
-                          className="p-1 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors"
-                        >
-                          <Edit3 className="w-3 h-3" />
-                        </button>
-                        {prefixPresets.length > 1 && (
-                          <button
-                            type="button"
-                            title="프리셋 삭제"
-                            onClick={() => {
-                              const nextPresets = prefixPresets.filter((p) => p.id !== preset.id);
-                              onUpdateSettings({ imgPromptPrefixPresets: nextPresets });
-                              if (prefixPresetEditor?.id === preset.id) {
-                                setPrefixPresetEditor(null);
-                              }
-                            }}
-                            className="p-1 pr-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-500 transition-colors"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Inline preset add/edit form */}
-                {prefixPresetEditor && (
-                  <div className="p-2.5 rounded-lg border border-indigo-400/30 bg-indigo-50/60 dark:bg-indigo-950/30 space-y-2">
-                    <div className="flex items-center justify-between text-[11px] font-medium text-indigo-800 dark:text-indigo-200">
-                      <span>
-                        {prefixPresetEditor.mode === 'add' ? '새 프리픽스 프리셋 추가' : '프리픽스 프리셋 수정'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setPrefixPresetEditor(null)}
-                        className="text-slate-500 hover:text-slate-700 dark:hover:text-slate-200"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <input
-                      type="text"
-                      value={prefixPresetEditor.label}
-                      onChange={(e) =>
-                        setPrefixPresetEditor((prev) =>
-                          prev ? { ...prev, label: e.target.value } : null
-                        )
-                      }
-                      placeholder="프리셋 이름 (예: 실사 인물, 수채화 일러스트)"
-                      className="w-full px-2.5 py-1.5 rounded-lg kora-glass-input text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
-                    />
-                    <textarea
-                      rows={2}
-                      value={prefixPresetEditor.prefix}
-                      onChange={(e) =>
-                        setPrefixPresetEditor((prev) =>
-                          prev ? { ...prev, prefix: e.target.value } : null
-                        )
-                      }
-                      placeholder="프리픽스 태그/문구 (비워 두면 '사용 안 함' 프리셋)"
-                      className="w-full px-2.5 py-1.5 rounded-lg kora-glass-input text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none resize-y"
-                    />
-                    <div className="flex justify-end gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setPrefixPresetEditor(null)}
-                        className="px-2.5 py-1 rounded-lg text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-500/10"
-                      >
-                        취소
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const label = prefixPresetEditor.label.trim();
-                          if (!label) return;
-                          const nextPrefix = prefixPresetEditor.prefix.trim();
-                          if (prefixPresetEditor.mode === 'add') {
-                            const newPreset: ImagePrefixPreset = {
-                              id: `preset-${Date.now()}`,
-                              label,
-                              prefix: nextPrefix,
-                            };
-                            onUpdateSettings({
-                              imgPromptPrefixPresets: [...prefixPresets, newPreset],
-                              imgPromptPrefix: nextPrefix,
-                            });
-                          } else if (prefixPresetEditor.id) {
-                            const targetPreset = prefixPresets.find(
-                              (p) => p.id === prefixPresetEditor.id
-                            );
-                            const wasActive =
-                              targetPreset &&
-                              (settings.imgPromptPrefix || '').trim() ===
-                                targetPreset.prefix.trim();
-                            const nextPresets = prefixPresets.map((p) =>
-                              p.id === prefixPresetEditor.id
-                                ? { ...p, label, prefix: nextPrefix }
-                                : p
-                            );
-                            onUpdateSettings({
-                              imgPromptPrefixPresets: nextPresets,
-                              ...(wasActive ? { imgPromptPrefix: nextPrefix } : {}),
-                            });
-                          }
-                          setPrefixPresetEditor(null);
-                        }}
-                        className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-indigo-600 text-white hover:bg-indigo-500"
-                      >
-                        저장
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <textarea
-                  rows={2}
-                  value={settings.imgPromptPrefix || ''}
-                  onChange={(e) => onUpdateSettings({ imgPromptPrefix: e.target.value })}
-                  placeholder="예: masterpiece, best quality, anime illustration (비워 두면 프리픽스 없이 전송)"
-                  className="w-full px-3 py-2 rounded-lg kora-glass-input text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 resize-y"
-                />
-              </div>
+              <PromptPrefixPresetBar
+                prefix={settings.imgPromptPrefix || ''}
+                presets={settings.imgPromptPrefixPresets}
+                onChangePrefix={(nextPrefix) => onUpdateSettings({ imgPromptPrefix: nextPrefix })}
+                onChangePresets={(nextPresets) =>
+                  onUpdateSettings({ imgPromptPrefixPresets: nextPresets })
+                }
+              />
 
               {/* 공통 이미지 생성 파라미터 & Negative 프롬프트 */}
               <div className="space-y-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/60">
@@ -5163,7 +5052,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         )}
 
         {/* Block 2: On-Device Loader, Context Size, KV Cache Quantization & Hardware Acceleration (Advanced Tab) */}
-        {activeSection === 'advanced' && (
+        {activeSection === 'ai_engine' && (
         <CollapsibleBlock
           title="로컬 엔진 · 메모리"
           subtitle={`컨텍스트 ${settings.contextSize} · KV(${settings.kvCacheTypeK}/${settings.kvCacheTypeV}, ~${estimatedKvMB}MB) · FA ${settings.flashAttn.toUpperCase()}`}
@@ -5901,7 +5790,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         )}
 
         {/* Block 3: Chat Template & Reasoning / Thinking Controls (Advanced Tab) */}
-        {activeSection === 'advanced' && (
+        {activeSection === 'ai_engine' && (
         <CollapsibleBlock
           title="대화 형식 · 추론"
           subtitle={`템플릿: ${settings.chatTemplateMode} · Jinja ${settings.useJinja ? 'ON' : 'OFF'} · Thinking ${settings.enableThinking ? 'ON' : 'OFF'}`}
@@ -6083,7 +5972,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         )}
 
         {/* Block 4: Core Sampling & Max Output Tokens (Advanced Tab) */}
-        {activeSection === 'advanced' && (
+        {activeSection === 'ai_engine' && (
         <CollapsibleBlock
           title="응답 스타일"
           subtitle={`최대 토큰: ${
@@ -6323,7 +6212,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         )}
 
         {/* Block 5: Advanced Samplers (Advanced Tab) */}
-        {activeSection === 'advanced' && (
+        {activeSection === 'ai_engine' && (
         <CollapsibleBlock
           title="세부 응답 제어"
           subtitle={`DRY ${settings.dryMultiplier} · XTC ${settings.xtcProbability} · Mirostat ${settings.mirostat}`}
@@ -6555,7 +6444,7 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         </CollapsibleBlock>
         )}
 
-        {activeSection === 'advanced' && (
+        {activeSection === 'ai_engine' && (
         <CollapsibleBlock
           title="연결 · 진단"
           subtitle={`SSE ${settings.streamEnabled !== false ? 'ON' : 'OFF'} · 대기 ${settings.requestTimeoutSec ?? 180}s · Vulkan 안전모드 ${settings.llamaVulkanSafeMode !== false ? 'ON' : 'OFF'}`}
@@ -6736,8 +6625,209 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
         </CollapsibleBlock>
         )}
 
-        {/* Block 6: Backup, Storage & App Data vs. Cache Management (System Tab) */}
-        {activeSection === 'system' && (
+        {/* MEMORY & RAG TAB */}
+        {activeSection === 'memory_rag' && (
+          <>
+            <CollapsibleBlock
+              title="장기기억 (LTM) 자동 요약 · 주입"
+              subtitle={`저장 ${ltmMemoryCount}개 · 주기 ${clampLtmTurnInterval(ltmSettings.turnInterval)}턴 · ${ltmSettings.enabled ? '주입 ON' : '주입 OFF'}`}
+              open={openBlocks.ltmSettings}
+              onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, ltmSettings: v }))}
+            >
+              <div className="space-y-3 pt-2">
+                <div className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      대화 시 장기기억 자동 주입
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {ltmSettings.enabled
+                        ? `질문과 관련된 기억 최대 ${ltmSettings.maxInjectedMemories}개 반영`
+                        : '대화에 장기기억을 주입하지 않음'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={ltmSettings.enabled}
+                    data-checked={ltmSettings.enabled ? 'true' : 'false'}
+                    onClick={() => onUpdateLtmSettings?.({ enabled: !ltmSettings.enabled })}
+                    className="kora-toggle shrink-0"
+                  >
+                    <span
+                      className={`inline-block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                        ltmSettings.enabled ? 'translate-x-5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      턴 주기 자동 기억 추출
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {ltmSettings.autoSummarize
+                        ? `매 ${clampLtmTurnInterval(ltmSettings.turnInterval)}턴마다 사건·감정·관계·사실 자동 추출`
+                        : '자동 요약 꺼짐 (수동·고정 기억만 유지)'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={ltmSettings.autoSummarize}
+                    data-checked={ltmSettings.autoSummarize ? 'true' : 'false'}
+                    onClick={() =>
+                      onUpdateLtmSettings?.({ autoSummarize: !ltmSettings.autoSummarize })
+                    }
+                    className="kora-toggle shrink-0"
+                  >
+                    <span
+                      className={`inline-block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                        ltmSettings.autoSummarize ? 'translate-x-5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="kora-glass-tile p-3 rounded-xl flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        자동 추출 주기 (턴)
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        2 ~ 20턴 간격
+                      </p>
+                    </div>
+                    <input
+                      type="number"
+                      min={2}
+                      max={20}
+                      value={clampLtmTurnInterval(ltmSettings.turnInterval)}
+                      onChange={(e) =>
+                        onUpdateLtmSettings?.({
+                          turnInterval: clampLtmTurnInterval(Number(e.target.value)),
+                        })
+                      }
+                      className="kora-input w-16 h-8 px-2 rounded-lg text-xs font-mono text-right text-slate-900 dark:text-white"
+                    />
+                  </div>
+
+                  <div className="kora-glass-tile p-3 rounded-xl flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        최대 주입 기억 수
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        1 ~ 12개
+                      </p>
+                    </div>
+                    <input
+                      type="number"
+                      min={1}
+                      max={12}
+                      value={ltmSettings.maxInjectedMemories}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v)) {
+                          onUpdateLtmSettings?.({
+                            maxInjectedMemories: Math.min(12, Math.max(1, Math.round(v))),
+                          });
+                        }
+                      }}
+                      className="kora-input w-16 h-8 px-2 rounded-lg text-xs font-mono text-right text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      1:1 채팅에 캐릭터 간 기억 포함
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      다른 캐릭터와 함께 쌓은 장기기억도 1:1 대화에 반영
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={ltmSettings.includeCharToCharInSolo}
+                    data-checked={ltmSettings.includeCharToCharInSolo ? 'true' : 'false'}
+                    onClick={() =>
+                      onUpdateLtmSettings?.({
+                        includeCharToCharInSolo: !ltmSettings.includeCharToCharInSolo,
+                      })
+                    }
+                    className="kora-toggle shrink-0"
+                  >
+                    <span
+                      className={`inline-block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                        ltmSettings.includeCharToCharInSolo ? 'translate-x-5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setActiveSection('ai_engine')}
+                    className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    보조 모델 라우팅 설정 ({settings.auxiliaryModelRouting?.ltm?.engine || 'main'})
+                  </button>
+                  {onOpenLtmView && (
+                    <button
+                      type="button"
+                      onClick={onOpenLtmView}
+                      className="kora-btn-primary h-9 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                    >
+                      <Brain className="w-3.5 h-3.5" />
+                      기억 별자리 관리 ({ltmMemoryCount})
+                    </button>
+                  )}
+                </div>
+              </div>
+            </CollapsibleBlock>
+
+            <CollapsibleBlock
+              title="시맨틱 RAG · 검색 연동"
+              subtitle={`로어북·기억·갤러리 벡터/키워드 하이브리드 검색`}
+              open={openBlocks.ragSettings}
+              onOpenChange={(v) => setOpenBlocks((p) => ({ ...p, ragSettings: v }))}
+            >
+              <div className="space-y-3 pt-2">
+                <div className="kora-glass-tile flex items-center justify-between gap-3 p-3 rounded-xl">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      통합 RAG · AI Core 가속 상태
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {settings.mlKitGenAi?.enabled === false
+                        ? 'AI Core 비활성 · 내장 경량 BM25/한국어 자모 인덱싱 사용'
+                        : 'ML Kit AI Core 및 통합 한국어 자모/바이그램 RAG 인덱스 활성'}
+                    </p>
+                  </div>
+                  {onOpenAiCore && (
+                    <button
+                      type="button"
+                      onClick={onOpenAiCore}
+                      className="kora-btn-glass h-8 px-3 rounded-xl text-xs font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] shrink-0"
+                    >
+                      AI Core 열기
+                    </button>
+                  )}
+                </div>
+              </div>
+            </CollapsibleBlock>
+          </>
+        )}
+
+        {/* Block 6: Backup, Storage & App Data vs. Cache Management (Data & Backup Tab) */}
+        {activeSection === 'data_backup' && (
         <CollapsibleBlock
           title="백업 · 초기화"
           subtitle={`대화 ${messageCount}건 · 등록 모델 ${modelCount}개 · 상한선 없음`}
@@ -6961,6 +7051,16 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           serverModels={fetchedImageModelsByBackend.sd || []}
           nightmareModels={sdNightmareModels}
           nightmareSharedFiles={sdNightmareSharedFiles}
+          vaultFiles={sdVaultFiles}
+          apiBodyTemplatePresets={sdStudio.apiBodyTemplatePresets}
+          onUpdateApiBodyTemplatePresets={(nextPresets) =>
+            onUpdateSettings({
+              sdStudio: {
+                ...sdStudio,
+                apiBodyTemplatePresets: nextPresets,
+              },
+            })
+          }
           selectedModelId={sdStudio.selectedModelId}
           selectedModelName={settings.sdModelName}
           galleryLatestByModel={sdGalleryLatestByModel}
@@ -6968,16 +7068,30 @@ export const EngineSettingsView: React.FC<EngineSettingsViewProps> = ({
           loadingServer={sdLoadingCatalog}
           onRefreshServer={() => void refreshSdServerCatalog()}
           onSelectModel={(model) => {
-            const existing = sdStudio.models.find((m) => m.id === model.id);
-            const nextModels = existing ? sdStudio.models : [model, ...sdStudio.models];
+            const candidateFiles: SdCandidateFile[] = [
+              ...sdVaultFiles.map((f) => ({ path: f.path, name: f.name, category: f.category })),
+              ...sdNightmareSharedFiles.map((f) => ({
+                path: f.path,
+                name: f.name,
+                category: f.kind === 'vae' ? 'vae' : f.kind === 'lora' ? 'loras' : 'encoders',
+              })),
+            ];
+            const cleaned = applyModelSwitchCleanSet(model, candidateFiles);
+            const existing = sdStudio.models.some((m) => m.id === cleaned.id);
+            const nextModels = existing
+              ? sdStudio.models.map((m) => (m.id === cleaned.id ? cleaned : m))
+              : [cleaned, ...sdStudio.models];
             const checkpointOrName =
-              model.checkpointPath || model.diffusionModelPath || model.name;
+              cleaned.apiModelName ||
+              cleaned.checkpointPath ||
+              cleaned.diffusionModelPath ||
+              cleaned.name;
             onUpdateSettings({
               sdModelName: checkpointOrName,
               sdStudio: {
                 ...sdStudio,
                 models: nextModels,
-                selectedModelId: model.id,
+                selectedModelId: cleaned.id,
               },
             });
             syncSdModelsRegistry(nextModels, settings.activeLoras || []);

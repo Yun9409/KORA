@@ -21,6 +21,7 @@ import { isNativeAndroidApp } from '../utils/nativeBridge';
 import { useOverlayBackHandler } from '../utils/backNavigation';
 import { useI18n } from '../utils/i18n';
 import { CartridgeIcon } from './CartridgeIcon';
+import { type SettingsSectionTab } from './EngineSettingsView';
 import { KoraLogo } from './KoraLogo';
 
 export interface WorkspaceBadgeMeta {
@@ -112,7 +113,7 @@ interface NavigationDrawerProps {
   onClose: () => void;
   onSelectHome: () => void;
   onLaunchCartridge: (pack: KoraCartridge) => void;
-  onOpenSettings: (section: 'inference' | 'system') => void;
+  onOpenSettings: (section: SettingsSectionTab) => void;
   onOpenVault: () => void;
   onCycleTheme: () => void;
 }
@@ -208,7 +209,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
                     type="button"
                     onClick={() => {
                       onClose();
-                      onOpenSettings('system');
+                      onOpenSettings('general');
                     }}
                     className="kora-press kora-glass-tile rounded-2xl p-3 text-left flex flex-col gap-2.5 transition-colors"
                   >
@@ -232,7 +233,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = memo(
                     type="button"
                     onClick={() => {
                       onClose();
-                      onOpenSettings('inference');
+                      onOpenSettings('ai_engine');
                     }}
                     className="kora-press kora-glass-tile rounded-2xl p-3 text-left flex flex-col gap-2.5 transition-colors"
                   >

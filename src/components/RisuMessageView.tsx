@@ -106,24 +106,54 @@ export const RisuMessageView: React.FC<RisuMessageViewProps> = React.memo(({
     border: 1px solid ${borderColor};
     background: #111622;
     color: #E2E8F0;
+    max-width: 100%;
+  }
+  .kora-md-pre-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 10px;
+    background: rgba(255,255,255,0.06);
+    border-bottom: 1px solid rgba(255,255,255,0.08);
   }
   .kora-md-pre-lang {
-    padding: 4px 10px;
     font-size: 10.5px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     text-transform: uppercase;
     color: #94A3B8;
-    background: rgba(255,255,255,0.06);
-    border-bottom: 1px solid rgba(255,255,255,0.08);
   }
-  .kora-md-pre {
+  .kora-md-copy-btn {
+    appearance: none;
+    border: 0;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    background: rgba(255,255,255,0.1);
+    color: #E2E8F0;
+  }
+  .kora-md-copy-btn.copied {
+    background: rgba(16, 185, 129, 0.22);
+    color: #6EE7B7;
+  }
+  .kora-md-pre,
+  #kora-risu-root pre {
     margin: 0;
     padding: 10px 12px;
-    overflow-x: auto;
     font-size: 12.5px;
     line-height: 1.5;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    white-space: pre;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    max-width: 100%;
+  }
+  #kora-risu-root pre code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .kora-md-code {
     padding: 1px 5px;
@@ -369,6 +399,48 @@ ${cardStyles}
         const handleClick = (e: MouseEvent) => {
           const target = e.target as HTMLElement | null;
           if (!target) return;
+          const copyBtn = target.closest('[data-kora-copy-code]') as HTMLElement | null;
+          if (copyBtn) {
+            e.preventDefault();
+            e.stopPropagation();
+            const wrap = copyBtn.closest('.kora-md-pre-wrap');
+            const codeEl = wrap?.querySelector('pre code') || wrap?.querySelector('pre');
+            const codeText = codeEl?.textContent || '';
+            const finishCopy = (ok: boolean) => {
+              if (!ok) return;
+              copyBtn.textContent = '복사됨 ✓';
+              copyBtn.classList.add('copied');
+              window.setTimeout(() => {
+                copyBtn.textContent = '복사';
+                copyBtn.classList.remove('copied');
+              }, 1800);
+            };
+            const fallbackCopy = () => {
+              try {
+                const ta = document.createElement('textarea');
+                ta.value = codeText;
+                ta.setAttribute('readonly', '');
+                ta.style.position = 'fixed';
+                ta.style.top = '-9999px';
+                document.body.appendChild(ta);
+                ta.select();
+                const ok = document.execCommand('copy');
+                document.body.removeChild(ta);
+                finishCopy(ok);
+              } catch {
+                // Ignore
+              }
+            };
+            if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+              navigator.clipboard.writeText(codeText).then(
+                () => finishCopy(true),
+                () => fallbackCopy()
+              );
+            } else {
+              fallbackCopy();
+            }
+            return;
+          }
           const btn = target.closest(
             '[risu-btn], [risu-trigger], [data-risu-trigger], button, [role="button"]'
           ) as HTMLElement | null;

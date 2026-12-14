@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ExternalLink, Globe, Images, RefreshCw, Square, X } from 'lucide-react';
+import { ExternalLink, Globe, Images, RefreshCw, Square } from 'lucide-react';
 import type { KoraCartridge } from '../types/cartridge';
 import type {
   CharacterCard,
@@ -12,11 +12,6 @@ import type {
 } from '../types/studio';
 import { loadWebAppBundleFromIdb } from '../utils/cartridgeStore';
 import { buildLaylaBootstrapScript } from '../utils/laylaBridgeBootstrap';
-import {
-  BUILTIN_MANIFEST_VERSION,
-  isVerifiedBuiltinLaylaApp,
-  loadBuiltinLaylaBundle,
-} from '../utils/laylaBuiltinApps';
 import {
   createLaylaHostBridge,
   type LaylaHostBridgeController,
@@ -89,7 +84,6 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
   const laylaBundleRef = useRef<LaylaMiniAppBundle | null>(null);
   const laylaBridgeRef = useRef<LaylaHostBridgeController | null>(null);
   const [htmlDoc, setHtmlDoc] = useState<string | null>(null);
-  const [laylaAllowSameOrigin, setLaylaAllowSameOrigin] = useState(false);
   const [loading, setLoading] = useState(pack.kind === 'custom_webapp');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -98,7 +92,6 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
     active: false,
     label: '',
   });
-  const [workerDiagError, setWorkerDiagError] = useState<string | null>(null);
   const [laylaGalleryPickerReq, setLaylaGalleryPickerReq] = useState<{
     requestId: string;
   } | null>(null);
@@ -118,35 +111,21 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
 
   useEffect(() => {
     setContextCharId('');
-    setWorkerDiagError(null);
     setLaylaGalleryPickerReq(null);
   }, [pack.id]);
 
   useEffect(() => {
     if (pack.kind !== 'custom_webapp') {
       laylaBundleRef.current = null;
-      setLaylaAllowSameOrigin(false);
       setLoading(false);
       return;
     }
     let active = true;
-    setLaylaAllowSameOrigin(false);
     setLoading(true);
     setErrorMsg(null);
     const loadApp = async () => {
       if (isLaylaMiniApp) {
-        const isBuiltin = isVerifiedBuiltinLaylaApp(pack.id);
         let laylaBundle = await loadLaylaBundleFromIdb(pack.id);
-        if (
-          isBuiltin &&
-          (!laylaBundle ||
-            laylaBundle.manifestVersion !== BUILTIN_MANIFEST_VERSION ||
-            !laylaBundle.staticBasePath)
-        ) {
-          laylaBundle = await loadBuiltinLaylaBundle(pack.id);
-        } else if (!laylaBundle && isBuiltin) {
-          laylaBundle = await loadBuiltinLaylaBundle(pack.id);
-        }
         if (!laylaBundle) {
           const fallback = await loadWebAppBundleFromIdb(pack.id);
           if (fallback?.entryHtml) {
@@ -164,30 +143,19 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
         }
         if (!active) return;
         if (!laylaBundle?.entryHtml) {
-          setErrorMsg('Layla 미니앱 데이터를 찾을 수 없습니다. 앱 관리에서 다시 불러와 주세요.');
+          setErrorMsg('확장 팩 데이터를 찾을 수 없습니다. 확장 팩 관리에서 다시 불러와 주세요.');
           return;
         }
         laylaBundleRef.current = laylaBundle;
-        const isTrustedStaticBuiltin = isBuiltin && Boolean(laylaBundle.staticBasePath);
-        const staticBaseUrl =
-          isTrustedStaticBuiltin && laylaBundle.staticBasePath
-            ? new URL(
-                laylaBundle.staticBasePath.replace(/\/?$/, '/'),
-                window.location.href
-              ).href
-            : undefined;
-        setLaylaAllowSameOrigin(Boolean(staticBaseUrl));
         const bootstrap = buildLaylaBootstrapScript({
           bundledPaths: laylaBundle.bundledPaths || Object.keys(laylaBundle.files || {}),
           packId: pack.id,
-          staticBaseUrl,
         });
-        setHtmlDoc(buildLaylaSandboxedSrcDoc(laylaBundle, bootstrap, { staticBaseUrl }));
+        setHtmlDoc(buildLaylaSandboxedSrcDoc(laylaBundle, bootstrap));
         return;
       }
 
       laylaBundleRef.current = null;
-      setLaylaAllowSameOrigin(false);
       const bundle = await loadWebAppBundleFromIdb(pack.id);
       if (!active) return;
       if (!bundle?.entryHtml) {
@@ -281,28 +249,16 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       onActivityChange: (act) => setLaylaActivity(act),
     });
     laylaBridgeRef.current = controller;
-    const onIframeDiagAndPicker = (ev: MessageEvent) => {
+    const onIframePicker = (ev: MessageEvent) => {
       const expectedWin = iframeRef.current?.contentWindow;
       if (!expectedWin || ev.source !== expectedWin) return;
       const d = ev.data as
         | {
-            __koraLaylaWorkerDiag?: boolean;
-            level?: string;
-            message?: string;
-            stack?: string;
             __koraLaylaPickGalleryImage?: boolean;
             requestId?: string;
           }
         | undefined;
       if (!d || typeof d !== 'object') return;
-      if (d.__koraLaylaWorkerDiag) {
-        const msg = String(d.message || 'ML worker error');
-        console.error('[Layla MiniApp Worker Diag]', msg, d.stack || '');
-        if (d.level === 'error') {
-          setWorkerDiagError(msg);
-        }
-        return;
-      }
       if (d.__koraLaylaPickGalleryImage) {
         setLaylaGalleryPickerReq({
           requestId: d.requestId || `layla-gal-${Date.now()}`,
@@ -310,10 +266,10 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
       }
     };
     window.addEventListener('message', controller.handleMessage);
-    window.addEventListener('message', onIframeDiagAndPicker);
+    window.addEventListener('message', onIframePicker);
     return () => {
       window.removeEventListener('message', controller.handleMessage);
-      window.removeEventListener('message', onIframeDiagAndPicker);
+      window.removeEventListener('message', onIframePicker);
       controller.dispose();
       if (laylaBridgeRef.current === controller) {
         laylaBridgeRef.current = null;
@@ -517,7 +473,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
               type="button"
               onClick={() => laylaBridgeRef.current?.abortAll()}
               className="kora-press h-8 px-2.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
-              title="진행 중인 Layla 브릿지 요청 중단"
+              title="진행 중인 확장 팩 브릿지 요청 중단"
             >
               <Square className="w-3 h-3 fill-current" />
               <span className="max-w-[120px] truncate">{laylaActivity.label || '중단'}</span>
@@ -525,7 +481,7 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
           )}
           {isLaylaMiniApp && characters.length > 0 && (
             <select
-              aria-label="Layla 실행 컨텍스트"
+              aria-label="확장 팩 실행 컨텍스트"
               value={contextCharId}
               onChange={(e) => {
                 setContextCharId(e.target.value);
@@ -562,31 +518,13 @@ export const CustomPackRunner: React.FC<CustomPackRunnerProps> = ({
         </div>
       </div>
 
-      {workerDiagError && (
-        <div className="shrink-0 px-3 py-2 bg-rose-500/15 border-b border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
-          <span className="truncate font-mono">ML Worker 진단: {workerDiagError}</span>
-          <button
-            type="button"
-            onClick={() => setWorkerDiagError(null)}
-            className="shrink-0 p-0.5 hover:opacity-75"
-            aria-label="진단 닫기"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
       {pack.kind === 'custom_webapp' && htmlDoc ? (
         <iframe
           ref={iframeRef}
           key={`${pack.id}-${reloadNonce}`}
           srcDoc={htmlDoc}
           title={pack.name}
-          sandbox={
-            isLaylaMiniApp && laylaAllowSameOrigin
-              ? 'allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-popups'
-              : 'allow-scripts allow-forms allow-downloads allow-modals allow-popups'
-          }
+          sandbox="allow-scripts allow-forms allow-downloads allow-modals allow-popups"
           className="flex-1 w-full h-full border-0 bg-white dark:bg-[#0B0C0F]"
         />
       ) : normalizedUrl ? (

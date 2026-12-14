@@ -365,7 +365,7 @@ function normalizeGeneratedCharacterDraft(
 }
 
 const WORKSHOP_BACKEND_LABELS: Record<EngineSettings['imageBackend'], string> = {
-  sd: 'Layla SD',
+  sd: '로컬 이미지 (SD)',
   nightmare: 'Nightmare',
   comfyui: 'ComfyUI',
   forge: 'WebUI Forge Neo',

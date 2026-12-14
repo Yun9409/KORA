@@ -117,7 +117,7 @@ const SOURCE_META: Record<
 };
 
 const BACKEND_LABEL_MAP: Record<EngineSettings['imageBackend'], string> = {
-  sd: 'Layla SD',
+  sd: '로컬 이미지 (SD)',
   nightmare: 'Nightmare',
   comfyui: 'ComfyUI',
   forge: 'WebUI Forge Neo',
@@ -1175,7 +1175,7 @@ export const UnifiedGalleryView: React.FC<UnifiedGalleryViewProps> = ({
                 className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
                 <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                Local Dream
+                이미지 스튜디오
               </button>
             )}
             <button

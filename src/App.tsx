@@ -44,7 +44,9 @@ import {
 import {
   DEFAULT_LTM_SETTINGS,
   INITIAL_GROUP_WORLDVIEWS,
+  mergeOrInsertLtmNode,
 } from './utils/ltmEngine';
+import { syncUnifiedRagIndex } from './utils/unifiedRagEngine';
 import {
   clearTokensFromDevice,
   loadTokensFromDevice,
@@ -112,11 +114,9 @@ import {
   deleteWebAppBundleFromIdb,
   loadCartridges,
   loadCartridgesAsync,
-  markBuiltinLaylaDismissed,
-  restoreBuiltinLaylaCartridges,
+  purgeRemovedBuiltinMiniAppsFromIdb,
   saveCartridges,
 } from './utils/cartridgeStore';
-import { syncBuiltinLaylaBundlesToIdb } from './utils/laylaBuiltinApps';
 import {
   flushAllPendingPersistedWrites,
   idbGetMany,
@@ -131,9 +131,11 @@ import { downloadBlobCrossPlatform } from './utils/nativeFileDownload';
 import { syncUnifiedGalleryFromNative } from './utils/imageGalleryIdb';
 import {
   handleRemoteApiSwitchMemoryCleanup,
+  isMmprojModelFile,
   openEmbeddedNightmareWithLifecycle,
   prepareLocalEndpointForExternalClient,
 } from './utils/onDeviceLifecycle';
+import { isExcludedImageModelPath } from './utils/sdStudioHelpers';
 import { consumeTopOverlayBackHandler } from './utils/backNavigation';
 import {
   normalizeAppLanguage,
@@ -203,16 +205,15 @@ function sanitizeLoadedModels(raw: unknown): LocalModel[] {
     /(moss[-_ ]?image|flux|sdxl|sd3|illustrious|noobai|pony|animagine|chroma|z[-_ ]?image|qwen[-_ ]?image|stable[-_ ]?diffusion|t5xxl|clip_l|clip_g|vae)/i.test(
       lower
     );
-  const isMmproj = (lower: string) =>
-    /(mmproj|vision[-_ ]?proj|visual[-_ ]?proj|projector)/i.test(lower);
 
   return (raw as LocalModel[])
     .filter((m) => {
       if (!m || typeof m.filePath !== 'string' || !m.filePath.trim()) return false;
+      if (isExcludedImageModelPath(m.filePath)) return false;
       const lower = (m.fileName || '').toLowerCase();
       if (!/\.(gguf|litertlm|task|tflite|onnx)$/i.test(lower)) return false;
       if (m.category !== 'llm' && m.category !== 'encoder') return false;
-      if (lower.endsWith('.gguf') && !isMmproj(lower) && isDiffusionGguf(lower)) return false;
+      if (lower.endsWith('.gguf') && !isMmprojModelFile(lower) && isDiffusionGguf(lower)) return false;
       return true;
     })
     .map((m) => {
@@ -228,8 +229,38 @@ function sanitizeLoadedModels(raw: unknown): LocalModel[] {
           baseArch: 'LLM',
         };
       }
+      if (lower.endsWith('.gguf') && m.category === 'encoder' && !isMmprojModelFile(lower)) {
+        return {
+          ...m,
+          category: 'llm' as const,
+          engine: 'llama.cpp' as const,
+          baseArch: 'LLM',
+        };
+      }
       return m;
     });
+}
+
+function sanitizeMmprojSettings(
+  candidate: EngineSettings,
+  cleanModels: LocalModel[]
+): EngineSettings {
+  const next: EngineSettings = { ...candidate };
+  if (next.activeLocalModelId && !cleanModels.some((m) => m.id === next.activeLocalModelId)) {
+    next.activeLocalModelId = '';
+  }
+  const mmId = (next.llamaMmprojModelId || '').trim();
+  if (mmId && mmId !== 'off') {
+    const mmModel = cleanModels.find((m) => m.id === mmId);
+    if (
+      !mmModel ||
+      !isMmprojModelFile(mmModel.fileName) ||
+      mmModel.id === next.activeLocalModelId
+    ) {
+      next.llamaMmprojModelId = '';
+    }
+  }
+  return next;
 }
 
 function createInitialSessionForChar(
@@ -279,7 +310,7 @@ const APP_TITLES: Record<Exclude<AppTab, 'pack'>, string> = {
   group: '그룹',
   ltm: '기억',
   image: '갤러리',
-  sd_studio: 'Local Dream',
+  sd_studio: '이미지 스튜디오',
   webui: '웹 스튜디오',
   workshop: '공방',
   rpgmaker: '게임',
@@ -296,7 +327,7 @@ export default function App() {
   const [activePackId, setActivePackId] = useState<string | null>(null);
   const [workshopInitialTab, setWorkshopInitialTab] = useState<WorkshopTab>('character');
   const [settingsInitialSection, setSettingsInitialSection] =
-    useState<SettingsSectionTab>('inference');
+    useState<SettingsSectionTab>('general');
   const [ltmInitialSessionId, setLtmInitialSessionId] = useState<string | null>(null);
   const [vaultOpen, setVaultOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -504,7 +535,7 @@ export default function App() {
         setLtmInitialSessionId(null);
       }
       if (nextTab === 'models') {
-        setSettingsInitialSection('inference');
+        setSettingsInitialSection('ai_engine');
       }
       if (prevTab !== resolvedTab) {
         if (resolvedTab === 'home') {
@@ -786,7 +817,12 @@ export default function App() {
     } catch {
       // IndexedDB holds the unlimited primary copy
     }
-  }, [ltmMemories, storageHydrated]);
+    syncUnifiedRagIndex(characters, groupWorldviews, ltmMemories);
+  }, [characters, groupWorldviews, ltmMemories, storageHydrated]);
+
+  const handleAddAutoLtmMemory = useCallback((node: LtmMemoryNode) => {
+    setLtmMemories((prev) => mergeOrInsertLtmNode(prev, node).memories);
+  }, []);
 
   useEffect(() => {
     if (!storageHydrated) return;
@@ -825,27 +861,30 @@ export default function App() {
 
     const migratedSaved = migrateLegacyImageSettings(saved);
 
-    return {
-      ...DEFAULT_ENGINE_SETTINGS,
-      ...migratedSaved,
-      chatTextColors: {
-        ...DEFAULT_ENGINE_SETTINGS.chatTextColors,
-        ...(migratedSaved.chatTextColors || {}),
+    return sanitizeMmprojSettings(
+      {
+        ...DEFAULT_ENGINE_SETTINGS,
+        ...migratedSaved,
+        chatTextColors: {
+          ...DEFAULT_ENGINE_SETTINGS.chatTextColors,
+          ...(migratedSaved.chatTextColors || {}),
+        },
+        llmBaseUrl,
+        llmModelName,
+        rememberTokens: remember,
+        llmAccessToken: syncTokens?.llmAccessToken || '',
+        sdAccessToken: syncTokens?.sdAccessToken || '',
+        nightmareAccessToken: syncTokens?.nightmareAccessToken || '',
+        imageAccessToken: syncTokens?.imageAccessToken || '',
+        novelAiAccessToken: syncTokens?.novelAiAccessToken || '',
+        forgeAccessToken: syncTokens?.forgeAccessToken || '',
+        comfyAccessToken: syncTokens?.comfyAccessToken || '',
+        customImageAccessToken: syncTokens?.customImageAccessToken || '',
+        hfToken: syncTokens?.hfToken || '',
+        civitaiToken: syncTokens?.civitaiToken || '',
       },
-      llmBaseUrl,
-      llmModelName,
-      rememberTokens: remember,
-      llmAccessToken: syncTokens?.llmAccessToken || '',
-      sdAccessToken: syncTokens?.sdAccessToken || '',
-      nightmareAccessToken: syncTokens?.nightmareAccessToken || '',
-      imageAccessToken: syncTokens?.imageAccessToken || '',
-      novelAiAccessToken: syncTokens?.novelAiAccessToken || '',
-      forgeAccessToken: syncTokens?.forgeAccessToken || '',
-      comfyAccessToken: syncTokens?.comfyAccessToken || '',
-      customImageAccessToken: syncTokens?.customImageAccessToken || '',
-      hfToken: syncTokens?.hfToken || '',
-      civitaiToken: syncTokens?.civitaiToken || '',
-    };
+      models
+    );
   });
   const [vaultReady, setVaultReady] = useState(false);
 
@@ -956,29 +995,37 @@ export default function App() {
           ) {
             setActiveSessionByChar(core.activeSessionByChar);
           }
+          const hydratedModels = Array.isArray(core.models)
+            ? sanitizeLoadedModels(core.models)
+            : models;
           if (Array.isArray(core.models)) {
-            setModels(sanitizeLoadedModels(core.models));
+            setModels(hydratedModels);
           }
           if (core.settings && typeof core.settings === 'object') {
             const savedSettings = migrateLegacyImageSettings(core.settings);
-            setSettings((prev) => ({
-              ...DEFAULT_ENGINE_SETTINGS,
-              ...savedSettings,
-              chatTextColors: {
-                ...DEFAULT_ENGINE_SETTINGS.chatTextColors,
-                ...(savedSettings.chatTextColors || {}),
-              },
-              llmAccessToken: prev.llmAccessToken,
-              sdAccessToken: prev.sdAccessToken,
-              nightmareAccessToken: prev.nightmareAccessToken,
-              imageAccessToken: prev.imageAccessToken,
-              novelAiAccessToken: prev.novelAiAccessToken,
-              forgeAccessToken: prev.forgeAccessToken,
-              comfyAccessToken: prev.comfyAccessToken,
-              customImageAccessToken: prev.customImageAccessToken,
-              hfToken: prev.hfToken,
-              civitaiToken: prev.civitaiToken,
-            }));
+            setSettings((prev) =>
+              sanitizeMmprojSettings(
+                {
+                  ...DEFAULT_ENGINE_SETTINGS,
+                  ...savedSettings,
+                  chatTextColors: {
+                    ...DEFAULT_ENGINE_SETTINGS.chatTextColors,
+                    ...(savedSettings.chatTextColors || {}),
+                  },
+                  llmAccessToken: prev.llmAccessToken,
+                  sdAccessToken: prev.sdAccessToken,
+                  nightmareAccessToken: prev.nightmareAccessToken,
+                  imageAccessToken: prev.imageAccessToken,
+                  novelAiAccessToken: prev.novelAiAccessToken,
+                  forgeAccessToken: prev.forgeAccessToken,
+                  comfyAccessToken: prev.comfyAccessToken,
+                  customImageAccessToken: prev.customImageAccessToken,
+                  hfToken: prev.hfToken,
+                  civitaiToken: prev.civitaiToken,
+                },
+                hydratedModels
+              )
+            );
           }
         } else if (Object.keys(storedAvatarMap).length > 0) {
           setCharacters((prev) => mergeAvatars(prev));
@@ -1039,7 +1086,7 @@ export default function App() {
     };
 
     if (storageHydrated) {
-      void syncBuiltinLaylaBundlesToIdb().catch(() => undefined);
+      void purgeRemovedBuiltinMiniAppsFromIdb().catch(() => undefined);
       const elapsed = typeof performance !== 'undefined' ? performance.now() : 400;
       const minHoldMs = Math.max(0, 380 - elapsed);
       const timer = window.setTimeout(dismissSplash, minHoldMs);
@@ -1589,7 +1636,6 @@ export default function App() {
 
   const handleDeleteCartridge = useCallback(
     (id: string) => {
-      markBuiltinLaylaDismissed(id);
       void deleteWebAppBundleFromIdb(id).catch(() => undefined);
       setCartridges((prev) => prev.filter((c) => c.id !== id || c.builtin));
       if (activePackId === id) {
@@ -1858,33 +1904,41 @@ export default function App() {
       if (data.ltmSettings && typeof data.ltmSettings === 'object') {
         setLtmSettings((prev) => ({ ...prev, ...data.ltmSettings }));
       }
-      if (Array.isArray(data.models)) setModels(sanitizeLoadedModels(data.models));
+      const importedModels = Array.isArray(data.models)
+        ? sanitizeLoadedModels(data.models)
+        : models;
+      if (Array.isArray(data.models)) setModels(importedModels);
       if (Array.isArray(data.cartridges) && data.cartridges.length > 0) {
         setCartridges(data.cartridges);
       }
       if (data.settings && typeof data.settings === 'object') {
         const migrated = migrateLegacyImageSettings(data.settings);
-        setSettings((prev) => ({
-          ...prev,
-          ...migrated,
-          chatTextColors: {
-            ...DEFAULT_ENGINE_SETTINGS.chatTextColors,
-            ...(prev.chatTextColors || {}),
-            ...(migrated.chatTextColors || {}),
-          },
-          llmAccessToken: prev.llmAccessToken,
-          sdAccessToken: prev.sdAccessToken,
-          nightmareAccessToken: prev.nightmareAccessToken,
-          imageAccessToken: prev.imageAccessToken,
-          novelAiAccessToken: prev.novelAiAccessToken,
-          forgeAccessToken: prev.forgeAccessToken,
-          comfyAccessToken: prev.comfyAccessToken,
-          customImageAccessToken: prev.customImageAccessToken,
-          hfToken: prev.hfToken,
-          civitaiToken: prev.civitaiToken,
-          componentManifestUrl: prev.componentManifestUrl,
-          risuOtaManifestUrl: prev.risuOtaManifestUrl,
-        }));
+        setSettings((prev) =>
+          sanitizeMmprojSettings(
+            {
+              ...prev,
+              ...migrated,
+              chatTextColors: {
+                ...DEFAULT_ENGINE_SETTINGS.chatTextColors,
+                ...(prev.chatTextColors || {}),
+                ...(migrated.chatTextColors || {}),
+              },
+              llmAccessToken: prev.llmAccessToken,
+              sdAccessToken: prev.sdAccessToken,
+              nightmareAccessToken: prev.nightmareAccessToken,
+              imageAccessToken: prev.imageAccessToken,
+              novelAiAccessToken: prev.novelAiAccessToken,
+              forgeAccessToken: prev.forgeAccessToken,
+              comfyAccessToken: prev.comfyAccessToken,
+              customImageAccessToken: prev.customImageAccessToken,
+              hfToken: prev.hfToken,
+              civitaiToken: prev.civitaiToken,
+              componentManifestUrl: prev.componentManifestUrl,
+              risuOtaManifestUrl: prev.risuOtaManifestUrl,
+            },
+            importedModels
+          )
+        );
       }
       window.setTimeout(() => {
         flushAllPendingPersistedWrites();
@@ -2027,7 +2081,7 @@ export default function App() {
     group: t('app.group'),
     ltm: t('app.ltm'),
     image: t('app.image'),
-    sd_studio: 'Local Dream',
+    sd_studio: '이미지 스튜디오',
     webui: t('app.webui'),
     workshop: t('app.workshop'),
     rpgmaker: t('app.rpgmaker'),
@@ -2317,7 +2371,7 @@ export default function App() {
                 onOpenFullRisu={() => navigateToTab('risu')}
                 ltmMemories={ltmMemories}
                 ltmSettings={ltmSettings}
-                onAddLtmMemory={(node) => setLtmMemories((prev) => [node, ...prev])}
+                onAddLtmMemory={handleAddAutoLtmMemory}
                 onOpenGroupChat={() => navigateToTab('group')}
                 onOpenWorkshop={() => {
                   setWorkshopInitialTab('character');
@@ -2363,7 +2417,7 @@ export default function App() {
                 }}
                 ltmMemories={ltmMemories}
                 ltmSettings={ltmSettings}
-                onAddLtmMemory={(node) => setLtmMemories((prev) => [node, ...prev])}
+                onAddLtmMemory={handleAddAutoLtmMemory}
                 presets={presets}
                 activePresetId={activePresetId}
                 onSelectPreset={setActivePresetId}
@@ -2575,7 +2629,7 @@ export default function App() {
                 onUpdateSettings={updateSettings}
                 onAddModel={(m) => setModels((prev) => [m, ...prev])}
                 onOpenSettings={() => {
-                  setSettingsInitialSection('inference');
+                  setSettingsInitialSection('ai_engine');
                   navigateToTab('settings');
                 }}
               />
@@ -2716,6 +2770,12 @@ export default function App() {
                 customFontName={customFont.name}
                 onChangeCustomFont={handleChangeCustomFont}
                 initialSection={settingsInitialSection}
+                ltmSettings={ltmSettings}
+                ltmMemoryCount={ltmMemories.length}
+                onUpdateLtmSettings={(patch) =>
+                  setLtmSettings((prev) => ({ ...prev, ...patch }))
+                }
+                onOpenLtmView={() => navigateToTab('ltm')}
                 messageCount={totalMessages}
                 modelCount={models.length}
               />
@@ -2754,9 +2814,6 @@ export default function App() {
             onToggleMount={handleToggleMountCartridge}
             onAddCartridge={handleAddCartridge}
             onDeleteCartridge={handleDeleteCartridge}
-            onRestoreBuiltinLayla={() =>
-              setCartridges((prev) => restoreBuiltinLaylaCartridges(prev))
-            }
           />
         </Suspense>
       )}

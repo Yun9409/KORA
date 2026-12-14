@@ -402,7 +402,7 @@ export function detectAndParseLaylaZip(
     fileKeys.find((k) => /(^|\/)app\.json$/i.test(k));
 
   let metadata: LaylaAppMetadata = {
-    title: fallbackName || 'Layla Mini-App',
+    title: fallbackName || '확장 팩 미니앱',
   };
   if (appJsonKey) {
     try {
@@ -428,7 +428,7 @@ export function detectAndParseLaylaZip(
         };
       }
     } catch {
-      throw new Error('Layla app.json 구문이 올바르지 않습니다.');
+      throw new Error('확장 팩 app.json 구문이 올바르지 않습니다.');
     }
   }
 
@@ -543,7 +543,7 @@ export function detectAndParseLaylaZip(
       .find(Boolean);
     const normalized = normalizeUrl(firstLine || '');
     if (!isAllowedExternalUrl(normalized)) {
-      throw new Error('Layla index.url에는 안전한 http:// 또는 https:// 외부 주소가 필요합니다.');
+      throw new Error('확장 팩 index.url에는 안전한 http:// 또는 https:// 외부 주소가 필요합니다.');
     }
     return {
       slug,
@@ -659,27 +659,11 @@ function inlineCssUrls(
  */
 export function buildLaylaSandboxedSrcDoc(
   bundle: LaylaMiniAppBundle,
-  bootstrapScript: string,
-  options?: { staticBaseUrl?: string }
+  bootstrapScript: string
 ): string {
   const safeBootstrap = bootstrapScript.replace(/<\/script/gi, '<\\/script');
   const bootstrapTag = `<script data-kora-layla-bootstrap="1">\n${safeBootstrap}\n</script>`;
   let out = bundle.entryHtml || '<!doctype html><html><head></head><body></body></html>';
-
-  if (options?.staticBaseUrl) {
-    const baseHref = options.staticBaseUrl.endsWith('/')
-      ? options.staticBaseUrl
-      : `${options.staticBaseUrl}/`;
-    const baseAndBootstrap = `<base href="${escapeHtmlText(baseHref)}">\n${bootstrapTag}`;
-    if (/<head\b[^>]*>/i.test(out)) {
-      out = out.replace(/<head\b([^>]*)>/i, `<head$1>\n${baseAndBootstrap}`);
-    } else if (/<html\b[^>]*>/i.test(out)) {
-      out = out.replace(/<html\b([^>]*)>/i, `<html$1>\n<head>${baseAndBootstrap}</head>`);
-    } else {
-      out = `<head>${baseAndBootstrap}</head>\n${out}`;
-    }
-    return out;
-  }
 
   const baseDir = bundle.entryPath.includes('/')
     ? bundle.entryPath.slice(0, bundle.entryPath.lastIndexOf('/'))
@@ -764,7 +748,7 @@ function openLaylaDb(): Promise<IDBDatabase> {
       }
     };
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error('Layla 미니앱 저장소를 열 수 없습니다.'));
+    req.onerror = () => reject(req.error || new Error('확장 팩 저장소를 열 수 없습니다.'));
   });
 }
 
@@ -775,7 +759,7 @@ export async function saveLaylaBundleToIdb(bundle: LaylaMiniAppBundle): Promise<
       const tx = db.transaction(STORE_BUNDLES, 'readwrite');
       tx.objectStore(STORE_BUNDLES).put(bundle);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('Layla 번들 저장 실패'));
+      tx.onerror = () => reject(tx.error || new Error('확장 팩 번들 저장 실패'));
     });
   } finally {
     db.close();
@@ -888,7 +872,7 @@ export async function loadLaylaBundleFromIdb(
       const tx = db.transaction(STORE_BUNDLES, 'readonly');
       const req = tx.objectStore(STORE_BUNDLES).get(packId);
       req.onsuccess = () => resolve((req.result as LaylaMiniAppBundle) || null);
-      req.onerror = () => reject(req.error || new Error('Layla 번들 읽기 실패'));
+      req.onerror = () => reject(req.error || new Error('확장 팩 번들 읽기 실패'));
     });
   } finally {
     db.close();
@@ -919,7 +903,7 @@ export async function deleteLaylaMiniAppData(packId: string): Promise<void> {
       deletePackCursor(STORE_PRIVATE_FILES);
       deletePackCursor(STORE_BUNDLE_ASSETS);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('Layla 미니앱 데이터 삭제 실패'));
+      tx.onerror = () => reject(tx.error || new Error('확장 팩 데이터 삭제 실패'));
     });
   } finally {
     db.close();
@@ -933,7 +917,7 @@ export async function loadLaylaDbSnapshot(packId: string): Promise<LaylaDbSnapsh
       const tx = db.transaction(STORE_DATABASES, 'readonly');
       const req = tx.objectStore(STORE_DATABASES).get(packId);
       req.onsuccess = () => resolve((req.result as LaylaDbSnapshot) || null);
-      req.onerror = () => reject(req.error || new Error('Layla DB 읽기 실패'));
+      req.onerror = () => reject(req.error || new Error('확장 팩 DB 읽기 실패'));
     });
   } finally {
     db.close();
@@ -954,7 +938,7 @@ export async function saveLaylaDbSnapshot(
         updatedAt: new Date().toISOString(),
       } satisfies LaylaDbSnapshot);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('Layla DB 저장 실패'));
+      tx.onerror = () => reject(tx.error || new Error('확장 팩 DB 저장 실패'));
     });
   } finally {
     db.close();

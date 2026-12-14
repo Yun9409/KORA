@@ -1957,7 +1957,8 @@ public class KoraOnDevicePlugin extends Plugin {
         File sdVaultDir = getKoraVaultSdModelsDir(getContext());
         if (sdVaultDir != null && isWithinDirectory(dir, sdVaultDir)) return;
         String dirPathNorm = dir.getAbsolutePath().replace('\\', '/').toLowerCase(Locale.ROOT);
-        if (dirPathNorm.contains("/kora_vault/sd_models")) return;
+        if (dirPathNorm.contains("/kora_vault/sd_models")
+                || dirPathNorm.contains("/android/data/com.korastudio.app/files/models")) return;
         File[] children = dir.listFiles();
         if (children == null) return;
 

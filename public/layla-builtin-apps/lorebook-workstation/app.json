@@ -1,8 +1,0 @@
-{
-  "title": "Lorebook Workstation",
-  "description": "Trigger-based lore book editor by Dude. Import a .json (file picker or paste) and read it in plain English — every trigger word, filter, and setting explained. Live Trigger Lab shows exactly which entries fire as you type, why the rest didn't, and what gets injected. Chat with your loaded model with lore actually injected. Tap any entry card to edit switches and text inline, autosaving as you go, with a header undo button covering every edit — manual or AI-made. Handles genuinely huge books: search narrows hundreds of entries instantly, and an unfiltered book renders a fast capped view instead of choking on it all at once. In the Library, pick literally any text file and the AI reads it and builds a trigger-ready lore book automatically; pick a file that's already a proper lore book and it skips straight to loading it. A dedicated Chat tab lets a real AI build alongside you too — add and edit entries, fix what's loaded, pull entries straight from other books in your library — fully synced with the Builder and held to the same trigger-word and macro rules as the rest of the app, with no timeout ever cutting off a slow local model. Save to your library, and export share-ready .json compatible with Layla, SillyTavern, and Chub. Full field guide + Ask-AI built in.",
-  "version": "1.9.5",
-  "iconUri": "https://r2-assets.layla-cloud.com/apps/lorebook-workstation-20260817_20522872417a20-0936-4907-a19f-f1440b07bdac.png",
-  "backgroundImgUri": "https://r2-assets.layla-cloud.com/apps/lorebook-workstation-20260817_205230d9d901ed-8e2c-465c-8d68-e6b06f11e067.jpg",
-  "laylaCloudAppId": "lorebook-workstation"
-}

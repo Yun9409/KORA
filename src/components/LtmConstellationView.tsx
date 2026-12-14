@@ -21,6 +21,7 @@ import type {
   CharacterCard,
   EngineSettings,
   LocalModel,
+  LtmCategory,
   LtmEntityRef,
   LtmInteractionLink,
   LtmMemoryNode,
@@ -28,7 +29,10 @@ import type {
   LtmSettings,
 } from '../types/studio';
 import {
+  clampLtmTurnInterval,
   computeConstellationLayout,
+  inferLtmCategory,
+  LTM_CATEGORY_META,
   normalizeImportedLtmNode,
   RELATION_META,
 } from '../utils/ltmEngine';
@@ -55,6 +59,8 @@ interface LtmConstellationViewProps {
 }
 
 type ScopeFilter = 'all' | 'solo' | 'group' | 'char_to_char';
+type CategoryFilter = 'all' | LtmCategory;
+type ImportanceFilter = 'all' | '3plus' | '4plus' | '5' | 'pinned';
 
 const BG_STARS = Array.from({ length: 54 }, (_, i) => ({
   id: i,
@@ -82,6 +88,8 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
   smoothMotionEnabled = true,
 }) => {
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>('all');
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
+  const [importanceFilter, setImportanceFilter] = useState<ImportanceFilter>('all');
   const [entityFilterId, setEntityFilterId] = useState<string>('all');
   const [sessionFilterId, setSessionFilterId] = useState<string>(
     initialFilterSessionId || 'all'
@@ -96,6 +104,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
   // Edit & Manual Add states
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
+  const [editCategory, setEditCategory] = useState<LtmCategory>('event');
   const [editSummary, setEditSummary] = useState('');
   const [editDetail, setEditDetail] = useState('');
   const [editEmotion, setEditEmotion] = useState('');
@@ -104,6 +113,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
   const [addModalOpen, setAddModalOpen] = useState(false);
   useOverlayBackHandler(addModalOpen, () => setAddModalOpen(false));
   const [newTitle, setNewTitle] = useState('');
+  const [newCategory, setNewCategory] = useState<LtmCategory>('event');
   const [newSummary, setNewSummary] = useState('');
   const [newDetail, setNewDetail] = useState('');
   const [newEmotion, setNewEmotion] = useState('신뢰');
@@ -185,6 +195,13 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
       ) {
         return false;
       }
+      if (categoryFilter !== 'all' && inferLtmCategory(m) !== categoryFilter) {
+        return false;
+      }
+      if (importanceFilter === '3plus' && m.importance < 3) return false;
+      if (importanceFilter === '4plus' && m.importance < 4) return false;
+      if (importanceFilter === '5' && m.importance < 5) return false;
+      if (importanceFilter === 'pinned' && !m.pinned) return false;
       if (sessionFilterId !== 'all' && m.sessionId !== sessionFilterId) return false;
       if (entityFilterId !== 'all') {
         const hit =
@@ -201,7 +218,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
       }
       return true;
     });
-  }, [memories, scopeFilter, sessionFilterId, entityFilterId, searchQuery]);
+  }, [memories, scopeFilter, categoryFilter, importanceFilter, sessionFilterId, entityFilterId, searchQuery]);
 
   useEffect(() => {
     const svg = svgRef.current;
@@ -241,6 +258,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
   const startEditMemory = (mem: LtmMemoryNode) => {
     setEditingId(mem.id);
     setEditTitle(mem.title);
+    setEditCategory(inferLtmCategory(mem));
     setEditSummary(mem.summary);
     setEditDetail(mem.detail);
     setEditEmotion(mem.emotion);
@@ -251,6 +269,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
     if (!selectedMemory || editingId !== selectedMemory.id) return;
     onUpdateMemory({
       ...selectedMemory,
+      category: editCategory,
       title: editTitle.trim() || selectedMemory.title,
       summary: editSummary.trim() || selectedMemory.summary,
       detail: editDetail.trim() || editSummary.trim() || selectedMemory.detail,
@@ -301,6 +320,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
       sessionName: newScope === 'group' ? '수동 그룹 기억' : '수동 1:1 기억',
       primaryCharId: toEnt.kind === 'char' ? toEnt.id : fromEnt.kind === 'char' ? fromEnt.id : undefined,
       turnRange: [memories.length * 4 + 1, memories.length * 4 + 4],
+      category: newCategory,
       title: newTitle.trim(),
       summary: newSummary.trim(),
       detail: newDetail.trim() || newSummary.trim(),
@@ -597,26 +617,6 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                 대화에 LTM 기억 주입
               </label>
 
-              <div className="flex items-center gap-1.5">
-                <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                  요약 엔진
-                </span>
-                <select
-                  value={ltmSettings.summarizerEngine ?? 'auto'}
-                  onChange={(e) =>
-                    onUpdateLtmSettings({
-                      summarizerEngine: e.target.value as LtmSettings['summarizerEngine'],
-                    })
-                  }
-                  aria-label="LTM 요약 엔진"
-                  className="kora-input h-7 px-1.5 rounded-lg text-[11px] text-slate-800 dark:text-slate-100"
-                >
-                  <option value="auto">자동 (보조/메인)</option>
-                  <option value="mlkit_summarization">ML Kit 요약 전용 API</option>
-                  <option value="llm">기존 LLM</option>
-                </select>
-              </div>
-
               <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200 whitespace-nowrap">
                 <input
                   type="checkbox"
@@ -626,15 +626,15 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                   }
                   className="accent-[#6366F1]"
                 />
-                자동 요약
+                자동 추출
               </label>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                  요약 주기
+                  추출 주기
                 </span>
                 <div className="kora-surface inline-flex items-center p-0.5 rounded-lg">
-                  {([3, 4, 5] as const).map((n) => (
+                  {([2, 3, 4, 5, 8, 10] as const).map((n) => (
                     <button
                       key={n}
                       type="button"
@@ -649,6 +649,19 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                     </button>
                   ))}
                 </div>
+                <input
+                  type="number"
+                  min={2}
+                  max={20}
+                  value={ltmSettings.turnInterval}
+                  onChange={(e) =>
+                    onUpdateLtmSettings({
+                      turnInterval: clampLtmTurnInterval(e.target.value),
+                    })
+                  }
+                  aria-label="LTM 추출 턴 간격 직접 입력"
+                  className="kora-input w-14 h-7 px-1.5 rounded-lg text-[11px] font-mono text-center text-slate-800 dark:text-slate-100"
+                />
               </div>
 
               <div className="flex items-center gap-1.5">
@@ -670,26 +683,6 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                       최대 {n}개
                     </option>
                   ))}
-                </select>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                  요약 엔진
-                </span>
-                <select
-                  value={ltmSettings.summarizerEngine ?? 'auto'}
-                  onChange={(e) =>
-                    onUpdateLtmSettings({
-                      summarizerEngine: e.target.value as LtmSettings['summarizerEngine'],
-                    })
-                  }
-                  aria-label="LTM 요약 엔진"
-                  className="kora-input h-7 px-1.5 rounded-lg text-[11px] text-slate-800 dark:text-slate-100"
-                >
-                  <option value="auto">자동 (보조/메인)</option>
-                  <option value="mlkit_summarization">ML Kit 요약 전용 API</option>
-                  <option value="llm">기존 LLM</option>
                 </select>
               </div>
 
@@ -751,7 +744,19 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                 placeholder="기억 제목 (예: 빗속의 약속)"
                 className="kora-input h-10 px-3 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-white"
               />
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={newCategory}
+                  onChange={(e) => setNewCategory(e.target.value as LtmCategory)}
+                  aria-label="기억 카테고리"
+                  className="kora-input h-10 px-2.5 rounded-xl text-xs text-slate-900 dark:text-white"
+                >
+                  {(Object.keys(LTM_CATEGORY_META) as LtmCategory[]).map((cat) => (
+                    <option key={cat} value={cat}>
+                      {LTM_CATEGORY_META[cat].label}
+                    </option>
+                  ))}
+                </select>
                 <select
                   value={newScope}
                   onChange={(e) => setNewScope(e.target.value as 'solo' | 'group')}
@@ -765,7 +770,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                   value={newEmotion}
                   onChange={(e) => setNewEmotion(e.target.value)}
                   placeholder="감정 (예: 신뢰)"
-                  className="kora-input flex-1 min-w-0 h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-white"
+                  className="kora-input flex-1 min-w-[90px] h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-white"
                 />
                 <select
                   value={newImportance}
@@ -917,6 +922,69 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                 ))}
               </select>
             )}
+          </div>
+        </div>
+
+        {/* Category & Importance Filter Pills */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setCategoryFilter('all')}
+              className={`h-8 px-3 rounded-full text-[11px] font-semibold border transition-colors ${
+                categoryFilter === 'all'
+                  ? 'bg-[#3B9EFF] border-[#3B9EFF] text-white'
+                  : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              카테고리 전체
+            </button>
+            {(Object.keys(LTM_CATEGORY_META) as LtmCategory[]).map((cat) => {
+              const meta = LTM_CATEGORY_META[cat];
+              const active = categoryFilter === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCategoryFilter((prev) => (prev === cat ? 'all' : cat))}
+                  className={`h-8 px-3 rounded-full text-[11px] font-semibold border transition-colors ${
+                    active
+                      ? 'text-white border-transparent'
+                      : 'kora-btn-glass text-slate-600 dark:text-slate-300'
+                  }`}
+                  style={active ? { backgroundColor: meta.color } : undefined}
+                >
+                  {meta.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            {(
+              [
+                { id: 'all', label: '중요도 전체' },
+                { id: '3plus', label: '★3+' },
+                { id: '4plus', label: '★4+' },
+                { id: '5', label: '★5' },
+                { id: 'pinned', label: '고정됨' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() =>
+                  setImportanceFilter((prev) => (prev === opt.id ? 'all' : opt.id))
+                }
+                className={`h-7 px-2.5 rounded-full text-[11px] font-semibold border transition-colors ${
+                  importanceFilter === opt.id
+                    ? 'bg-amber-500/20 border-amber-400/60 text-amber-600 dark:text-amber-300'
+                    : 'kora-btn-glass text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -1289,6 +1357,17 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                   className="kora-input w-full h-9 px-3 rounded-xl text-xs font-semibold text-slate-900 dark:text-white"
                 />
                 <div className="flex gap-2">
+                  <select
+                    value={editCategory}
+                    onChange={(e) => setEditCategory(e.target.value as LtmCategory)}
+                    className="kora-input h-9 px-2.5 rounded-xl text-xs text-slate-900 dark:text-white"
+                  >
+                    {(Object.keys(LTM_CATEGORY_META) as LtmCategory[]).map((cat) => (
+                      <option key={cat} value={cat}>
+                        {LTM_CATEGORY_META[cat].label}
+                      </option>
+                    ))}
+                  </select>
                   <input
                     type="text"
                     value={editEmotion}
@@ -1360,6 +1439,23 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                 <div className="space-y-3 overflow-y-auto max-h-[420px] pr-0.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                        {(() => {
+                          const catMeta = LTM_CATEGORY_META[inferLtmCategory(selectedMemory)];
+                          return (
+                            <span
+                              className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold"
+                              style={{ backgroundColor: catMeta.bg, color: catMeta.color }}
+                            >
+                              {catMeta.label}
+                            </span>
+                          );
+                        })()}
+                        <span className="px-2 py-0.5 rounded-full text-[10.5px] font-mono bg-amber-500/12 text-amber-600 dark:text-amber-300">
+                          {'★'.repeat(selectedMemory.importance)}
+                          {'☆'.repeat(5 - selectedMemory.importance)}
+                        </span>
+                      </div>
                       <h2 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
                         {selectedMemory.title}
                       </h2>
@@ -1369,8 +1465,7 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                         {selectedMemory.turnRange[1]}
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                        감정: {selectedMemory.emotion} · 중요도 {'★'.repeat(selectedMemory.importance)}
-                        {'☆'.repeat(5 - selectedMemory.importance)} · {selectedMemory.createdAt}
+                        감정: {selectedMemory.emotion} · {selectedMemory.createdAt}
                       </p>
                     </div>
                     {settings && (
@@ -1559,25 +1654,39 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                 const isSelected = mem.id === selectedMemoryId;
                 const dominantRel = mem.interactions[0]?.relationType || 'neutral';
                 const relMeta = RELATION_META[dominantRel];
+                const catMeta = LTM_CATEGORY_META[inferLtmCategory(mem)];
                 const hasCharToChar = mem.interactions.some((l) => l.isCharToChar);
 
                 return (
-                  <button
+                  <div
                     key={mem.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => focusStarInView(mem.id)}
-                    className={`w-full text-left py-3 px-2.5 rounded-xl transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        focusStarInView(mem.id);
+                      }
+                    }}
+                    className={`w-full text-left py-3 px-2.5 rounded-xl transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2 cursor-pointer ${
                       isSelected
                         ? 'bg-indigo-500/12 dark:bg-indigo-400/14'
                         : 'hover:bg-white/30 dark:hover:bg-white/[0.04]'
                     }`}
                   >
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                         <span
                           className="w-2.5 h-2.5 rounded-full shrink-0"
                           style={{ backgroundColor: relMeta.color }}
                         />
+                        <span
+                          className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold shrink-0"
+                          style={{ backgroundColor: catMeta.bg, color: catMeta.color }}
+                        >
+                          {catMeta.label}
+                        </span>
                         <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
                           {mem.title}
                         </h3>
@@ -1595,18 +1704,55 @@ export const LtmConstellationView: React.FC<LtmConstellationViewProps> = ({
                       </p>
                     </div>
 
-                    <div className="shrink-0 text-right space-y-0.5">
-                      <p
-                        className="text-xs font-semibold whitespace-nowrap"
-                        style={{ color: relMeta.color }}
-                      >
-                        {relMeta.label}
-                      </p>
-                      <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                        관계 {mem.interactions.length} · {'★'.repeat(mem.importance)}
-                      </p>
+                    <div className="shrink-0 flex sm:flex-col items-center sm:items-end justify-between gap-1.5">
+                      <div className="text-right space-y-0.5">
+                        <p
+                          className="text-xs font-semibold whitespace-nowrap"
+                          style={{ color: relMeta.color }}
+                        >
+                          {relMeta.label}
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                          관계 {mem.interactions.length} · {'★'.repeat(mem.importance)}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onUpdateMemory({ ...mem, pinned: !mem.pinned });
+                          }}
+                          className={`h-7 px-2 rounded-lg text-[10.5px] font-semibold flex items-center gap-1 transition-colors ${
+                            mem.pinned
+                              ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300 border border-amber-400/40'
+                              : 'kora-btn-glass text-slate-500 dark:text-slate-400'
+                          }`}
+                          title={mem.pinned ? '고정 해제' : '상시 고정'}
+                        >
+                          <Pin className="w-3 h-3" />
+                          {mem.pinned ? '고정됨' : '고정'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteMemory(mem.id);
+                            if (selectedMemoryId === mem.id) {
+                              setSelectedMemoryId(
+                                filteredMemories.find((x) => x.id !== mem.id)?.id || null
+                              );
+                            }
+                          }}
+                          className="kora-btn-glass h-7 w-7 rounded-lg text-slate-400 hover:text-rose-500 flex items-center justify-center"
+                          title="기억 삭제"
+                          aria-label="기억 삭제"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>

@@ -24,7 +24,7 @@ interface UnifiedGalleryPickerModalProps {
 }
 
 const BACKEND_LABELS: Record<ImageBackendMode, string> = {
-  sd: 'Layla SD',
+  sd: '로컬 이미지 (SD)',
   nightmare: 'Nightmare',
   forge: 'Forge',
   comfyui: 'ComfyUI',

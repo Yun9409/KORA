@@ -1,5 +1,109 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Copy } from 'lucide-react';
 import type { ChatTextColorSettings } from '../types/studio';
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back to execCommand below
+  }
+  if (typeof document === 'undefined') return false;
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+const ChatCodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    const ok = await copyTextToClipboard(code);
+    if (!ok) return;
+    setCopied(true);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setCopied(false);
+    }, 1800);
+  };
+
+  return (
+    <div className="my-1.5 min-w-0 max-w-full rounded-xl overflow-hidden border border-slate-300/70 dark:border-white/[0.12] bg-[#111622] text-slate-100">
+      <div className="px-3 py-1.5 bg-white/[0.06] border-b border-white/[0.08] flex items-center justify-between gap-2">
+        <span className="text-[10.5px] font-mono text-slate-300 uppercase tracking-wide truncate">
+          {lang || 'CODE'}
+        </span>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors shrink-0 ${
+            copied
+              ? 'bg-emerald-500/20 text-emerald-300'
+              : 'bg-white/[0.08] hover:bg-white/[0.15] text-slate-200'
+          }`}
+          aria-label="코드 복사"
+        >
+          {copied ? (
+            <>
+              <Check className="w-3 h-3" />
+              <span>복사됨 ✓</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3 h-3" />
+              <span>복사</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre
+        style={{
+          whiteSpace: 'pre-wrap',
+          overflowWrap: 'anywhere',
+          wordBreak: 'break-word',
+        }}
+        className="p-3 text-[12.5px] leading-relaxed font-mono whitespace-pre-wrap break-words max-w-full"
+      >
+        <code
+          style={{
+            whiteSpace: 'pre-wrap',
+            overflowWrap: 'anywhere',
+            wordBreak: 'break-word',
+          }}
+        >
+          {code}
+        </code>
+      </pre>
+    </div>
+  );
+};
 
 export const DEFAULT_CHAT_TEXT_COLORS: ChatTextColorSettings = {
   enabled: true,
@@ -665,21 +769,7 @@ export const ChatFormattedText: React.FC<ChatFormattedTextProps> = React.memo(({
         const key = `b-${bIdx}`;
         switch (block.kind) {
           case 'code':
-            return (
-              <div
-                key={key}
-                className="my-1.5 rounded-xl overflow-hidden border border-slate-300/70 dark:border-white/[0.12] bg-[#111622] text-slate-100"
-              >
-                {block.lang && (
-                  <div className="px-3 py-1 bg-white/[0.06] border-b border-white/[0.08] text-[10.5px] font-mono text-slate-300 uppercase tracking-wide">
-                    {block.lang}
-                  </div>
-                )}
-                <pre className="p-3 overflow-x-auto text-[12.5px] leading-relaxed font-mono whitespace-pre">
-                  <code>{block.code}</code>
-                </pre>
-              </div>
-            );
+            return <ChatCodeBlock key={key} lang={block.lang} code={block.code} />;
           case 'heading': {
             const sizeCls =
               block.level === 1

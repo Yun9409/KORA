@@ -3,6 +3,7 @@ import type {
   EngineSettings,
   GroupWorldview,
   LocalModel,
+  LtmCategory,
   LtmEntityRef,
   LtmInteractionLink,
   LtmMemoryNode,
@@ -12,7 +13,79 @@ import type {
 } from '../types/studio';
 import { sendLocalLlmChat } from './localBackends';
 import { isMlKitFeatureUsable, summarizeWithMlKit } from './mlKitGenAiService';
+import { runWithAuxiliaryRouting } from './onDeviceLifecycle';
 import { applyPresetSampling, extractJsonFromLlm } from './presetUtils';
+
+export const LTM_CATEGORY_META: Record<
+  LtmCategory,
+  { label: string; color: string; bg: string }
+> = {
+  event: {
+    label: '사건',
+    color: '#2DD4BF',
+    bg: 'rgba(45, 212, 191, 0.14)',
+  },
+  emotion: {
+    label: '감정',
+    color: '#F472B6',
+    bg: 'rgba(244, 114, 182, 0.14)',
+  },
+  relationship: {
+    label: '관계',
+    color: '#38BDF8',
+    bg: 'rgba(56, 189, 248, 0.14)',
+  },
+  fact: {
+    label: '사실/약속',
+    color: '#FBBF24',
+    bg: 'rgba(251, 191, 36, 0.14)',
+  },
+};
+
+export function clampLtmTurnInterval(n: unknown): number {
+  const num = Math.round(Number(n));
+  if (!Number.isFinite(num)) return 4;
+  return Math.max(2, Math.min(20, num));
+}
+
+export function normalizeLtmCategory(
+  raw?: string,
+  fallbackRel?: LtmRelationType,
+  emotion?: string
+): LtmCategory {
+  const v = (raw || '').toLowerCase().trim();
+  if (v === 'event' || v.includes('사건') || v.includes('전환')) return 'event';
+  if (v === 'emotion' || v.includes('감정') || v.includes('기분') || v.includes('심리')) return 'emotion';
+  if (v === 'relationship' || v.includes('관계') || v.includes('유대') || v.includes('갈등') || v.includes('호감')) {
+    return 'relationship';
+  }
+  if (v === 'fact' || v.includes('사실') || v.includes('약속') || v.includes('정보') || v.includes('비밀')) {
+    return 'fact';
+  }
+  if (fallbackRel === 'promise' || fallbackRel === 'secret') return 'fact';
+  if (fallbackRel === 'trust' || fallbackRel === 'affection' || fallbackRel === 'conflict') {
+    return 'relationship';
+  }
+  if (fallbackRel === 'event') return 'event';
+  if (emotion && !/담담|교류|일상|중립/.test(emotion)) return 'emotion';
+  return 'event';
+}
+
+export function inferLtmCategory(node: Pick<LtmMemoryNode, 'category' | 'interactions' | 'emotion'>): LtmCategory {
+  if (node.category) return normalizeLtmCategory(node.category);
+  const rel = node.interactions?.[0]?.relationType;
+  return normalizeLtmCategory(undefined, rel, node.emotion);
+}
+
+export function isProtectedLtmNode(node: Pick<LtmMemoryNode, 'id' | 'sessionId' | 'pinned'>): boolean {
+  return Boolean(
+    node.pinned ||
+      node.sessionId === 'manual-solo' ||
+      node.sessionId === 'manual-group' ||
+      node.sessionId === 'imported' ||
+      node.id.startsWith('ltm-manual-')
+  );
+}
 
 export const DEFAULT_LTM_SETTINGS: LtmSettings = {
   enabled: true,
@@ -75,6 +148,7 @@ export interface LtmTurnInput {
 }
 
 interface RawLtmExtraction {
+  category?: string;
   title?: string;
   summary?: string;
   detail?: string;
@@ -171,6 +245,14 @@ export function normalizeImportedLtmNode(raw: unknown): LtmMemoryNode | null {
         .slice(0, 12)
     : [];
 
+  const importance = clampImportance(typeof obj.importance === 'number' ? obj.importance : Number(obj.importance));
+  const emotion = typeof obj.emotion === 'string' && obj.emotion.trim() ? obj.emotion.trim().slice(0, 24) : '담담함';
+  const category = normalizeLtmCategory(
+    typeof obj.category === 'string' ? obj.category : undefined,
+    interactions[0]?.relationType,
+    emotion
+  );
+
   return {
     id,
     scope: obj.scope === 'group' ? 'group' : 'solo',
@@ -180,6 +262,7 @@ export function normalizeImportedLtmNode(raw: unknown): LtmMemoryNode | null {
       ? { primaryCharId: obj.primaryCharId.trim() }
       : {}),
     turnRange: [turnStart, turnEnd],
+    category,
     title:
       typeof obj.title === 'string' && obj.title.trim()
         ? obj.title.trim().slice(0, 64)
@@ -187,8 +270,8 @@ export function normalizeImportedLtmNode(raw: unknown): LtmMemoryNode | null {
     summary,
     detail: typeof obj.detail === 'string' && obj.detail.trim() ? obj.detail.trim() : summary,
     keywords,
-    emotion: typeof obj.emotion === 'string' && obj.emotion.trim() ? obj.emotion.trim().slice(0, 24) : '담담함',
-    importance: clampImportance(typeof obj.importance === 'number' ? obj.importance : Number(obj.importance)),
+    emotion,
+    importance,
     participants,
     interactions,
     sourceExcerpt:
@@ -320,6 +403,9 @@ function buildHeuristicFallbackMemory(params: {
     .map((t) => `${t.speakerName}은(는) "${t.content.replace(/\s+/g, ' ').trim().slice(0, 68)}"라고 전했다.`)
     .join(' ');
 
+  const interactions = [...edgeMap.values()];
+  const category = normalizeLtmCategory(undefined, interactions[0]?.relationType, '교류');
+
   return {
     id: `ltm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     scope,
@@ -327,6 +413,7 @@ function buildHeuristicFallbackMemory(params: {
     sessionName,
     primaryCharId,
     turnRange,
+    category,
     title: keywords[0] ? `${keywords[0]}에 관한 대화 (턴 ${turnRange[0]}–${turnRange[1]})` : `${firstSnippet}…`,
     summary: summary || '대화 내용이 장기기억으로 요약되었습니다.',
     detail: excerptLines.join('\n'),
@@ -334,7 +421,7 @@ function buildHeuristicFallbackMemory(params: {
     emotion: '교류',
     importance: turns.length >= 4 ? 3 : 2,
     participants,
-    interactions: [...edgeMap.values()],
+    interactions,
     sourceExcerpt: excerptLines.join('\n'),
     createdAt: nowCompact(),
   };
@@ -360,6 +447,8 @@ export async function summarizeTurnsToLtmNode(params: {
   activePreset?: RisuPreset | null;
   signal?: AbortSignal;
   rethrowOnLlmError?: boolean;
+  mlKitOnly?: boolean;
+  skipMlKit?: boolean;
 }): Promise<LtmMemoryNode> {
   const {
     turns,
@@ -401,9 +490,10 @@ export async function summarizeTurnsToLtmNode(params: {
     .join('\n');
 
   const preferMlKitSummarizer =
-    params.ltmSettings?.summarizerEngine === 'mlkit_summarization' ||
-    (params.ltmSettings?.summarizerEngine !== 'llm' &&
-      settings.auxiliaryModelRouting?.ltm?.engine === 'mlkit_summarization');
+    !params.skipMlKit &&
+    (params.ltmSettings?.summarizerEngine === 'mlkit_summarization' ||
+      (params.ltmSettings?.summarizerEngine !== 'llm' &&
+        settings.auxiliaryModelRouting?.ltm?.engine === 'mlkit_summarization'));
 
   if (preferMlKitSummarizer && isMlKitFeatureUsable('summarization', settings)) {
     try {
@@ -429,8 +519,11 @@ export async function summarizeTurnsToLtmNode(params: {
           detail: `${mlSummary.trim()}\n\n${fallback.detail}`.trim(),
         };
       }
+      if (params.mlKitOnly) {
+        throw new Error('ML Kit 요약 결과가 비어 있습니다.');
+      }
     } catch (mlErr) {
-      if ((mlErr instanceof Error && mlErr.name === 'AbortError') || signal?.aborted) {
+      if ((mlErr instanceof Error && mlErr.name === 'AbortError') || signal?.aborted || params.mlKitOnly) {
         throw mlErr;
       }
       // On SAFETY / REQUEST_TOO_LARGE / UNAVAILABLE / quota -> fall back seamlessly to LLM
@@ -443,8 +536,9 @@ export async function summarizeTurnsToLtmNode(params: {
 
   const systemPrompt = [
     '당신은 롤플레잉 장기기억(LTM) 별자리 그래프 엔진입니다.',
-    '주어진 3~5턴의 대화를 분석해 반드시 유효한 JSON 객체 하나만 출력하세요. 마크다운 코드블록이나 부가 설명 없이 JSON만 반환합니다.',
+    '주어진 최근 대화를 분석해 반드시 유효한 JSON 객체 하나만 출력하세요. 마크다운 코드블록이나 부가 설명 없이 JSON만 반환합니다.',
     '규칙:',
+    '- category: 반드시 "event" | "emotion" | "relationship" | "fact" 중 하나 선택 (사건=event, 감정=emotion, 관계=relationship, 사실/약속=fact)',
     '- title: 이 기억 조각을 대표하는 짧은 한국어 제목 (8~22자)',
     '- summary: LLM 장기기억 주입용 핵심 2~3문장 요약 (사실·약속·감정 변화·위치/상태 변화 포함)',
     '- detail: 사용자가 별자리 노드를 클릭했을 때 읽을 구체적인 기억 서술 (3~5문장)',
@@ -512,16 +606,24 @@ export async function summarizeTurnsToLtmNode(params: {
     const keywords = Array.isArray(parsed.keywords)
       ? parsed.keywords.map((k) => String(k).trim()).filter(Boolean).slice(0, 8)
       : fallback.keywords;
+    const resolvedEmotion = String(parsed.emotion || fallback.emotion).trim().slice(0, 16);
+    const resolvedInteractions = interactions.length > 0 ? interactions : fallback.interactions;
+    const resolvedCategory = normalizeLtmCategory(
+      parsed.category,
+      resolvedInteractions[0]?.relationType,
+      resolvedEmotion
+    );
 
     return {
       ...fallback,
+      category: resolvedCategory,
       title: String(parsed.title || fallback.title).trim().slice(0, 48),
       summary: String(parsed.summary || fallback.summary).trim(),
       detail: String(parsed.detail || parsed.summary || fallback.detail).trim(),
       keywords: keywords.length > 0 ? keywords : fallback.keywords,
-      emotion: String(parsed.emotion || fallback.emotion).trim().slice(0, 16),
+      emotion: resolvedEmotion,
       importance: clampImportance(parsed.importance ?? fallback.importance),
-      interactions: interactions.length > 0 ? interactions : fallback.interactions,
+      interactions: resolvedInteractions,
     };
   } catch (err) {
     if ((err instanceof Error && err.name === 'AbortError') || params.rethrowOnLlmError) {
@@ -529,6 +631,176 @@ export async function summarizeTurnsToLtmNode(params: {
     }
     return fallback;
   }
+}
+
+/**
+ * Coordinates periodic / manual LTM extraction through either ML Kit Summarization
+ * (with RAM-guarded lifecycle) or `auxiliaryModelRouting.ltm` (`main` / `aicore` / `local_model` / `api`),
+ * falling back cleanly to the auxiliary/main LLM if ML Kit is unavailable.
+ */
+export async function summarizeTurnsWithLtmRouting(params: {
+  turns: LtmTurnInput[];
+  scope: 'solo' | 'group';
+  sessionId: string;
+  sessionName: string;
+  primaryCharId?: string;
+  turnRange: [number, number];
+  participants: LtmEntityRef[];
+  userName: string;
+  settings: EngineSettings;
+  ltmSettings?: LtmSettings;
+  models?: LocalModel[];
+  activePreset?: RisuPreset | null;
+  signal?: AbortSignal;
+  onStatus?: (msg: string) => void;
+}): Promise<LtmMemoryNode> {
+  const { settings, ltmSettings, models = [], signal, onStatus } = params;
+  const preferMlKit =
+    ltmSettings?.summarizerEngine === 'mlkit_summarization' ||
+    (ltmSettings?.summarizerEngine !== 'llm' &&
+      settings.auxiliaryModelRouting?.ltm?.engine === 'mlkit_summarization');
+
+  if (preferMlKit && isMlKitFeatureUsable('summarization', settings)) {
+    try {
+      return await summarizeTurnsToLtmNode({
+        ...params,
+        mlKitOnly: true,
+      });
+    } catch (err) {
+      if ((err instanceof Error && err.name === 'AbortError') || signal?.aborted) {
+        throw err;
+      }
+    }
+  }
+
+  return await runWithAuxiliaryRouting({
+    baseSettings: settings,
+    models,
+    taskKind: 'ltm',
+    signal,
+    onStatus,
+    activityLabel: 'LTM 요약 중…',
+    task: (routedSettings, auxSignal, meta) =>
+      summarizeTurnsToLtmNode({
+        ...params,
+        settings: routedSettings,
+        signal: auxSignal,
+        rethrowOnLlmError: meta.usedAuxModel,
+        skipMlKit: true,
+      }),
+  });
+}
+
+/**
+ * Merges an auto-extracted memory into a matching non-protected node in the same session,
+ * or inserts it at the head. Never modifies or deletes `manual-solo`, `manual-group`, `imported`, or `pinned` nodes.
+ */
+export function mergeOrInsertLtmNode(
+  existing: LtmMemoryNode[],
+  incoming: LtmMemoryNode
+): { memories: LtmMemoryNode[]; mergedWithId?: string } {
+  const incomingTokens = new Set(
+    tokenizeKoLatin(`${incoming.title} ${incoming.summary} ${incoming.keywords.join(' ')}`)
+  );
+  const incomingTitleNorm = incoming.title.trim().toLowerCase();
+
+  let matchIdx = -1;
+  for (let i = 0; i < existing.length; i++) {
+    const candidate = existing[i];
+    if (isProtectedLtmNode(candidate)) continue;
+    if (candidate.scope !== incoming.scope || candidate.sessionId !== incoming.sessionId) continue;
+    if (
+      incoming.scope === 'solo' &&
+      incoming.primaryCharId &&
+      candidate.primaryCharId &&
+      candidate.primaryCharId !== incoming.primaryCharId
+    ) {
+      continue;
+    }
+
+    const sameTurnRange =
+      candidate.turnRange[0] === incoming.turnRange[0] &&
+      candidate.turnRange[1] === incoming.turnRange[1];
+    const sameTitle =
+      incomingTitleNorm.length >= 2 &&
+      candidate.title.trim().toLowerCase() === incomingTitleNorm;
+
+    if (sameTurnRange || sameTitle) {
+      matchIdx = i;
+      break;
+    }
+
+    const candTokens = new Set(
+      tokenizeKoLatin(`${candidate.title} ${candidate.summary} ${candidate.keywords.join(' ')}`)
+    );
+    if (incomingTokens.size >= 3 && candTokens.size >= 3) {
+      let inter = 0;
+      for (const t of incomingTokens) {
+        if (candTokens.has(t)) inter += 1;
+      }
+      const union = incomingTokens.size + candTokens.size - inter;
+      const jaccard = union > 0 ? inter / union : 0;
+      if (jaccard >= 0.45) {
+        matchIdx = i;
+        break;
+      }
+    }
+  }
+
+  if (matchIdx === -1) {
+    return { memories: [incoming, ...existing] };
+  }
+
+  const prev = existing[matchIdx];
+  const mergedKeywords = Array.from(
+    new Set([...(prev.keywords || []), ...(incoming.keywords || [])])
+  ).slice(0, 10);
+
+  const mergedSummary =
+    prev.summary.trim() === incoming.summary.trim()
+      ? prev.summary
+      : prev.summary.includes(incoming.summary.trim())
+        ? prev.summary
+        : `${prev.summary.trim()} ${incoming.summary.trim()}`.slice(0, 480);
+
+  const mergedDetail =
+    prev.detail.trim() === incoming.detail.trim() || prev.detail.includes(incoming.detail.trim())
+      ? prev.detail
+      : `${prev.detail.trim()}\n\n${incoming.detail.trim()}`;
+
+  const linkMap = new Map<string, LtmInteractionLink>();
+  for (const link of [...prev.interactions, ...incoming.interactions]) {
+    const k = `${link.fromId}::${link.toId}::${link.relationType}`;
+    linkMap.set(k, link);
+  }
+
+  const participantMap = new Map<string, LtmEntityRef>();
+  for (const p of [...prev.participants, ...incoming.participants]) {
+    participantMap.set(p.id, p);
+  }
+
+  const merged: LtmMemoryNode = {
+    ...prev,
+    category: incoming.category || prev.category || inferLtmCategory(prev),
+    turnRange: [
+      Math.min(prev.turnRange[0], incoming.turnRange[0]),
+      Math.max(prev.turnRange[1], incoming.turnRange[1]),
+    ],
+    summary: mergedSummary,
+    detail: mergedDetail,
+    keywords: mergedKeywords,
+    importance: Math.max(prev.importance, incoming.importance) as 1 | 2 | 3 | 4 | 5,
+    participants: Array.from(participantMap.values()),
+    interactions: Array.from(linkMap.values()),
+    sourceExcerpt:
+      prev.sourceExcerpt.includes(incoming.sourceExcerpt)
+        ? prev.sourceExcerpt
+        : `${prev.sourceExcerpt}\n${incoming.sourceExcerpt}`.slice(0, 2400),
+    createdAt: incoming.createdAt || prev.createdAt,
+  };
+
+  const next = [merged, ...existing.filter((_, idx) => idx !== matchIdx)];
+  return { memories: next, mergedWithId: prev.id };
 }
 
 /**
@@ -675,11 +947,12 @@ export function retrieveRelevantLtmNodes(params: {
 export function formatLtmPromptBlock(memories: LtmMemoryNode[]): string {
   if (memories.length === 0) return '';
   const lines = memories.map((m) => {
+    const catLabel = LTM_CATEGORY_META[inferLtmCategory(m)].label;
     const rels = m.interactions
       .slice(0, 3)
       .map((l) => `${l.fromName}↔${l.toName}(${RELATION_META[l.relationType].label}): ${l.label}`)
       .join(' / ');
-    return `- [${m.title} · 턴 ${m.turnRange[0]}-${m.turnRange[1]}${m.scope === 'group' ? ' · 그룹' : ''}] ${m.summary}${rels ? ` | 관계: ${rels}` : ''}`;
+    return `- [${catLabel} · ${m.title} · ★${m.importance} · 턴 ${m.turnRange[0]}-${m.turnRange[1]}${m.scope === 'group' ? ' · 그룹' : ''}] ${m.summary}${rels ? ` | 관계: ${rels}` : ''}`;
   });
   return `[장기기억 · 별자리 메모리 (LTM)]\n${lines.join('\n')}`;
 }

@@ -951,7 +951,7 @@ async function generateViaSdApi(
       backendTag === 'forge'
         ? 'Forge Neo에 프롬프트 전송 중...'
         : backendTag === 'sd'
-          ? 'Layla SD (Local Dream)에 프롬프트 전송 중...'
+          ? '로컬 이미지 (SD)에 프롬프트 전송 중...'
           : 'SD API 요청 전송 중...',
   });
 
@@ -1202,7 +1202,7 @@ async function generateViaSdApi(
     backendTag === 'custom_api'
       ? settings.customImageApiModel.trim() || settings.forgeModelName.trim() || 'Custom SD API'
       : backendTag === 'sd'
-        ? selectedSdConfig?.name || settings.sdModelName.trim() || 'Layla SD (Local Dream)'
+        ? selectedSdConfig?.name || settings.sdModelName.trim() || '로컬 이미지 (SD)'
         : settings.forgeModelName.trim() || 'SD WebUI / Forge (현재 모델)';
   return {
     dataUrl: ensureDataUrl(firstImg, mime),
@@ -3076,15 +3076,128 @@ async function generateViaNightmare(
   }
 }
 
+function buildTemplatedApiPayload(
+  templateJson: string,
+  vars: {
+    prompt: string;
+    negativePrompt: string;
+    width: number;
+    height: number;
+    steps: number;
+    cfgScale: number;
+    seed: number;
+    model: string;
+  }
+): Record<string, unknown> {
+  const replaceDeep = (node: unknown): unknown => {
+    if (typeof node === 'string') {
+      if (node === '{{width}}') return vars.width;
+      if (node === '{{height}}') return vars.height;
+      if (node === '{{steps}}') return vars.steps;
+      if (node === '{{cfg_scale}}') return vars.cfgScale;
+      if (node === '{{seed}}') return vars.seed;
+      return node
+        .replace(/\{\{prompt\}\}/g, vars.prompt)
+        .replace(/\{\{negative_prompt\}\}/g, vars.negativePrompt)
+        .replace(/\{\{width\}\}/g, String(vars.width))
+        .replace(/\{\{height\}\}/g, String(vars.height))
+        .replace(/\{\{steps\}\}/g, String(vars.steps))
+        .replace(/\{\{cfg_scale\}\}/g, String(vars.cfgScale))
+        .replace(/\{\{seed\}\}/g, String(vars.seed))
+        .replace(/\{\{model\}\}/g, vars.model);
+    }
+    if (Array.isArray(node)) {
+      return node.map(replaceDeep);
+    }
+    if (node && typeof node === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+        out[k] = replaceDeep(v);
+      }
+      return out;
+    }
+    return node;
+  };
+  const parsed = JSON.parse(templateJson) as Record<string, unknown>;
+  return replaceDeep(parsed) as Record<string, unknown>;
+}
+
 /**
- * 8. Layla SD / Local Dream (`http://127.0.0.1:8081` SDAPI `/sdapi/v1/txt2img` & `/sdapi/v1/img2img`)
- * On Android APK, if the default local loopback `8081` endpoint is unreachable, falls back
- * transparently to the embedded Nightmare engine while keeping `backend: 'sd'`.
+ * 8. 로컬 이미지 (SD) (`http://127.0.0.1:8081` SDAPI `/sdapi/v1/txt2img` & `/sdapi/v1/img2img`)
+ * Supports custom API model configurations (`kind === 'api'`) with body template JSON overrides,
+ * and on Android APK falls back transparently to the embedded Nightmare engine when local loopback 8081 is offline.
  */
 async function generateViaLaylaSd(
   settings: EngineSettings,
   params: GenerateImageParams
 ): Promise<GenerateImageResult> {
+  const selectedModel = getSelectedSdModelConfig(settings);
+  if (selectedModel?.kind === 'api' && selectedModel.apiEndpoint?.trim()) {
+    const endpoint = normalizeUrl(selectedModel.apiEndpoint.trim());
+    const usedSeed = resolveSeed(settings.imgSeed);
+    const width = Math.max(256, Math.round(settings.imgWidth / 8) * 8);
+    const height = Math.max(256, Math.round(settings.imgHeight / 8) * 8);
+    const combinedPrompt = settings.imgPromptPrefix?.trim()
+      ? combineImagePrompt(settings.imgPromptPrefix.trim(), params.prompt)
+      : params.prompt.trim();
+    const negPrompt = (params.negativePrompt ?? settings.imgNegativePrompt).trim();
+    const apiModel = selectedModel.apiModelName?.trim() || selectedModel.name;
+    const token = selectedModel.apiKey?.trim() || getEffectiveImageToken(settings, 'sd');
+    const payload = selectedModel.apiBodyTemplate?.trim()
+      ? buildTemplatedApiPayload(selectedModel.apiBodyTemplate.trim(), {
+          prompt: combinedPrompt,
+          negativePrompt: negPrompt,
+          width,
+          height,
+          steps: Math.max(1, settings.imgSteps),
+          cfgScale: settings.imgCfgScale,
+          seed: usedSeed,
+          model: apiModel,
+        })
+      : {
+          model: apiModel,
+          prompt: combinedPrompt,
+          negative_prompt: negPrompt,
+          width,
+          height,
+          steps: Math.max(1, settings.imgSteps),
+          cfg_scale: settings.imgCfgScale,
+          seed: usedSeed,
+        };
+    params.onProgress?.({ phase: `${selectedModel.name} 원격 이미지 API 요청 중...` });
+    const res = await resolveRemoteOrJsonCall({
+      targetUrl: endpoint,
+      method: 'POST',
+      token,
+      payload,
+      timeoutMs: 0,
+      signal: params.signal,
+    });
+    const d = res.data as {
+      images?: string[];
+      image?: string;
+      data?: Array<{ b64_json?: string; url?: string }>;
+    };
+    const b64OrUrl =
+      d?.images?.[0] ||
+      d?.image ||
+      d?.data?.[0]?.b64_json ||
+      d?.data?.[0]?.url ||
+      '';
+    if (!b64OrUrl) {
+      throw new Error('원격 SD API 응답에서 이미지 데이터를 찾지 못했습니다.');
+    }
+    const dataUrl = /^https?:\/\//i.test(b64OrUrl) || b64OrUrl.startsWith('data:')
+      ? b64OrUrl
+      : ensureDataUrl(b64OrUrl, detectImageMime(base64ToUint8(b64OrUrl)));
+    return {
+      dataUrl,
+      seed: usedSeed,
+      model: selectedModel.name || apiModel,
+      backend: 'sd',
+    };
+  }
+
   const targetBase = normalizeUrl(settings.sdBaseUrl || 'http://127.0.0.1:8081') || 'http://127.0.0.1:8081';
   const rootBase = targetBase.replace(/\/sdapi\/v1.*$/i, '');
   const token = getEffectiveImageToken(settings, 'sd');
@@ -3133,13 +3246,19 @@ async function generateViaLaylaSd(
     const isDefaultLoopback = /^https?:\/\/(127\.0\.0\.1|localhost):8081(\/|$)/i.test(targetBase);
     if (!isAbort && isNativeAndroidApp() && isDefaultLoopback) {
       params.onProgress?.({
-        phase: 'Local Dream (8081) 미응답 · 내장 Nightmare 공유 모델 엔진으로 전환 중...',
+        phase: '로컬 이미지 (8081) 미응답 · 내장 Nightmare 공유 모델 엔진으로 전환 중...',
       });
       const sharedNightmareSettings: EngineSettings = {
         ...settings,
         nightmareModelName: settings.sdModelName.trim() || settings.nightmareModelName,
       };
-      const fallbackRes = await generateViaNightmare(sharedNightmareSettings, params);
+      const prefixedPrompt = settings.imgPromptPrefix?.trim()
+        ? combineImagePrompt(settings.imgPromptPrefix.trim(), params.prompt)
+        : params.prompt;
+      const fallbackRes = await generateViaNightmare(sharedNightmareSettings, {
+        ...params,
+        prompt: prefixedPrompt,
+      });
       return {
         ...fallbackRes,
         backend: 'sd',
@@ -3384,7 +3503,7 @@ export async function testImageBackendConnection(
       return {
         ok: true,
         latencyMs: Math.round(performance.now() - start),
-        message: `Layla SD (Local Dream) 연결 성공 · 모델 ${models.length}개 · 샘플러 ${samplers.length}개`,
+        message: `로컬 이미지 (SD) 연결 성공 · 모델 ${models.length}개 · 샘플러 ${samplers.length}개`,
         models,
         samplers,
         schedulers,
@@ -3952,7 +4071,7 @@ export async function refineAndTranslateImagePrompt(options: {
   const systemInstruction = [
     useNatural
       ? 'You are an expert visual prompt director for diffusion & multimodal image generation models (MOSS-Image, FLUX.2, SDXL, Illustrious, Nano Banana). Translate and enrich the user Korean/mixed draft into one vivid, cohesive English image prompt covering subject action, facial expression, outfit details, camera framing/composition, background environment, lighting, and atmosphere.'
-      : 'You are an expert anime/illustration prompt engineer for diffusion models (Local Dream, MOSS-Image, SDXL, Illustrious, NovelAI, FLUX). Translate and enrich the user Korean/mixed draft into clean, vivid comma-separated English image prompt tags/phrases covering subject pose/action, facial expression, outfit details, composition/camera angle, background, lighting, and mood.',
+      : 'You are an expert anime/illustration prompt engineer for diffusion models (MOSS-Image, SDXL, Illustrious, NovelAI, FLUX). Translate and enrich the user Korean/mixed draft into clean, vivid comma-separated English image prompt tags/phrases covering subject pose/action, facial expression, outfit details, composition/camera angle, background, lighting, and mood.',
     hasPrefix
       ? `A Style Prefix is ALREADY prepended by KORA ("${options.stylePrefix!.trim().slice(0, 220)}"). Do NOT repeat quality tags (like masterpiece, best quality, absurdres) or style tags already covered by that prefix.`
       : '',

@@ -17,7 +17,7 @@ import {
   type OnDeviceEngineStatus,
   type StartLlamaResult,
 } from './nativeBridge';
-import { isSdVaultModelPath } from './sdStudioHelpers';
+import { isExcludedImageModelPath } from './sdStudioHelpers';
 
 function parsePortFromBaseUrl(rawUrl?: string): number | undefined {
   if (!rawUrl) return undefined;
@@ -624,8 +624,8 @@ export function getInstalledMmprojModels(models: LocalModel[]): LocalModel[] {
   return models.filter(
     (m) =>
       Boolean(m.filePath) &&
-      !isSdVaultModelPath(m.filePath) &&
-      (m.category === 'encoder' || (m.category !== 'llm' && isMmprojModelFile(m.fileName)))
+      !isExcludedImageModelPath(m.filePath) &&
+      isMmprojModelFile(m.fileName)
   );
 }
 
@@ -664,7 +664,9 @@ export function resolveMmprojPathForModel(
   if (explicitId === 'off') return undefined;
   if (explicitId) {
     const found = mmprojList.find((m) => m.id === explicitId);
-    if (found?.filePath) return found.filePath;
+    if (found?.filePath && isMmprojModelFile(found.fileName) && found.filePath !== targetModel?.filePath) {
+      return found.filePath;
+    }
   }
 
   const globalId = (settings.llamaMmprojModelId || '').trim();
@@ -673,7 +675,9 @@ export function resolveMmprojPathForModel(
   }
   if (globalId) {
     const found = mmprojList.find((m) => m.id === globalId);
-    if (found?.filePath) return found.filePath;
+    if (found?.filePath && isMmprojModelFile(found.fileName) && found.filePath !== targetModel?.filePath) {
+      return found.filePath;
+    }
   }
 
   // Auto mode: only attach mmproj when vision input is actually requested, saving RAM for large text models.
@@ -1089,7 +1093,8 @@ export async function ensureLocalLlmLoaded(
       (m) =>
         m.category === 'llm' &&
         Boolean(m.filePath) &&
-        !isSdVaultModelPath(m.filePath) &&
+        !isExcludedImageModelPath(m.filePath) &&
+        !isMmprojModelFile(m.fileName) &&
         ((m.format || '').toUpperCase() === 'GGUF' ||
           (m.format || '').toUpperCase() === 'LITERT' ||
           /\.(gguf|litertlm|task)$/i.test(m.fileName))
@@ -1421,7 +1426,11 @@ export function resolveAuxiliaryRouteSettings(
 
   if (slot.engine === 'local_model') {
     const localLlms = models.filter(
-      (m) => m.category === 'llm' && Boolean(m.filePath) && !isSdVaultModelPath(m.filePath)
+      (m) =>
+        m.category === 'llm' &&
+        Boolean(m.filePath) &&
+        !isExcludedImageModelPath(m.filePath) &&
+        !isMmprojModelFile(m.fileName)
     );
     const target = localLlms.find((m) => m.id === slot.localModelId);
     if (!target || !isNativeAndroidApp()) {

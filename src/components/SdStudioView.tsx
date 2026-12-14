@@ -53,12 +53,15 @@ import {
   KoraOnDevice,
   type EmbeddedNightmareModelInfo,
   type EmbeddedNightmareSharedFile,
+  type SdVaultFileEntry,
 } from '../utils/nativeBridge';
 import { runWithImageBackendLifecycle } from '../utils/onDeviceLifecycle';
 import {
+  applyModelSwitchCleanSet,
   buildModelLatestImageMap,
   cleanupUnusedSdVaultFiles,
   collectSdModelVaultPaths,
+  dedupeSdTags,
   findLatestGalleryImageForModel,
   getSelectedSdModelConfig,
   isDitModelCandidate,
@@ -73,8 +76,10 @@ import {
   SD_STEP_CACHE_MODES,
   stripModelFileExtension,
   syncSdModelsRegistry,
+  type SdCandidateFile,
 } from '../utils/sdStudioHelpers';
 import { ImagePromptRefineControl } from './ImagePromptRefineControl';
+import { PromptPrefixPresetBar } from './PromptPrefixPresetBar';
 import { SdModelConfigModal } from './SdModelConfigModal';
 import { SdModelPickerSheet } from './SdModelPickerSheet';
 import { UnifiedGalleryPickerModal } from './UnifiedGalleryPickerModal';
@@ -173,6 +178,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [nightmareModels, setNightmareModels] = useState<EmbeddedNightmareModelInfo[]>([]);
   const [nightmareSharedFiles, setNightmareSharedFiles] = useState<EmbeddedNightmareSharedFile[]>([]);
+  const [vaultFiles, setVaultFiles] = useState<SdVaultFileEntry[]>([]);
   const [probeMsg, setProbeMsg] = useState<string | null>(null);
 
   // Modals / Pickers
@@ -228,10 +234,16 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     [galleryItems]
   );
 
-  // Discover shared Nightmare paths & models on Android (zero duplicate storage)
+  // Discover shared Nightmare paths & KORA vault files on Android (zero duplicate storage)
   useEffect(() => {
     if (!isNativeAndroidApp()) return;
     let active = true;
+    KoraOnDevice.listSdVaultFiles()
+      .then((res) => {
+        if (!active || !res) return;
+        setVaultFiles(Array.isArray(res.files) ? res.files : []);
+      })
+      .catch(() => undefined);
     KoraOnDevice.getNightmareStatus()
       .then((st) => {
         if (!active || !st) return;
@@ -342,17 +354,43 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
     reader.readAsDataURL(file);
   };
 
+  const combinedCandidateFiles = useMemo<SdCandidateFile[]>(() => {
+    const out: SdCandidateFile[] = [];
+    const seen = new Set<string>();
+    for (const vf of vaultFiles) {
+      if (!vf.path || seen.has(vf.path)) continue;
+      seen.add(vf.path);
+      out.push({ path: vf.path, name: vf.name, category: vf.category });
+    }
+    for (const nf of nightmareSharedFiles) {
+      if (!nf.path || seen.has(nf.path)) continue;
+      seen.add(nf.path);
+      out.push({
+        path: nf.path,
+        name: nf.name,
+        category: nf.kind === 'vae' ? 'vae' : nf.kind === 'lora' ? 'loras' : 'encoders',
+      });
+    }
+    return out;
+  }, [vaultFiles, nightmareSharedFiles]);
+
   const handleSelectModel = (model: SdModelConfig) => {
-    const existing = studio.models.find((m) => m.id === model.id);
-    const nextModels = existing ? studio.models : [model, ...studio.models];
+    const cleanedModel = applyModelSwitchCleanSet(model, combinedCandidateFiles);
+    const existing = studio.models.some((m) => m.id === cleanedModel.id);
+    const nextModels = existing
+      ? studio.models.map((m) => (m.id === cleanedModel.id ? cleanedModel : m))
+      : [cleanedModel, ...studio.models];
     const checkpointOrName =
-      model.checkpointPath || model.diffusionModelPath || model.name;
+      cleanedModel.apiModelName ||
+      cleanedModel.checkpointPath ||
+      cleanedModel.diffusionModelPath ||
+      cleanedModel.name;
     onUpdateSettings({
       sdModelName: checkpointOrName,
       sdStudio: {
         ...studio,
         models: nextModels,
-        selectedModelId: model.id,
+        selectedModelId: cleanedModel.id,
       },
     });
     syncSdModelsRegistry(nextModels, settings.activeLoras || []);
@@ -503,7 +541,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
           }),
         {
           signal: controller.signal,
-          activityLabel: 'Local Dream SD 이미지 생성 중…',
+          activityLabel: '로컬 이미지 (SD) 생성 중…',
         }
       );
 
@@ -591,12 +629,26 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div className="min-w-0">
-            <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-              Local Dream
-            </h1>
-            <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-              {settings.sdBaseUrl || 'http://127.0.0.1:8081'}
-            </p>
+            <div className="flex items-center gap-2">
+              <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                이미지 스튜디오
+              </h1>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
+                  selectedModel?.kind === 'api' && selectedModel.apiEndpoint
+                    ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
+                    : serverModels.length > 0 || nightmareModels.length > 0
+                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                      : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {selectedModel?.kind === 'api' && selectedModel.apiEndpoint
+                  ? '원격 API'
+                  : serverModels.length > 0 || nightmareModels.length > 0
+                    ? '연결됨'
+                    : '로컬 대기'}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -664,14 +716,14 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
           {/* MODEL Card */}
           <section className="space-y-2">
             <div className="flex items-center justify-between px-1">
-              <span className="text-[11px] font-bold tracking-wider uppercase text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+              <span className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                 <Cpu className="w-3.5 h-3.5" />
-                MODEL
+                모델
               </span>
               {studio.sharedPaths.shareNightmarePaths && (
                 <span className="text-[10.5px] font-medium text-emerald-600 dark:text-emerald-300 flex items-center gap-1">
                   <FolderSync className="w-3 h-3" />
-                  Nightmare 경로 공유
+                  보관함 · 공유 경로 연결
                 </span>
               )}
             </div>
@@ -704,14 +756,21 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                             {selectedModel.weightType}
                           </span>
                         )}
-                        {(selectedModel.tags || []).slice(0, 3).map((t) => (
-                          <span
-                            key={t}
-                            className="px-1.5 py-0.5 rounded-md bg-slate-900/[0.05] dark:bg-white/[0.06] text-[10px] text-slate-500 dark:text-slate-400"
-                          >
-                            {t}
-                          </span>
-                        ))}
+                        {dedupeSdTags(selectedModel.tags || [], [
+                          selectedModel.kind,
+                          selectedModel.weightType && selectedModel.weightType !== 'default'
+                            ? selectedModel.weightType
+                            : '',
+                        ])
+                          .slice(0, 3)
+                          .map((t) => (
+                            <span
+                              key={t}
+                              className="px-1.5 py-0.5 rounded-md bg-slate-900/[0.05] dark:bg-white/[0.06] text-[10px] text-slate-500 dark:text-slate-400"
+                            >
+                              {t}
+                            </span>
+                          ))}
                       </>
                     ) : (
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -774,8 +833,8 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
               onClick={() => toggleCard('prompt')}
               className="w-full px-4 py-3 flex items-center justify-between text-left"
             >
-              <span className="text-xs font-bold tracking-wider uppercase text-slate-700 dark:text-slate-200">
-                PROMPT &amp; PARAMETERS
+              <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                프롬프트 · 파라미터
               </span>
               {openCards.prompt ? (
                 <ChevronUp className="w-4 h-4 text-slate-400" />
@@ -786,6 +845,17 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
 
             {openCards.prompt && (
               <div className="px-4 pb-4 pt-1 space-y-3.5 border-t border-slate-200/60 dark:border-white/[0.06]">
+                {/* Prompt Prefix Multi-Presets */}
+                <PromptPrefixPresetBar
+                  prefix={settings.imgPromptPrefix || ''}
+                  presets={settings.imgPromptPrefixPresets}
+                  onChangePrefix={(nextPrefix) => onUpdateSettings({ imgPromptPrefix: nextPrefix })}
+                  onChangePresets={(nextPresets) =>
+                    onUpdateSettings({ imgPromptPrefixPresets: nextPresets })
+                  }
+                  compact
+                />
+
                 {/* Positive Prompt + AI Refine & Tag Dictionary */}
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -862,7 +932,7 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                     })}
                   </div>
 
-                  {/* Width Slider + -/+ buttons */}
+                  {/* Width Slider + -/+ buttons + direct number input */}
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-slate-500 dark:text-slate-400">너비 (Width)</span>
@@ -898,10 +968,32 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
+                      <input
+                        type="number"
+                        min={512}
+                        max={2048}
+                        step={8}
+                        value={settings.imgWidth}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (Number.isFinite(v)) {
+                            onUpdateSettings({ imgWidth: Math.min(2048, Math.max(64, Math.round(v))) });
+                          }
+                        }}
+                        onBlur={(e) => {
+                          const v = Number(e.target.value);
+                          const clamped = Number.isFinite(v)
+                            ? Math.min(2048, Math.max(512, Math.round(v / 8) * 8))
+                            : 512;
+                          onUpdateSettings({ imgWidth: clamped });
+                        }}
+                        aria-label="너비 직접 입력"
+                        className="kora-input w-[68px] h-8 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
+                      />
                     </div>
                   </div>
 
-                  {/* Height Slider + -/+ buttons */}
+                  {/* Height Slider + -/+ buttons + direct number input */}
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-slate-500 dark:text-slate-400">높이 (Height)</span>
@@ -937,6 +1029,28 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
+                      <input
+                        type="number"
+                        min={512}
+                        max={2048}
+                        step={8}
+                        value={settings.imgHeight}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (Number.isFinite(v)) {
+                            onUpdateSettings({ imgHeight: Math.min(2048, Math.max(64, Math.round(v))) });
+                          }
+                        }}
+                        onBlur={(e) => {
+                          const v = Number(e.target.value);
+                          const clamped = Number.isFinite(v)
+                            ? Math.min(2048, Math.max(512, Math.round(v / 8) * 8))
+                            : 512;
+                          onUpdateSettings({ imgHeight: clamped });
+                        }}
+                        aria-label="높이 직접 입력"
+                        className="kora-input w-[68px] h-8 px-2 rounded-xl text-xs font-mono text-right text-slate-900 dark:text-white shrink-0"
+                      />
                     </div>
                   </div>
                 </div>
@@ -1186,8 +1300,8 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
               className="w-full px-4 py-3 flex items-center justify-between text-left"
             >
               <div className="flex items-center gap-2">
-                <span className="text-xs font-bold tracking-wider uppercase text-slate-700 dark:text-slate-200">
-                  LORAS
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                  LoRA
                 </span>
                 {activeLoraCount > 0 && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-pink-500/15 text-pink-500 dark:text-pink-300">
@@ -2825,66 +2939,123 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
             </section>
           )}
 
-          {/* Result Preview Area */}
-          {(livePreviewUrl || resultImageUrl) && (
-            <section className="kora-surface rounded-2xl p-3.5 border border-slate-200/75 dark:border-white/[0.08] space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold tracking-wider uppercase text-slate-600 dark:text-slate-300">
-                  {livePreviewUrl ? '실시간 생성 미리보기' : '생성 결과'}
+          {/* Always-visible Result Preview Area */}
+          <section className="kora-surface rounded-2xl p-3.5 border border-slate-200/75 dark:border-white/[0.08] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold tracking-wider uppercase text-slate-600 dark:text-slate-300">
+                {livePreviewUrl
+                  ? 'RESULT · 실시간 미리보기'
+                  : resultImageUrl
+                    ? 'RESULT · 생성 완료'
+                    : 'RESULT · 미리보기'}
+              </span>
+              {livePreviewUrl || generating ? (
+                <span className="px-2 py-0.5 rounded-full text-[10.5px] font-mono font-bold bg-[#3B9EFF]/18 text-[#1A7FE8] dark:text-[#7CC4FF]">
+                  {livePreviewUrl ? `LIVE · Step ${currentStep} / ${totalSteps}` : `Step ${currentStep} / ${totalSteps}`}
                 </span>
-                {livePreviewUrl ? (
-                  <span className="px-2 py-0.5 rounded-full text-[10.5px] font-mono font-bold bg-[#3B9EFF]/18 text-[#1A7FE8] dark:text-[#7CC4FF]">
-                    LIVE · Step {currentStep} / {totalSteps}
-                  </span>
-                ) : (
-                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                    {resultModelName} {resultSeed !== null ? `· seed ${resultSeed}` : ''}
-                  </span>
-                )}
-              </div>
+              ) : resultImageUrl ? (
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                  {resultModelName} {resultSeed !== null ? `· seed ${resultSeed}` : ''}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenGallery}
+                  className="text-[11px] font-semibold text-[#1A7FE8] dark:text-[#7CC4FF] hover:underline flex items-center gap-1"
+                >
+                  <Images className="w-3 h-3" />
+                  통합 갤러리 →
+                </button>
+              )}
+            </div>
 
-              <div className="rounded-xl overflow-hidden bg-black/40 border border-white/10 flex items-center justify-center">
+            {livePreviewUrl || resultImageUrl ? (
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={livePreviewUrl ? undefined : onOpenGallery}
+                onKeyDown={(e) => {
+                  if (!livePreviewUrl && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    onOpenGallery();
+                  }
+                }}
+                className={`group relative rounded-xl overflow-hidden bg-black/40 border border-white/10 flex items-center justify-center ${
+                  livePreviewUrl ? '' : 'cursor-pointer'
+                }`}
+                title={livePreviewUrl ? undefined : '탭하여 통합 갤러리로 이동'}
+              >
                 <img
                   src={livePreviewUrl || resultImageUrl}
                   alt="Generated result preview"
                   className="w-full max-h-[520px] object-contain"
                 />
+                {!livePreviewUrl && resultImageUrl && (
+                  <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-sm border border-white/15 text-[11px] font-semibold text-white opacity-85 group-hover:opacity-100 transition-opacity flex items-center gap-1">
+                    <Images className="w-3 h-3 text-[#7CC4FF]" />
+                    갤러리 열기
+                  </span>
+                )}
               </div>
-
-              {!livePreviewUrl && resultImageUrl && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={onOpenGallery}
-                    className="kora-btn-primary h-9 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5"
-                  >
-                    <Layers className="w-3.5 h-3.5" />
-                    갤러리에서 보기
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInitImageDataUrl(resultImageUrl);
-                      setOpenCards((prev) => ({ ...prev, prompt: true }));
-                    }}
-                    className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200"
-                  >
-                    img2img 소스로 사용
-                  </button>
-                  {resultSeed !== null && (
-                    <button
-                      type="button"
-                      onClick={() => onUpdateSettings({ imgSeed: resultSeed })}
-                      className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1"
-                    >
-                      <Lock className="w-3 h-3 text-[#3B9EFF]" />
-                      시드 고정 ({resultSeed})
-                    </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenGallery}
+                className="w-full min-h-[164px] rounded-xl border border-dashed border-slate-300/80 dark:border-white/[0.14] bg-slate-900/[0.03] dark:bg-black/25 hover:border-[#3B9EFF]/60 transition-colors flex flex-col items-center justify-center gap-2 p-4 text-center"
+              >
+                <div className="w-10 h-10 rounded-xl bg-[#3B9EFF]/12 border border-[#3B9EFF]/25 flex items-center justify-center text-[#3B9EFF]">
+                  {generating ? (
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  ) : (
+                    <Images className="w-5 h-5" />
                   )}
                 </div>
-              )}
-            </section>
-          )}
+                <div className="space-y-0.5">
+                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    {generating
+                      ? `스텝 대기 중 (${currentStep} / ${totalSteps})`
+                      : '생성된 이미지가 여기에 표시됩니다'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    탭하여 KORA 통합 갤러리로 이동
+                  </p>
+                </div>
+              </button>
+            )}
+
+            {!livePreviewUrl && resultImageUrl && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onOpenGallery}
+                  className="kora-btn-primary h-9 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  갤러리에서 보기
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInitImageDataUrl(resultImageUrl);
+                    setOpenCards((prev) => ({ ...prev, prompt: true }));
+                  }}
+                  className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  img2img 소스로 사용
+                </button>
+                {resultSeed !== null && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ imgSeed: resultSeed })}
+                    className="kora-btn-glass h-9 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1"
+                  >
+                    <Lock className="w-3 h-3 text-[#3B9EFF]" />
+                    시드 고정 ({resultSeed})
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
         </div>
       </div>
 
@@ -2896,6 +3067,11 @@ export const SdStudioView: React.FC<SdStudioViewProps> = ({
         serverModels={serverModels}
         nightmareModels={nightmareModels}
         nightmareSharedFiles={nightmareSharedFiles}
+        vaultFiles={vaultFiles}
+        apiBodyTemplatePresets={studio.apiBodyTemplatePresets}
+        onUpdateApiBodyTemplatePresets={(nextPresets) =>
+          patchStudio({ apiBodyTemplatePresets: nextPresets })
+        }
         selectedModelId={studio.selectedModelId}
         selectedModelName={settings.sdModelName}
         galleryLatestByModel={galleryLatestByModel}

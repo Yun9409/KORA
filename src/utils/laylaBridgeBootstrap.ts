@@ -8,14 +8,8 @@
 export function buildLaylaBootstrapScript(options: {
   bundledPaths: string[];
   packId?: string;
-  staticBaseUrl?: string;
 }): string {
   const safePathsJson = JSON.stringify(options.bundledPaths || []).replace(/<\/script/gi, '<\\/script');
-  const safePackIdJson = JSON.stringify(options.packId || '').replace(/<\/script/gi, '<\\/script');
-  const normalizedStaticBase = options.staticBaseUrl
-    ? (options.staticBaseUrl.endsWith('/') ? options.staticBaseUrl : `${options.staticBaseUrl}/`)
-    : '';
-  const safeStaticBaseJson = JSON.stringify(normalizedStaticBase).replace(/<\/script/gi, '<\\/script');
 
   const script = `
 (function () {
@@ -35,9 +29,7 @@ export function buildLaylaBootstrapScript(options: {
     };
   }
 
-  /* ---- Bundled & static-base asset fetch + Worker shim ---- */
-  var packId = ${safePackIdJson};
-  var staticBaseUrl = ${safeStaticBaseJson};
+  /* ---- Bundled asset fetch proxy ---- */
   var bundledPaths = ${safePathsJson};
   var bundledLookup = Object.create(null);
   for (var bpIdx = 0; bpIdx < bundledPaths.length; bpIdx++) {
@@ -46,74 +38,6 @@ export function buildLaylaBootstrapScript(options: {
       bundledLookup[bp] = bp;
       bundledLookup[bp.toLowerCase()] = bp;
     }
-  }
-
-  function buildIdbBlobHelperSource() {
-    return [
-      'function __koraGetHeader(headers, name) {',
-      '  if (!headers) return null;',
-      '  if (typeof headers.get === "function") return headers.get(name);',
-      '  var target = name.toLowerCase();',
-      '  var keys = Object.keys(headers);',
-      '  for (var i = 0; i < keys.length; i++) {',
-      '    if (keys[i].toLowerCase() === target) return headers[keys[i]];',
-      '  }',
-      '  return null;',
-      '}',
-      'function __koraReadIdbPrivateResponse(pId, relPath, init) {',
-      '  if (!pId || !relPath || typeof indexedDB === "undefined") return Promise.resolve(null);',
-      '  return new Promise(function (resolve) {',
-      '    var req;',
-      '    try { req = indexedDB.open("kora_layla_miniapps_v1", 2); } catch (_) { resolve(null); return; }',
-      '    req.onerror = function () { resolve(null); };',
-      '    req.onsuccess = function () {',
-      '      var db = req.result;',
-      '      try {',
-      '        if (!db.objectStoreNames.contains("private_files")) { db.close(); resolve(null); return; }',
-      '        var tx = db.transaction("private_files", "readonly");',
-      '        var getReq = tx.objectStore("private_files").get(pId + ":" + relPath);',
-      '        getReq.onerror = function () { db.close(); resolve(null); };',
-      '        getReq.onsuccess = function () {',
-      '          var rec = getReq.result;',
-      '          db.close();',
-      '          if (!rec) { resolve(null); return; }',
-      '          var mime = rec.mime || "application/octet-stream";',
-      '          var blob = rec.blob || (rec.bytes ? new Blob([rec.bytes], { type: mime }) : null);',
-      '          if (!blob) { resolve(null); return; }',
-      '          var rangeHdr = __koraGetHeader(init && init.headers, "range");',
-      '          if (rangeHdr && /^bytes=\\d+-\\d*$/i.test(String(rangeHdr).trim())) {',
-      '            var m = /^bytes=(\\d+)-(\\d*)$/i.exec(String(rangeHdr).trim());',
-      '            var start = Number(m[1]);',
-      '            var end = m[2] ? Math.min(Number(m[2]), blob.size - 1) : (blob.size - 1);',
-      '            if (Number.isFinite(start) && Number.isFinite(end) && start <= end && start < blob.size) {',
-      '              var slice = blob.slice(start, end + 1, mime);',
-      '              resolve(new Response(slice, {',
-      '                status: 206,',
-      '                headers: {',
-      '                  "Content-Type": mime,',
-      '                  "Content-Length": String(slice.size),',
-      '                  "Content-Range": "bytes " + start + "-" + end + "/" + blob.size',
-      '                }',
-      '              }));',
-      '              return;',
-      '            }',
-      '          }',
-      '          resolve(new Response(blob, {',
-      '            status: 200,',
-      '            headers: {',
-      '              "Content-Type": mime,',
-      '              "Content-Length": String(blob.size)',
-      '            }',
-      '          }));',
-      '        };',
-      '      } catch (_) {',
-      '        try { db.close(); } catch (__) {}',
-      '        resolve(null);',
-      '      }',
-      '    };',
-      '  });',
-      '}'
-    ].join('\\n');
   }
 
   var assetReqSeq = 0;
@@ -146,211 +70,31 @@ export function buildLaylaBootstrapScript(options: {
     }
   });
 
-  if (typeof window.fetch === 'function') {
+  if (typeof window.fetch === 'function' && bundledPaths.length > 0) {
     var origFetch = window.fetch.bind(window);
-    if (staticBaseUrl && packId) {
-      var __readIdbFn = new Function(buildIdbBlobHelperSource() + '; return __koraReadIdbPrivateResponse;')();
-      window.fetch = function (input, init) {
-        try {
-          var rawUrl = typeof input === 'string'
-            ? input
-            : (input && typeof input.url === 'string' ? input.url : '');
-          if (rawUrl && !/^(?:data:|blob:|about:)/i.test(rawUrl)) {
-            var resolvedHref = new URL(rawUrl, document.baseURI || staticBaseUrl).href;
-            if (resolvedHref.indexOf(staticBaseUrl) === 0) {
-              var relPath = decodeURIComponent(resolvedHref.slice(staticBaseUrl.length).split(/[?#]/)[0]).replace(/^\\/+/, '');
-              if (relPath) {
-                return __readIdbFn(packId, relPath, init).then(function (idbResp) {
-                  return idbResp || origFetch(input, init);
-                }).catch(function () {
-                  return origFetch(input, init);
-                });
-              }
-            }
-          }
-        } catch (_) {}
-        return origFetch(input, init);
-      };
-    } else if (bundledPaths.length > 0) {
-      window.fetch = function (input, init) {
-        try {
-          var rawUrl = typeof input === 'string'
-            ? input
-            : (input && typeof input.url === 'string' ? input.url : '');
-          if (rawUrl && !/^(?:https?:|data:|blob:|about:)/i.test(rawUrl)) {
-            var cleanPath = rawUrl.split(/[?#]/)[0].replace(/^\\.\\//, '').replace(/^\\//, '');
-            var matched = bundledLookup[cleanPath] || bundledLookup[cleanPath.toLowerCase()];
-            if (matched) {
-              var reqId = 'asset-' + (++assetReqSeq);
-              return new Promise(function (resolve, reject) {
-                pendingAssets[reqId] = { resolve: resolve, reject: reject };
-                window.parent.postMessage({
-                  __koraLaylaAsset: true,
-                  requestId: reqId,
-                  path: matched
-                }, '*');
-              });
-            }
-          }
-        } catch (_) {}
-        return origFetch(input, init);
-      };
-    }
-  }
-
-  if (staticBaseUrl && packId && typeof window.Worker === 'function') {
-    var OrigWorker = window.Worker;
-    var WrappedWorker = function (scriptURL, workerOpts) {
+    window.fetch = function (input, init) {
       try {
-        var resolvedWorkerUrl = new URL(String(scriptURL), document.baseURI || staticBaseUrl).href;
-        if (workerOpts && workerOpts.type === 'module' && resolvedWorkerUrl.indexOf(staticBaseUrl) === 0) {
-          var workerAssetsBase = resolvedWorkerUrl.slice(0, resolvedWorkerUrl.lastIndexOf('/') + 1);
-          var workerSource = [
-            buildIdbBlobHelperSource(),
-            'const __packId = ' + JSON.stringify(packId) + ';',
-            'const __staticBase = ' + JSON.stringify(staticBaseUrl) + ';',
-            'const __workerUrl = ' + JSON.stringify(resolvedWorkerUrl) + ';',
-            'const __assetsBase = ' + JSON.stringify(workerAssetsBase) + ';',
-            'const __blobHref = self.location.href;',
-            'const __OrigURL = self.URL;',
-            'function __KoraURL(url, base) {',
-            '  if (base !== undefined) {',
-            '    const bStr = String(base);',
-            '    if (bStr === __blobHref || bStr.indexOf("blob:") === 0) {',
-            '      return new __OrigURL(url, __workerUrl);',
-            '    }',
-            '    return new __OrigURL(url, base);',
-            '  }',
-            '  if (String(url) === __blobHref) return new __OrigURL(__workerUrl);',
-            '  return new __OrigURL(url);',
-            '}',
-            '__KoraURL.prototype = __OrigURL.prototype;',
-            '__KoraURL.createObjectURL = __OrigURL.createObjectURL.bind(__OrigURL);',
-            '__KoraURL.revokeObjectURL = __OrigURL.revokeObjectURL.bind(__OrigURL);',
-            'if (typeof __OrigURL.canParse === "function") {',
-            '  __KoraURL.canParse = function (url, base) {',
-            '    if (base !== undefined && (String(base) === __blobHref || String(base).indexOf("blob:") === 0)) {',
-            '      return __OrigURL.canParse(url, __workerUrl);',
-            '    }',
-            '    return __OrigURL.canParse(url, base);',
-            '  };',
-            '}',
-            'self.URL = __KoraURL;',
-            'if (!self.crossOriginIsolated) {',
-            '  try {',
-            '    Object.defineProperty(self, "SharedArrayBuffer", {',
-            '      value: undefined,',
-            '      configurable: true,',
-            '      writable: true',
-            '    });',
-            '  } catch (_) {}',
-            '}',
-            'const __reportWorkerDiag = function (level, err) {',
-            '  try {',
-            '    const msg = err && typeof err === "object" ? (err.message || String(err)) : String(err || "Unknown worker error");',
-            '    const stack = err && typeof err === "object" && err.stack ? String(err.stack) : "";',
-            '    self.postMessage({ __koraWorkerDiag: true, level: level, message: msg, stack: stack });',
-            '  } catch (_) {}',
-            '};',
-            'self.addEventListener("error", function (ev) {',
-            '  __reportWorkerDiag("error", ev && (ev.error || ev.message || "Worker error"));',
-            '});',
-            'self.addEventListener("unhandledrejection", function (ev) {',
-            '  __reportWorkerDiag("error", ev && ev.reason ? ev.reason : "Unhandled rejection in ML worker");',
-            '});',
-            'const __origFetch = self.fetch.bind(self);',
-            'self.fetch = function (input, init) {',
-            '  try {',
-            '    const rawUrl = typeof input === "string" ? input : (input && typeof input.url === "string" ? input.url : "");',
-            '    if (rawUrl && !/^(?:data:|blob:|about:)/i.test(rawUrl)) {',
-            '      const resolvedHref = new __OrigURL(rawUrl, __workerUrl).href;',
-            '      if (resolvedHref.startsWith(__staticBase)) {',
-            '        const relPath = decodeURIComponent(resolvedHref.slice(__staticBase.length).split(/[?#]/)[0]).replace(/^\\/+/, "");',
-            '        if (relPath) {',
-            '          return __koraReadIdbPrivateResponse(__packId, relPath, init).then((r) => r || __origFetch(resolvedHref, init)).catch(() => __origFetch(resolvedHref, init));',
-            '        }',
-            '      }',
-            '      if (typeof input === "string" && !/^(?:https?:)/i.test(rawUrl)) {',
-            '        return __origFetch(resolvedHref, init);',
-            '      }',
-            '    }',
-            '  } catch (_) {}',
-            '  return __origFetch(input, init);',
-            '};',
-            'const __queued = [];',
-            'let __ready = false;',
-            'const __earlyHandler = (ev) => { if (!__ready) __queued.push(ev); };',
-            'self.addEventListener("message", __earlyHandler);',
-            'try {',
-            '  await import(' + JSON.stringify(resolvedWorkerUrl) + ');',
-            '  try {',
-            '    if (self.ort && self.ort.env && self.ort.env.wasm) {',
-            '      self.ort.env.wasm.numThreads = 1;',
-            '      self.ort.env.wasm.proxy = false;',
-            '      if (!self.ort.env.wasm.wasmPaths) self.ort.env.wasm.wasmPaths = __assetsBase;',
-            '    }',
-            '  } catch (_) {}',
-            '} catch (importErr) {',
-            '  __reportWorkerDiag("error", importErr);',
-            '  const errText = importErr && importErr.message ? importErr.message : String(importErr || "Worker module load failed");',
-            '  __ready = true;',
-            '  self.removeEventListener("message", __earlyHandler);',
-            '  for (const ev of __queued) {',
-            '    if (ev && ev.data && ev.data.id !== undefined) {',
-            '      self.postMessage({ id: ev.data.id, type: "error", message: errText });',
-            '    }',
-            '  }',
-            '  throw importErr;',
-            '}',
-            '__ready = true;',
-            'self.removeEventListener("message", __earlyHandler);',
-            'for (const ev of __queued) {',
-            '  if (typeof self.onmessage === "function") self.onmessage(ev);',
-            '  else self.dispatchEvent(new MessageEvent("message", { data: ev.data }));',
-            '}'
-          ].join('\\n');
-          var workerBlobUrl = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
-          var realWorker = new OrigWorker(workerBlobUrl, workerOpts);
-          var lastWorkerDiagMsg = '';
-          realWorker.addEventListener('message', function (ev) {
-            var d = ev && ev.data;
-            if (!d || typeof d !== 'object' || d.__koraWorkerDiag !== true) return;
-            lastWorkerDiagMsg = String(d.message || '');
-            if (d.level === 'error') {
-              console.error('[KORA Layla Worker]', lastWorkerDiagMsg, d.stack || '');
-            } else {
-              console.warn('[KORA Layla Worker]', lastWorkerDiagMsg);
-            }
-            try {
+        var rawUrl = typeof input === 'string'
+          ? input
+          : (input && typeof input.url === 'string' ? input.url : '');
+        if (rawUrl && !/^(?:https?:|data:|blob:|about:)/i.test(rawUrl)) {
+          var cleanPath = rawUrl.split(/[?#]/)[0].replace(/^\\.\\//, '').replace(/^\\//, '');
+          var matched = bundledLookup[cleanPath] || bundledLookup[cleanPath.toLowerCase()];
+          if (matched) {
+            var reqId = 'asset-' + (++assetReqSeq);
+            return new Promise(function (resolve, reject) {
+              pendingAssets[reqId] = { resolve: resolve, reject: reject };
               window.parent.postMessage({
-                __koraLaylaWorkerDiag: true,
-                packId: packId,
-                level: d.level || 'error',
-                message: lastWorkerDiagMsg,
-                stack: d.stack || ''
+                __koraLaylaAsset: true,
+                requestId: reqId,
+                path: matched
               }, '*');
-            } catch (_) {}
-          });
-          realWorker.addEventListener('error', function (ev) {
-            var msg = (ev && ev.message) || lastWorkerDiagMsg || 'ML worker crashed';
-            console.error('[KORA Layla Worker onerror]', msg, ev);
-            try {
-              window.parent.postMessage({
-                __koraLaylaWorkerDiag: true,
-                packId: packId,
-                level: 'error',
-                message: msg,
-                stack: ''
-              }, '*');
-            } catch (_) {}
-          });
-          return realWorker;
+            });
+          }
         }
       } catch (_) {}
-      return new OrigWorker(scriptURL, workerOpts);
+      return origFetch(input, init);
     };
-    WrappedWorker.prototype = OrigWorker.prototype;
-    window.Worker = WrappedWorker;
   }
 
   /* ---- KORA Gallery <-> <input type="file" accept="image/*"> Chooser Bridge ---- */

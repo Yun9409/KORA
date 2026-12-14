@@ -103,6 +103,7 @@ export interface ComponentStatusRow {
   category: 'ota' | 'native' | 'data';
   currentVersion: string;
   latestVersion: string;
+  diagnosticVersion?: string;
   state: ComponentUpdateState;
   detail: string;
 }
@@ -373,7 +374,7 @@ export async function runOneClickComponentUpdate(options: {
         if (res.updated) {
           hasRisuOtaApplied = true;
           appliedRisuShort = res.shortSha || res.sha.slice(0, 7);
-          actionsDone.push(`RisuAI (${appliedRisuShort}) OTA 적용`);
+          actionsDone.push('RisuAI OTA 적용');
         }
       } catch {
         // Non-fatal if repo is private or risu-latest isn't reachable
@@ -416,7 +417,7 @@ export async function runOneClickComponentUpdate(options: {
         if (res.updated) {
           hasWebOtaApplied = true;
           appliedWebShort = res.shortSha || res.sha.slice(0, 7);
-          actionsDone.push(`Kora 웹 코어 (${appliedWebShort}) OTA 적용`);
+          actionsDone.push('Kora 웹 코어 OTA 적용');
         }
       } catch (err) {
         webOtaError =
@@ -507,15 +508,19 @@ export async function runOneClickComponentUpdate(options: {
   const webShaMatches =
     Boolean(remoteWebSha && currentWebSha) &&
     remoteWebSha.toLowerCase() === currentWebSha.toLowerCase();
-  const appLatestLabel = remoteVersionName
-    ? `v${remoteVersionName}${remoteWebShort ? ` (${remoteWebShort})` : ''}`
-    : effectiveWebShort;
+  const cleanInstalledSemver = `v${installedVersionName.replace(/^v/i, '')}`;
+  const cleanRemoteSemver = remoteVersionName
+    ? `v${remoteVersionName.replace(/^v/i, '')}`
+    : hasWebOtaApplied
+      ? cleanInstalledSemver
+      : '최신 상태';
   rows.push({
     id: 'app',
     name: 'Kora Studio 코어 · 웹 UI',
     category: 'ota',
-    currentVersion: `v${installedVersionName} (${effectiveWebShort})`,
-    latestVersion: appLatestLabel,
+    currentVersion: cleanInstalledSemver,
+    latestVersion: cleanRemoteSemver,
+    diagnosticVersion: `빌드 ${effectiveWebShort}${remoteWebShort ? ` · 원격 ${remoteWebShort}` : ''}`,
     state: hasWebOtaApplied
       ? 'updated_ota'
       : webOtaError
@@ -528,39 +533,33 @@ export async function runOneClickComponentUpdate(options: {
               ? 'up_to_date'
               : 'unknown',
     detail: hasWebOtaApplied
-      ? '동일 오리진 웹 OTA 적용 완료 (재시작 시 반영 · 데이터 100% 유지)'
+      ? '웹 OTA 적용 완료 (재시작 시 반영 · 데이터 100% 유지)'
       : webOtaError
         ? `웹 OTA 적용 실패: ${webOtaError}`
         : webShaMatches
-        ? installed.installedInfo?.hasWebOtaOverride
-          ? '웹 OTA 최신 버전 적용 중 (APK 재설치 불필요)'
-          : '최신 내장 버전 사용 중'
-        : apkUpdateAvailable
-          ? `신규 통합 빌드 v${remoteVersionName} 준비됨 (웹 변경사항은 OTA로 자동 반영)`
-          : remoteWebSha && !webShaMatches
-            ? '새 웹 OTA 번들이 준비되어 있습니다.'
-            : installed.installedInfo?.hasWebOtaOverride
-              ? 'OTA 최신 버전 적용 중'
-              : '최신 내장 버전 사용 중',
+          ? installed.installedInfo?.hasWebOtaOverride
+            ? '웹 OTA 최신 상태 유지 중 (APK 재설치 불필요)'
+            : '최신 상태'
+          : apkUpdateAvailable
+            ? `신규 통합 빌드 v${remoteVersionName} 준비됨 (웹 변경사항은 OTA로 자동 반영)`
+            : remoteWebSha && !webShaMatches
+              ? '새 웹 OTA 업데이트가 준비되어 있습니다.'
+              : installed.installedInfo?.hasWebOtaOverride
+                ? 'OTA 최신 상태 유지 중'
+                : '최신 상태',
   });
 
-  // Row 2: RPG Maker (쯔꾸르) Player & Runtime Bridge (bundled inside Kora Web Core OTA!)
+  // Row 2: RPG Maker Player & Runtime Bridge (bundled inside Kora Web Core OTA!)
   const curBridgeTag = installed.rpgBridgeVersion || '내장';
   const latestBridgeTag =
     remoteManifest?.rpgMakerBridge?.version || (hasWebOtaApplied || webShaMatches ? curBridgeTag : '');
-  const rpgCurrentLabel =
-    curBridgeTag && curBridgeTag !== '내장'
-      ? `${curBridgeTag} (${effectiveWebShort})`
-      : effectiveWebShort;
-  const rpgLatestLabel = latestBridgeTag
-    ? `${latestBridgeTag}${remoteWebShort ? ` (${remoteWebShort})` : ''}`
-    : remoteWebShort || rpgCurrentLabel;
   rows.push({
     id: 'rpgmaker',
     name: 'RPG Maker 플레이어 · 브릿지',
     category: 'ota',
-    currentVersion: rpgCurrentLabel,
-    latestVersion: rpgLatestLabel,
+    currentVersion: curBridgeTag && curBridgeTag !== '내장' ? curBridgeTag : cleanInstalledSemver,
+    latestVersion: latestBridgeTag || (webShaMatches || hasWebOtaApplied ? '최신 상태' : '확인 중'),
+    diagnosticVersion: `브릿지 ${effectiveWebShort}${remoteWebShort ? ` · 원격 ${remoteWebShort}` : ''}`,
     state: hasWebOtaApplied
       ? 'updated_ota'
       : webShaMatches || (!remoteWebSha && curBridgeTag !== '내장')
@@ -569,15 +568,15 @@ export async function runOneClickComponentUpdate(options: {
           ? 'apk_ready'
           : 'unknown',
     detail: hasWebOtaApplied
-      ? '웹 OTA로 RPG Maker 플레이어·브릿지 자동 업데이트 완료 (APK 재설치 불필요)'
+      ? '웹 OTA로 RPG Maker 플레이어·브릿지 업데이트 완료'
       : webShaMatches
-        ? '웹 OTA에 자동 포함 · 현재 최신 RPG Maker 브릿지 적용 중 (APK 재설치 불필요)'
+        ? '최신 RPG Maker 브릿지 적용 중'
         : remoteWebSha
-          ? '웹 OTA 실행 시 RPG Maker 브릿지가 자동 반영됩니다 (APK 재설치 불필요)'
+          ? '웹 OTA 실행 시 RPG Maker 브릿지가 자동 반영됩니다'
           : '웹 코어 OTA에 포함되어 자동 갱신됩니다',
   });
 
-  // Row 2: RisuAI
+  // Row 3: RisuAI
   const risuLatestSha = upRisu?.sha || remoteManifest?.risu?.sha || '';
   const risuLatestShort =
     upRisu?.shortSha || remoteManifest?.risu?.shortSha || '확인 불가';
@@ -589,8 +588,9 @@ export async function runOneClickComponentUpdate(options: {
     id: 'risu',
     name: 'RisuAI 내장 엔진',
     category: 'ota',
-    currentVersion: effectiveRisuShort,
-    latestVersion: risuLatestShort,
+    currentVersion: installed.installedInfo?.hasRisuOtaOverride ? 'OTA 적용됨' : '내장 최신',
+    latestVersion: hasRisuOtaApplied || risuUpToDate ? '최신 상태' : upRisu ? '업데이트 가능' : '확인 대기',
+    diagnosticVersion: `커밋 ${effectiveRisuShort}${risuLatestShort ? ` · 원격 ${risuLatestShort}` : ''}`,
     state: hasRisuOtaApplied
       ? 'updated_ota'
       : risuUpToDate
@@ -599,15 +599,15 @@ export async function runOneClickComponentUpdate(options: {
           ? 'upstream_newer'
           : 'unknown',
     detail: hasRisuOtaApplied
-      ? `OTA 자동 적용 완료 (${appliedRisuShort} · Nightly/Alpha · RisuAI DB 보존)`
+      ? 'OTA 자동 적용 완료 (RisuAI DB 보존)'
       : risuUpToDate
-        ? `공식 RisuAI 최신 알파/나이틀리(${risuBranch}) 커밋과 일치`
+        ? '최신 RisuAI 엔진 상태와 일치'
         : upRisu
-          ? `공식 알파/나이틀리(${risuBranch}) 최신 커밋 ${upRisu.shortSha} (${upRisu.date.slice(0, 10)})`
-          : '오프라인 또는 GitHub API 제한',
+          ? `새 RisuAI 업데이트(${upRisu.date.slice(0, 10)})가 있습니다`
+          : '오프라인 또는 업데이트 정보 대기 중',
   });
 
-  // Row 3: llama.cpp
+  // Row 4: llama.cpp
   const curLlamaSha = installed.localManifest?.llamaCpp?.sha || '';
   const curLlamaShort = installed.localManifest?.llamaCpp?.shortSha || '내장 빌드';
   const llamaMatches =
@@ -617,8 +617,9 @@ export async function runOneClickComponentUpdate(options: {
     id: 'llama',
     name: 'llama.cpp (Vulkan · NPU)',
     category: 'native',
-    currentVersion: curLlamaShort,
-    latestVersion: upLlama?.shortSha || remoteManifest?.llamaCpp?.shortSha || '확인 불가',
+    currentVersion: '내장 엔진',
+    latestVersion: llamaMatches ? '최신 상태' : apkUpdateAvailable ? 'APK 포함' : upLlama ? '업데이트 가능' : '내장 최신',
+    diagnosticVersion: `빌드 ${curLlamaShort}${upLlama?.shortSha ? ` · 원격 ${upLlama.shortSha}` : ''}`,
     state: llamaMatches
       ? 'up_to_date'
       : apkUpdateAvailable
@@ -627,11 +628,11 @@ export async function runOneClickComponentUpdate(options: {
           ? 'upstream_newer'
           : 'unknown',
     detail: llamaMatches
-      ? '최신 llama.cpp 빌드 일치'
+      ? '최신 llama.cpp 엔진 사용 중'
       : apkUpdateAvailable
         ? '신규 통합 APK에 최신 엔진 포함'
         : upLlama
-          ? `업스트림 최신 ${upLlama.shortSha} · 일일 자동 빌드 반영`
+          ? '최신 업스트림 엔진이 감지되었습니다 · 통합 빌드에 자동 반영'
           : '네이티브 ARM64 바이너리 내장',
   });
 

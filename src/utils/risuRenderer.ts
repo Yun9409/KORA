@@ -1242,10 +1242,13 @@ function formatBlockMarkdownHtml(text: string, alreadyEscaped: boolean): string 
         i += 1;
       }
       if (i < lines.length && /^\s*```\s*$/.test(lines[i])) i += 1;
-      const langBadge = lang ? `<div class="kora-md-pre-lang">${escapeHtml(lang)}</div>` : '';
+      const langBadge = `<span class="kora-md-pre-lang">${escapeHtml(lang || 'CODE')}</span>`;
+      const copyBtn = `<button type="button" class="kora-md-copy-btn" data-kora-copy-code="1">복사</button>`;
       const rawCode = codeLines.join('\n');
       const safeCode = alreadyEscaped ? rawCode : escapeHtml(rawCode);
-      out.push(`<div class="kora-md-pre-wrap">${langBadge}<pre class="kora-md-pre"><code>${safeCode}</code></pre></div>`);
+      out.push(
+        `<div class="kora-md-pre-wrap"><div class="kora-md-pre-header">${langBadge}${copyBtn}</div><pre class="kora-md-pre"><code>${safeCode}</code></pre></div>`
+      );
       continue;
     }
 

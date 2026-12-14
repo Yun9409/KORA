@@ -1,0 +1,215 @@
+import React, { useMemo, useState } from 'react';
+import { Edit3, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import type { ImagePrefixPreset } from '../types/studio';
+import { DEFAULT_IMAGE_PREFIX_PRESETS } from '../data/defaults';
+
+interface PromptPrefixPresetBarProps {
+  prefix: string;
+  presets?: ImagePrefixPreset[];
+  onChangePrefix: (nextPrefix: string) => void;
+  onChangePresets: (nextPresets: ImagePrefixPreset[]) => void;
+  compact?: boolean;
+}
+
+export const PromptPrefixPresetBar: React.FC<PromptPrefixPresetBarProps> = ({
+  prefix,
+  presets,
+  onChangePrefix,
+  onChangePresets,
+  compact = false,
+}) => {
+  const effectivePresets = useMemo(
+    () => (presets && presets.length > 0 ? presets : DEFAULT_IMAGE_PREFIX_PRESETS),
+    [presets]
+  );
+
+  const [editor, setEditor] = useState<{
+    mode: 'add' | 'edit';
+    id?: string;
+    label: string;
+    prefix: string;
+  } | null>(null);
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <label
+          className={`block font-semibold text-slate-700 dark:text-slate-300 ${
+            compact ? 'text-[11px]' : 'text-xs'
+          }`}
+        >
+          프롬프트 접두사 (Prompt Prefix)
+        </label>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              setEditor({
+                mode: 'add',
+                label: '',
+                prefix: prefix || '',
+              })
+            }
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-[#3B9EFF]/12 text-[#1A7FE8] dark:text-[#7CC4FF] hover:bg-[#3B9EFF]/20 transition-colors"
+          >
+            <Plus className="w-3 h-3" />
+            프리셋 추가
+          </button>
+          {presets && (
+            <button
+              type="button"
+              onClick={() => onChangePresets(DEFAULT_IMAGE_PREFIX_PRESETS)}
+              title="기본 프리셋으로 복원"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-500/10 transition-colors"
+            >
+              <RotateCcw className="w-3 h-3" />
+              기본값
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Preset chips */}
+      <div className="flex flex-wrap gap-1.5">
+        {effectivePresets.map((preset) => {
+          const isSelected = (prefix || '').trim() === preset.prefix.trim();
+          return (
+            <div
+              key={preset.id}
+              className={`inline-flex items-center rounded-lg border text-[11px] transition-colors ${
+                isSelected
+                  ? 'border-[#3B9EFF] bg-[#3B9EFF]/15 text-[#1A7FE8] dark:text-[#7CC4FF] font-semibold'
+                  : 'border-slate-300/60 dark:border-white/[0.1] bg-white/50 dark:bg-white/[0.04] text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => onChangePrefix(preset.prefix)}
+                className="px-2.5 py-1 rounded-l-lg hover:opacity-85 transition-opacity"
+              >
+                {preset.label}
+              </button>
+              <button
+                type="button"
+                title="프리셋 수정"
+                onClick={() =>
+                  setEditor({
+                    mode: 'edit',
+                    id: preset.id,
+                    label: preset.label,
+                    prefix: preset.prefix,
+                  })
+                }
+                className="p-1 text-slate-500 dark:text-slate-400 hover:text-[#3B9EFF] transition-colors"
+              >
+                <Edit3 className="w-3 h-3" />
+              </button>
+              {effectivePresets.length > 1 && (
+                <button
+                  type="button"
+                  title="프리셋 삭제"
+                  onClick={() => {
+                    const nextPresets = effectivePresets.filter((p) => p.id !== preset.id);
+                    onChangePresets(nextPresets);
+                    if (editor?.id === preset.id) {
+                      setEditor(null);
+                    }
+                  }}
+                  className="p-1 pr-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-500 transition-colors"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Inline preset add/edit form */}
+      {editor && (
+        <div className="p-2.5 rounded-xl border border-[#3B9EFF]/35 bg-[#3B9EFF]/8 space-y-2">
+          <div className="flex items-center justify-between text-[11px] font-medium text-[#1A7FE8] dark:text-[#7CC4FF]">
+            <span>
+              {editor.mode === 'add' ? '새 접두사 프리셋 추가' : '접두사 프리셋 수정'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setEditor(null)}
+              className="text-slate-500 hover:text-slate-700 dark:hover:text-slate-200"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <input
+            type="text"
+            value={editor.label}
+            onChange={(e) =>
+              setEditor((prev) => (prev ? { ...prev, label: e.target.value } : null))
+            }
+            placeholder="프리셋 이름 (예: 실사, 2D 애니, 반실사)"
+            className="kora-input w-full h-9 px-2.5 rounded-lg text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
+          />
+          <textarea
+            rows={2}
+            value={editor.prefix}
+            onChange={(e) =>
+              setEditor((prev) => (prev ? { ...prev, prefix: e.target.value } : null))
+            }
+            placeholder="접두사 태그/문구 (비워 두면 '사용 안 함' 프리셋)"
+            className="kora-input w-full px-2.5 py-1.5 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none resize-y"
+          />
+          <div className="flex justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setEditor(null)}
+              className="px-2.5 py-1 rounded-lg text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-500/10"
+            >
+              취소
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const label = editor.label.trim();
+                if (!label) return;
+                const nextPrefix = editor.prefix.trim();
+                if (editor.mode === 'add') {
+                  const newPreset: ImagePrefixPreset = {
+                    id: `preset-${Date.now()}`,
+                    label,
+                    prefix: nextPrefix,
+                  };
+                  onChangePresets([...effectivePresets, newPreset]);
+                  onChangePrefix(nextPrefix);
+                } else if (editor.id) {
+                  const targetPreset = effectivePresets.find((p) => p.id === editor.id);
+                  const wasActive =
+                    targetPreset &&
+                    (prefix || '').trim() === targetPreset.prefix.trim();
+                  const nextPresets = effectivePresets.map((p) =>
+                    p.id === editor.id ? { ...p, label, prefix: nextPrefix } : p
+                  );
+                  onChangePresets(nextPresets);
+                  if (wasActive) {
+                    onChangePrefix(nextPrefix);
+                  }
+                }
+                setEditor(null);
+              }}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[#3B9EFF] text-white hover:opacity-90"
+            >
+              저장
+            </button>
+          </div>
+        </div>
+      )}
+
+      <textarea
+        rows={2}
+        value={prefix || ''}
+        onChange={(e) => onChangePrefix(e.target.value)}
+        placeholder="예: masterpiece, best quality, anime illustration (비워 두면 접두사 없이 전송)"
+        className="kora-input w-full px-3 py-2 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none resize-y"
+      />
+    </div>
+  );
+};

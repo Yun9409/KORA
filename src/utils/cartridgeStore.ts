@@ -11,10 +11,6 @@ import {
   saveLaylaBundleAssetsToIdb,
   saveLaylaBundleToIdb,
 } from './laylaMiniAppStore';
-import {
-  LAYLA_BUILTIN_CARTRIDGES,
-  LEGACY_REMOVED_LAYLA_STUB_IDS,
-} from './laylaBuiltinApps';
 import { isSafeHttpUrl, normalizeUrl } from './localBackends';
 
 function isAllowedExternalEndpoint(url: string): boolean {
@@ -37,7 +33,6 @@ import {
 } from './studioPersistenceIdb';
 
 const CARTRIDGES_STORAGE_KEY = 'kora_cartridges_registry_v1';
-const LAYLA_DISMISSED_KEY = 'kora_layla_builtins_dismissed_v1';
 const PACK_IDB_NAME = 'kora_cartridge_blobs_v1';
 const PACK_IDB_STORE = 'bundles';
 const PACK_IDB_VERSION = 1;
@@ -131,8 +126,8 @@ export const BUILTIN_CARTRIDGES: KoraCartridge[] = [
   },
   {
     id: 'pack-sd-studio',
-    name: 'Local Dream',
-    subtitle: 'SD 이미지 생성 · 모델 제어',
+    name: '이미지 스튜디오',
+    subtitle: '로컬 이미지 (SD) 생성 · 모델 제어',
     version: 'builtin',
     author: 'Kora',
     kind: 'builtin_sd_studio',
@@ -235,76 +230,30 @@ const LEGACY_BUILTIN_ORDER = [
   'pack-chat',
 ];
 
-function loadDismissedBuiltinLaylaIds(): Set<string> {
-  try {
-    if (typeof localStorage === 'undefined') return new Set();
-    const raw = localStorage.getItem(LAYLA_DISMISSED_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
-  } catch {
-    return new Set();
-  }
-}
+const REMOVED_BUILTIN_MINIAPP_IDS = new Set<string>([
+  'pack-layla-sd',
+  'pack-layla-upscaler',
+  'pack-layla-tags-manager',
+  'pack-layla-ltm',
+  'pack-layla-roleplay',
+  'pack-layla-python',
+  'pack-layla-llm-ltm',
+  'pack-layla-lorebook-workstation',
+  'pack-layla-sillytavern-lorebook',
+  'pack-layla-parallax',
+]);
 
-export function markBuiltinLaylaDismissed(packId: string): void {
-  if (!LAYLA_BUILTIN_CARTRIDGES.some((c) => c.id === packId)) return;
-  try {
-    if (typeof localStorage === 'undefined') return;
-    const set = loadDismissedBuiltinLaylaIds();
-    set.add(packId);
-    localStorage.setItem(LAYLA_DISMISSED_KEY, JSON.stringify(Array.from(set)));
-  } catch {
-    // Ignore storage quota errors
+export async function purgeRemovedBuiltinMiniAppsFromIdb(): Promise<void> {
+  for (const id of REMOVED_BUILTIN_MINIAPP_IDS) {
+    await deleteLaylaMiniAppData(id).catch(() => undefined);
   }
-}
-
-export function restoreBuiltinLaylaCartridges(current: KoraCartridge[]): KoraCartridge[] {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem(LAYLA_DISMISSED_KEY);
-    }
-  } catch {
-    // Ignore
-  }
-  const byId = new Map(current.map((c) => [c.id, c]));
-  const next = [...current];
-  for (const app of LAYLA_BUILTIN_CARTRIDGES) {
-    if (!byId.has(app.id)) {
-      next.push({ ...app });
-    }
-  }
-  return next;
-}
-
-const REMOVED_LAYLA_STUB_SET = new Set<string>(LEGACY_REMOVED_LAYLA_STUB_IDS);
-
-function appendLaylaBuiltins(list: KoraCartridge[]): KoraCartridge[] {
-  const filtered = list.filter((item) => !REMOVED_LAYLA_STUB_SET.has(item.id));
-  const seen = new Set(filtered.map((c) => c.id));
-  const dismissed = loadDismissedBuiltinLaylaIds();
-  const next = filtered.map((item) => {
-    const def = LAYLA_BUILTIN_CARTRIDGES.find((b) => b.id === item.id);
-    if (!def) return item;
-    const shouldRefreshIcon =
-      !item.iconAssetUrl || item.iconAssetUrl.startsWith('./layla-apps/');
-    return {
-      ...def,
-      ...item,
-      iconAssetUrl: shouldRefreshIcon ? def.iconAssetUrl : item.iconAssetUrl,
-      miniAppFormat: 'layla' as const,
-    };
-  });
-  for (const def of LAYLA_BUILTIN_CARTRIDGES) {
-    if (!seen.has(def.id) && !dismissed.has(def.id)) {
-      next.push({ ...def });
-    }
-  }
-  return next;
 }
 
 function mergeCartridgesList(savedList: KoraCartridge[]): KoraCartridge[] {
-  const savedBuiltins = savedList.filter((item) =>
+  const cleanedSaved = savedList.filter(
+    (item) => item?.id && !REMOVED_BUILTIN_MINIAPP_IDS.has(item.id)
+  );
+  const savedBuiltins = cleanedSaved.filter((item) =>
     BUILTIN_CARTRIDGES.some((b) => b.id === item?.id)
   );
   const matchesLegacyOrder =
@@ -321,17 +270,17 @@ function mergeCartridgesList(savedList: KoraCartridge[]): KoraCartridge[] {
       mounted: mountedById.has(b.id) ? Boolean(mountedById.get(b.id)) : b.mounted,
     }));
     const seenCustom = new Set<string>(upgraded.map((u) => u.id));
-    for (const item of savedList) {
+    for (const item of cleanedSaved) {
       if (!item?.id || seenCustom.has(item.id)) continue;
       seenCustom.add(item.id);
       upgraded.push({ ...item, builtin: false });
     }
-    return appendLaylaBuiltins(upgraded);
+    return upgraded;
   }
 
   const merged: KoraCartridge[] = [];
   const seen = new Set<string>();
-  for (const item of savedList) {
+  for (const item of cleanedSaved) {
     if (!item?.id || seen.has(item.id)) continue;
     seen.add(item.id);
     const builtinDef = BUILTIN_CARTRIDGES.find((b) => b.id === item.id);
@@ -373,22 +322,22 @@ function mergeCartridgesList(savedList: KoraCartridge[]): KoraCartridge[] {
       merged.push({ ...b });
     }
   }
-  return appendLaylaBuiltins(merged);
+  return merged;
 }
 
 export function loadCartridges(): KoraCartridge[] {
   try {
     const raw = localStorage.getItem(CARTRIDGES_STORAGE_KEY);
     if (!raw) {
-      return appendLaylaBuiltins(BUILTIN_CARTRIDGES.map((c) => ({ ...c })));
+      return BUILTIN_CARTRIDGES.map((c) => ({ ...c }));
     }
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) {
-      return appendLaylaBuiltins(BUILTIN_CARTRIDGES.map((c) => ({ ...c })));
+      return BUILTIN_CARTRIDGES.map((c) => ({ ...c }));
     }
     return mergeCartridgesList(parsed as KoraCartridge[]);
   } catch {
-    return appendLaylaBuiltins(BUILTIN_CARTRIDGES.map((c) => ({ ...c })));
+    return BUILTIN_CARTRIDGES.map((c) => ({ ...c }));
   }
 }
 
@@ -696,7 +645,7 @@ export async function importCartridgeFile(file: File): Promise<ImportedPackResul
               laylaParsed.entryUrl.replace(/^https?:\/\//, ''),
             description: laylaParsed.metadata.description,
             version: '1.0',
-            author: 'Layla Mini-App',
+            author: '확장 팩',
             kind: 'custom_endpoint',
             miniAppFormat: 'layla',
             icon: 'sparkles',
@@ -711,7 +660,7 @@ export async function importCartridgeFile(file: File): Promise<ImportedPackResul
           };
           return {
             cartridge,
-            notice: `"${cartridge.name}" Layla URL 미니앱을 장착했습니다.`,
+            notice: `"${cartridge.name}" URL 확장 팩을 장착했습니다.`,
           };
         }
 
@@ -731,14 +680,14 @@ export async function importCartridgeFile(file: File): Promise<ImportedPackResul
         }
 
         const subtitleDefault =
-          laylaParsed.entryType === 'task' ? 'Layla 백그라운드 미니앱' : 'Layla 미니앱';
+          laylaParsed.entryType === 'task' ? '백그라운드 확장 팩' : '확장 팩 미니앱';
         const cartridge: KoraCartridge = {
           id: laylaPackId,
           name: laylaParsed.metadata.title || baseName,
           subtitle: laylaParsed.metadata.tagline || subtitleDefault,
           description: laylaParsed.metadata.description,
           version: '1.0',
-          author: 'Layla Mini-App',
+          author: '확장 팩',
           kind: 'custom_webapp',
           miniAppFormat: 'layla',
           icon: laylaParsed.entryType === 'task' ? 'terminal' : 'sparkles',
@@ -751,7 +700,7 @@ export async function importCartridgeFile(file: File): Promise<ImportedPackResul
         };
         return {
           cartridge,
-          notice: `"${cartridge.name}" Layla 미니앱을 장착했습니다.`,
+          notice: `"${cartridge.name}" 확장 팩을 장착했습니다.`,
         };
       }
     }

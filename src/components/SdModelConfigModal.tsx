@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import type {
   ActiveLoraItem,
+  SdCheckpointArch,
+  SdDitArch,
   SdEmbeddingItem,
   SdLoraApplyMode,
   SdModelConfig,
@@ -27,8 +29,11 @@ import { useOverlayBackHandler } from '../utils/backNavigation';
 import type { EmbeddedNightmareSharedFile, SdVaultCategory } from '../utils/nativeBridge';
 import {
   createSdModelConfig,
+  dedupeSdTags,
   isDitModelCandidate,
   pickSdFileWithVaultFallback,
+  SD_CHECKPOINT_ARCH_OPTIONS,
+  SD_DIT_ARCH_OPTIONS,
   SD_LORA_APPLY_MODES,
   SD_PREDICTION_PILLS,
   SD_RUNTIME_BACKEND_PILLS,
@@ -172,7 +177,10 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
   const isDit = isDitModelCandidate(draft);
 
   const handleSave = () => {
-    const finalized = createSdModelConfig(draft);
+    const finalized = createSdModelConfig({
+      ...draft,
+      tags: dedupeSdTags(draft.tags || []),
+    });
     onSave(finalized);
     onClose();
   };
@@ -355,14 +363,14 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  모델 아키텍처 종류
+                  모델 대분류
                 </label>
                 <div className="grid grid-cols-3 gap-1">
                   {(
                     [
+                      { id: 'dit', label: 'DiT' },
                       { id: 'checkpoint', label: 'Checkpoint' },
-                      { id: 'dit', label: 'DiT (q4_0)' },
-                      { id: 'api', label: 'API/원격' },
+                      { id: 'api', label: 'API' },
                     ] as const
                   ).map((k) => {
                     const active = draft.kind === k.id;
@@ -384,6 +392,100 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
                 </div>
               </div>
             </div>
+
+            {draft.kind === 'dit' && (
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  DiT 아키텍처 계열
+                </label>
+                <select
+                  value={draft.ditArch || 'moss'}
+                  onChange={(e) => patchDraft({ ditArch: e.target.value as SdDitArch })}
+                  className={inputCls}
+                >
+                  {SD_DIT_ARCH_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {draft.kind === 'checkpoint' && (
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  체크포인트 아키텍처
+                </label>
+                <select
+                  value={draft.checkpointArch || 'sdxl'}
+                  onChange={(e) => patchDraft({ checkpointArch: e.target.value as SdCheckpointArch })}
+                  className={inputCls}
+                >
+                  {SD_CHECKPOINT_ARCH_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {draft.kind === 'api' && (
+              <div className="space-y-2 rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.04] p-2.5 border border-slate-200/70 dark:border-white/[0.08]">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    API 엔드포인트 URL
+                  </label>
+                  <input
+                    type="url"
+                    value={draft.apiEndpoint || ''}
+                    onChange={(e) => patchDraft({ apiEndpoint: e.target.value })}
+                    placeholder="https://example.com/sdapi/v1/txt2img"
+                    className={inputCls}
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      API 키 (선택)
+                    </label>
+                    <input
+                      type="password"
+                      value={draft.apiKey || ''}
+                      onChange={(e) => patchDraft({ apiKey: e.target.value })}
+                      placeholder="Bearer 토큰"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      API 모델명
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.apiModelName || ''}
+                      onChange={(e) => patchDraft({ apiModelName: e.target.value })}
+                      placeholder="예: flux-1-dev"
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    본문 템플릿 (JSON override)
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={draft.apiBodyTemplate || ''}
+                    onChange={(e) => patchDraft({ apiBodyTemplate: e.target.value })}
+                    spellCheck={false}
+                    placeholder='{"prompt":"{{prompt}}","width":"{{width}}","height":"{{height}}"}'
+                    className="kora-input w-full p-2.5 rounded-xl text-[11px] font-mono text-slate-900 dark:text-slate-100 leading-relaxed"
+                  />
+                </div>
+              </div>
+            )}
 
             {sharedPaths.shareNightmarePaths && (
               <div className="flex items-start gap-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-3 py-2 text-[11px] text-emerald-700 dark:text-emerald-300">
@@ -570,7 +672,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
             {renderAccordionHeader(
               'encoders',
               <FileCode2 className="w-4 h-4 text-sky-400 shrink-0" />,
-              'TEXT & VISION ENCODERS'
+              '텍스트 · 비전 인코더'
             )}
             {openSections.encoders && (
               <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-slate-200/60 dark:border-white/[0.06]">
@@ -613,7 +715,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
             {renderAccordionHeader(
               'loras',
               <Layers className="w-4 h-4 text-pink-400 shrink-0" />,
-              'LORAS & EMBEDDINGS',
+              'LoRA · 임베딩',
               (draft.pinnedLoras?.length || 0) > 0
                 ? `${draft.pinnedLoras!.length}개 고정`
                 : undefined
@@ -803,7 +905,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
             {renderAccordionHeader(
               'adapters',
               <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />,
-              'ADAPTERS'
+              '어댑터 (ControlNet · IP-Adapter)'
             )}
             {openSections.adapters && (
               <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-slate-200/60 dark:border-white/[0.06]">
@@ -843,7 +945,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
             {renderAccordionHeader(
               'runtime',
               <Cpu className="w-4 h-4 text-emerald-400 shrink-0" />,
-              'RUNTIME & DEVICES'
+              '실행 환경 · 장치'
             )}
             {openSections.runtime && (
               <div className="px-3.5 pb-3.5 pt-2 space-y-3 border-t border-slate-200/60 dark:border-white/[0.06]">
@@ -933,7 +1035,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
             {renderAccordionHeader(
               'precision',
               <Sliders className="w-4 h-4 text-violet-400 shrink-0" />,
-              'PRECISION & FORMAT',
+              '정밀도 · 양자화 형식',
               draft.weightType && draft.weightType !== 'default' ? draft.weightType : undefined
             )}
             {openSections.precision && (
@@ -1041,7 +1143,7 @@ export const SdModelConfigModal: React.FC<SdModelConfigModalProps> = ({
             {renderAccordionHeader(
               'performance',
               <Cpu className="w-4 h-4 text-cyan-400 shrink-0" />,
-              'PERFORMANCE & MEMORY'
+              '성능 · 메모리 최적화'
             )}
             {openSections.performance && (
               <div className="px-3.5 pb-3.5 pt-2 space-y-3 border-t border-slate-200/60 dark:border-white/[0.06]">
